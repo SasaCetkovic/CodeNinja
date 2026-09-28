@@ -1,0 +1,14 @@
+# Ignore everything
+*
+!.gitignore
+
+# Folders
+!docs/
+!src/
+!tests/
+
+# Files
+!CodeNinja.slnx
+!README.md
+!LICENSE
+!AGENTS.md
