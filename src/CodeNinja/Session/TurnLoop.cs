@@ -68,20 +68,9 @@ public class TurnLoop
         ArgumentException.ThrowIfNullOrWhiteSpace(userPrompt);
         ArgumentNullException.ThrowIfNull(stablePrefix);
 
-        // 1. Commit user message unit (AD-2)
-        var userMessage = new ChatMessage(ChatRole.User, userPrompt);
-        _session.CommitUserMessage(userMessage);
-
-        // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)
-        var requestMessages = new List<ChatMessage>(1 + _session.Transcript.Count)
-        {
-            stablePrefix
-        };
-        requestMessages.AddRange(_session.Transcript);
-
         ChatOptions? options = _tools is { Count: > 0 } ? new ChatOptions { Tools = _tools.ToList() } : null;
 
-        // 3. Register turn cancellation for Ctrl+C interception (AC)
+        // Register turn cancellation for Ctrl+C interception (AC)
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
 
@@ -90,6 +79,17 @@ public class TurnLoop
 
         try
         {
+            // 1. Commit user message unit (AD-2); a session-store failure is reported as a turn failure.
+            var userMessage = new ChatMessage(ChatRole.User, userPrompt);
+            _session.CommitUserMessage(userMessage);
+
+            // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)
+            var requestMessages = new List<ChatMessage>(1 + _session.Transcript.Count)
+            {
+                stablePrefix
+            };
+            requestMessages.AddRange(_session.Transcript);
+
             var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, options, linkedCts.Token);
 
             await foreach (var update in streamingResponse.WithCancellation(linkedCts.Token).ConfigureAwait(false))
@@ -141,14 +141,14 @@ public class TurnLoop
         catch (OperationCanceledException)
         {
             // Keep completed units; commit the trailing round only if some of its calls ran (AD-2).
-            CommitIfAnyResult(round);
+            TryCommitIfAnyResult(round);
             _terminal.WriteLine();
             _terminal.WriteError("Turn cancelled.");
             return TurnResult.Cancelled();
         }
         catch (Exception ex)
         {
-            CommitIfAnyResult(round);
+            TryCommitIfAnyResult(round);
             _terminal.WriteLine();
             _terminal.WriteError($"Error: {ex.Message}");
             return TurnResult.Failed(ex);
@@ -234,6 +234,21 @@ public class TurnLoop
         {
             round.ReasoningCollapsed = true;
             _terminal.CollapseReasoning(round.ReasoningStopwatch.Elapsed);
+        }
+    }
+
+    /// <summary>
+    /// Catch-path commit: a session-store failure here is reported, never rethrown out of the handler.
+    /// </summary>
+    private void TryCommitIfAnyResult(Round round)
+    {
+        try
+        {
+            CommitIfAnyResult(round);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"Error: cannot save the session: {ex.Message}");
         }
     }
 

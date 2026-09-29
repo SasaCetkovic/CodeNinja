@@ -8,29 +8,40 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 /// Interactive REPL loop for CodeNinja sessions (FR1, AC).
-/// Supports streaming answers, reasoning visibility toggle, profile switching,
-/// help, and session exit.
+/// Supports streaming answers, reasoning visibility toggle, profile switching, session resume,
+/// help, and session exit. Each session is persisted to its JSONL file (AD-14); disposing the REPL
+/// releases the file lock.
 /// </summary>
-public class Repl
+public class Repl : IDisposable
 {
     private readonly string _projectRoot;
     private readonly Settings _settings;
     private readonly ITerminal _terminal;
     private readonly Func<Profile, IChatClient> _clientFactory;
+    private readonly string _sessionFolder;
 
     private Profile _currentProfile;
-    private readonly Session.Session _session;
+    private string _profileName;
+    private Session.Session _session;
+    private SessionStore _store;
     private IChatClient _currentClient;
+    private PrefixParts _prefixParts;
     private ChatMessage _currentPrefix;
+    private PrefixHashes? _recordedPrefix;
     private readonly IReadOnlyList<AITool> _tools;
     private readonly ToolSettings _toolSettings;
-    private readonly ToolInvoker _toolInvoker;
-    private readonly DiagnosticsLog _diagnostics;
+    private ToolInvoker _toolInvoker;
+    private DiagnosticsLog _diagnostics;
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
+
+    /// <summary>
+    /// The name (settings key) of the current profile, as recorded in the session file.
+    /// </summary>
+    public string CurrentProfileName => _profileName;
 
     /// <summary>
     /// The client turns run through: the profile's protocol client wrapped in the repair decorator and FICC with the choke point.
@@ -44,34 +55,48 @@ public class Repl
 
     public ToolInvoker ToolInvoker => _toolInvoker;
 
+    /// <summary>
+    /// Path of the current session's JSONL file (it exists once the first unit or event is written).
+    /// </summary>
+    public string SessionFilePath => _store.FilePath;
+
     public Repl(
         string projectRoot,
         Settings settings,
         Profile initialProfile,
         ITerminal terminal,
         Func<Profile, IChatClient>? clientFactory = null,
-        string? sessionFolder = null)
+        string? sessionFolder = null,
+        string? profileName = null)
     {
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
+        _profileName = profileName ?? FindProfileName(initialProfile);
 
         _clientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(), p));
-
-        _session = new Session.Session(_projectRoot, _currentProfile);
+        _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
 
         // Tools and the choke point are built once per session (AD-5, AD-7).
         _toolSettings = _settings.Tools ?? new ToolSettings();
         _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings));
-        string resolvedSessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
-        _toolInvoker = new ToolInvoker(resolvedSessionFolder, _session.SessionId, _toolSettings);
-        _diagnostics = new DiagnosticsLog(resolvedSessionFolder, _session.SessionId);
         _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
         _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
 
-        _currentClient = CreateClient(_currentProfile);
-        _currentPrefix = PromptAssembler.BuildStablePrefix(_projectRoot, _currentProfile);
+        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile);
+        _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
+
+        // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
+        string sessionId = Guid.CreateVersion7().ToString();
+        _store = SessionStore.Create(_sessionFolder, sessionId, () =>
+        {
+            var hashes = CurrentPrefixHashes();
+            _recordedPrefix = hashes;
+            return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
+        });
+        _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store);
+        (_toolInvoker, _diagnostics, _currentClient) = BindSession(_session);
     }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
@@ -167,9 +192,12 @@ public class Repl
                 {
                     var resolved = ProfileResolver.ResolveProfile(_settings, profileName);
                     _currentProfile = resolved;
+                    _profileName = CanonicalProfileName(profileName);
                     _session.CurrentProfile = resolved;
                     _currentClient = CreateClient(resolved);
-                    _currentPrefix = PromptAssembler.BuildStablePrefix(_projectRoot, resolved);
+                    _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved);
+                    _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
+                    RecordProfileSwitch();
                     _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
                 }
                 catch (Exception ex)
@@ -186,6 +214,11 @@ public class Repl
                 }
                 return false;
 
+            case "/resume":
+                string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
+                Resume(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null);
+                return false;
+
             default:
                 // Unknown command prints /help's list without sending anything to the model (AC)
                 _terminal.WriteLine($"Unknown command: {command}");
@@ -194,10 +227,209 @@ public class Repl
         }
     }
 
+    /// <summary>
+    /// Resumes a saved session of this project (AD-14): the latest one when <paramref name="id"/> is null
+    /// (excluding the currently open session). Restores its history with reasoning, applies AD-3 stripping
+    /// for the target origin, rebuilds the prefix and reports changed prefix parts. On failure an error is
+    /// written to stderr and the current session is kept.
+    /// </summary>
+    /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
+    public bool Resume(string? id, string? profileOverride)
+    {
+        string path;
+        if (id == null)
+        {
+            string? latest;
+            try
+            {
+                latest = SessionStore.FindLatest(_sessionFolder, excludeId: _session.SessionId);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _terminal.WriteError($"cannot list sessions in {_sessionFolder}: {ex.Message}");
+                return false;
+            }
+            if (latest == null)
+            {
+                _terminal.WriteError("no session to resume");
+                return false;
+            }
+            path = latest;
+        }
+        else
+        {
+            if (!Guid.TryParse(id, out var parsedId) ||
+                !File.Exists(path = SessionStore.PathFor(_sessionFolder, parsedId.ToString())))
+            {
+                _terminal.WriteError($"session not found: {id}");
+                return false;
+            }
+        }
+
+        SessionStore store;
+        LoadedSession loaded;
+        try
+        {
+            (store, loaded) = SessionStore.Open(path);
+        }
+        catch (SessionInUseException)
+        {
+            _terminal.WriteError($"session in use: {path}");
+            return false;
+        }
+        catch (SessionCorruptException ex)
+        {
+            _terminal.WriteError(ex.Message);
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot open session {path}: {ex.Message}");
+            return false;
+        }
+
+        try
+        {
+            string recordedName = loaded.ProfileName;
+            string requestedName = profileOverride ?? recordedName;
+            if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
+            {
+                _terminal.WriteError($"profile '{requestedName}' not found; available profiles: {string.Join(", ", _settings.Profiles?.Keys ?? Enumerable.Empty<string>())}");
+                store.Dispose();
+                return false;
+            }
+
+            string chosenName = CanonicalProfileName(requestedName);
+            Profile profile;
+            try
+            {
+                profile = ProfileResolver.ResolveProfile(_settings, chosenName);
+            }
+            catch (Exception ex)
+            {
+                _terminal.WriteError($"Cannot use profile '{chosenName}': {ex.Message}");
+                store.Dispose();
+                return false;
+            }
+
+            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile);
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions);
+            var changed = loaded.Prefix.ChangedParts(hashes);
+
+            // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
+            string targetOrigin = ChatCompletionsClient.OriginFor(profile);
+            var units = loaded.Units.Select(u => u is AssistantExchangeUnit a
+                    ? new AssistantExchangeUnit(ReasoningStripper.Strip(a.AssistantMessage, targetOrigin), a.FunctionResults)
+                    : u)
+                .ToList();
+
+            if (!string.Equals(chosenName, recordedName, StringComparison.Ordinal))
+            {
+                store.AppendProfileEvent(chosenName);
+            }
+            if (changed.Count > 0)
+            {
+                store.AppendPrefixEvent(hashes);
+            }
+
+            // Switch over: release the previous session's lock and bind the resumed one.
+            var previousStore = _store;
+            var session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store);
+            session.Restore(units);
+
+            _store = store;
+            _session = session;
+            _currentProfile = profile;
+            _profileName = chosenName;
+            _prefixParts = parts;
+            _currentPrefix = PromptAssembler.BuildStablePrefix(parts);
+            _recordedPrefix = hashes;
+            (_toolInvoker, _diagnostics, _currentClient) = BindSession(session);
+            previousStore.Dispose();
+
+            if (changed.Count > 0)
+            {
+                _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
+                _diagnostics.Write("cache", new { reason = "prefix changed", changed });
+            }
+
+            _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}').");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            store.Dispose();
+            _terminal.WriteError($"cannot resume session {path}: {ex.Message}");
+            return false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _store.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private (ToolInvoker, DiagnosticsLog, IChatClient) BindSession(Session.Session session)
+    {
+        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings);
+        _diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
+        return (_toolInvoker, _diagnostics, CreateClient(_currentProfile));
+    }
+
+    private PrefixHashes CurrentPrefixHashes() =>
+        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions);
+
+    /// <summary>
+    /// Records a <c>/profile</c> switch in an already created session file. Before the file exists,
+    /// its lazily built header captures the current profile and prefix instead.
+    /// </summary>
+    private void RecordProfileSwitch()
+    {
+        if (!_store.IsCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            _store.AppendProfileEvent(_profileName);
+            var hashes = CurrentPrefixHashes();
+            if (_recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0)
+            {
+                _store.AppendPrefixEvent(hashes);
+                _recordedPrefix = hashes;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
+        }
+    }
+
+    private string CanonicalProfileName(string name) =>
+        _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;
+
+    private string FindProfileName(Profile profile)
+    {
+        if (_settings.Profiles != null)
+        {
+            foreach (var (name, candidate) in _settings.Profiles)
+            {
+                if (ReferenceEquals(candidate, profile) || candidate.Equals(profile))
+                {
+                    return name;
+                }
+            }
+        }
+        return _settings.DefaultProfile ?? profile.ModelId ?? "default";
+    }
+
     private void PrintHelp()
     {
         _terminal.WriteLine("Available commands:");
         _terminal.WriteLine("  /profile <name>    Switch model profile for the next turn");
+        _terminal.WriteLine("  /resume [<id>]     Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /reasoning on|off  Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /help              Show this help message");
         _terminal.WriteLine("  /exit              Exit the session");

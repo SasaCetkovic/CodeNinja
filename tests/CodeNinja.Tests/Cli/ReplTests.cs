@@ -5,8 +5,15 @@ using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
-public class ReplTests
+public sealed class ReplTests : IDisposable
 {
+    private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-repl-tests-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
+    }
+
     private class MockChatClient : IChatClient
     {
         public int InvocationCount { get; private set; }
@@ -80,7 +87,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -106,7 +113,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -130,7 +137,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -163,7 +170,7 @@ public class ReplTests
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -184,7 +191,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -213,7 +220,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -233,7 +240,7 @@ public class ReplTests
             using var outWriter = new StringWriter();
             var terminal = new ConsoleTerminal(inReader, outWriter);
             var settings = CreateTestSettings();
-            var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient());
+            using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient(), sessionFolder: _sessionFolder);
 
             int exitCode = await repl.RunAsync();
             Assert.Equal(0, exitCode);
@@ -245,7 +252,7 @@ public class ReplTests
             using var outWriter = new StringWriter();
             var terminal = new ConsoleTerminal(inReader, outWriter);
             var settings = CreateTestSettings();
-            var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient());
+            using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient(), sessionFolder: _sessionFolder);
 
             int exitCode = await repl.RunAsync();
             Assert.Equal(0, exitCode);
@@ -264,7 +271,7 @@ public class ReplTests
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client);
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);

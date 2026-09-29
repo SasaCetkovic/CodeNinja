@@ -1,0 +1,339 @@
+using System.Text.Json;
+using CodeNinja.Session;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace CodeNinja.Tests.Session;
+
+public sealed class SessionStoreTests : IDisposable
+{
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "cn-store-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_folder)) Directory.Delete(_folder, recursive: true);
+    }
+
+    private static readonly PrefixHashes Hashes = PrefixHashes.Compute([], "variant", "instructions");
+
+    private SessionStore NewStore(string? id = null, string profile = "p")
+    {
+        string sessionId = id ?? Guid.CreateVersion7().ToString();
+        return SessionStore.Create(_folder, sessionId, () => new SessionHeader(sessionId, "/repo", profile, Hashes));
+    }
+
+    private static ChatMessage ReasoningAssistant(string callId, string origin = "deepseek|deepseek-flash|chat-completions") =>
+        new(ChatRole.Assistant,
+        [
+            new TextReasoningContent("thinking hard") { ProtectedData = "opaque-blob" },
+            new TextContent("let me look"),
+            new FunctionCallContent(callId, "Read", new Dictionary<string, object?> { ["file_path"] = "/repo/a.cs" })
+        ])
+        {
+            MessageId = "msg_1",
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = origin }
+        };
+
+    private static ChatMessage ToolResult(string callId, string result = "file contents") =>
+        new(ChatRole.Tool, [new FunctionResultContent(callId, result)]);
+
+    private static string Json(ChatMessage message) => JsonSerializer.Serialize(message, AIJsonUtilities.DefaultOptions);
+
+    [Fact]
+    public void Create_IsLazy_AndWritesHeaderThenOneMsgLinePerMessage()
+    {
+        using var store = NewStore();
+        Assert.False(File.Exists(store.FilePath));
+        Assert.False(store.IsCreated);
+
+        store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+        store.AppendUnit(new AssistantExchangeUnit(ReasoningAssistant("call_1"), [ToolResult("call_1")]));
+
+        Assert.True(store.IsCreated);
+        Assert.Equal(Path.Combine(_folder, store.SessionId + ".jsonl"), store.FilePath);
+
+        string[] lines = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(4, lines.Length);
+
+        using var header = JsonDocument.Parse(lines[0]);
+        var h = header.RootElement;
+        Assert.Equal("header", h.GetProperty("t").GetString());
+        Assert.True(DateTime.TryParse(h.GetProperty("ts").GetString(), out _));
+        Assert.Equal("codeninja.session", h.GetProperty("schema").GetString());
+        Assert.Equal(1, h.GetProperty("version").GetInt32());
+        Assert.Equal(store.SessionId, h.GetProperty("sessionId").GetString());
+        Assert.Equal("/repo", h.GetProperty("cwd").GetString());
+        Assert.Equal("p", h.GetProperty("profile").GetString());
+        Assert.False(h.TryGetProperty("parentId", out _));
+        Assert.False(h.TryGetProperty("spawnCallId", out _));
+        var prefix = h.GetProperty("prefix");
+        Assert.Equal(
+            ["tools", "variant", "typePrompt", "instructions", "catalog", "repoMap"],
+            prefix.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(PrefixHashes.Hash(""), prefix.GetProperty("repoMap").GetString());
+
+        foreach (var line in lines.Skip(1))
+        {
+            using var doc = JsonDocument.Parse(line);
+            Assert.Equal("msg", doc.RootElement.GetProperty("t").GetString());
+            Assert.Equal(JsonValueKind.Object, doc.RootElement.GetProperty("msg").ValueKind);
+        }
+    }
+
+    [Fact]
+    public void Open_RoundTripsUnitsWithReasoningCallsResultsAndOrigin()
+    {
+        var user = new ChatMessage(ChatRole.User, "hi");
+        var assistant = ReasoningAssistant("call_1");
+        var tool = ToolResult("call_1");
+        var final = new ChatMessage(ChatRole.Assistant, [new TextReasoningContent("done thinking"), new TextContent("answer")]);
+
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(user));
+            store.AppendUnit(new AssistantExchangeUnit(assistant, [tool]));
+            store.AppendUnit(new AssistantExchangeUnit(final));
+            path = store.FilePath;
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal("p", loaded.ProfileName);
+            Assert.Equal(Hashes, loaded.Prefix);
+            Assert.Equal(3, loaded.Units.Count);
+            var messages = loaded.Units.SelectMany(u => u.Messages).ToList();
+            Assert.Equal([Json(user), Json(assistant), Json(tool), Json(final)], messages.Select(Json));
+
+            var reasoning = Assert.IsType<TextReasoningContent>(messages[1].Contents[0]);
+            Assert.Equal("thinking hard", reasoning.Text);
+            Assert.Equal("opaque-blob", reasoning.ProtectedData);
+            Assert.Equal("deepseek|deepseek-flash|chat-completions",
+                ((JsonElement)messages[1].AdditionalProperties!["cn.origin"]!).GetString());
+        }
+    }
+
+    [Fact]
+    public void Open_TornPartialLine_IsDroppedAndFileTruncated()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+        long goodLength = new FileInfo(path).Length;
+        File.AppendAllText(path, "{\"t\":\"msg\",\"ts\":\"2026-");
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+
+        Assert.Single(loaded.Units);
+        Assert.Equal(goodLength, new FileInfo(path).Length);
+    }
+
+    [Fact]
+    public void Open_AssistantWithoutAllResultsAtEof_IsDroppedAndFileTruncated()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+        long goodLength = new FileInfo(path).Length;
+
+        var twoCalls = new ChatMessage(ChatRole.Assistant,
+        [
+            new FunctionCallContent("c1", "Read"),
+            new FunctionCallContent("c2", "Read")
+        ]);
+        string Envelope(ChatMessage m) => "{\"t\":\"msg\",\"ts\":\"2026-09-29T00:00:00Z\",\"msg\":" +
+            JsonSerializer.Serialize(m, new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { WriteIndented = false }) + "}\n";
+        File.AppendAllText(path, Envelope(twoCalls) + Envelope(ToolResult("c1")));
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Single(loaded.Units);
+            Assert.Equal(goodLength, new FileInfo(path).Length);
+
+            // Appending after the truncation continues cleanly.
+            opened.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "again")));
+        }
+
+        var (reopened, reloaded) = SessionStore.Open(path);
+        reopened.Dispose();
+        Assert.Equal(["hi", "again"], reloaded.Units.Select(u => u.Messages[0].Text));
+    }
+
+    [Fact]
+    public void Open_CorruptMiddleLine_ThrowsNamingFileAndLine()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "one")));
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "two")));
+            path = store.FilePath;
+        }
+        var lines = File.ReadAllLines(path);
+        lines[1] = "{not json";
+        File.WriteAllLines(path, lines);
+
+        var ex = Assert.Throws<SessionCorruptException>(() => SessionStore.Open(path));
+        Assert.Equal(2, ex.LineNumber);
+        Assert.Contains(path, ex.Message);
+        Assert.Contains("line 2", ex.Message);
+    }
+
+    [Fact]
+    public void Open_WhileHeldByAnotherStore_ThrowsInUse()
+    {
+        using var store = NewStore();
+        store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+
+        Assert.Throws<SessionInUseException>(() => SessionStore.Open(store.FilePath));
+
+        store.Dispose();
+        var (opened, _) = SessionStore.Open(store.FilePath);
+        using (opened)
+        {
+            Assert.Throws<SessionInUseException>(() => SessionStore.Open(store.FilePath));
+        }
+    }
+
+    [Fact]
+    public void Events_LatestProfileAndPrefixWin()
+    {
+        string path;
+        var newer = Hashes with { Instructions = PrefixHashes.Hash("changed") };
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            store.AppendProfileEvent("q");
+            store.AppendPrefixEvent(newer);
+            store.AppendProfileEvent("r");
+            path = store.FilePath;
+        }
+
+        var lines = File.ReadAllLines(path);
+        using (var doc = JsonDocument.Parse(lines[2]))
+        {
+            Assert.Equal("event", doc.RootElement.GetProperty("t").GetString());
+            Assert.Equal("profile", doc.RootElement.GetProperty("kind").GetString());
+            Assert.Equal("q", doc.RootElement.GetProperty("name").GetString());
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Equal("p", loaded.Header.Profile);
+        Assert.Equal("r", loaded.ProfileName);
+        Assert.Equal(newer, loaded.Prefix);
+    }
+
+    [Fact]
+    public void FindLatest_PicksNewestWrite_ExcludingLogsChildrenAndCurrent()
+    {
+        Assert.Null(SessionStore.FindLatest(_folder, null));
+        Directory.CreateDirectory(_folder);
+
+        string older = Guid.CreateVersion7().ToString();
+        string newer = Guid.CreateVersion7().ToString();
+        string current = Guid.CreateVersion7().ToString();
+        var t0 = DateTime.UtcNow.AddMinutes(-10);
+
+        void Touch(string name, DateTime time)
+        {
+            string p = Path.Combine(_folder, name);
+            File.WriteAllText(p, "x");
+            File.SetLastWriteTimeUtc(p, time);
+        }
+
+        // "older" has the lower id but the newer write time: write time wins.
+        Touch(newer + ".jsonl", t0);
+        Touch(older + ".jsonl", t0.AddMinutes(1));
+        Touch(current + ".jsonl", t0.AddMinutes(5));
+        Touch(older + ".log.jsonl", t0.AddMinutes(6));
+        Touch(older + ".1.jsonl", t0.AddMinutes(7));
+        Touch("notes.jsonl", t0.AddMinutes(8));
+
+        Assert.Equal(Path.Combine(_folder, older + ".jsonl"), SessionStore.FindLatest(_folder, current));
+        Assert.Equal(Path.Combine(_folder, current + ".jsonl"), SessionStore.FindLatest(_folder, null));
+
+        // Ties are broken by the higher id.
+        File.SetLastWriteTimeUtc(Path.Combine(_folder, newer + ".jsonl"), t0.AddMinutes(1));
+        string higher = string.CompareOrdinal(newer, older) > 0 ? newer : older;
+        Assert.Equal(Path.Combine(_folder, higher + ".jsonl"), SessionStore.FindLatest(_folder, current));
+    }
+
+    [Fact]
+    public void Session_CommitUnit_WritesThrough_RestoreDoesNot()
+    {
+        using var store = NewStore();
+        var session = new CodeNinja.Session.Session("/repo", new CodeNinja.Config.Profile(ModelId: "m"), store: store);
+        Assert.Equal(store.SessionId, session.SessionId);
+
+        session.Restore([new UserExchangeUnit(new ChatMessage(ChatRole.User, "restored"))]);
+        Assert.False(File.Exists(store.FilePath));
+
+        session.CommitUserMessage(new ChatMessage(ChatRole.User, "new"));
+        Assert.Equal(["restored", "new"], session.Transcript.Select(m => m.Text));
+        string content = ReadShared(store.FilePath);
+        Assert.Contains("new", content);
+        Assert.DoesNotContain("restored", content);
+    }
+
+    [Fact]
+    public void PrefixHashes_EmptyHashAndChangedPartsOrder()
+    {
+        Assert.Equal("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", PrefixHashes.EmptyHash);
+        var a = PrefixHashes.Compute([], "v", "i");
+        Assert.Equal(PrefixHashes.EmptyHash, a.TypePrompt);
+        Assert.Equal(PrefixHashes.EmptyHash, a.Catalog);
+        Assert.Equal(PrefixHashes.EmptyHash, a.RepoMap);
+
+        var b = a with { RepoMap = "x", Tools = "y", Instructions = "z" };
+        Assert.Equal(["tools", "instructions", "repoMap"], a.ChangedParts(b));
+        Assert.Empty(a.ChangedParts(a with { }));
+
+        // Different variant text changes only the variant hash.
+        Assert.Equal(["variant"], a.ChangedParts(PrefixHashes.Compute([], "v2", "i")));
+
+        // A different tool set or schema changes only the tools hash.
+        AITool one = AIFunctionFactory.Create((string path) => path, "Read");
+        AITool two = AIFunctionFactory.Create((string pattern) => pattern, "Grep");
+        AITool otherSchema = AIFunctionFactory.Create((int count) => count, "Read");
+        var single = PrefixHashes.Compute([one], "v", "i");
+        Assert.Equal(["tools"], single.ChangedParts(PrefixHashes.Compute([one, two], "v", "i")));
+        Assert.Equal(["tools"], single.ChangedParts(PrefixHashes.Compute([otherSchema], "v", "i")));
+        Assert.Empty(PrefixHashes.Compute([two, one], "v", "i").ChangedParts(PrefixHashes.Compute([one, two], "v", "i")));
+    }
+
+    [Fact]
+    public void ReasoningStripper_AppliesAd3Rules()
+    {
+        var message = ReasoningAssistant("c", origin: "deepseek|deepseek-flash|chat-completions");
+
+        Assert.Same(message, ReasoningStripper.Strip(message, "deepseek|deepseek-flash|chat-completions"));
+
+        // Same (model, protocol), other provider: Text kept, ProtectedData removed.
+        var providerOnly = ReasoningStripper.Strip(message, "fireworks|deepseek-flash|chat-completions");
+        var r = Assert.IsType<TextReasoningContent>(providerOnly.Contents[0]);
+        Assert.Equal("thinking hard", r.Text);
+        Assert.Null(r.ProtectedData);
+
+        // Other model: both removed, so the now-empty reasoning item is dropped.
+        var otherModel = ReasoningStripper.Strip(message, "deepseek|other|chat-completions");
+        Assert.Empty(otherModel.Contents.OfType<TextReasoningContent>());
+        Assert.Equal(2, otherModel.Contents.Count);
+        Assert.Equal("msg_1", otherModel.MessageId);
+        Assert.Equal("deepseek|deepseek-flash|chat-completions", otherModel.AdditionalProperties!["cn.origin"]);
+
+        // The original is untouched.
+        Assert.Equal("opaque-blob", ((TextReasoningContent)message.Contents[0]).ProtectedData);
+    }
+
+    private static string ReadShared(string path) => LockedFile.Read(path);
+}

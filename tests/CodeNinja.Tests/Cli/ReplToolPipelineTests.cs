@@ -8,8 +8,15 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
-public class ReplToolPipelineTests
+public sealed class ReplToolPipelineTests : IDisposable
 {
+    private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-tool-pipeline-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
@@ -54,8 +61,8 @@ public class ReplToolPipelineTests
         var handler = new CapturingHandler();
         var terminal = new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), new StringWriter(), new StringWriter());
         var settings = CreateSettings();
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Path.GetTempPath());
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder);
 
         await repl.RunAsync();
 
@@ -82,7 +89,7 @@ public class ReplToolPipelineTests
         {
             var settings = CreateSettings() with { Tools = new ToolSettings(MaxResultChars: 40) };
             var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
-            var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
+            using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
                 p => new ChatCompletionsClient(new HttpClient(), p), sessionFolder: folder);
 
             string result = repl.ToolInvoker.Truncate(new string('a', 100), "c");
@@ -100,8 +107,8 @@ public class ReplToolPipelineTests
     {
         var terminal = new ConsoleTerminal(new StringReader("/profile q\n/exit\n"), new StringWriter(), new StringWriter());
         var settings = CreateSettings(maxIterations: 7);
-        var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(), p), sessionFolder: Path.GetTempPath());
+        using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
+            p => new ChatCompletionsClient(new HttpClient(), p), sessionFolder: _sessionFolder);
 
         void AssertFicc()
         {

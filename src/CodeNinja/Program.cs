@@ -30,21 +30,7 @@ public class Program
             }
         }
 
-        var rootCommand = CommandLineBuilder.BuildRootCommand((projectRoot, settings, profile) =>
-        {
-            Console.WriteLine($"CodeNinja initialized for repository: {projectRoot}");
-
-            // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
-            if (Console.IsOutputRedirected)
-            {
-                return;
-            }
-
-            Profile effectiveProfile = profile ?? ProfileResolver.ResolveProfile(settings, settings.DefaultProfile ?? BuiltInProfiles.Glm53);
-            var terminal = new ConsoleTerminal();
-            var repl = new Repl(projectRoot, settings, effectiveProfile, terminal);
-            repl.RunAsync().GetAwaiter().GetResult();
-        });
+        var rootCommand = CommandLineBuilder.BuildRootCommand(Run);
 
         try
         {
@@ -64,6 +50,49 @@ public class Program
         {
             Console.Error.WriteLine(ex.InnerException.Message);
             return 2;
+        }
+    }
+
+    private static int Run(CliRequest request)
+    {
+        Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+
+        var settings = request.Settings;
+        string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
+
+        if (!request.Resume)
+        {
+            // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
+            if (Console.IsOutputRedirected)
+            {
+                return 0;
+            }
+
+            Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+            using var terminal = new ConsoleTerminal();
+            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, profileName: profileName);
+            return repl.RunAsync().GetAwaiter().GetResult();
+        }
+
+        // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
+        // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
+        Profile initialProfile = request.Profile
+            ?? settings.Profiles?.GetValueOrDefault(profileName)
+            ?? new Profile();
+        using var resumeTerminal = new ConsoleTerminal();
+        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, profileName: profileName))
+        {
+            if (!repl.Resume(request.ResumeId, request.ProfileName))
+            {
+                return 2;
+            }
+
+            if (Console.IsOutputRedirected)
+            {
+                return 0;
+            }
+
+            return repl.RunAsync().GetAwaiter().GetResult();
         }
     }
 }

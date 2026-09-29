@@ -1,0 +1,550 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Session;
+
+/// <summary>
+/// Header line of a session file (AD-14).
+/// </summary>
+public sealed record SessionHeader(string SessionId, string Cwd, string Profile, PrefixHashes Prefix);
+
+/// <summary>
+/// A session file as loaded for resume: its header, its committed units, and the latest profile name and
+/// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events).
+/// </summary>
+public sealed record LoadedSession(
+    string FilePath,
+    SessionHeader Header,
+    IReadOnlyList<ExchangeUnit> Units,
+    string ProfileName,
+    PrefixHashes Prefix);
+
+/// <summary>
+/// The session file is locked by another process or store.
+/// </summary>
+public sealed class SessionInUseException(string path, Exception inner)
+    : IOException($"session in use: {path}", inner)
+{
+    public string FilePath { get; } = path;
+}
+
+/// <summary>
+/// The session file cannot be loaded (an unparseable or inconsistent line before the tail).
+/// </summary>
+public sealed class SessionCorruptException(string path, int lineNumber, string reason)
+    : Exception($"session file corrupt: {path}: line {lineNumber}: {reason}")
+{
+    public string FilePath { get; } = path;
+    public int LineNumber { get; } = lineNumber;
+}
+
+/// <summary>
+/// The JSONL session store (AD-14): <c>&lt;folder&gt;/&lt;sessionId&gt;.jsonl</c>, one envelope per line
+/// <c>{"t":"header"|"msg"|"event","ts":…}</c>. Each exchange unit is one buffered write followed by a flush.
+/// The file is created lazily on the first unit or event and stays open with an exclusive lock
+/// (<see cref="FileShare.None"/>, flock on Unix) until disposed.
+/// </summary>
+public sealed class SessionStore : IDisposable
+{
+    public const string Schema = "codeninja.session";
+    public const int Version = 1;
+
+    private static readonly JsonSerializerOptions MessageOptions = AIJsonUtilities.DefaultOptions;
+
+    private readonly Func<SessionHeader>? _headerFactory;
+    private readonly object _lock = new();
+    private FileStream? _stream;
+    private bool _disposed;
+
+    public string FilePath { get; }
+    public string SessionId { get; }
+
+    /// <summary>
+    /// Whether the file exists and is held by this store.
+    /// </summary>
+    public bool IsCreated
+    {
+        get { lock (_lock) { return _stream != null; } }
+    }
+
+    private SessionStore(string filePath, string sessionId, Func<SessionHeader>? headerFactory, FileStream? stream)
+    {
+        FilePath = filePath;
+        SessionId = sessionId;
+        _headerFactory = headerFactory;
+        _stream = stream;
+    }
+
+    public static string PathFor(string folder, string sessionId) => Path.Combine(folder, sessionId + ".jsonl");
+
+    /// <summary>
+    /// A store for a new session. Nothing touches the disk until the first unit or event; the header is built
+    /// by <paramref name="headerFactory"/> at that moment.
+    /// </summary>
+    public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentNullException.ThrowIfNull(headerFactory);
+        return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, stream: null);
+    }
+
+    /// <summary>
+    /// Locks and loads an existing session file. A torn tail (partial last line, or a trailing assistant message
+    /// without all its results) is dropped and the file truncated to the end of the last complete unit.
+    /// </summary>
+    /// <exception cref="SessionInUseException">The file is locked elsewhere.</exception>
+    /// <exception cref="SessionCorruptException">A line before the tail cannot be loaded.</exception>
+    public static (SessionStore Store, LoadedSession Session) Open(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException)
+        {
+            throw new SessionInUseException(path, ex);
+        }
+
+        try
+        {
+            var loaded = Load(path, stream);
+            var store = new SessionStore(path, loaded.Header.SessionId, headerFactory: null, stream);
+            return (store, loaded);
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The most recently written <c>&lt;uuid&gt;.jsonl</c> in <paramref name="folder"/> (ties broken by the higher id),
+    /// excluding diagnostics logs, dotted child files and <paramref name="excludeId"/>; null when there is none.
+    /// </summary>
+    public static string? FindLatest(string folder, string? excludeId)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        {
+            return null;
+        }
+
+        return Directory.EnumerateFiles(folder, "*.jsonl")
+            .Select(path => (Path: path, Id: Path.GetFileNameWithoutExtension(path)))
+            .Where(f => !f.Id.Contains('.') && Guid.TryParse(f.Id, out _))
+            .Where(f => excludeId == null || !string.Equals(f.Id, excludeId, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(f => File.GetLastWriteTimeUtc(f.Path))
+            .ThenByDescending(f => f.Id, StringComparer.Ordinal)
+            .Select(f => f.Path)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// Writes every message of <paramref name="unit"/> as one buffered write, then flushes.
+    /// </summary>
+    public void AppendUnit(ExchangeUnit unit)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        foreach (var message in unit.Messages)
+        {
+            WriteLine(buffer, "msg", w =>
+            {
+                w.WritePropertyName("msg");
+                JsonSerializer.Serialize(w, message, MessageOptions);
+            });
+        }
+        Append(buffer);
+    }
+
+    public void AppendProfileEvent(string profileName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "profile");
+            w.WriteString("name", profileName);
+        });
+        Append(buffer);
+    }
+
+    public void AppendPrefixEvent(PrefixHashes prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "prefix");
+            w.WritePropertyName("prefix");
+            prefix.ToJson().WriteTo(w);
+        });
+        Append(buffer);
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _disposed = true;
+            _stream?.Dispose();
+            _stream = null;
+        }
+    }
+
+    /// <summary>
+    /// Creates the file (header first) before a unit's lines are stamped, so timestamps stay in file order.
+    /// </summary>
+    private void EnsureCreated()
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _stream ??= CreateFile();
+        }
+    }
+
+    private void Append(MemoryStream lines)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_stream == null)
+            {
+                _stream = CreateFile();
+            }
+
+            WriteAll(_stream, lines);
+        }
+    }
+
+    private FileStream CreateFile()
+    {
+        var header = _headerFactory!();
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(FilePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex) when (File.Exists(FilePath))
+        {
+            throw new SessionInUseException(FilePath, ex);
+        }
+
+        try
+        {
+            var buffer = new MemoryStream();
+            WriteLine(buffer, "header", w =>
+            {
+                w.WriteString("schema", Schema);
+                w.WriteNumber("version", Version);
+                w.WriteString("sessionId", header.SessionId);
+                w.WriteString("cwd", header.Cwd);
+                w.WriteString("profile", header.Profile);
+                w.WritePropertyName("prefix");
+                header.Prefix.ToJson().WriteTo(w);
+            });
+            WriteAll(stream, buffer);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// One buffered write, then a flush. On failure the file is cut back (best effort) to where the write began,
+    /// so a partial write never leaves a broken line in the middle of the file.
+    /// </summary>
+    private static void WriteAll(FileStream stream, MemoryStream lines)
+    {
+        long start = stream.Position;
+        try
+        {
+            stream.Write(lines.GetBuffer(), 0, (int)lines.Length);
+            stream.Flush();
+        }
+        catch
+        {
+            try
+            {
+                stream.SetLength(start);
+                stream.Seek(start, SeekOrigin.Begin);
+            }
+            catch
+            {
+                // Best effort: the torn tail is dropped on the next load.
+            }
+            throw;
+        }
+    }
+
+    private static void WriteLine(MemoryStream buffer, string type, Action<Utf8JsonWriter> body)
+    {
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = false }))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("t", type);
+            writer.WriteString("ts", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            body(writer);
+            writer.WriteEndObject();
+        }
+        buffer.WriteByte((byte)'\n');
+    }
+
+    private static LoadedSession Load(string path, FileStream stream)
+    {
+        byte[] bytes;
+        using (var memory = new MemoryStream())
+        {
+            stream.Position = 0;
+            stream.CopyTo(memory);
+            bytes = memory.ToArray();
+        }
+
+        // Split into lines, remembering where each one ends (after its '\n').
+        var lines = new List<(int Start, int Length, long End, bool Terminated)>();
+        int start = 0;
+        while (start < bytes.Length)
+        {
+            int newline = Array.IndexOf(bytes, (byte)'\n', start);
+            if (newline < 0)
+            {
+                lines.Add((start, bytes.Length - start, bytes.Length, false));
+                break;
+            }
+            lines.Add((start, newline - start, newline + 1, true));
+            start = newline + 1;
+        }
+
+        int lastContent = lines.FindLastIndex(l => !IsBlank(bytes, l.Start, l.Length));
+
+        SessionHeader? header = null;
+        string? profileName = null;
+        PrefixHashes? prefix = null;
+        var units = new List<ExchangeUnit>();
+
+        long goodEnd = 0;
+        ChatMessage? pendingAssistant = null;
+        List<ChatMessage>? pendingResults = null;
+        HashSet<string>? pendingCalls = null;
+        int pendingLine = 0;
+
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            int lineNumber = i + 1;
+            if (IsBlank(bytes, line.Start, line.Length))
+            {
+                if (pendingAssistant == null) goodEnd = line.End;
+                continue;
+            }
+
+            bool isTail = i == lastContent;
+            JsonDocument doc;
+            try
+            {
+                if (!line.Terminated && isTail)
+                {
+                    // A line without its '\n' was never completely written.
+                    break;
+                }
+                doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
+            }
+            catch (JsonException)
+            {
+                if (isTail) break; // torn tail
+                throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
+            }
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+                string? type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("t", out var t) && t.ValueKind == JsonValueKind.String
+                    ? t.GetString()
+                    : null;
+
+                if (header == null)
+                {
+                    if (type != "header")
+                    {
+                        throw new SessionCorruptException(path, lineNumber, "missing header");
+                    }
+                    header = ReadHeader(path, lineNumber, root);
+                    profileName = header.Profile;
+                    prefix = header.Prefix;
+                    goodEnd = line.End;
+                    continue;
+                }
+
+                switch (type)
+                {
+                    case "event":
+                        if (pendingAssistant != null)
+                        {
+                            throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+                        }
+                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix);
+                        goodEnd = line.End;
+                        break;
+
+                    case "msg":
+                        ChatMessage message;
+                        try
+                        {
+                            message = root.GetProperty("msg").Deserialize<ChatMessage>(MessageOptions)
+                                ?? throw new JsonException("null message");
+                        }
+                        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException)
+                        {
+                            throw new SessionCorruptException(path, lineNumber, "unreadable message: " + ex.Message);
+                        }
+
+                        if (message.Role == ChatRole.User)
+                        {
+                            if (pendingAssistant != null)
+                            {
+                                throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
+                            }
+                            units.Add(new UserExchangeUnit(message));
+                            goodEnd = line.End;
+                        }
+                        else if (message.Role == ChatRole.Assistant)
+                        {
+                            if (pendingAssistant != null)
+                            {
+                                throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
+                            }
+                            var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
+                            if (calls.Count == 0)
+                            {
+                                units.Add(new AssistantExchangeUnit(message));
+                                goodEnd = line.End;
+                            }
+                            else
+                            {
+                                pendingAssistant = message;
+                                pendingResults = new List<ChatMessage>();
+                                pendingCalls = calls;
+                                pendingLine = lineNumber;
+                            }
+                        }
+                        else if (message.Role == ChatRole.Tool)
+                        {
+                            if (pendingAssistant == null)
+                            {
+                                throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
+                            }
+                            pendingResults!.Add(message);
+                            foreach (var result in message.Contents.OfType<FunctionResultContent>())
+                            {
+                                pendingCalls!.Remove(result.CallId);
+                            }
+                            if (pendingCalls!.Count == 0)
+                            {
+                                units.Add(new AssistantExchangeUnit(pendingAssistant, pendingResults));
+                                pendingAssistant = null;
+                                pendingResults = null;
+                                pendingCalls = null;
+                                goodEnd = line.End;
+                            }
+                        }
+                        else
+                        {
+                            throw new SessionCorruptException(path, lineNumber, $"unexpected role '{message.Role}'");
+                        }
+                        break;
+
+                    default:
+                        throw new SessionCorruptException(path, lineNumber, $"unknown line type '{type}'");
+                }
+            }
+        }
+
+        if (header == null)
+        {
+            throw new SessionCorruptException(path, 1, "missing header");
+        }
+
+        // An incomplete trailing unit (or a torn last line) is dropped: truncate to the last complete unit.
+        if (goodEnd < bytes.Length)
+        {
+            stream.SetLength(goodEnd);
+            stream.Flush();
+        }
+        stream.Seek(0, SeekOrigin.End);
+
+        return new LoadedSession(path, header, units, profileName!, prefix!);
+    }
+
+    private static SessionHeader ReadHeader(string path, int lineNumber, JsonElement root)
+    {
+        try
+        {
+            string schema = root.GetProperty("schema").GetString() ?? string.Empty;
+            int version = root.GetProperty("version").GetInt32();
+            if (schema != Schema || version != Version)
+            {
+                throw new SessionCorruptException(path, lineNumber, $"unsupported schema '{schema}' version {version}");
+            }
+
+            return new SessionHeader(
+                SessionId: root.GetProperty("sessionId").GetString() ?? throw new FormatException("sessionId is null"),
+                Cwd: root.GetProperty("cwd").GetString() ?? string.Empty,
+                Profile: root.GetProperty("profile").GetString() ?? throw new FormatException("profile is null"),
+                Prefix: PrefixHashes.FromJson(root.GetProperty("prefix")));
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new SessionCorruptException(path, lineNumber, "invalid header: " + ex.Message);
+        }
+    }
+
+    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix)
+    {
+        try
+        {
+            string? kind = root.GetProperty("kind").GetString();
+            switch (kind)
+            {
+                case "profile":
+                    profileName = root.GetProperty("name").GetString() ?? profileName;
+                    break;
+                case "prefix":
+                    prefix = PrefixHashes.FromJson(root.GetProperty("prefix"));
+                    break;
+                default:
+                    // Later epics add event kinds (mode, planAccepted, …); unknown kinds are ignored.
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new SessionCorruptException(path, lineNumber, "invalid event: " + ex.Message);
+        }
+    }
+
+    private static bool IsBlank(byte[] bytes, int start, int length)
+    {
+        for (int i = start; i < start + length; i++)
+        {
+            byte b = bytes[i];
+            if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}

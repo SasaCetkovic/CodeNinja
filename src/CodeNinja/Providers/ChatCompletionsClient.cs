@@ -690,6 +690,11 @@ public class ChatCompletionsClient : IChatClient
                         {
                             resultContent = strRes;
                         }
+                        else if (frc.Result is JsonElement { ValueKind: JsonValueKind.String } strElement)
+                        {
+                            // A result restored from a session file comes back as a JsonElement string.
+                            resultContent = strElement.GetString() ?? string.Empty;
+                        }
                         else if (frc.Result != null)
                         {
                             resultContent = JsonSerializer.Serialize(frc.Result, JsonOptions);
@@ -874,6 +879,19 @@ public class ChatCompletionsClient : IChatClient
         }
 
         return new Uri("https://api.openai.com/v1/chat/completions");
+    }
+
+    /// <summary>
+    /// The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> a client built for <paramref name="profile"/>
+    /// stamps on its assistant messages (AD-3).
+    /// </summary>
+    public static string OriginFor(Profile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        string provider = ResolveProvider(profile, null);
+        string modelId = profile.ModelId ?? "default";
+        string protocol = string.IsNullOrWhiteSpace(profile.Protocol) ? "chat-completions" : profile.Protocol;
+        return $"{provider}|{modelId}|{protocol}";
     }
 
     private static string ResolveProvider(Profile profile, string? explicitProvider)

@@ -3,9 +3,22 @@ using CodeNinja.Config;
 
 namespace CodeNinja.Cli;
 
+/// <summary>
+/// What the root command was invoked with: the resolved project root and settings, the explicit
+/// <c>--profile</c> (name and resolved profile) and <c>--resume [&lt;id&gt;]</c>.
+/// </summary>
+public sealed record CliRequest(
+    string ProjectRoot,
+    Settings Settings,
+    Profile? Profile,
+    string? ProfileName,
+    bool Resume,
+    string? ResumeId);
+
 public static class CommandLineBuilder
 {
-    public static RootCommand BuildRootCommand(Action<string, Settings, Profile?> onExecute)
+    /// <param name="onExecute">Runs the session and returns the process exit code.</param>
+    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 
@@ -20,6 +33,13 @@ public static class CommandLineBuilder
             Description = "List available model profiles"
         };
         rootCommand.Add(listProfilesOption);
+
+        var resumeOption = new Option<string?>("--resume")
+        {
+            Description = "Resume a saved session (the latest one for this project when no id is given)",
+            Arity = ArgumentArity.ZeroOrOne
+        };
+        rootCommand.Add(resumeOption);
 
         // Subcommand: profiles
         var profilesCommand = new Command("profiles", "List and manage model profiles");
@@ -103,8 +123,16 @@ public static class CommandLineBuilder
                     resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
                 }
 
-                onExecute(projectRoot, settings, resolvedProfile);
-                return 0;
+                bool resume = parseResult.GetResult(resumeOption) != null;
+                string? resumeId = resume ? parseResult.GetValue(resumeOption) : null;
+
+                return onExecute(new CliRequest(
+                    projectRoot,
+                    settings,
+                    resolvedProfile,
+                    string.IsNullOrEmpty(profileName) ? null : profileName,
+                    resume,
+                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId));
             }
             catch (SettingsValidationException ex)
             {

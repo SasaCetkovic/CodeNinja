@@ -1,0 +1,535 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Providers;
+using CodeNinja.Session;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace CodeNinja.Tests.Cli;
+
+public sealed class ReplResumeTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-resume-" + Guid.NewGuid().ToString("N"));
+    private readonly string _projectRoot;
+    private readonly string _sessionFolder;
+
+    public ReplResumeTests()
+    {
+        _projectRoot = Path.Combine(_root, "project");
+        _sessionFolder = Path.Combine(_root, "sessions");
+        Directory.CreateDirectory(_projectRoot);
+        File.WriteAllText(Path.Combine(_projectRoot, "a.txt"), "alpha\n");
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+    }
+
+    /// <summary>
+    /// Answers each request with the next scripted SSE response and records every request body.
+    /// <see cref="OnRequest"/> runs before a response is produced.
+    /// </summary>
+    private sealed class ScriptedHandler : HttpMessageHandler
+    {
+        private readonly Queue<string[]> _responses;
+        public ScriptedHandler(params string[][] responses) => _responses = new Queue<string[]>(responses);
+        public List<string> Bodies { get; } = new();
+        public Action<int>? OnRequest { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            OnRequest?.Invoke(Bodies.Count);
+            var chunks = _responses.Dequeue();
+            var sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
+    private static string Reasoning(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } });
+
+    private static string Content(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+
+    private static string ReadCall(string id, string filePath) =>
+        JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    delta = new
+                    {
+                        tool_calls = new[]
+                        {
+                            new
+                            {
+                                index = 0,
+                                id,
+                                type = "function",
+                                function = new { name = "Read", arguments = JsonSerializer.Serialize(new { file_path = filePath }) }
+                            }
+                        }
+                    },
+                    finish_reason = "tool_calls"
+                }
+            }
+        });
+
+    private static Settings CreateSettings() => new(
+        DefaultProfile: "ds",
+        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ds"] = new Profile(ModelId: "deepseek-flash", Provider: new ProviderSettings("https://api.deepseek.com/v1", "k"), PromptVariant: "deepseek"),
+            ["other"] = new Profile(ModelId: "other-model", Provider: new ProviderSettings("https://q.example.com", "k"), PromptVariant: "deepseek")
+        },
+        Tools: new ToolSettings(MaxIterations: 5));
+
+    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null)
+    {
+        settings ??= CreateSettings();
+        return new Repl(_projectRoot, settings, settings.Profiles![profile],
+            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: sessionFolder ?? _sessionFolder,
+            profileName: profile);
+    }
+
+    private static string Json(ChatMessage m) => JsonSerializer.Serialize(m, AIJsonUtilities.DefaultOptions);
+
+    private static List<JsonElement> Lines(string path) =>
+        File.ReadAllLines(path).Where(l => l.Length > 0).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToList();
+
+    /// <summary>
+    /// Runs one prompt with a DeepSeek tool round (reasoning + Read call, then reasoning + answer) and exits.
+    /// </summary>
+    private (string Id, string Path, List<string> TranscriptJson) PersistToolSession(ScriptedHandler? handler = null)
+    {
+        handler ??= new ScriptedHandler(
+            [Reasoning("I should read a.txt"), ReadCall("call_r1", Path.Combine(_projectRoot, "a.txt"))],
+            [Reasoning("Now I know"), Content("It says alpha.")]);
+        using var repl = CreateRepl(handler, "what is in a.txt?\n/exit\n");
+        repl.RunAsync().GetAwaiter().GetResult();
+        return (repl.Session.SessionId, repl.SessionFilePath, repl.Session.Transcript.Select(Json).ToList());
+    }
+
+    [Fact]
+    public async Task Persist_WritesHeaderThenOneMsgLinePerMessage_EachUnitBeforeTheNext()
+    {
+        string? fileAtSecondRequest = null;
+        string? path = null;
+        var handler = new ScriptedHandler(
+            [Reasoning("I should read a.txt"), ReadCall("call_r1", Path.Combine(_projectRoot, "a.txt"))],
+            [Reasoning("Now I know"), Content("It says alpha.")]);
+        handler.OnRequest = n => { if (n == 2) fileAtSecondRequest = LockedFile.Read(path!); };
+
+        using (var repl = CreateRepl(handler, "what is in a.txt?\n/exit\n"))
+        {
+            path = repl.SessionFilePath;
+            Assert.True(Guid.TryParse(repl.Session.SessionId, out var id));
+            Assert.Equal(7, id.Version);
+            Assert.Equal(Path.Combine(_sessionFolder, repl.Session.SessionId + ".jsonl"), path);
+            await repl.RunAsync();
+        }
+
+        // The tool round's unit (assistant + results) was on disk before the next request started.
+        Assert.NotNull(fileAtSecondRequest);
+        Assert.Equal(4, fileAtSecondRequest!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+
+        var lines = Lines(path!);
+        Assert.Equal(["header", "msg", "msg", "msg", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal("ds", lines[0].GetProperty("profile").GetString());
+        Assert.Equal(_projectRoot, lines[0].GetProperty("cwd").GetString());
+        Assert.Equal(["user", "assistant", "tool", "assistant"],
+            lines.Skip(1).Select(l => l.GetProperty("msg").GetProperty("role").GetString()));
+    }
+
+    [Fact]
+    public async Task Resume_SameProfile_RestoresTranscriptExactly_AndAppendsToSameFile_ReplayingReasoning()
+    {
+        var (id, path, persisted) = PersistToolSession();
+        int linesBefore = Lines(path).Count;
+
+        var handler = new ScriptedHandler([Content("Still alpha.")]);
+        var stderr = new StringWriter();
+        using (var repl = CreateRepl(handler, "and now?\n/exit\n", stderr: stderr))
+        {
+            Assert.True(repl.Resume(id, null));
+            Assert.Equal(id, repl.Session.SessionId);
+            Assert.Equal("ds", repl.CurrentProfileName);
+            Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
+
+            var assistant = repl.Session.Transcript[1];
+            var reasoning = Assert.IsType<TextReasoningContent>(assistant.Contents[0]);
+            Assert.Equal("I should read a.txt", reasoning.Text);
+            Assert.Single(assistant.Contents.OfType<FunctionCallContent>());
+
+            await repl.RunAsync();
+            Assert.Equal(6, repl.Session.Transcript.Count);
+        }
+
+        Assert.DoesNotContain("prefix changed", stderr.ToString());
+
+        var lines = Lines(path);
+        Assert.Equal(linesBefore + 2, lines.Count);
+        Assert.Single(lines, l => l.GetProperty("t").GetString() == "header");
+        Assert.Single(Directory.GetFiles(_sessionFolder, "*.jsonl"), f => !f.EndsWith(".log.jsonl"));
+
+        // The next request replays reasoning_content for the resumed DeepSeek tool-call message.
+        using var body = JsonDocument.Parse(Assert.Single(handler.Bodies));
+        var messages = body.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        var toolCallMessage = messages.Single(m => m.GetProperty("role").GetString() == "assistant" && m.TryGetProperty("tool_calls", out _));
+        Assert.Equal("I should read a.txt", toolCallMessage.GetProperty("reasoning_content").GetString());
+        var finalAssistant = messages.Last(m => m.GetProperty("role").GetString() == "assistant");
+        Assert.Equal("Now I know", finalAssistant.GetProperty("reasoning_content").GetString());
+
+        // A restored string result goes out unquoted.
+        var toolMessage = messages.Single(m => m.GetProperty("role").GetString() == "tool");
+        Assert.False(toolMessage.GetProperty("content").GetString()!.StartsWith('"'));
+        Assert.Contains("alpha", toolMessage.GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task DeepSeekReplay_FromStoreWrittenTranscript_CarriesReasoningContentOnToolCallMessage()
+    {
+        string id = Guid.CreateVersion7().ToString();
+        var parts = PromptAssembler.BuildPrefixParts(_projectRoot, CreateSettings().Profiles!["ds"]);
+        using (var probe = CreateRepl(new ScriptedHandler(), ""))
+        using (var store = SessionStore.Create(_sessionFolder, id,
+            () => new SessionHeader(id, _projectRoot, "ds", PrefixHashes.Compute(probe.Tools, parts.Variant, parts.Instructions))))
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "look")));
+            store.AppendUnit(new AssistantExchangeUnit(
+                new ChatMessage(ChatRole.Assistant,
+                [
+                    new TextReasoningContent("deep thought"),
+                    new FunctionCallContent("call_x", "Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(_projectRoot, "a.txt") })
+                ])
+                {
+                    AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = "deepseek|deepseek-flash|chat-completions" }
+                },
+                [new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call_x", "alpha")])]));
+        }
+
+        var handler = new ScriptedHandler([Content("done")]);
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(handler, "continue\n/exit\n", stderr: stderr);
+        Assert.True(repl.Resume(null, null), stderr.ToString());
+        await repl.RunAsync();
+
+        using var body = JsonDocument.Parse(Assert.Single(handler.Bodies));
+        var messages = body.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        var assistant = messages.Single(m => m.GetProperty("role").GetString() == "assistant");
+        Assert.Equal("call_x", assistant.GetProperty("tool_calls")[0].GetProperty("id").GetString());
+        Assert.Equal("deep thought", assistant.GetProperty("reasoning_content").GetString());
+        Assert.Equal("alpha", messages.Single(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task NewSession_OnlyHelpAndExit_LeavesNoSessionFile()
+    {
+        using (var repl = CreateRepl(new ScriptedHandler(), "/help\n/exit\n"))
+        {
+            await repl.RunAsync();
+            Assert.False(File.Exists(repl.SessionFilePath));
+        }
+
+        Assert.True(!Directory.Exists(_sessionFolder) || Directory.GetFiles(_sessionFolder, "*.jsonl").Length == 0);
+    }
+
+    [Fact]
+    public void Resume_NoSessions_FailsWithNoSessionToResume()
+    {
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(repl.Resume(null, null));
+        Assert.Contains("no session to resume", stderr.ToString());
+    }
+
+    [Fact]
+    public void Resume_UnknownId_FailsWithSessionNotFound()
+    {
+        string id = Guid.CreateVersion7().ToString();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(repl.Resume(id, null));
+        Assert.Contains($"session not found: {id}", stderr.ToString());
+    }
+
+    [Fact]
+    public async Task Resume_Latest_ExcludesCurrentlyOpenSession()
+    {
+        var (id, _, _) = PersistToolSession();
+
+        var stderr = new StringWriter();
+        using var first = CreateRepl(new ScriptedHandler(), "/resume\n/exit\n", stderr: stderr);
+        Assert.True(first.Resume(null, null));
+        Assert.Equal(id, first.Session.SessionId);
+
+        // The only session is the one open here, so there is nothing else to resume.
+        await first.RunAsync();
+        Assert.Contains("no session to resume", stderr.ToString());
+        Assert.Equal(id, first.Session.SessionId);
+    }
+
+    [Fact]
+    public void Resume_LockedSession_FailsWithSessionInUse()
+    {
+        var (id, _, _) = PersistToolSession();
+
+        using var holder = CreateRepl(new ScriptedHandler(), "");
+        Assert.True(holder.Resume(id, null));
+
+        var stderr = new StringWriter();
+        using var second = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        string before = second.Session.SessionId;
+        Assert.False(second.Resume(id, null));
+        Assert.Contains("session in use", stderr.ToString());
+        Assert.Equal(before, second.Session.SessionId);
+    }
+
+    [Fact]
+    public void Resume_CorruptMiddle_FailsNamingFileAndLine()
+    {
+        var (id, path, _) = PersistToolSession();
+        var lines = File.ReadAllLines(path);
+        lines[2] = "{broken";
+        File.WriteAllLines(path, lines);
+
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(repl.Resume(id, null));
+        Assert.Contains(path, stderr.ToString());
+        Assert.Contains("line 3", stderr.ToString());
+    }
+
+    [Fact]
+    public void Resume_TornTail_DropsIncompleteUnit()
+    {
+        var (id, path, persisted) = PersistToolSession();
+        File.AppendAllText(path, "{\"t\":\"msg\",\"ts\":\"2026");
+
+        using var repl = CreateRepl(new ScriptedHandler(), "");
+        Assert.True(repl.Resume(id, null));
+        Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
+    }
+
+    [Fact]
+    public void Resume_RecordedProfileMissing_ListsAvailableProfiles_UnlessOverridden()
+    {
+        var (id, _, _) = PersistToolSession();
+
+        var settings = CreateSettings();
+        var withoutDs = settings with
+        {
+            DefaultProfile = "other",
+            Profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["other"] = settings.Profiles!["other"],
+                ["third"] = new Profile(ModelId: "third", Provider: new ProviderSettings("https://t.example.com", "k"))
+            }
+        };
+
+        var stderr = new StringWriter();
+        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: withoutDs, profile: "other"))
+        {
+            Assert.False(repl.Resume(id, null));
+            Assert.Contains("'ds' not found", stderr.ToString());
+            Assert.Contains("other", stderr.ToString());
+            Assert.Contains("third", stderr.ToString());
+        }
+
+        using (var repl = CreateRepl(new ScriptedHandler(), "", settings: withoutDs, profile: "other"))
+        {
+            Assert.True(repl.Resume(id, "third"));
+            Assert.Equal("third", repl.CurrentProfileName);
+        }
+    }
+
+    [Fact]
+    public void Resume_OtherOriginProfile_StripsReasoningInMemoryOnly_AndRecordsProfileEvent()
+    {
+        var (id, path, persisted) = PersistToolSession();
+
+        using (var repl = CreateRepl(new ScriptedHandler(), ""))
+        {
+            Assert.True(repl.Resume(id, "other"));
+            Assert.Equal("other", repl.CurrentProfileName);
+            Assert.Equal("other-model", repl.CurrentProfile.ModelId);
+
+            var assistants = repl.Session.Transcript.Where(m => m.Role == ChatRole.Assistant).ToList();
+            Assert.All(assistants, a => Assert.Empty(a.Contents.OfType<TextReasoningContent>()));
+            Assert.Single(assistants[0].Contents.OfType<FunctionCallContent>());
+        }
+
+        var lines = Lines(path);
+        var profileEvent = Assert.Single(lines, l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+        Assert.Equal("other", profileEvent.GetProperty("name").GetString());
+
+        // The file keeps the original reasoning.
+        var msgs = lines.Where(l => l.GetProperty("t").GetString() == "msg").Select(l => l.GetProperty("msg").GetRawText()).ToList();
+        Assert.Contains(msgs, m => m.Contains("I should read a.txt"));
+
+        // Resuming again with the recorded (latest) profile keeps "other".
+        using var again = CreateRepl(new ScriptedHandler(), "");
+        Assert.True(again.Resume(id, null));
+        Assert.Equal("other", again.CurrentProfileName);
+    }
+
+    [Fact]
+    public void Resume_PrefixDrift_AppendsPrefixEvent_ReportsChangedParts_AndLogsCache()
+    {
+        var (id, path, _) = PersistToolSession();
+        File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "Always answer in haiku.");
+
+        var stderr = new StringWriter();
+        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr))
+        {
+            Assert.True(repl.Resume(id, null));
+        }
+
+        Assert.Contains("prefix changed: instructions (first request won't hit the cache)", stderr.ToString());
+
+        var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
+        Assert.Equal(PrefixHashes.Hash(PromptAssembler.BuildPrefixParts(_projectRoot, CreateSettings().Profiles!["ds"]).Instructions),
+            prefixEvent.GetProperty("prefix").GetProperty("instructions").GetString());
+
+        string log = File.ReadAllText(Path.Combine(_sessionFolder, id + ".log.jsonl"));
+        Assert.Contains("\"kind\":\"cache\"", log);
+        Assert.Contains("instructions", log);
+
+        // Resuming again with nothing changed reports nothing.
+        var stderr2 = new StringWriter();
+        using var again = CreateRepl(new ScriptedHandler(), "", stderr: stderr2);
+        Assert.True(again.Resume(id, null));
+        Assert.DoesNotContain("prefix changed", stderr2.ToString());
+    }
+
+    [Fact]
+    public async Task SlashResume_Failure_KeepsCurrentSession_Success_SwitchesToIt()
+    {
+        var (id, _, persisted) = PersistToolSession();
+        string unknown = Guid.CreateVersion7().ToString();
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), $"/resume {unknown}\n/exit\n", stdout, stderr);
+        string before = repl.Session.SessionId;
+        Assert.Equal(0, await repl.RunAsync());
+        Assert.Contains($"session not found: {unknown}", stderr.ToString());
+        Assert.Equal(before, repl.Session.SessionId);
+
+        using var repl2 = CreateRepl(new ScriptedHandler(), $"/resume {id}\n/exit\n", stdout, stderr);
+        Assert.Equal(0, await repl2.RunAsync());
+        Assert.Equal(id, repl2.Session.SessionId);
+        Assert.Equal(persisted, repl2.Session.Transcript.Select(Json));
+    }
+
+    [Fact]
+    public async Task SlashProfile_AfterFileExists_RecordsProfileEvent()
+    {
+        var handler = new ScriptedHandler([Content("hi")]);
+        string path;
+        using (var repl = CreateRepl(handler, "hello\n/profile other\n/exit\n"))
+        {
+            await repl.RunAsync();
+            path = repl.SessionFilePath;
+        }
+
+        var events = Lines(path).Where(l => l.GetProperty("t").GetString() == "event").ToList();
+        Assert.Contains(events, e => e.GetProperty("kind").GetString() == "profile" && e.GetProperty("name").GetString() == "other");
+    }
+
+    [Fact]
+    public async Task SlashProfile_BeforeFirstPrompt_HeaderRecordsCurrentProfile()
+    {
+        var handler = new ScriptedHandler([Content("hi")]);
+        string path;
+        using (var repl = CreateRepl(handler, "/profile other\nhello\n/exit\n"))
+        {
+            await repl.RunAsync();
+            path = repl.SessionFilePath;
+        }
+
+        var lines = Lines(path);
+        Assert.Equal("other", lines[0].GetProperty("profile").GetString());
+        Assert.DoesNotContain(lines, l => l.GetProperty("t").GetString() == "event");
+    }
+
+    [Fact]
+    public async Task SessionStoreWriteFailure_IsReportedAsTurnError_AndReplKeepsRunning()
+    {
+        // The session folder path is an existing regular file, so the session file cannot be created.
+        string blocked = Path.Combine(_root, "not-a-folder");
+        File.WriteAllText(blocked, "x");
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler([Content("hi")]), "hello\n/help\n/exit\n", stdout, stderr, sessionFolder: blocked);
+
+        Assert.Equal(0, await repl.RunAsync());
+        Assert.Contains("Error:", stderr.ToString());
+        Assert.Contains("Available commands:", stdout.ToString());
+    }
+
+    [Fact]
+    public void Resume_UppercaseId_FindsLowercaseNamedSession()
+    {
+        var (id, _, persisted) = PersistToolSession();
+
+        using var repl = CreateRepl(new ScriptedHandler(), "");
+        Assert.True(repl.Resume(id.ToUpperInvariant(), null));
+        Assert.Equal(id, repl.Session.SessionId);
+        Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
+    }
+
+    [Fact]
+    public async Task SlashProfile_DifferentVariant_RecordsPrefixEvent_AndResumeReportsNoDrift()
+    {
+        // The shipped variants share one text, so a test variant with different text is placed where
+        // PromptVariants looks for variant files.
+        string variantName = "cntest" + Guid.NewGuid().ToString("N");
+        string variantDir = Path.Combine(AppContext.BaseDirectory, "Prompts");
+        Directory.CreateDirectory(variantDir);
+        string variantFile = Path.Combine(variantDir, variantName + ".md");
+        File.WriteAllText(variantFile, "A different prompt variant for this test.");
+        try
+        {
+            var settings = CreateSettings();
+            settings.Profiles!["variant2"] = settings.Profiles["ds"] with { PromptVariant = variantName };
+
+            var handler = new ScriptedHandler([Content("hi")]);
+            string id;
+            string path;
+            using (var repl = CreateRepl(handler, "hello\n/profile variant2\n/exit\n", settings: settings))
+            {
+                await repl.RunAsync();
+                id = repl.Session.SessionId;
+                path = repl.SessionFilePath;
+            }
+
+            var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
+            string newVariant = PromptAssembler.BuildPrefixParts(_projectRoot, settings.Profiles["variant2"]).Variant;
+            Assert.Equal("A different prompt variant for this test.", newVariant);
+            Assert.Equal(PrefixHashes.Hash(newVariant), prefixEvent.GetProperty("prefix").GetProperty("variant").GetString());
+
+            var stderr = new StringWriter();
+            using var resumed = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: settings);
+            Assert.True(resumed.Resume(id, null));
+            Assert.Equal("variant2", resumed.CurrentProfileName);
+            Assert.DoesNotContain("prefix changed", stderr.ToString());
+        }
+        finally
+        {
+            File.Delete(variantFile);
+        }
+    }
+}

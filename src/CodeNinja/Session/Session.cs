@@ -12,18 +12,26 @@ public class Session
     private readonly List<ChatMessage> _transcript = new();
     private readonly List<ExchangeUnit> _exchangeUnits = new();
     private readonly object _lock = new();
+    private readonly SessionStore? _store;
 
     public string SessionId { get; }
     public Profile CurrentProfile { get; set; }
     public string ProjectRoot { get; }
 
-    public Session(string projectRoot, Profile profile, string? sessionId = null)
+    /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
+    public Session(string projectRoot, Profile profile, string? sessionId = null, SessionStore? store = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         CurrentProfile = profile ?? throw new ArgumentNullException(nameof(profile));
         ProjectRoot = projectRoot;
-        SessionId = sessionId ?? Guid.CreateVersion7().ToString();
+        SessionId = sessionId ?? store?.SessionId ?? Guid.CreateVersion7().ToString();
+        _store = store;
     }
+
+    /// <summary>
+    /// The store committed units are persisted to, if any.
+    /// </summary>
+    public SessionStore? Store => _store;
 
     /// <summary>
     /// Gets a thread-safe snapshot of all committed messages in the transcript.
@@ -54,15 +62,33 @@ public class Session
     }
 
     /// <summary>
-    /// Appends a complete exchange unit to the transcript (AD-2).
+    /// Appends a complete exchange unit to the transcript (AD-2) and persists it through the store, if any,
+    /// before the next unit can start.
     /// </summary>
     public void CommitUnit(ExchangeUnit unit)
     {
         ArgumentNullException.ThrowIfNull(unit);
         lock (_lock)
         {
+            _store?.AppendUnit(unit);
             _exchangeUnits.Add(unit);
             _transcript.AddRange(unit.Messages);
+        }
+    }
+
+    /// <summary>
+    /// Seeds units restored from a session file without persisting them again.
+    /// </summary>
+    public void Restore(IEnumerable<ExchangeUnit> units)
+    {
+        ArgumentNullException.ThrowIfNull(units);
+        lock (_lock)
+        {
+            foreach (var unit in units)
+            {
+                _exchangeUnits.Add(unit);
+                _transcript.AddRange(unit.Messages);
+            }
         }
     }
 
