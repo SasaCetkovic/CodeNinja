@@ -280,4 +280,58 @@ public sealed class ModeGateTests : IDisposable
         Assert.False(AgentModes.TryParse("foo", out _));
         Assert.False(AgentModes.TryParse(null, out _));
     }
+
+    [Fact]
+    public void PlanWritePath_PlanModeInScope_ReturnsRelativePath_ForWriteAndEdit()
+    {
+        string plan = Path.Combine(_root, ".agents", "plans", "x.md");
+        var gate = Gate(AgentMode.Plan);
+
+        Assert.Equal(".agents/plans/x.md", gate.PlanWritePath(WriteTool.Create(), WriteArgs(plan)));
+        Assert.Equal(".agents/plans/x.md", gate.PlanWritePath(EditTool.Create(),
+            Args(("file_path", plan), ("old_string", "a"), ("new_string", "b"))));
+        Assert.Equal(".agents/plans/sub/y.md", gate.PlanWritePath(WriteTool.Create(), WriteArgs(".agents/plans/sub/y.md")));
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Ask)]
+    [InlineData(AgentMode.Edit)]
+    public void PlanWritePath_OtherModes_Null(AgentMode mode)
+    {
+        Assert.Null(Gate(mode).PlanWritePath(WriteTool.Create(), WriteArgs(Path.Combine(_root, ".agents", "plans", "x.md"))));
+    }
+
+    [Fact]
+    public void PlanWritePath_OutsideScope_ReadOrExec_Null()
+    {
+        var gate = Gate(AgentMode.Plan);
+
+        Assert.Null(gate.PlanWritePath(WriteTool.Create(), WriteArgs(Path.Combine(_root, "src", "a.cs"))));
+        Assert.Null(gate.PlanWritePath(WriteTool.Create(), WriteArgs(Path.Combine(_root, "..", "x.md"))));
+        Assert.Null(gate.PlanWritePath(WriteTool.Create(), WriteArgs("")));
+        Assert.Null(gate.PlanWritePath(ReadTool.Create(), Args(("file_path", Path.Combine(_root, ".agents", "plans", "x.md")))));
+        Assert.Null(gate.PlanWritePath(Custom("write"), Args()));
+        Assert.Null(gate.PlanWritePath(new BashTool(_root, null).Create(), BashArgs("ls")));
+    }
+
+    [Fact]
+    public void PlanWritePath_EveryPathArgMustBeInScope_LastWins()
+    {
+        var tool = Custom("write", ["from", "to"]);
+        var gate = Gate(AgentMode.Plan);
+
+        Assert.Equal(".agents/plans/b.md", gate.PlanWritePath(tool, Args(("from", ".agents/plans/a.md"), ("to", ".agents/plans/b.md"))));
+        Assert.Null(gate.PlanWritePath(tool, Args(("from", "a.md"), ("to", ".agents/plans/b.md"))));
+    }
+
+    [Theory]
+    [InlineData("a\r\n", "<cn-context kind=\"plan\">\na\n</cn-context>")]
+    [InlineData("a\n", "<cn-context kind=\"plan\">\na\n</cn-context>")]
+    [InlineData("a", "<cn-context kind=\"plan\">\na\n</cn-context>")]
+    [InlineData("a\n\n", "<cn-context kind=\"plan\">\na\n\n</cn-context>")]
+    [InlineData("", "<cn-context kind=\"plan\">\n\n</cn-context>")]
+    public void PlanContextBlock_TrimsOneTrailingNewline(string content, string expected)
+    {
+        Assert.Equal(expected, AgentModes.PlanContextBlock(content));
+    }
 }

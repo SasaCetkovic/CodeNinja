@@ -149,8 +149,29 @@ public class Repl : IDisposable
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
             var contextBlocks = BeginTurn();
-            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
-            await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
+            var result = await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+
+            // Post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null).
+            while (true)
+            {
+                // Stop handling (Epic 3) goes here, before the offer.
+                if (!result.IsSuccess || result.PlanPath is not { } plan)
+                {
+                    break;
+                }
+
+                var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
+                if (command != null && HandleSlashCommand(command))
+                {
+                    return 0;
+                }
+                if (editResult == null)
+                {
+                    break;
+                }
+                result = editResult;
+            }
         }
 
         return 0;
@@ -191,6 +212,79 @@ public class Repl : IDisposable
         }
 
         return 1;
+    }
+
+    public const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
+    public const string DefaultPlanPrompt = "Implement the plan.";
+
+    /// <summary>
+    /// The plan→edit handoff (FR17): asks <see cref="PlanOffer"/>; on acceptance reads the plan, switches to edit mode,
+    /// records <c>planAccepted</c> after the <c>mode</c> event and runs an edit turn whose user message carries the plan
+    /// in a <c>&lt;cn-context kind="plan"&gt;</c> block, returning that turn's result. A decline (or EOF) leaves the mode
+    /// unchanged and runs nothing; a <c>/</c>-prefixed answer declines too and is returned as the slash command to handle.
+    /// </summary>
+    private async Task<(TurnResult? Result, string? Command)> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
+    {
+        _terminal.Write(PlanOffer + " ");
+        string? answer = _terminal.ReadLine();
+        if (answer?.Trim() is { } command && command.StartsWith('/'))
+        {
+            return (null, command);
+        }
+
+        string? prompt = ParsePlanAnswer(answer);
+        if (prompt == null)
+        {
+            return (null, null);
+        }
+
+        string relative = Path.GetRelativePath(_gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
+        string content;
+        try
+        {
+            content = File.ReadAllText(planPath, System.Text.Encoding.UTF8);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException)
+        {
+            _terminal.WriteError($"cannot read plan {relative}: {ex.Message}");
+            return (null, null);
+        }
+
+        RequestMode(AgentMode.Edit);
+        var contextBlocks = BeginTurn().ToList();
+        try
+        {
+            _store.AppendPlanAcceptedEvent(relative);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
+        }
+        contextBlocks.Add(AgentModes.PlanContextBlock(content));
+
+        var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+        return (result, null);
+    }
+
+    /// <summary>
+    /// The edit turn's prompt for an offer answer, or null for a decline: empty/<c>y</c>/<c>yes</c> →
+    /// <see cref="DefaultPlanPrompt"/>; <c>n</c>/<c>no</c> or EOF → null; any other text → that text, trimmed.
+    /// </summary>
+    internal static string? ParsePlanAnswer(string? answer)
+    {
+        if (answer == null)
+        {
+            return null;
+        }
+
+        string trimmed = answer.Trim();
+        return trimmed.ToLowerInvariant() switch
+        {
+            "" or "y" or "yes" => DefaultPlanPrompt,
+            "n" or "no" => null,
+            _ => trimmed
+        };
     }
 
     /// <summary>
@@ -534,6 +628,8 @@ public class Repl : IDisposable
         _terminal.WriteLine("Available commands:");
         _terminal.WriteLine("  /profile <name>       Switch model profile for the next turn");
         _terminal.WriteLine("  /mode ask|plan|edit   Switch mode from the next prompt (ask: read-only; plan: plans under .agents/plans/; edit: everything)");
+        _terminal.WriteLine("                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode");
+        _terminal.WriteLine("                        (Enter/y accepts, n declines, other text becomes the instructions)");
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /help                 Show this help message");

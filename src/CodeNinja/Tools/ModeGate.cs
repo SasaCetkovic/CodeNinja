@@ -44,6 +44,11 @@ public sealed class ModeGate
     public IReadOnlyList<string> ReadOnlyPrefixes => _readOnlyPrefixes;
 
     /// <summary>
+    /// The normalized project root (no trailing separator) that write scopes are relative to.
+    /// </summary>
+    public string ProjectRoot => _projectRoot;
+
+    /// <summary>
     /// Decides one call; re-callable (Epic 3 re-runs it after a hook rewrites the input).
     /// Returns null when the call may run, otherwise the one-line <c>error:</c> result.
     /// </summary>
@@ -66,6 +71,35 @@ public sealed class ModeGate
         }
 
         return CheckExec(mode, function, arguments);
+    }
+
+    /// <summary>
+    /// The plan this call writes (FR17): the project-relative path (<c>/</c> separators) of its last path argument when the
+    /// mode is plan, the tool's access is <c>write</c> and every path argument is inside <see cref="PlanScope"/>; otherwise null.
+    /// </summary>
+    public string? PlanWritePath(AIFunction function, AIFunctionArguments arguments)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write")
+        {
+            return null;
+        }
+
+        var pathArgs = PathArgs(function);
+        string? last = null;
+        foreach (string argName in pathArgs)
+        {
+            string? relative = RelativeToRoot(ToolArgs.GetString(arguments, argName));
+            if (relative == null || !_planScope.Any(glob => glob.IsMatch(relative)))
+            {
+                return null;
+            }
+            last = relative;
+        }
+
+        return last;
     }
 
     private string? CheckExec(AgentMode mode, AIFunction function, AIFunctionArguments arguments)

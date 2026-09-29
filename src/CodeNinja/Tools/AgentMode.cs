@@ -55,4 +55,22 @@ public static class AgentModes
         AgentMode.Edit => "<cn-context kind=\"mode\">edit: you may create and edit files and run any command.</cn-context>",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
     };
+
+    /// <summary>
+    /// The <c>&lt;cn-context kind="plan"&gt;</c> block carrying an accepted plan's full content (FR17); one trailing
+    /// newline of the content is dropped so no blank line precedes the closing tag.
+    /// </summary>
+    public static string PlanContextBlock(string content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        if (content.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            content = content[..^2];
+        }
+        else if (content.EndsWith('\n'))
+        {
+            content = content[..^1];
+        }
+        return "<cn-context kind=\"plan\">\n" + content + "\n</cn-context>";
+    }
 }

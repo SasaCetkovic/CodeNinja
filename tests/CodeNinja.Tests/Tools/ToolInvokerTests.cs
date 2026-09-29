@@ -325,4 +325,35 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.StartsWith("File created successfully", Assert.IsType<string>(result));
         Assert.Equal("x", File.ReadAllText(file));
     }
+
+    [Fact]
+    public async Task PlanWritten_RaisedOnlyAfterSuccessfulPlanModeWriteInScope()
+    {
+        string plan = Path.Combine(_bashRoot, ".agents", "plans", "x.md");
+        var gate = new ModeGate(_bashRoot) { Mode = AgentMode.Plan };
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), gate);
+        var raised = new List<string>();
+        invoker.PlanWritten += raised.Add;
+
+        static Dictionary<string, object?> WriteArgs(string path) => new() { ["file_path"] = path, ["content"] = "x" };
+        static ToolFunction PlanTool(string name, Func<AIFunctionArguments, CancellationToken, Task<string>> handler) =>
+            new(name, name, """{"type":"object"}""", "write", handler, ["file_path"]);
+
+        // Blocked (outside scope), error: results and throwing tools are not reported.
+        await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", WriteArgs(Path.Combine(_bashRoot, "a.txt"))), CancellationToken.None);
+        await invoker.InvokeAsync(Context(EditTool.Create(), "c2",
+            new Dictionary<string, object?> { ["file_path"] = plan, ["old_string"] = "a", ["new_string"] = "b" }), CancellationToken.None);
+        await invoker.InvokeAsync(Context(PlanTool("Err", (_, _) => Task.FromResult("error: nope")), "c3", WriteArgs(plan)), CancellationToken.None);
+        await invoker.InvokeAsync(Context(PlanTool("Throw", (_, _) => throw new IOException("disk")), "c4", WriteArgs(plan)), CancellationToken.None);
+        Assert.Empty(raised);
+
+        Assert.Equal("ok", await invoker.InvokeAsync(Context(PlanTool("Ok", (_, _) => Task.FromResult("ok")), "c5", WriteArgs(plan)), CancellationToken.None));
+        await invoker.InvokeAsync(Context(WriteTool.Create(), "c6", WriteArgs(plan)), CancellationToken.None);
+        Assert.Equal([Path.GetFullPath(plan), Path.GetFullPath(plan)], raised);
+
+        // Not in plan mode: not reported.
+        gate.Mode = AgentMode.Edit;
+        await invoker.InvokeAsync(Context(WriteTool.Create(), "c7", WriteArgs(plan)), CancellationToken.None);
+        Assert.Equal(2, raised.Count);
+    }
 }

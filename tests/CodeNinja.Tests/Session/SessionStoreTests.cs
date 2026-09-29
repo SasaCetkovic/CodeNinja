@@ -391,4 +391,30 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     private static string ReadShared(string path) => LockedFile.Read(path);
+
+    [Fact]
+    public void PlanAcceptedEvent_LineShape_CreatesFile_IgnoredOnOpen()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendPlanAcceptedEvent(".agents/plans/x.md");
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+
+        var lines = File.ReadAllLines(path);
+        using (var ev = JsonDocument.Parse(lines[1]))
+        {
+            var root = ev.RootElement;
+            Assert.Equal("event", root.GetProperty("t").GetString());
+            Assert.Equal("planAccepted", root.GetProperty("kind").GetString());
+            Assert.Equal(".agents/plans/x.md", root.GetProperty("path").GetString());
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Single(loaded.Units);
+        Assert.Null(loaded.Mode);
+    }
 }

@@ -196,6 +196,22 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
+    /// <summary>
+    /// Records an accepted plan handoff (FR17): <c>{"t":"event","kind":"planAccepted","path":"&lt;project-relative path&gt;"}</c>.
+    /// </summary>
+    public void AppendPlanAcceptedEvent(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "planAccepted");
+            w.WriteString("path", path);
+        });
+        Append(buffer);
+    }
+
     public void AppendPrefixEvent(PrefixHashes prefix)
     {
         ArgumentNullException.ThrowIfNull(prefix);

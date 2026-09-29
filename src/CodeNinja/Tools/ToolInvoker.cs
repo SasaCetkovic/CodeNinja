@@ -9,7 +9,8 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
-/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → invoke (with timeout) → truncate/spill.
+/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → invoke (with timeout) →
+/// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) → truncate/spill.
 /// Every failure, including a gate block, becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
 /// <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
@@ -36,6 +37,12 @@ public sealed class ToolInvoker
     /// The mode gate consulted after validation; null means every call is allowed.
     /// </summary>
     public ModeGate? Gate => _gate;
+
+    /// <summary>
+    /// Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope"/> ran and its
+    /// result does not start with <c>error:</c> (FR17). Write calls are sequenced, so raises are serial.
+    /// </summary>
+    public event Action<string>? PlanWritten;
 
     /// <summary>
     /// Folder that receives full outputs of truncated results.
@@ -69,6 +76,13 @@ public sealed class ToolInvoker
 
             // 3. Invoke with timeout.
             string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
+
+            // 3a. Report a completed plan write to the turn loop (FR17).
+            if (_gate != null && !output.StartsWith("error:", StringComparison.Ordinal) &&
+                _gate.PlanWritePath(function, arguments) is { } plan)
+            {
+                PlanWritten?.Invoke(Path.GetFullPath(plan, _gate.ProjectRoot));
+            }
 
             // 4. Truncate and spill.
             return Truncate(output, context.CallContent?.CallId);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using CodeNinja.Cli;
 using CodeNinja.Providers;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -14,6 +15,11 @@ public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = nu
     public static TurnResult Success(ChatMessage message) => new(true, false, null, message);
     public static TurnResult Cancelled() => new(false, true, null, null);
     public static TurnResult Failed(Exception error) => new(false, false, error, null);
+
+    /// <summary>
+    /// Full path of the last plan the turn wrote in plan mode (FR17); set only on a successful turn.
+    /// </summary>
+    public string? PlanPath { get; init; }
 }
 
 /// <summary>
@@ -31,9 +37,12 @@ public class TurnLoop
     private readonly IChatClient _chatClient;
     private readonly ITerminal _terminal;
     private readonly IReadOnlyList<AITool>? _tools;
+    private readonly ToolInvoker? _toolInvoker;
 
-    public TurnLoop(Session session, IChatClient chatClient, ITerminal terminal, IReadOnlyList<AITool>? tools = null)
+    /// <param name="toolInvoker">The choke point whose plan-write reports are collected for <see cref="TurnResult.PlanPath"/>.</param>
+    public TurnLoop(Session session, IChatClient chatClient, ITerminal terminal, IReadOnlyList<AITool>? tools = null, ToolInvoker? toolInvoker = null)
     {
+        _toolInvoker = toolInvoker;
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
@@ -79,6 +88,14 @@ public class TurnLoop
 
         var round = new Round();
         ChatMessage? lastCommitted = null;
+
+        // The last plan written during this turn wins.
+        string? planPath = null;
+        Action<string> onPlanWritten = path => Volatile.Write(ref planPath, path);
+        if (_toolInvoker != null)
+        {
+            _toolInvoker.PlanWritten += onPlanWritten;
+        }
 
         try
         {
@@ -142,7 +159,7 @@ public class TurnLoop
                 lastCommitted = CommitRound(round);
             }
 
-            return TurnResult.Success(lastCommitted);
+            return TurnResult.Success(lastCommitted) with { PlanPath = Volatile.Read(ref planPath) };
         }
         catch (OperationCanceledException)
         {
@@ -158,6 +175,13 @@ public class TurnLoop
             _terminal.WriteLine();
             _terminal.WriteError($"Error: {ex.Message}");
             return TurnResult.Failed(ex);
+        }
+        finally
+        {
+            if (_toolInvoker != null)
+            {
+                _toolInvoker.PlanWritten -= onPlanWritten;
+            }
         }
     }
 
