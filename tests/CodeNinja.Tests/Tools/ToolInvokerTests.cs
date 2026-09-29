@@ -282,4 +282,47 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal("error: kaboom", results[1].Result);
         Assert.Equal("error: timed out after 1s", results[2].Result);
     }
+
+    [Fact]
+    public async Task Gate_InvalidArguments_ReportSchemaErrorFirst()
+    {
+        bool invoked = false;
+        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
+            (_, _) => { invoked = true; return Task.FromResult("x"); }, ["file_path"]);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
+
+        var result = await invoker.InvokeAsync(Context(write, "c1", new Dictionary<string, object?> { ["content"] = "x" }), CancellationToken.None);
+
+        Assert.StartsWith("error: invalid arguments for Write: ", Assert.IsType<string>(result));
+        Assert.False(invoked);
+    }
+
+    [Fact]
+    public async Task Gate_BlockedCall_ToolNotInvoked_ReturnsGateError()
+    {
+        bool invoked = false;
+        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
+            (_, _) => { invoked = true; return Task.FromResult("x"); }, ["file_path"]);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
+        var args = new Dictionary<string, object?> { ["file_path"] = Path.Combine(_bashRoot, "a.txt"), ["content"] = "x" };
+
+        var result = await invoker.InvokeAsync(Context(write, "c1", args), CancellationToken.None);
+
+        Assert.Equal("error: not available in ask mode", result);
+        Assert.False(invoked);
+        Assert.NotNull(invoker.Gate);
+    }
+
+    [Fact]
+    public async Task Gate_AllowedCall_Invoked()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        string file = Path.Combine(_bashRoot, "a.txt");
+        var args = new Dictionary<string, object?> { ["file_path"] = file, ["content"] = "x" };
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", args), CancellationToken.None);
+
+        Assert.StartsWith("File created successfully", Assert.IsType<string>(result));
+        Assert.Equal("x", File.ReadAllText(file));
+    }
 }

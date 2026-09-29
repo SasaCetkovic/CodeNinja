@@ -273,6 +273,13 @@ public static class SettingsLoader
                         throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
                     }
                     break;
+                case "readonlyprefixes":
+                    if (property.Value.ValueKind != JsonValueKind.Array ||
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString())))
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
+                    }
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
@@ -657,7 +664,9 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return new BashToolSettings(Timeout: higher.Timeout ?? lower.Timeout);
+        return new BashToolSettings(
+            Timeout: higher.Timeout ?? lower.Timeout,
+            ReadOnlyPrefixes: higher.ReadOnlyPrefixes ?? lower.ReadOnlyPrefixes);
     }
 
     private static SearchSettings? MergeSearch(SearchSettings? lower, SearchSettings? higher)

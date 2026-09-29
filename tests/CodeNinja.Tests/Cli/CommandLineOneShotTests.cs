@@ -2,6 +2,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Session;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -199,13 +200,30 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.NotNull(captured);
-        Assert.Equal("ask", captured!.Mode);
+        Assert.Null(captured!.Mode);
         Assert.Equal("hello", captured.Prompt);
+    }
+
+    [Theory]
+    [InlineData("ask", AgentMode.Ask)]
+    [InlineData("PLAN", AgentMode.Plan)]
+    [InlineData("Edit", AgentMode.Edit)]
+    public void Mode_ParsedCaseInsensitively(string text, AgentMode expected)
+    {
+        CliRequest? captured = null;
+        var root = CommandLineBuilder.BuildRootCommand(req => { captured = req; return 0; });
+
+        int exitCode = root.Parse(new[] { "-p", "hello", "--mode", text }).Invoke();
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(expected, captured!.Mode);
     }
 
     [Theory]
     [InlineData("ask")]
     [InlineData("ASK")]
+    [InlineData("plan")]
+    [InlineData("edit")]
     public void OneShot_ExplicitValidMode_Accepted_Exit0(string mode)
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("OK");
@@ -216,26 +234,98 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.Equal("OK\n", stdout);
     }
 
-    [Theory]
-    [InlineData("plan")]
-    [InlineData("edit")]
-    public void OneShot_UnavailableMode_Exits2_ReportsToStderr_NothingOnStdout(string mode)
-    {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", mode);
-
-        Assert.Equal(2, exitCode);
-        Assert.Empty(stdout);
-        Assert.Contains($"Mode '{mode}' is not available yet.", stderr);
-    }
-
     [Fact]
     public void OneShot_UnknownMode_Exits2_ReportsToStderr_NothingOnStdout()
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "invalid");
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "foo");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
-        Assert.Contains("Mode 'invalid' is not available yet.", stderr);
+        Assert.Contains("Unknown mode 'foo'; must be ask, plan or edit", stderr);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> WriteThenAnswer(IEnumerable<ChatMessage> messages, string filePath)
+    {
+        await Task.Yield();
+        if (!messages.Any(m => m.Role == ChatRole.Tool))
+        {
+            yield return new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                Contents = [new FunctionCallContent("call_w", "Write", new Dictionary<string, object?> { ["file_path"] = filePath, ["content"] = "hi\n" })]
+            };
+            yield break;
+        }
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("finished")] };
+    }
+
+    private string? WriteResultOfLatestSession()
+    {
+        string? latest = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(latest);
+        var (store, loaded) = SessionStore.Open(latest!);
+        using (store)
+        {
+            return loaded.Units.OfType<AssistantExchangeUnit>()
+                .SelectMany(u => u.FunctionResults)
+                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+                .Single(r => r.CallId == "call_w").Result?.ToString();
+        }
+    }
+
+    [Fact]
+    public void OneShot_EditMode_ScriptedWriteInsideProject_WritesFile_Exit0()
+    {
+        string file = Path.Combine(_projectRoot, "src", "out.txt");
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "write it", "--mode", "edit");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("finished\n", stdout);
+        Assert.Equal("hi\n", File.ReadAllText(file));
+        Assert.StartsWith("File created successfully", WriteResultOfLatestSession());
+    }
+
+    [Fact]
+    public void OneShot_ResumeWithoutMode_RunsInAsk_EvenWhenSessionRecordedEdit()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("ok");
+        var (exit1, _, stderr1) = RunMain("-p", "first", "--mode", "edit");
+        Assert.True(exit1 == 0, stderr1);
+        string id = Path.GetFileNameWithoutExtension(SessionStore.FindLatest(SessionFolder, null)!);
+
+        string file = Path.Combine(_projectRoot, "src", "resumed.txt");
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
+        var (exit2, stdout2, stderr2) = RunMain("--resume", id, "-p", "write it");
+
+        Assert.True(exit2 == 0, stderr2);
+        Assert.Equal("finished\n", stdout2);
+        Assert.False(File.Exists(file));
+        Assert.Equal("error: not available in ask mode", WriteResultOfLatestSession());
+
+        var (store, loaded) = SessionStore.Open(SessionStore.PathFor(SessionFolder, id));
+        using (store)
+        {
+            Assert.Equal("ask", loaded.Mode);
+            var users = loaded.Units.OfType<UserExchangeUnit>().Select(u => u.UserMessage.Text).ToList();
+            Assert.StartsWith(AgentMode.Edit.ContextBlock(), users[0]);
+            Assert.Equal(AgentMode.Ask.ContextBlock() + "\nwrite it", users[1]);
+        }
+    }
+
+    [Fact]
+    public void OneShot_AskMode_ScriptedWrite_IsBlocked_FileAbsent_Exit0()
+    {
+        string file = Path.Combine(_projectRoot, "src", "out.txt");
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "write it", "--mode", "ask");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("finished\n", stdout);
+        Assert.False(File.Exists(file));
+        Assert.Equal("error: not available in ask mode", WriteResultOfLatestSession());
     }
 
     [Theory]
@@ -334,7 +424,7 @@ public sealed class CommandLineOneShotTests : IDisposable
             Assert.Equal(2, loaded.Units.Count);
             Assert.IsType<UserExchangeUnit>(loaded.Units[0]);
             var userUnit = (UserExchangeUnit)loaded.Units[0];
-            Assert.Equal("What is stored?", userUnit.UserMessage.Text);
+            Assert.Equal(AgentMode.Ask.ContextBlock() + "\nWhat is stored?", userUnit.UserMessage.Text);
 
             Assert.IsType<AssistantExchangeUnit>(loaded.Units[1]);
             var assistantUnit = (AssistantExchangeUnit)loaded.Units[1];
@@ -538,8 +628,9 @@ public sealed class CommandLineOneShotTests : IDisposable
         using (store)
         {
             Assert.Equal(4, loaded.Units.Count);
-            Assert.Equal("First prompt", ((UserExchangeUnit)loaded.Units[0]).UserMessage.Text);
+            Assert.Equal(AgentMode.Ask.ContextBlock() + "\nFirst prompt", ((UserExchangeUnit)loaded.Units[0]).UserMessage.Text);
             Assert.Equal("Answer for turn 1", ((AssistantExchangeUnit)loaded.Units[1]).AssistantMessage.Text);
+            // The resumed one-shot runs in ask again, already announced: no second block.
             Assert.Equal("Second prompt", ((UserExchangeUnit)loaded.Units[2]).UserMessage.Text);
             Assert.Equal("Answer for turn 2", ((AssistantExchangeUnit)loaded.Units[3]).AssistantMessage.Text);
         }

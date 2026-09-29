@@ -1,0 +1,283 @@
+using CodeNinja.Config;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Tests.Tools;
+
+public sealed class ModeGateTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-gate-").FullName;
+    private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-gate-sess-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
+        if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
+    }
+
+    private ModeGate Gate(AgentMode mode) => new(_root) { Mode = mode };
+
+    private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs) =>
+        new(pairs.ToDictionary(p => p.Key, p => p.Value));
+
+    private static AIFunctionArguments WriteArgs(string path) => Args(("file_path", path), ("content", "x"));
+
+    private static AIFunctionArguments BashArgs(string command) => Args(("command", command));
+
+    private static ToolFunction Custom(string access, IReadOnlyList<string>? pathArgs = null, string name = "Custom") =>
+        new(name, "custom", """{"type":"object"}""", access, (_, _) => Task.FromResult("ran"), pathArgs);
+
+    /// <summary>A tool with no <c>cn.access</c> at all.</summary>
+    private sealed class BareFunction : AIFunction
+    {
+        public override string Name => "Bare";
+        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<object?>("ran");
+    }
+
+    private async Task<object?> InvokeThroughChokePoint(ModeGate gate, AIFunction function, AIFunctionArguments args)
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "s", new ToolSettings(), gate);
+        var context = new FunctionInvocationContext
+        {
+            Function = function,
+            Arguments = args,
+            CallContent = new FunctionCallContent("c1", function.Name, args)
+        };
+        return await invoker.InvokeAsync(context, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Ask)]
+    [InlineData(AgentMode.Plan)]
+    [InlineData(AgentMode.Edit)]
+    public void Read_AllowedInEveryMode(AgentMode mode)
+    {
+        Assert.Null(Gate(mode).Check(ReadTool.Create(), Args(("file_path", "/etc/hosts"))));
+        Assert.Null(Gate(mode).Check(InvalidToolCallTool.Create(["Read"]), Args(("name", "x"), ("raw", "y"))));
+    }
+
+    [Fact]
+    public async Task Ask_WriteAndEdit_Blocked_FileUntouched()
+    {
+        string file = Path.Combine(_root, "a.txt");
+        var gate = Gate(AgentMode.Ask);
+
+        Assert.Equal("error: not available in ask mode", gate.Check(WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("error: not available in ask mode", gate.Check(EditTool.Create(),
+            Args(("file_path", file), ("old_string", "a"), ("new_string", "b"))));
+
+        Assert.Equal("error: not available in ask mode", await InvokeThroughChokePoint(gate, WriteTool.Create(), WriteArgs(file)));
+        Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public void Ask_BashReadOnly_Allowed()
+    {
+        Assert.Null(Gate(AgentMode.Ask).Check(new BashTool(_root, null).Create(), BashArgs("git log --format=\"%H;%s\"")));
+    }
+
+    [Theory]
+    [InlineData("ls\nrm -rf x")]
+    [InlineData("cat \"$(whoami)\"")]
+    [InlineData("ls `x`")]
+    [InlineData("lsof")]
+    [InlineData("rm x")]
+    [InlineData("ls; rm x")]
+    [InlineData("ls > f")]
+    public void Ask_BashNotReadOnly_Blocked_NamingPrefixes(string command)
+    {
+        string? error = Gate(AgentMode.Ask).Check(new BashTool(_root, null).Create(), BashArgs(command));
+
+        Assert.NotNull(error);
+        Assert.StartsWith("error: not available in ask mode: ", error);
+        Assert.Contains("git log, git diff", error);
+        Assert.Contains("rg", error);
+        Assert.DoesNotContain('\n', error);
+    }
+
+    [Fact]
+    public async Task Ask_BashNotReadOnly_NotRun()
+    {
+        var result = await InvokeThroughChokePoint(Gate(AgentMode.Ask), new BashTool(_root, null).Create(), BashArgs("ls; touch made"));
+
+        Assert.StartsWith("error: not available in ask mode: ", Assert.IsType<string>(result));
+        Assert.False(File.Exists(Path.Combine(_root, "made")));
+    }
+
+    [Fact]
+    public void Plan_BashReadOnly_Allowed_OtherBlocked()
+    {
+        var bash = new BashTool(_root, null).Create();
+        Assert.Null(Gate(AgentMode.Plan).Check(bash, BashArgs("git status")));
+        Assert.StartsWith("error: not available in plan mode: ", Gate(AgentMode.Plan).Check(bash, BashArgs("rm x")));
+    }
+
+    [Fact]
+    public void ConfiguredPrefixes_UsedForBash()
+    {
+        var gate = new ModeGate(_root, ["dotnet --info"]) { Mode = AgentMode.Ask };
+        var bash = new BashTool(_root, null).Create();
+
+        Assert.Null(gate.Check(bash, BashArgs("dotnet --info")));
+        Assert.NotNull(gate.Check(bash, BashArgs("ls")));
+    }
+
+    [Fact]
+    public async Task Plan_WriteInScope_Written()
+    {
+        string file = Path.Combine(_root, ".agents", "plans", "x.md");
+
+        Assert.Null(Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs(file)));
+        await InvokeThroughChokePoint(Gate(AgentMode.Plan), WriteTool.Create(), WriteArgs(file));
+        Assert.Equal("x", File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData("src/a.cs")]
+    [InlineData(".agents/plans/../a.md")]
+    [InlineData(".agents/plansx/a.md")]
+    [InlineData(".agents/a.md")]
+    public async Task Plan_WriteOutOfScope_Blocked_NotWritten(string relative)
+    {
+        string file = Path.Combine(_root, relative);
+
+        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("error: not available in plan mode", await InvokeThroughChokePoint(Gate(AgentMode.Plan), WriteTool.Create(), WriteArgs(file)));
+        Assert.False(File.Exists(Path.GetFullPath(file)));
+    }
+
+    [Fact]
+    public void Plan_WriteOutsideRoot_Blocked()
+    {
+        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs("/tmp/.agents/plans/x.md")));
+    }
+
+    [Fact]
+    public void Plan_OtherExecTools_Blocked()
+    {
+        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(Custom("exec"), Args()));
+    }
+
+    [Fact]
+    public async Task Edit_WriteInsideRoot_Written()
+    {
+        string file = Path.Combine(_root, "src", "a.cs");
+
+        Assert.Null(Gate(AgentMode.Edit).Check(WriteTool.Create(), WriteArgs(file)));
+        await InvokeThroughChokePoint(Gate(AgentMode.Edit), WriteTool.Create(), WriteArgs(file));
+        Assert.Equal("x", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public void Edit_WriteOutsideRoot_Blocked_NamingPath()
+    {
+        string outside = Path.Combine(Path.GetTempPath(), "cn-gate-outside-" + Guid.NewGuid().ToString("N"), "x");
+
+        Assert.Equal($"error: {outside} is outside the write scope", Gate(AgentMode.Edit).Check(WriteTool.Create(), WriteArgs(outside)));
+        Assert.Equal($"error: {_root}/../x is outside the write scope", Gate(AgentMode.Edit).Check(WriteTool.Create(), WriteArgs(_root + "/../x")));
+    }
+
+    [Fact]
+    public void Edit_MissingOrEmptyPathArgument_OutOfScope()
+    {
+        var gate = Gate(AgentMode.Edit);
+        Assert.StartsWith("error: ", gate.Check(WriteTool.Create(), Args(("content", "x"))));
+        Assert.StartsWith("error: ", gate.Check(WriteTool.Create(), WriteArgs("")));
+        Assert.EndsWith("is outside the write scope", gate.Check(WriteTool.Create(), WriteArgs("")));
+    }
+
+    [Fact]
+    public void Edit_RelativePath_ResolvedAgainstRoot()
+    {
+        Assert.Null(Gate(AgentMode.Edit).Check(WriteTool.Create(), WriteArgs("src/a.cs")));
+        Assert.Null(Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs(".agents/plans/p.md")));
+    }
+
+    [Fact]
+    public void Edit_ConfiguredScope_Restricts()
+    {
+        var gate = new ModeGate(_root, editScope: ["src/**", "*.md"]) { Mode = AgentMode.Edit };
+
+        Assert.Null(gate.Check(WriteTool.Create(), WriteArgs(Path.Combine(_root, "src", "deep", "a.cs"))));
+        Assert.Null(gate.Check(WriteTool.Create(), WriteArgs(Path.Combine(_root, "README.md"))));
+        Assert.NotNull(gate.Check(WriteTool.Create(), WriteArgs(Path.Combine(_root, "docs", "a.md"))));
+        Assert.NotNull(gate.Check(WriteTool.Create(), WriteArgs(Path.Combine(_root, "tests", "a.cs"))));
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Ask, false)]
+    [InlineData(AgentMode.Plan, false)]
+    [InlineData(AgentMode.Edit, true)]
+    public void UnknownMetadata_TreatedAsExec(AgentMode mode, bool allowed)
+    {
+        var gate = Gate(mode);
+        string expected = $"error: not available in {mode.ToWire()} mode";
+        string plansPath = Path.Combine(_root, ".agents", "plans", "x.md");
+
+        foreach (var (function, args) in new (AIFunction, AIFunctionArguments)[]
+                 {
+                     (new BareFunction(), Args()),
+                     (Custom("write"), WriteArgs(plansPath)),
+                     (Custom("exec"), Args())
+                 })
+        {
+            var result = gate.Check(function, args);
+            if (allowed) Assert.Null(result);
+            else Assert.Equal(expected, result);
+        }
+    }
+
+    [Fact]
+    public void WriteTool_EveryPathArgMustBeInScope()
+    {
+        var tool = Custom("write", ["from", "to"]);
+        var gate = Gate(AgentMode.Plan);
+
+        Assert.Null(gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", ".agents/plans/b.md"))));
+        Assert.Equal("error: not available in plan mode", gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", "src/b.md"))));
+    }
+
+    [Fact]
+    public void Check_IsRecallable_AndReadsModeEachCall()
+    {
+        var gate = Gate(AgentMode.Ask);
+        var write = WriteTool.Create();
+        var args = WriteArgs(Path.Combine(_root, "a.txt"));
+
+        Assert.NotNull(gate.Check(write, args));
+        Assert.NotNull(gate.Check(write, args));
+        gate.Mode = AgentMode.Edit;
+        Assert.Null(gate.Check(write, args));
+    }
+
+    [Theory]
+    [InlineData("**", "a/b/c.txt", true)]
+    [InlineData("**", "a.txt", true)]
+    [InlineData(".agents/plans/**", ".agents/plans/x.md", true)]
+    [InlineData(".agents/plans/**", ".agents/plans/sub/x.md", true)]
+    [InlineData(".agents/plans/**", ".agents/plansx.md", false)]
+    [InlineData("src/*.cs", "src/a.cs", true)]
+    [InlineData("src/*.cs", "src/sub/a.cs", false)]
+    [InlineData("a?.txt", "ab.txt", true)]
+    [InlineData("a?.txt", "a/.txt", false)]
+    [InlineData("**/*.md", "README.md", true)]
+    [InlineData("**/*.md", "docs/x/y.md", true)]
+    public void GlobToRegex_Semantics(string glob, string path, bool matches)
+    {
+        Assert.Equal(matches, ModeGate.GlobToRegex(glob).IsMatch(path));
+    }
+
+    [Theory]
+    [InlineData("ask", AgentMode.Ask)]
+    [InlineData("PLAN", AgentMode.Plan)]
+    [InlineData("Edit", AgentMode.Edit)]
+    public void AgentModes_ParseCaseInsensitive_WireLowercase(string text, AgentMode mode)
+    {
+        Assert.True(AgentModes.TryParse(text, out var parsed));
+        Assert.Equal(mode, parsed);
+        Assert.Equal(text.ToLowerInvariant(), parsed.ToWire());
+        Assert.False(AgentModes.TryParse("foo", out _));
+        Assert.False(AgentModes.TryParse(null, out _));
+    }
+}

@@ -1,5 +1,6 @@
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -276,14 +277,16 @@ public sealed class ReplTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Equal(1, client.InvocationCount);
-        Assert.Equal("What is this repo about?", client.LastPrompt);
+        // A fresh session announces its launch mode on the first prompt.
+        string sent = AgentMode.Ask.ContextBlock() + "\nWhat is this repo about?";
+        Assert.Equal(sent, client.LastPrompt);
 
         string output = outWriter.ToString();
-        Assert.Contains("Echo: What is this repo about?", output);
+        Assert.Contains("Echo: " + sent, output);
 
         // Verify transcript updated with exchange units
         Assert.Equal(2, repl.Session.Transcript.Count);
-        Assert.Equal("What is this repo about?", repl.Session.Transcript[0].Text);
-        Assert.Equal("Echo: What is this repo about?", repl.Session.Transcript[1].Text);
+        Assert.Equal(sent, repl.Session.Transcript[0].Text);
+        Assert.Equal("Echo: " + sent, repl.Session.Transcript[1].Text);
     }
 }

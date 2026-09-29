@@ -1,0 +1,58 @@
+namespace CodeNinja.Tools;
+
+/// <summary>
+/// The three agent modes (FR3, AD-7). <c>ask</c> is the default for interactive and one-shot runs.
+/// </summary>
+public enum AgentMode
+{
+    Ask,
+    Plan,
+    Edit
+}
+
+public static class AgentModes
+{
+    /// <summary>
+    /// Parses a mode name case-insensitively (<c>ask</c>, <c>plan</c> or <c>edit</c>); surrounding whitespace is ignored.
+    /// </summary>
+    public static bool TryParse(string? text, out AgentMode mode)
+    {
+        switch (text?.Trim().ToLowerInvariant())
+        {
+            case "ask":
+                mode = AgentMode.Ask;
+                return true;
+            case "plan":
+                mode = AgentMode.Plan;
+                return true;
+            case "edit":
+                mode = AgentMode.Edit;
+                return true;
+            default:
+                mode = AgentMode.Ask;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// The lowercase name used everywhere a mode is shown or stored.
+    /// </summary>
+    public static string ToWire(this AgentMode mode) => mode switch
+    {
+        AgentMode.Ask => "ask",
+        AgentMode.Plan => "plan",
+        AgentMode.Edit => "edit",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
+    };
+
+    /// <summary>
+    /// The <c>&lt;cn-context kind="mode"&gt;</c> block announcing <paramref name="mode"/> to the model.
+    /// </summary>
+    public static string ContextBlock(this AgentMode mode) => mode switch
+    {
+        AgentMode.Ask => "<cn-context kind=\"mode\">ask: read-only. Write and Edit are unavailable; Bash runs only read-only commands.</cn-context>",
+        AgentMode.Plan => "<cn-context kind=\"mode\">plan: read-only, except that plans may be written under .agents/plans/.</cn-context>",
+        AgentMode.Edit => "<cn-context kind=\"mode\">edit: you may create and edit files and run any command.</cn-context>",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
+    };
+}

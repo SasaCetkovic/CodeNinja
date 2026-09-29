@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
@@ -52,10 +53,10 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Providers: maxRepairs == null ? null : new ProvidersSettings(maxRepairs),
         Tools: new ToolSettings(MaxIterations: 5));
 
-    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string projectRoot = "/tmp/repo") =>
+    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string projectRoot = "/tmp/repo", AgentMode mode = AgentMode.Ask) =>
         new(projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder);
+            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, initialMode: mode);
 
     [Fact]
     public async Task UnknownTool_RetriedThenAnswered_PrintsRetryAndLogsDiagnostic()
@@ -170,7 +171,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
                 [ToolCall("call_w", "Write", new { file_path = file, content = "hello world\n" })],
                 [ToolCall("call_e", "Edit", new { file_path = file, old_string = "world", new_string = "there" })],
                 [Content("done")]);
-            var repl = CreateRepl(handler, CreateSettings(), new StringWriter());
+            Directory.CreateDirectory(dir);
+            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), dir, AgentMode.Edit);
 
             await repl.RunAsync();
 
@@ -205,7 +207,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
                 [ToolCall("call_e", "Edit", new { file_path = b, old_string = "old", new_string = "new" })],
                 [ToolCall("call_b", "Bash", new { command = "grep -q new a.txt && grep -q new b.txt && echo PASS" })],
                 [Content("all checks pass")]);
-            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), root);
+            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), root, AgentMode.Edit);
 
             await repl.RunAsync();
 

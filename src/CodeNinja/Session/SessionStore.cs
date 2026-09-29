@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -13,14 +14,16 @@ public sealed record SessionHeader(string SessionId, string Cwd, string Profile,
 
 /// <summary>
 /// A session file as loaded for resume: its header, its committed units, and the latest profile name and
-/// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events).
+/// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), and the latest
+/// recorded <c>mode</c> event's mode (null when there is none).
 /// </summary>
 public sealed record LoadedSession(
     string FilePath,
     SessionHeader Header,
     IReadOnlyList<ExchangeUnit> Units,
     string ProfileName,
-    PrefixHashes Prefix);
+    PrefixHashes Prefix,
+    string? Mode = null);
 
 /// <summary>
 /// The session file is locked by another process or store.
@@ -173,6 +176,22 @@ public sealed class SessionStore : IDisposable
         {
             w.WriteString("kind", "profile");
             w.WriteString("name", profileName);
+        });
+        Append(buffer);
+    }
+
+    /// <summary>
+    /// Records the mode announced to the model: <c>{"t":"event","kind":"mode","mode":"&lt;m&gt;"}</c>.
+    /// </summary>
+    public void AppendModeEvent(string mode)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mode);
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "mode");
+            w.WriteString("mode", mode);
         });
         Append(buffer);
     }
@@ -333,6 +352,7 @@ public sealed class SessionStore : IDisposable
         SessionHeader? header = null;
         string? profileName = null;
         PrefixHashes? prefix = null;
+        string? mode = null;
         var units = new List<ExchangeUnit>();
 
         long goodEnd = 0;
@@ -395,7 +415,7 @@ public sealed class SessionStore : IDisposable
                         {
                             throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
                         }
-                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix);
+                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix, ref mode);
                         goodEnd = line.End;
                         break;
 
@@ -485,7 +505,7 @@ public sealed class SessionStore : IDisposable
         }
         stream.Seek(0, SeekOrigin.End);
 
-        return new LoadedSession(path, header, units, profileName!, prefix!);
+        return new LoadedSession(path, header, units, profileName!, prefix!, mode);
     }
 
     private static SessionHeader ReadHeader(string path, int lineNumber, JsonElement root)
@@ -511,7 +531,7 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix)
+    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix, ref string? mode)
     {
         try
         {
@@ -524,8 +544,16 @@ public sealed class SessionStore : IDisposable
                 case "prefix":
                     prefix = PrefixHashes.FromJson(root.GetProperty("prefix"));
                     break;
+                case "mode":
+                    // An unknown mode name keeps the earlier recorded mode.
+                    string? recorded = root.GetProperty("mode").GetString();
+                    if (AgentModes.TryParse(recorded, out var parsed))
+                    {
+                        mode = parsed.ToWire();
+                    }
+                    break;
                 default:
-                    // Later epics add event kinds (mode, planAccepted, …); unknown kinds are ignored.
+                    // Later epics add event kinds (planAccepted, …); unknown kinds are ignored.
                     break;
             }
         }

@@ -234,6 +234,61 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void ModeEvents_LatestWins_NullWhenNone_AndFirstEventCreatesFileAfterHeader()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendModeEvent("plan");
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            store.AppendModeEvent("edit");
+            path = store.FilePath;
+        }
+
+        var lines = File.ReadAllLines(path);
+        using (var header = JsonDocument.Parse(lines[0]))
+        using (var ev = JsonDocument.Parse(lines[1]))
+        {
+            Assert.Equal("header", header.RootElement.GetProperty("t").GetString());
+            Assert.Equal("event", ev.RootElement.GetProperty("t").GetString());
+            Assert.Equal("mode", ev.RootElement.GetProperty("kind").GetString());
+            Assert.Equal("plan", ev.RootElement.GetProperty("mode").GetString());
+            Assert.True(string.CompareOrdinal(header.RootElement.GetProperty("ts").GetString(), ev.RootElement.GetProperty("ts").GetString()) <= 0);
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Equal("edit", loaded.Mode);
+        Assert.Single(loaded.Units);
+
+        string other;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            other = store.FilePath;
+        }
+        var (opened2, loaded2) = SessionStore.Open(other);
+        opened2.Dispose();
+        Assert.Null(loaded2.Mode);
+    }
+
+    [Fact]
+    public void ModeEvent_UnknownName_KeepsEarlierRecordedMode()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendModeEvent("plan");
+            store.AppendModeEvent("foo");
+            path = store.FilePath;
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Equal("plan", loaded.Mode);
+    }
+
+    [Fact]
     public void FindLatest_PicksNewestWrite_ExcludingLogsChildrenAndCurrent()
     {
         Assert.Null(SessionStore.FindLatest(_folder, null));

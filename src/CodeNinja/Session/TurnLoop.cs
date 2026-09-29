@@ -60,10 +60,13 @@ public class TurnLoop
         public bool AllCallsAnswered => Calls.Count > 0 && Calls.All(c => Results.ContainsKey(c.CallId));
     }
 
+    /// <param name="contextBlocks">Per-turn <c>&lt;cn-context&gt;</c> blocks (AD-5), each put on its own line before the
+    /// prompt text in the one user message; they are persisted with it and never sent as a <c>system</c> message.</param>
     public async Task<TurnResult> RunTurnAsync(
         string userPrompt,
         ChatMessage stablePrefix,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? contextBlocks = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userPrompt);
         ArgumentNullException.ThrowIfNull(stablePrefix);
@@ -80,7 +83,10 @@ public class TurnLoop
         try
         {
             // 1. Commit user message unit (AD-2); a session-store failure is reported as a turn failure.
-            var userMessage = new ChatMessage(ChatRole.User, userPrompt);
+            string userText = contextBlocks is { Count: > 0 }
+                ? string.Concat(contextBlocks.Select(block => block + "\n")) + userPrompt
+                : userPrompt;
+            var userMessage = new ChatMessage(ChatRole.User, userText);
             _session.CommitUserMessage(userMessage);
 
             // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)

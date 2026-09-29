@@ -187,6 +187,61 @@ public class ToolSettingsAndSessionPathsTests
     }
 
     [Fact]
+    public void ReadOnlyPrefixes_DefaultUnset_DefaultListMatchesSpec()
+    {
+        Assert.Null(BuiltInProfiles.GetDefaultSettings().Tools!.Bash?.ReadOnlyPrefixes);
+        Assert.Equal(
+            ["git log", "git diff", "git show", "git status", "git blame", "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"],
+            BashToolSettings.DefaultReadOnlyPrefixes);
+    }
+
+    [Fact]
+    public void ReadOnlyPrefixes_LoadAndMerge_HigherListReplacesLower_TimeoutKept()
+    {
+        string userFile = WriteTemp("""{ "tools": { "bash": { "readOnlyPrefixes": ["ls", "git log"], "timeout": 30 } } }""");
+        string projectFile = WriteTemp("""{ "tools": { "bash": { "readOnlyPrefixes": ["dotnet --info"] } } }""");
+        try
+        {
+            var user = SettingsLoader.LoadAndValidateSettingsFile(userFile);
+            Assert.Equal(["ls", "git log"], user.Tools!.Bash!.ReadOnlyPrefixes);
+
+            var merged = SettingsLoader.MergeSettings(
+                SettingsLoader.MergeSettings(BuiltInProfiles.GetDefaultSettings(), user),
+                SettingsLoader.LoadAndValidateSettingsFile(projectFile));
+            Assert.Equal(["dotnet --info"], merged.Tools!.Bash!.ReadOnlyPrefixes);
+            Assert.Equal(30, merged.Tools.Bash.Timeout);
+
+            var noOverride = SettingsLoader.MergeSettings(user, new Settings(Tools: new ToolSettings(Bash: new BashToolSettings(Timeout: 5))));
+            Assert.Equal(["ls", "git log"], noOverride.Tools!.Bash!.ReadOnlyPrefixes);
+        }
+        finally
+        {
+            File.Delete(userFile);
+            File.Delete(projectFile);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"ls\"")]
+    [InlineData("[\"ls\", \"\"]")]
+    [InlineData("[\"ls\", 3]")]
+    [InlineData("[\"   \"]")]
+    [InlineData("{}")]
+    public void ReadOnlyPrefixes_Invalid_ThrowsNamingKey(string value)
+    {
+        string file = WriteTemp($$"""{ "tools": { "bash": { "readOnlyPrefixes": {{value}} } } }""");
+        try
+        {
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(file));
+            Assert.Equal("tools.bash.readOnlyPrefixes", ex.Key);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void SessionFolder_UsesXdgStateHome_AndSanitizesProjectRoot()
     {
         string folder = SessionPaths.GetSessionFolder("/home/u/my.repo_x", xdgStateHome: "/state", home: "/home/u");

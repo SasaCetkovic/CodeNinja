@@ -1,11 +1,13 @@
 using System.CommandLine;
 using CodeNinja.Config;
+using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
 
 /// <summary>
 /// What the root command was invoked with: the resolved project root and settings, the explicit
-/// <c>--profile</c> (name and resolved profile) and <c>--resume [&lt;id&gt;]</c>.
+/// <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c> and the explicit
+/// <c>--mode</c> (null when not given).
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -15,7 +17,7 @@ public sealed record CliRequest(
     bool Resume,
     string? ResumeId,
     string? Prompt = null,
-    string? Mode = "ask");
+    AgentMode? Mode = null);
 
 public static class CommandLineBuilder
 {
@@ -51,7 +53,7 @@ public static class CommandLineBuilder
 
         var modeOption = new Option<string?>("--mode")
         {
-            Description = "Execution mode (default: ask)"
+            Description = "Mode: ask, plan or edit (default: ask)"
         };
         rootCommand.Add(modeOption);
 
@@ -148,19 +150,16 @@ public static class CommandLineBuilder
                     return 2;
                 }
 
-                string? mode = parseResult.GetValue(modeOption);
-                if (mode != null)
+                AgentMode? mode = null;
+                if (parseResult.GetResult(modeOption) != null)
                 {
-                    if (!string.Equals(mode, "ask", StringComparison.OrdinalIgnoreCase))
+                    string? modeText = parseResult.GetValue(modeOption);
+                    if (!AgentModes.TryParse(modeText, out var parsedMode))
                     {
-                        Console.Error.WriteLine($"Mode '{mode}' is not available yet.");
+                        Console.Error.WriteLine($"Unknown mode '{modeText}'; must be ask, plan or edit");
                         return 2;
                     }
-                    mode = "ask";
-                }
-                else
-                {
-                    mode = "ask";
+                    mode = parsedMode;
                 }
 
                 return onExecute(new CliRequest(

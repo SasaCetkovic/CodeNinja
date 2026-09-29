@@ -34,6 +34,9 @@ public class Repl : IDisposable
     private DiagnosticsLog _diagnostics;
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
+    private readonly ModeGate _gate;
+    private AgentMode _requestedMode;
+    private AgentMode? _announcedMode;
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
@@ -56,6 +59,16 @@ public class Repl : IDisposable
     public ToolInvoker ToolInvoker => _toolInvoker;
 
     /// <summary>
+    /// The requested mode: the one the next prompt's turn runs in (a <c>/mode</c> switch applies at the next prompt).
+    /// </summary>
+    public AgentMode Mode => _requestedMode;
+
+    /// <summary>
+    /// The session's mode gate, shared by every choke point this REPL builds; its mode is set at the start of each turn.
+    /// </summary>
+    public ModeGate Gate => _gate;
+
+    /// <summary>
     /// Path of the current session's JSONL file (it exists once the first unit or event is written).
     /// </summary>
     public string SessionFilePath => _store.FilePath;
@@ -67,7 +80,8 @@ public class Repl : IDisposable
         ITerminal terminal,
         Func<Profile, IChatClient>? clientFactory = null,
         string? sessionFolder = null,
-        string? profileName = null)
+        string? profileName = null,
+        AgentMode initialMode = AgentMode.Ask)
     {
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -83,6 +97,8 @@ public class Repl : IDisposable
         _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat));
         _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
         _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
+        _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
+        _requestedMode = initialMode;
 
         _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
@@ -132,8 +148,9 @@ public class Repl : IDisposable
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
+            var contextBlocks = BeginTurn();
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
-            await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken).ConfigureAwait(false);
+            await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
         }
 
         return 0;
@@ -148,8 +165,9 @@ public class Repl : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
 
+        var contextBlocks = BeginTurn();
         var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken).ConfigureAwait(false);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {
@@ -173,6 +191,38 @@ public class Repl : IDisposable
         }
 
         return 1;
+    }
+
+    /// <summary>
+    /// Records the mode for the next prompt's turn; a turn in progress keeps the mode it started with.
+    /// </summary>
+    public void RequestMode(AgentMode mode) => _requestedMode = mode;
+
+    /// <summary>
+    /// Applies the requested mode to the gate for the turn about to start (AD-7). When it differs from the mode last
+    /// announced to this session's model, records a <c>mode</c> event (before the user message) and returns the
+    /// <c>&lt;cn-context kind="mode"&gt;</c> block for that user message; otherwise returns no blocks.
+    /// </summary>
+    private IReadOnlyList<string> BeginTurn()
+    {
+        AgentMode mode = _requestedMode;
+        _gate.Mode = mode;
+        if (_announcedMode == mode)
+        {
+            return [];
+        }
+
+        try
+        {
+            _store.AppendModeEvent(mode.ToWire());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot record mode in {_store.FilePath}: {ex.Message}");
+        }
+
+        _announcedMode = mode;
+        return [mode.ContextBlock()];
     }
 
     private IChatClient CreateClient(Profile profile) =>
@@ -250,6 +300,19 @@ public class Repl : IDisposable
                 }
                 return false;
 
+            case "/mode":
+                if (parts.Length == 2 && AgentModes.TryParse(parts[1], out var requested))
+                {
+                    RequestMode(requested);
+                    _terminal.WriteLine($"Mode '{requested.ToWire()}' applies from the next prompt.");
+                }
+                else
+                {
+                    _terminal.WriteLine("Usage: /mode ask|plan|edit");
+                    _terminal.WriteLine($"Current mode: {_requestedMode.ToWire()}");
+                }
+                return false;
+
             case "/resume":
                 string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
                 Resume(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null);
@@ -270,7 +333,9 @@ public class Repl : IDisposable
     /// written to stderr and the current session is kept.
     /// </summary>
     /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
-    public bool Resume(string? id, string? profileOverride)
+    /// <param name="modeOverride">An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
+    /// (the current mode is kept when none is recorded).</param>
+    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null)
     {
         string path;
         if (id == null)
@@ -380,6 +445,9 @@ public class Repl : IDisposable
             _prefixParts = parts;
             _currentPrefix = PromptAssembler.BuildStablePrefix(parts);
             _recordedPrefix = hashes;
+            AgentMode? recordedMode = AgentModes.TryParse(loaded.Mode, out var parsedMode) ? parsedMode : null;
+            _announcedMode = recordedMode;
+            _requestedMode = modeOverride ?? recordedMode ?? _requestedMode;
             (_toolInvoker, _diagnostics, _currentClient) = BindSession(session);
             previousStore.Dispose();
 
@@ -389,7 +457,7 @@ public class Repl : IDisposable
                 _diagnostics.Write("cache", new { reason = "prefix changed", changed });
             }
 
-            _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}').");
+            _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -408,7 +476,7 @@ public class Repl : IDisposable
 
     private (ToolInvoker, DiagnosticsLog, IChatClient) BindSession(Session.Session session)
     {
-        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings);
+        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate);
         _diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         return (_toolInvoker, _diagnostics, CreateClient(_currentProfile));
     }
@@ -464,10 +532,11 @@ public class Repl : IDisposable
     private void PrintHelp()
     {
         _terminal.WriteLine("Available commands:");
-        _terminal.WriteLine("  /profile <name>    Switch model profile for the next turn");
-        _terminal.WriteLine("  /resume [<id>]     Resume a saved session (the latest one when no id is given)");
-        _terminal.WriteLine("  /reasoning on|off  Toggle reasoning display (always stored in transcript)");
-        _terminal.WriteLine("  /help              Show this help message");
-        _terminal.WriteLine("  /exit              Exit the session");
+        _terminal.WriteLine("  /profile <name>       Switch model profile for the next turn");
+        _terminal.WriteLine("  /mode ask|plan|edit   Switch mode from the next prompt (ask: read-only; plan: plans under .agents/plans/; edit: everything)");
+        _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
+        _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
+        _terminal.WriteLine("  /help                 Show this help message");
+        _terminal.WriteLine("  /exit                 Exit the session");
     }
 }

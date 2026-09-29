@@ -9,8 +9,8 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
-/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → invoke (with timeout) → truncate/spill.
-/// Every failure becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
+/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → invoke (with timeout) → truncate/spill.
+/// Every failure, including a gate block, becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
 /// <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
 public sealed class ToolInvoker
@@ -20,15 +20,22 @@ public sealed class ToolInvoker
     private readonly ToolSettings _settings;
     private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
     private readonly WriteSequencer _sequencer = new();
+    private readonly ModeGate? _gate;
 
-    public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings)
+    public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings, ModeGate? gate = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         _sessionFolder = sessionFolder;
         _sessionId = sessionId;
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _gate = gate;
     }
+
+    /// <summary>
+    /// The mode gate consulted after validation; null means every call is allowed.
+    /// </summary>
+    public ModeGate? Gate => _gate;
 
     /// <summary>
     /// Folder that receives full outputs of truncated results.
@@ -53,10 +60,17 @@ public sealed class ToolInvoker
                 return $"error: invalid arguments for {function.Name}: {schemaError}";
             }
 
-            // 2. Invoke with timeout.
+            // 2. Mode gate (AD-7): a block is an ordinary error result, never a turn failure.
+            string? blocked = _gate?.Check(function, arguments);
+            if (blocked != null)
+            {
+                return blocked;
+            }
+
+            // 3. Invoke with timeout.
             string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
 
-            // 3. Truncate and spill.
+            // 4. Truncate and spill.
             return Truncate(output, context.CallContent?.CallId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

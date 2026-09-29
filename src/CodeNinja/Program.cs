@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja;
@@ -93,11 +94,8 @@ public class Program
                 return 2;
             }
 
-            if (!string.Equals(request.Mode, "ask", StringComparison.OrdinalIgnoreCase))
-            {
-                Console.Error.WriteLine($"Mode '{request.Mode}' is not available yet.");
-                return 2;
-            }
+            // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
+            AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
 
             Console.Error.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
 
@@ -107,9 +105,9 @@ public class Program
                     ?? settings.Profiles?.GetValueOrDefault(profileName)
                     ?? new Profile();
                 using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
+                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode);
 
-                if (!repl.Resume(request.ResumeId, request.ProfileName))
+                if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode))
                 {
                     return 2;
                 }
@@ -120,7 +118,7 @@ public class Program
             {
                 Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
                 using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
+                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode);
 
                 return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
             }
@@ -139,7 +137,7 @@ public class Program
 
             Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
             using var terminal = new ConsoleTerminal();
-            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
+            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask);
             return repl.RunAsync().GetAwaiter().GetResult();
         }
 
@@ -151,7 +149,8 @@ public class Program
         using var resumeTerminal = new ConsoleTerminal();
         using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName))
         {
-            if (!repl.Resume(request.ResumeId, request.ProfileName))
+            // An explicit --mode wins; otherwise the latest recorded mode is restored.
+            if (!repl.Resume(request.ResumeId, request.ProfileName, request.Mode))
             {
                 return 2;
             }

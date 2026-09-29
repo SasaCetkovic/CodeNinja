@@ -1,0 +1,214 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using CodeNinja.Config;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Tools;
+
+/// <summary>
+/// The mode gate (AD-7): decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
+/// <c>read</c> is allowed in every mode; <c>write</c> needs every path argument inside the mode's write scope (ask has
+/// none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless an <c>editScope</c> is passed to the constructor); <c>exec</c> (including a
+/// tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
+/// ask/plan allow a read-only <c>Bash</c> command. Not a security boundary: writes made through <c>Bash</c> are not enforced.
+/// </summary>
+public sealed class ModeGate
+{
+    public static readonly IReadOnlyList<string> PlanScope = [".agents/plans/**"];
+    public static readonly IReadOnlyList<string> DefaultEditScope = ["**"];
+
+    private readonly string _projectRoot;
+    private readonly IReadOnlyList<string> _readOnlyPrefixes;
+    private readonly IReadOnlyList<Regex> _planScope;
+    private readonly IReadOnlyList<Regex> _editScope;
+    private volatile AgentMode _mode = AgentMode.Ask;
+
+    public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
+        _readOnlyPrefixes = (readOnlyPrefixes ?? BashToolSettings.DefaultReadOnlyPrefixes).ToList();
+        _planScope = PlanScope.Select(GlobToRegex).ToList();
+        _editScope = (editScope ?? DefaultEditScope).Select(GlobToRegex).ToList();
+    }
+
+    /// <summary>
+    /// The mode calls are gated by. The REPL sets it only between turns, so a turn is never gated by two modes.
+    /// </summary>
+    public AgentMode Mode
+    {
+        get => _mode;
+        set => _mode = value;
+    }
+
+    public IReadOnlyList<string> ReadOnlyPrefixes => _readOnlyPrefixes;
+
+    /// <summary>
+    /// Decides one call; re-callable (Epic 3 re-runs it after a hook rewrites the input).
+    /// Returns null when the call may run, otherwise the one-line <c>error:</c> result.
+    /// </summary>
+    public string? Check(AIFunction function, AIFunctionArguments arguments)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        AgentMode mode = _mode;
+        string access = ToolFunction.ToolAccess(function);
+        if (access == "read")
+        {
+            return null;
+        }
+
+        var pathArgs = PathArgs(function);
+        if (access == "write" && pathArgs.Count > 0)
+        {
+            return CheckWrite(mode, pathArgs, arguments);
+        }
+
+        return CheckExec(mode, function, arguments);
+    }
+
+    private string? CheckExec(AgentMode mode, AIFunction function, AIFunctionArguments arguments)
+    {
+        if (mode == AgentMode.Edit)
+        {
+            return null;
+        }
+
+        if (string.Equals(function.Name, BashTool.Name, StringComparison.Ordinal))
+        {
+            return BashReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), _readOnlyPrefixes)
+                ? null
+                : $"error: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
+                  $"{string.Join(", ", _readOnlyPrefixes)} (without $(, backticks, or unquoted ; | & > < or newlines)";
+        }
+
+        return $"error: not available in {mode.ToWire()} mode";
+    }
+
+    private string? CheckWrite(AgentMode mode, IReadOnlyList<string> pathArgs, AIFunctionArguments arguments)
+    {
+        if (mode == AgentMode.Ask)
+        {
+            return "error: not available in ask mode";
+        }
+
+        var scope = mode == AgentMode.Plan ? _planScope : _editScope;
+        foreach (string argName in pathArgs)
+        {
+            string? value = ToolArgs.GetString(arguments, argName);
+            if (!InScope(value, scope))
+            {
+                return mode == AgentMode.Plan
+                    ? "error: not available in plan mode"
+                    : $"error: {Describe(value, argName)} is outside the write scope";
+            }
+        }
+
+        return null;
+    }
+
+    private static string Describe(string? value, string argName) =>
+        string.IsNullOrEmpty(value) ? $"(empty {argName})" : OneLine(value);
+
+    private bool InScope(string? value, IReadOnlyList<Regex> scope)
+    {
+        string? relative = RelativeToRoot(value);
+        return relative != null && scope.Any(glob => glob.IsMatch(relative));
+    }
+
+    /// <summary>
+    /// The path relative to the project root with <c>/</c> separators, or null when it is empty, invalid or outside the root.
+    /// </summary>
+    private string? RelativeToRoot(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(value, _projectRoot);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+
+        string relative = Path.GetRelativePath(_projectRoot, full);
+        if (relative == ".")
+        {
+            return string.Empty;
+        }
+        if (Path.IsPathRooted(relative) || relative == ".." ||
+            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            relative.StartsWith("../", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return relative.Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    private static IReadOnlyList<string> PathArgs(AIFunction function)
+    {
+        if (!function.AdditionalProperties.TryGetValue(ToolFunction.PathArgsKey, out var value) || value is null)
+        {
+            return [];
+        }
+
+        return value switch
+        {
+            string single when !string.IsNullOrWhiteSpace(single) => [single],
+            IEnumerable<string> many => many.Where(n => !string.IsNullOrWhiteSpace(n)).ToList(),
+            _ => []
+        };
+    }
+
+    /// <summary>
+    /// Converts a root-relative glob to an anchored regex: <c>**</c> matches any segments, <c>*</c> any characters
+    /// within a segment, <c>?</c> one character within a segment.
+    /// </summary>
+    public static Regex GlobToRegex(string glob)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(glob);
+        var pattern = new StringBuilder("^");
+        for (int i = 0; i < glob.Length; i++)
+        {
+            char c = glob[i];
+            if (c == '*' && i + 1 < glob.Length && glob[i + 1] == '*')
+            {
+                i++;
+                if (i + 1 < glob.Length && glob[i + 1] == '/')
+                {
+                    // "**/" matches zero or more whole segments.
+                    i++;
+                    pattern.Append("(?:.*/)?");
+                }
+                else
+                {
+                    pattern.Append(".*");
+                }
+            }
+            else if (c == '*')
+            {
+                pattern.Append("[^/]*");
+            }
+            else if (c == '?')
+            {
+                pattern.Append("[^/]");
+            }
+            else
+            {
+                pattern.Append(Regex.Escape(c.ToString()));
+            }
+        }
+        pattern.Append('$');
+        return new Regex(pattern.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    }
+
+    private static string OneLine(string text) =>
+        string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+}

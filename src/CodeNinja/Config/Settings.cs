@@ -78,9 +78,19 @@ public record ToolSettings(
 /// Settings of the <c>Bash</c> tool (<c>tools.bash.*</c>).
 /// </summary>
 public record BashToolSettings(
-    [property: JsonPropertyName("timeout")] int? Timeout = null
+    [property: JsonPropertyName("timeout")] int? Timeout = null,
+    [property: JsonPropertyName("readOnlyPrefixes")] IReadOnlyList<string>? ReadOnlyPrefixes = null
 )
 {
+    /// <summary>
+    /// Command prefixes <c>Bash</c> may run in ask and plan modes when <c>tools.bash.readOnlyPrefixes</c> is unset.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultReadOnlyPrefixes =
+    [
+        "git log", "git diff", "git show", "git status", "git blame",
+        "ls", "cat", "head", "tail", "wc", "pwd", "grep", "rg"
+    ];
+
     /// <summary>
     /// Per-call timeout cap in seconds when <c>tools.bash.timeout</c> is unset (Claude Code's 10 min max).
     /// </summary>

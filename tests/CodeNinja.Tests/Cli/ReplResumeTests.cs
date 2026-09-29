@@ -142,14 +142,15 @@ public sealed class ReplResumeTests : IDisposable
 
         // The tool round's unit (assistant + results) was on disk before the next request started.
         Assert.NotNull(fileAtSecondRequest);
-        Assert.Equal(4, fileAtSecondRequest!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
+        Assert.Equal(5, fileAtSecondRequest!.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
 
         var lines = Lines(path!);
-        Assert.Equal(["header", "msg", "msg", "msg", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(["header", "event", "msg", "msg", "msg", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal("mode", lines[1].GetProperty("kind").GetString());
         Assert.Equal("ds", lines[0].GetProperty("profile").GetString());
         Assert.Equal(_projectRoot, lines[0].GetProperty("cwd").GetString());
         Assert.Equal(["user", "assistant", "tool", "assistant"],
-            lines.Skip(1).Select(l => l.GetProperty("msg").GetProperty("role").GetString()));
+            lines.Skip(2).Select(l => l.GetProperty("msg").GetProperty("role").GetString()));
     }
 
     [Fact]
@@ -461,7 +462,7 @@ public sealed class ReplResumeTests : IDisposable
 
         var lines = Lines(path);
         Assert.Equal("other", lines[0].GetProperty("profile").GetString());
-        Assert.DoesNotContain(lines, l => l.GetProperty("t").GetString() == "event");
+        Assert.DoesNotContain(lines, l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
     }
 
     [Fact]
