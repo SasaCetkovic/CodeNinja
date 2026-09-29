@@ -469,15 +469,22 @@ public static class SettingsLoader
 
     private static void ValidateProvidersObject(string filePath, JsonElement providersElement)
     {
-        foreach (var providerProp in providersElement.EnumerateObject())
+        foreach (var property in providersElement.EnumerateObject())
         {
-            string providerName = providerProp.Name;
-            if (providerProp.Value.ValueKind != JsonValueKind.Object)
+            string key = $"providers.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
             {
-                throw new SettingsValidationException(filePath, $"providers.{providerName}", "Provider must be a JSON object");
+                case "maxrepairs":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int maxRepairs) ||
+                        maxRepairs < 0)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a non-negative integer for key '{key}'");
+                    }
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
-
-            ValidateProviderDetails(filePath, $"providers.{providerName}", providerProp.Value);
         }
     }
 
@@ -509,8 +516,8 @@ public static class SettingsLoader
         // 2. Profiles: a profile replaces as a whole by name (AD-13)
         var profiles = MergeProfiles(lower.Profiles, higher.Profiles);
 
-        // 3. Providers: merge key by key
-        var providers = MergeDictionary(lower.Providers, higher.Providers);
+        // 3. Providers: object merge (a non-null higher value wins)
+        var providers = MergeProviders(lower.Providers, higher.Providers);
 
         // 4. Tools: object merge
         var tools = MergeTools(lower.Tools, higher.Tools);
@@ -594,6 +601,13 @@ public static class SettingsLoader
         }
 
         return result;
+    }
+
+    private static ProvidersSettings? MergeProviders(ProvidersSettings? lower, ProvidersSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new ProvidersSettings(MaxRepairs: higher.MaxRepairs ?? lower.MaxRepairs);
     }
 
     private static ToolSettings? MergeTools(ToolSettings? lower, ToolSettings? higher)

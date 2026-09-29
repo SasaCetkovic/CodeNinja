@@ -25,12 +25,15 @@ public class Repl
     private readonly IReadOnlyList<AITool> _tools;
     private readonly ToolSettings _toolSettings;
     private readonly ToolInvoker _toolInvoker;
+    private readonly DiagnosticsLog _diagnostics;
+    private readonly AITool _invalidToolCall;
+    private readonly int _maxRepairs;
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
 
     /// <summary>
-    /// The client turns run through: the profile's protocol client wrapped in FICC with the choke point.
+    /// The client turns run through: the profile's protocol client wrapped in the repair decorator and FICC with the choke point.
     /// </summary>
     public IChatClient Client => _currentClient;
 
@@ -61,10 +64,11 @@ public class Repl
         // Tools and the choke point are built once per session (AD-5, AD-7).
         _toolSettings = _settings.Tools ?? new ToolSettings();
         _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings));
-        _toolInvoker = new ToolInvoker(
-            sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot),
-            _session.SessionId,
-            _toolSettings);
+        string resolvedSessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
+        _toolInvoker = new ToolInvoker(resolvedSessionFolder, _session.SessionId, _toolSettings);
+        _diagnostics = new DiagnosticsLog(resolvedSessionFolder, _session.SessionId);
+        _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
+        _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
 
         _currentClient = CreateClient(_currentProfile);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_projectRoot, _currentProfile);
@@ -111,7 +115,11 @@ public class Repl
     }
 
     private IChatClient CreateClient(Profile profile) =>
-        FunctionInvocation.Wrap(_clientFactory(profile), _toolSettings, _toolInvoker);
+        FunctionInvocation.Wrap(
+            new RepairChatClient(_clientFactory(profile), _maxRepairs, a => _diagnostics.Write("retry", a)),
+            _toolSettings,
+            _toolInvoker,
+            additionalTools: [_invalidToolCall]);
 
     private bool HandleSlashCommand(string input)
     {

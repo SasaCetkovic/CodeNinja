@@ -1,0 +1,142 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Providers;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Tests.Cli;
+
+public sealed class ReplRepairPipelineTests : IDisposable
+{
+    private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-repair-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
+    }
+
+    /// <summary>
+    /// Answers request <c>i</c> with the SSE chunks of <c>responses[i]</c> and records every request body.
+    /// </summary>
+    private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            var chunks = responses[Bodies.Count - 1];
+            var sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
+    private static string Content(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+
+    private static string FooCall(string id) =>
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"" + id +
+        "\",\"type\":\"function\",\"function\":{\"name\":\"Foo\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+
+    private static Settings CreateSettings(int? maxRepairs = null) => new(
+        DefaultProfile: "p",
+        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
+        },
+        Providers: maxRepairs == null ? null : new ProvidersSettings(maxRepairs),
+        Tools: new ToolSettings(MaxIterations: 5));
+
+    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout) =>
+        new("/tmp/repo", settings, settings.Profiles!["p"],
+            new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
+            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder);
+
+    [Fact]
+    public async Task UnknownTool_RetriedThenAnswered_PrintsRetryAndLogsDiagnostic()
+    {
+        var handler = new ScriptedHandler(
+            [Content("partial"), FooCall("call_a")],
+            [Content("done")]);
+        var stdout = new StringWriter();
+        var repl = CreateRepl(handler, CreateSettings(), stdout);
+
+        await repl.RunAsync();
+
+        Assert.Equal(2, handler.Bodies.Count);
+
+        string output = stdout.ToString();
+        int partial = output.IndexOf("partial", StringComparison.Ordinal);
+        int retry = output.IndexOf("↻ retrying: unknown tool 'Foo'", StringComparison.Ordinal);
+        int done = output.IndexOf("done", StringComparison.Ordinal);
+        Assert.True(partial >= 0 && retry > partial && done > retry, output);
+
+        var transcript = repl.Session.Transcript;
+        Assert.Equal([ChatRole.User, ChatRole.Assistant], transcript.Select(m => m.Role));
+        Assert.Equal("done", transcript[1].Text);
+
+        string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
+        string line = Assert.Single(File.ReadAllLines(logPath));
+        Assert.Contains("\"kind\":\"retry\"", line);
+        Assert.Contains("partial", line);
+        Assert.Contains("Foo", line);
+        using var doc = JsonDocument.Parse(line);
+        Assert.Equal(repl.Session.SessionId, doc.RootElement.GetProperty("session").GetString());
+        Assert.True(doc.RootElement.TryGetProperty("ts", out _));
+    }
+
+    [Fact]
+    public async Task RepairsExhausted_InvalidToolCallAnsweredThroughChokePoint()
+    {
+        var handler = new ScriptedHandler(
+            [FooCall("call_a")],
+            [FooCall("call_b")],
+            [Content("ok")]);
+        var repl = CreateRepl(handler, CreateSettings(maxRepairs: 1), new StringWriter());
+
+        await repl.RunAsync();
+
+        Assert.Equal(3, handler.Bodies.Count);
+
+        using var third = JsonDocument.Parse(handler.Bodies[2]);
+        var messages = third.RootElement.GetProperty("messages").EnumerateArray().ToList();
+
+        var tool = Assert.Single(messages, m => m.GetProperty("role").GetString() == "tool");
+        Assert.StartsWith("error: unknown tool 'Foo'", tool.GetProperty("content").GetString());
+
+        // Only the surviving attempt's assistant message is replayed; the discarded one (call_a) is not.
+        var assistant = Assert.Single(messages, m => m.GetProperty("role").GetString() == "assistant");
+        Assert.DoesNotContain("call_a", assistant.GetRawText());
+
+        var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
+        Assert.Equal(["Glob", "Grep", "Read"], toolNames);
+
+        var committed = repl.Session.Transcript
+            .Where(m => m.Role == ChatRole.Tool)
+            .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+            .Single();
+        Assert.StartsWith("error:", committed.Result as string);
+        Assert.Equal("ok", repl.Session.Transcript[^1].Text);
+    }
+
+    [Fact]
+    public async Task ToolsParameter_ListsOnlyBuiltInTools()
+    {
+        var handler = new ScriptedHandler([Content("ok")]);
+        var repl = CreateRepl(handler, CreateSettings(), new StringWriter());
+
+        await repl.RunAsync();
+
+        using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
+        var toolNames = doc.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(t => t.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal(["Glob", "Grep", "Read"], toolNames);
+        Assert.Equal(["Glob", "Grep", "Read"], repl.Tools.Select(t => t.Name));
+    }
+}

@@ -122,6 +122,7 @@ public sealed class ToolCallAccumulator
 
             IDictionary<string, object?>? arguments = null;
             bool parsedSuccessfully = false;
+            JsonException? parseError = null;
 
             if (!string.IsNullOrWhiteSpace(rawArguments))
             {
@@ -129,10 +130,15 @@ public sealed class ToolCallAccumulator
                 {
                     arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, JsonOptions);
                     parsedSuccessfully = arguments != null;
+                    if (!parsedSuccessfully)
+                    {
+                        parseError = new JsonException("Tool call arguments are not a JSON object.");
+                    }
                 }
-                catch (JsonException)
+                catch (JsonException ex)
                 {
                     parsedSuccessfully = false;
+                    parseError = ex;
                 }
             }
 
@@ -146,10 +152,11 @@ public sealed class ToolCallAccumulator
             }
             else
             {
-                // Empty or invalid arguments preserved in RawRepresentation
+                // Empty or invalid arguments preserved in RawRepresentation; unparseable ones also carry Exception.
                 functionCall = new FunctionCallContent(callId, name, null)
                 {
-                    RawRepresentation = rawArguments
+                    RawRepresentation = rawArguments,
+                    Exception = parseError
                 };
             }
 

@@ -31,6 +31,11 @@ public interface ITerminal
     void CollapseReasoning(TimeSpan duration);
 
     /// <summary>
+    /// Writes the line <c>↻ retrying: &lt;reason&gt;</c> to standard output after a rejected attempt.
+    /// </summary>
+    void WriteRetry(string reason);
+
+    /// <summary>
     /// Writes an error message to standard error.
     /// </summary>
     void WriteError(string error);

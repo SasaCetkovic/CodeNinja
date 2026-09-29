@@ -252,6 +252,24 @@ public class ChatCompletionsClientTests
     }
 
     [Fact]
+    public void ToolCallAccumulator_UnparseableArguments_SetsException()
+    {
+        var accumulator = new ToolCallAccumulator();
+        accumulator.AddDelta(0, "call_0", "Read", "{\"file_path\":");
+        accumulator.AddDelta(1, "call_1", "Read", "[1, 2]");
+        accumulator.AddDelta(2, "call_2", "Read", "");
+        accumulator.AddDelta(3, "call_3", "Read", "{\"file_path\":\"/a\"}");
+
+        var calls = accumulator.GetFunctionCalls();
+
+        Assert.IsAssignableFrom<JsonException>(calls[0].Exception);
+        Assert.Equal("{\"file_path\":", calls[0].RawRepresentation);
+        Assert.IsAssignableFrom<JsonException>(calls[1].Exception);
+        Assert.Null(calls[2].Exception);
+        Assert.Null(calls[3].Exception);
+    }
+
+    [Fact]
     public async Task AC2_ReasoningReplay_ReplaysVerbatim_WhenSameModelAndProtocol()
     {
         // Given a transcript with assistant messages carrying TextReasoningContent

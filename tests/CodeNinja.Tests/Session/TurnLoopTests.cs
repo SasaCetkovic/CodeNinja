@@ -456,6 +456,42 @@ public class TurnLoopTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_DiscardMarker_DropsRoundAndPrintsRetry()
+    {
+        var updates = new[]
+        {
+            new ChatResponseUpdate { Contents = [new TextReasoningContent("hmm")], Role = ChatRole.Assistant, MessageId = "m1" },
+            new ChatResponseUpdate { Contents = [new TextContent("partial")], Role = ChatRole.Assistant, MessageId = "m1" },
+            new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                MessageId = "m1",
+                AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.discard"] = "m1", ["cn.retryReason"] = "unknown tool 'Foo'" }
+            },
+            new ChatResponseUpdate { Contents = [new TextContent("done")], Role = ChatRole.Assistant, MessageId = "m2" }
+        };
+
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        using var swOut = new StringWriter();
+        var terminal = new ConsoleTerminal(outWriter: swOut, errorWriter: new StringWriter());
+
+        var result = await new TurnLoop(session, new ScriptedStreamChatClient(_ => updates.ToAsyncEnumerable()), terminal)
+            .RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant], session.Transcript.Select(m => m.Role));
+        Assert.Equal("done", session.Transcript[1].Text);
+        Assert.Equal("m2", session.Transcript[1].MessageId);
+        Assert.Empty(session.Transcript[1].Contents.OfType<TextReasoningContent>());
+
+        string output = swOut.ToString();
+        int partial = output.IndexOf("partial", StringComparison.Ordinal);
+        int retry = output.IndexOf("\n↻ retrying: unknown tool 'Foo'\n", StringComparison.Ordinal);
+        int done = output.IndexOf("done", StringComparison.Ordinal);
+        Assert.True(partial >= 0 && retry > partial && done > retry, output);
+    }
+
+    [Fact]
     public void ConsoleTerminal_DoubleCtrlC_ExitsWithCode1OnSecondCtrlC()
     {
         // Scenario 12: Double Ctrl+C

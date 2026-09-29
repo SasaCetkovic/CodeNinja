@@ -91,6 +91,12 @@ public class ConsoleTerminal : ITerminal, IDisposable
         _out.Flush();
     }
 
+    public void WriteRetry(string reason)
+    {
+        _out.WriteLine($"↻ retrying: {reason}");
+        _out.Flush();
+    }
+
     public void WriteError(string error)
     {
         _error.WriteLine(error);

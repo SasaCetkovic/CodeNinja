@@ -9,7 +9,7 @@ namespace CodeNinja.Config;
 public record Settings(
     [property: JsonPropertyName("defaultProfile")] string? DefaultProfile = null,
     [property: JsonPropertyName("profiles")] Dictionary<string, Profile>? Profiles = null,
-    [property: JsonPropertyName("providers")] Dictionary<string, ProviderSettings>? Providers = null,
+    [property: JsonPropertyName("providers")] ProvidersSettings? Providers = null,
     [property: JsonPropertyName("tools")] ToolSettings? Tools = null,
     [property: JsonPropertyName("hooks")] HookSettings? Hooks = null,
     [property: JsonPropertyName("jev")] JevSettings? Jev = null,
@@ -41,6 +41,19 @@ public record ProviderSettings(
     [property: JsonPropertyName("endpoint")] string? Endpoint = null,
     [property: JsonPropertyName("apiKey")] string? ApiKey = null
 );
+
+/// <summary>
+/// Settings of the providers component (<c>providers.*</c>, AD-4).
+/// </summary>
+public record ProvidersSettings(
+    [property: JsonPropertyName("maxRepairs")] int? MaxRepairs = null
+)
+{
+    /// <summary>
+    /// Re-requests of a malformed tool-call attempt when <c>providers.maxRepairs</c> is unset.
+    /// </summary>
+    public const int DefaultMaxRepairs = 2;
+}
 
 /// <summary>
 /// Model sampling parameters (temperature, top_p, top_k).

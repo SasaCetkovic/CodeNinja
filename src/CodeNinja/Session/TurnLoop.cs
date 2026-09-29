@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using CodeNinja.Cli;
+using CodeNinja.Providers;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -93,6 +94,19 @@ public class TurnLoop
 
             await foreach (var update in streamingResponse.WithCancellation(linkedCts.Token).ConfigureAwait(false))
             {
+                // A rejected attempt: keep what was printed, announce the retry, and drop the round uncommitted.
+                if (TryGetDiscardReason(update, out string reason))
+                {
+                    CollapseReasoning(round);
+                    if (round.Text.Length > 0)
+                    {
+                        _terminal.WriteLine();
+                    }
+                    _terminal.WriteRetry(reason);
+                    round = new Round();
+                    continue;
+                }
+
                 var results = update.Contents?.OfType<FunctionResultContent>().ToList() ?? [];
                 if (update.Role == ChatRole.Tool || results.Count > 0)
                 {
@@ -139,6 +153,18 @@ public class TurnLoop
             _terminal.WriteError($"Error: {ex.Message}");
             return TurnResult.Failed(ex);
         }
+    }
+
+    private static bool TryGetDiscardReason(ChatResponseUpdate update, out string reason)
+    {
+        reason = string.Empty;
+        if (update.AdditionalProperties == null || !update.AdditionalProperties.ContainsKey(RepairChatClient.DiscardKey))
+        {
+            return false;
+        }
+
+        reason = update.AdditionalProperties.TryGetValue(RepairChatClient.RetryReasonKey, out var value) && value is string s ? s : "malformed tool call";
+        return true;
     }
 
     private void ProcessAssistantUpdate(Round round, ChatResponseUpdate update)
