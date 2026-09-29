@@ -138,8 +138,8 @@ public static class SettingsLoader
 
             try
             {
-                var settings = JsonSerializer.Deserialize<Settings>(jsonText, JsonOptions);
-                return settings ?? new Settings();
+                var settings = JsonSerializer.Deserialize<Settings>(jsonText, JsonOptions) ?? new Settings();
+                return WithUnsetToolKeysZeroed(settings, doc.RootElement);
             }
             catch (JsonException ex)
             {
@@ -147,6 +147,40 @@ public static class SettingsLoader
                 throw new SettingsValidationException(filePath, key, ex.Message);
             }
         }
+    }
+
+    /// <summary>
+    /// Record defaults would make a file that sets one <c>tools.*</c> key override the others with their defaults.
+    /// Keys the file does not set become 0, the merge's "unset" sentinel, so lower layers (ultimately the defaults) win.
+    /// </summary>
+    private static Settings WithUnsetToolKeysZeroed(Settings settings, JsonElement root)
+    {
+        if (settings.Tools == null)
+        {
+            return settings;
+        }
+
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "tools", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var toolProperty in property.Value.EnumerateObject())
+                {
+                    present.Add(toolProperty.Name);
+                }
+            }
+        }
+
+        var tools = settings.Tools;
+        return settings with
+        {
+            Tools = new ToolSettings(
+                MaxResultChars: present.Contains("maxResultChars") ? tools.MaxResultChars : 0,
+                MaxIterations: present.Contains("maxIterations") ? tools.MaxIterations : 0,
+                TimeoutSeconds: present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0)
+        };
     }
 
     private static void ValidateRootElement(string filePath, JsonElement element)
@@ -209,6 +243,8 @@ public static class SettingsLoader
             switch (property.Name.ToLowerInvariant())
             {
                 case "maxresultchars":
+                case "maxiterations":
+                case "timeoutseconds":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
                     break;
                 default:
@@ -564,7 +600,10 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return new ToolSettings(higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars);
+        return new ToolSettings(
+            MaxResultChars: higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars,
+            MaxIterations: higher.MaxIterations != 0 ? higher.MaxIterations : lower.MaxIterations,
+            TimeoutSeconds: higher.TimeoutSeconds != 0 ? higher.TimeoutSeconds : lower.TimeoutSeconds);
     }
 
     private static SearchSettings? MergeSearch(SearchSettings? lower, SearchSettings? higher)

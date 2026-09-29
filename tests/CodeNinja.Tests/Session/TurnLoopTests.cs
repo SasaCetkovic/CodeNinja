@@ -239,6 +239,222 @@ public class TurnLoopTests
         Assert.Equal("Cancel me", session.Transcript[0].Text);
     }
 
+    private static ChatResponseUpdate Calls(params string[] callIds) => new()
+    {
+        Role = ChatRole.Assistant,
+        Contents = callIds.Select(id => (AIContent)new FunctionCallContent(id, "Read", new Dictionary<string, object?>())).ToList()
+    };
+
+    private static ChatResponseUpdate Results(params string[] callIds) => new()
+    {
+        Role = ChatRole.Tool,
+        Contents = callIds.Select(id => (AIContent)new FunctionResultContent(id, $"result {id}")).ToList()
+    };
+
+    [Fact]
+    public async Task RunTurnAsync_TwoRoundToolLoopThroughFicc_CommitsRoundBeforeNextRequest()
+    {
+        // AC: when round 2's request is issued, round 1's assistant message and its results are already committed.
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", "read",
+            (_, _) => Task.FromResult("file body"));
+
+        int transcriptCountAtRequest2 = -1;
+        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
+        int request = 0;
+        model.OnGetStreamingResponse = (_, _) =>
+        {
+            int req = Interlocked.Increment(ref request);
+            if (req == 2)
+            {
+                transcriptCountAtRequest2 = session.Transcript.Count;
+            }
+            return Stream(req);
+        };
+
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream(int req)
+        {
+            await Task.Yield();
+            if (req == 1)
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextReasoningContent("need to read")] };
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("call_1", "Read", new Dictionary<string, object?>())] };
+            }
+            else
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("The answer.")] };
+            }
+        }
+
+        var settings = new ToolSettings();
+        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings));
+        var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
+
+        var result = await new TurnLoop(session, client, terminal, [readTool]).RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.True(result.IsSuccess, result.Error?.ToString());
+        Assert.Equal(3, transcriptCountAtRequest2); // user, assistant(calls), tool(results)
+
+        var transcript = session.Transcript;
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], transcript.Select(m => m.Role));
+        Assert.Equal("call_1", transcript[1].Contents.OfType<FunctionCallContent>().Single().CallId);
+        Assert.Equal("need to read", transcript[1].Contents.OfType<TextReasoningContent>().Single().Text);
+        var frc = transcript[2].Contents.OfType<FunctionResultContent>().Single();
+        Assert.Equal("call_1", frc.CallId);
+        Assert.Equal("file body", frc.Result);
+        Assert.Equal("The answer.", transcript[3].Text);
+        Assert.Empty(transcript[3].Contents.OfType<TextReasoningContent>()); // reasoning state reset per round
+
+        // Exchange units: user, assistant+results, final assistant
+        var units = session.ExchangeUnits;
+        Assert.Equal(3, units.Count);
+        Assert.Equal(2, units[1].Messages.Count);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_ToolsPassedAsChatOptions()
+    {
+        ChatOptions? seen = null;
+        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient
+        {
+            OnGetStreamingResponse = (_, o) => { seen = o; return new[] { new ChatResponseUpdate(ChatRole.Assistant, "ok") }.ToAsyncEnumerable(); }
+        };
+        var tool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object"}""", "read", (_, _) => Task.FromResult(""));
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+
+        await new TurnLoop(session, model, new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter()), [tool])
+            .RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.NotNull(seen);
+        Assert.Same(tool, Assert.Single(seen!.Tools!));
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_FailsAfterSomeResults_CommitsUnitWithNotExecutedForRest()
+    {
+        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
+        {
+            yield return Calls("c1", "c2");
+            yield return Results("c1");
+            await Task.Yield();
+            throw new TurnFailureException("boom");
+        }
+
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
+            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.False(result.IsSuccess);
+        Assert.False(result.IsCancelled);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+        var results = session.Transcript[2].Contents.OfType<FunctionResultContent>().ToList();
+        Assert.Equal(["c1", "c2"], results.Select(r => r.CallId));
+        Assert.Equal("result c1", results[0].Result);
+        Assert.Equal("error: not executed", results[1].Result);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_FailsBeforeAnyResult_DiscardsAssistantMessage()
+    {
+        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
+        {
+            yield return Calls("c1", "c2");
+            await Task.Yield();
+            throw new TurnFailureException("boom");
+        }
+
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
+            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.False(result.IsSuccess);
+        Assert.Single(session.Transcript);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_CancelledAfterResults_CommitsRoundThenReportsCancelled()
+    {
+        var cts = new CancellationTokenSource();
+
+        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
+        {
+            yield return Calls("c1");
+            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("c1", "error: cancelled")] };
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
+            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix, cts.Token);
+
+        Assert.True(result.IsCancelled);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+        Assert.Equal("error: cancelled", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_CtrlCDuringToolThroughFicc_CommitsCancelledResult_TurnCancelled()
+    {
+        var cts = new CancellationTokenSource();
+        var toolStarted = new TaskCompletionSource();
+        var waitingTool = new CodeNinja.Tools.ToolFunction("Wait", "d", """{"type":"object"}""", "read", async (_, ct) =>
+        {
+            toolStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return "never";
+        });
+
+        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
+        int request = 0;
+        model.OnGetStreamingResponse = (_, _) => Stream(Interlocked.Increment(ref request));
+
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream(int req)
+        {
+            await Task.Yield();
+            if (req == 1)
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("call_w", "Wait", new Dictionary<string, object?>())] };
+            }
+            else
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("should not be reached")] };
+            }
+        }
+
+        string folder = Path.Combine(Path.GetTempPath(), "cn-cancel-" + Guid.NewGuid().ToString("N"));
+        var settings = new ToolSettings();
+        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker(folder, "s", settings));
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
+
+        _ = toolStarted.Task.ContinueWith(_ => cts.CancelAfter(50));
+        var result = await new TurnLoop(session, client, terminal, [waitingTool]).RunTurnAsync("Q", _dummyPrefix, cts.Token)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(result.IsCancelled);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+        var frc = session.Transcript[2].Contents.OfType<FunctionResultContent>().Single();
+        Assert.Equal("call_w", frc.CallId);
+        Assert.Equal("error: cancelled", frc.Result);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_StreamEndsWithUnansweredCalls_CommitsWithNotExecuted()
+    {
+        // e.g. FICC stops at MaximumIterationsPerRequest and returns the last calls unanswered.
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var client = new ScriptedStreamChatClient(_ => new[] { Calls("c1") }.ToAsyncEnumerable());
+
+        var result = await new TurnLoop(session, client,
+            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+        Assert.Equal("error: not executed", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
+    }
+
     [Fact]
     public void ConsoleTerminal_DoubleCtrlC_ExitsWithCode1OnSecondCtrlC()
     {

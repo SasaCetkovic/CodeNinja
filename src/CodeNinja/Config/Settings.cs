@@ -55,7 +55,9 @@ public record SamplingSettings(
 /// Tool execution settings.
 /// </summary>
 public record ToolSettings(
-    [property: JsonPropertyName("maxResultChars")] int MaxResultChars = 10000
+    [property: JsonPropertyName("maxResultChars")] int MaxResultChars = 10000,
+    [property: JsonPropertyName("maxIterations")] int MaxIterations = 40,
+    [property: JsonPropertyName("timeoutSeconds")] int TimeoutSeconds = 120
 );
 
 /// <summary>

@@ -1,0 +1,97 @@
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Search;
+
+/// <summary>
+/// <c>Glob</c>: lists files matching a glob pattern (Claude Code shape). Returns absolute paths in path order.
+/// </summary>
+public sealed class GlobTool
+{
+    public const string Name = "Glob";
+
+    private const string Description =
+        "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". " +
+        "Returns matching file paths as absolute paths in path order. Gitignored files are included unless respectIgnore is true. " +
+        "Use this tool when you need to find files by name patterns.";
+
+    private const string Schema = """
+        {
+          "type": "object",
+          "properties": {
+            "pattern": { "type": "string", "description": "The glob pattern to match files against" },
+            "path": { "type": "string", "description": "The directory to search in (absolute, or relative to the project root). Defaults to the project root." },
+            "respectIgnore": { "type": "boolean", "description": "When true, skip files excluded by .gitignore/.ignore. Defaults to the project setting (false: ignored files are listed)." }
+          },
+          "required": ["pattern"],
+          "additionalProperties": false
+        }
+        """;
+
+    private readonly string _projectRoot;
+    private readonly bool _respectIgnoreDefault;
+
+    public GlobTool(string projectRoot, bool respectIgnoreDefault)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        _projectRoot = projectRoot;
+        _respectIgnoreDefault = respectIgnoreDefault;
+    }
+
+    public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);
+
+    /// <summary>
+    /// Builds the full argv for a call: pinned prefix, then <c>--files --glob &lt;pattern&gt; [--glob !.git/] -- &lt;path&gt;</c>.
+    /// </summary>
+    public List<string> BuildArguments(AIFunctionArguments args)
+    {
+        var argv = RipgrepRunner.BuildBaseArguments(RespectIgnore(args));
+        argv.Add("--files");
+        RipgrepRunner.AddGlob(argv, ToolArgs.GetString(args, "pattern") ?? string.Empty);
+        argv.Add("--");
+        argv.Add(SearchPaths.Resolve(_projectRoot, ToolArgs.GetString(args, "path")));
+        return argv;
+    }
+
+    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    {
+        var argv = BuildArguments(args);
+        var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken).ConfigureAwait(false);
+        return SearchPaths.FormatHits(result, "No files found", headLimit: null);
+    }
+
+    /// <summary>
+    /// Runs a <c>--files --glob</c> argv. A <c>--glob</c> whitelist overrides ignore files, so when ignore files
+    /// must be respected the matches are intersected with the plain (ignore-respecting) listing of the same path.
+    /// </summary>
+    internal static async Task<RipgrepResult> RunAsync(
+        List<string> argv, bool respectIgnore, string projectRoot, CancellationToken cancellationToken, string? type = null)
+    {
+        var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken).ConfigureAwait(false);
+        if ((!respectIgnore && string.IsNullOrEmpty(type)) || result.StandardOutput.Length == 0)
+        {
+            return result;
+        }
+
+        var listArgv = RipgrepRunner.BuildBaseArguments(respectIgnore: true);
+        listArgv.Add("--files");
+        if (!string.IsNullOrEmpty(type))
+        {
+            // A --glob whitelist overrides --type too, so the type filter applies to this glob-free listing.
+            listArgv.Add("--type");
+            listArgv.Add(type);
+        }
+        listArgv.Add("--");
+        listArgv.Add(argv[^1]);
+        var listing = await RipgrepRunner.RunAsync(listArgv, projectRoot, cancellationToken).ConfigureAwait(false);
+        var allowed = new HashSet<string>(SplitLines(listing.StandardOutput), StringComparer.Ordinal);
+        string kept = string.Join('\n', SplitLines(result.StandardOutput).Where(allowed.Contains));
+        // Intersect even on exit 2 with partial output, so ignored files never leak through.
+        return result with { StandardOutput = kept, ExitCode = kept.Length == 0 && result.ExitCode < 2 ? 1 : result.ExitCode };
+    }
+
+    internal static IEnumerable<string> SplitLines(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.TrimEnd('\r'));
+
+    private bool RespectIgnore(AIFunctionArguments args) => ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
+}

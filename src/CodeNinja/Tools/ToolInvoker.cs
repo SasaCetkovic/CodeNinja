@@ -1,0 +1,227 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using CodeNinja.Config;
+using Json.Schema;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Tools;
+
+/// <summary>
+/// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
+/// Order: validate arguments against the tool's JSON Schema → invoke (with timeout) → truncate/spill.
+/// Every failure becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
+/// <see cref="FunctionInvocationContext.Terminate"/> is never set.
+/// </summary>
+public sealed class ToolInvoker
+{
+    private readonly string _sessionFolder;
+    private readonly string _sessionId;
+    private readonly ToolSettings _settings;
+    private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
+
+    public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        _sessionFolder = sessionFolder;
+        _sessionId = sessionId;
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+    }
+
+    /// <summary>
+    /// Folder that receives full outputs of truncated results.
+    /// </summary>
+    public string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
+
+    public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var function = context.Function;
+            var arguments = context.Arguments ?? new AIFunctionArguments();
+
+            // 1. Validate arguments against the tool's JSON Schema.
+            string? schemaError = Validate(function, arguments);
+            if (schemaError != null)
+            {
+                return $"error: invalid arguments for {function.Name}: {schemaError}";
+            }
+
+            // 2. Invoke with timeout.
+            string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
+
+            // 3. Truncate and spill.
+            return Truncate(output, context.CallContent?.CallId);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return "error: cancelled";
+        }
+        catch (TimeoutException)
+        {
+            return $"error: timed out after {TimeoutSeconds}s";
+        }
+        catch (Exception ex)
+        {
+            return $"error: {OneLine(ex.Message)}";
+        }
+    }
+
+    private int TimeoutSeconds => _settings.TimeoutSeconds > 0 ? _settings.TimeoutSeconds : 120;
+
+    private async Task<string> InvokeWithTimeoutAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
+
+        Task<object?> invocation = function.InvokeAsync(arguments, callCts.Token).AsTask();
+        try
+        {
+            // WaitAsync also bounds tools that ignore their token.
+            object? result = await invocation.WaitAsync(callCts.Token).ConfigureAwait(false);
+            return ResultToString(result);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && callCts.IsCancellationRequested)
+        {
+            ObserveLater(invocation);
+            throw new TimeoutException();
+        }
+        catch (OperationCanceledException)
+        {
+            ObserveLater(invocation);
+            throw;
+        }
+    }
+
+    private static void ObserveLater(Task task)
+    {
+        _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    private static string ResultToString(object? result) => result switch
+    {
+        null => string.Empty,
+        string s => s,
+        JsonElement { ValueKind: JsonValueKind.String } je => je.GetString() ?? string.Empty,
+        _ => JsonSerializer.Serialize(result, AIJsonUtilities.DefaultOptions)
+    };
+
+    private string? Validate(AIFunction function, AIFunctionArguments arguments)
+    {
+        JsonElement schemaElement = function.JsonSchema;
+        if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        string schemaText = schemaElement.GetRawText();
+        var schema = _schemaCache.GetOrAdd(function.Name + "\n" + schemaText, _ => JsonSchema.Build(schemaElement));
+
+        JsonElement instance = JsonSerializer.SerializeToElement(
+            new Dictionary<string, object?>(arguments, StringComparer.Ordinal),
+            AIJsonUtilities.DefaultOptions);
+
+        var results = schema.Evaluate(instance, new EvaluationOptions { OutputFormat = OutputFormat.List });
+        if (results.IsValid)
+        {
+            return null;
+        }
+
+        return OneLine(FirstError(results) ?? "arguments do not match the schema");
+    }
+
+    private static string? FirstError(EvaluationResults results)
+    {
+        // Applicators (e.g. "properties") report a generic summary at a shallower location than the
+        // keyword that actually failed, so the error at the deepest instance location wins.
+        var best = Flatten(results)
+            .Where(node => node.Errors is { Count: > 0 })
+            .Select(node => (Location: node.InstanceLocation.ToString(), Message: node.Errors!.Values.First()))
+            .OrderByDescending(e => e.Location.Count(c => c == '/'))
+            .FirstOrDefault();
+
+        if (best.Message == null)
+        {
+            return null;
+        }
+
+        return string.IsNullOrEmpty(best.Location) || best.Location == "#" ? best.Message : $"{best.Location}: {best.Message}";
+    }
+
+    private static IEnumerable<EvaluationResults> Flatten(EvaluationResults results)
+    {
+        yield return results;
+        if (results.Details == null)
+        {
+            yield break;
+        }
+        foreach (var child in results.Details)
+        {
+            foreach (var nested in Flatten(child))
+            {
+                yield return nested;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Truncates output to <c>tools.maxResultChars</c>, saving the full text to <c>&lt;sessionId&gt;.spill/&lt;callId&gt;.txt</c>.
+    /// </summary>
+    public string Truncate(string output, string? callId)
+    {
+        int max = _settings.MaxResultChars;
+        if (max <= 0 || output.Length <= max)
+        {
+            return output;
+        }
+
+        string kept = output[..max];
+        string total = output.Length.ToString(CultureInfo.InvariantCulture);
+        string shown = max.ToString(CultureInfo.InvariantCulture);
+
+        try
+        {
+            Directory.CreateDirectory(SpillFolder);
+            string spillPath = WriteSpillFile(SafeFileName(callId), output);
+            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output saved to {spillPath}]";
+        }
+        catch (Exception ex)
+        {
+            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {OneLine(ex.Message)}]";
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>&lt;callId&gt;.txt</c>, or <c>&lt;callId&gt;-&lt;guid&gt;.txt</c> when that name is taken: call ids are only
+    /// unique per protocol client, and an earlier transcript message may still point at the existing file.
+    /// </summary>
+    private string WriteSpillFile(string baseName, string output)
+    {
+        string path = Path.GetFullPath(Path.Combine(SpillFolder, baseName + ".txt"));
+        try
+        {
+            using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+            using var writer = new StreamWriter(stream);
+            writer.Write(output);
+            return path;
+        }
+        catch (IOException) when (File.Exists(path))
+        {
+            path = Path.GetFullPath(Path.Combine(SpillFolder, $"{baseName}-{Guid.CreateVersion7():N}.txt"));
+            File.WriteAllText(path, output);
+            return path;
+        }
+    }
+
+    private static string SafeFileName(string? callId)
+    {
+        string name = string.IsNullOrWhiteSpace(callId) ? Guid.CreateVersion7().ToString() : callId;
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = name.Select(c => invalid.Contains(c) ? '_' : c).ToArray();
+        return new string(chars);
+    }
+
+    private static string OneLine(string text) =>
+        string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+}

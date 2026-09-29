@@ -15,6 +15,16 @@ namespace CodeNinja.Session;
 /// </summary>
 public static class PromptAssembler
 {
+    /// <summary>
+    /// Builds the request's <c>tools</c> parameter for the stable prefix: the tools sorted by name (ordinal).
+    /// Each built-in tool already carries a canonical (key-sorted) schema.
+    /// </summary>
+    public static IReadOnlyList<AITool> BuildToolsParameter(IEnumerable<AITool> tools)
+    {
+        ArgumentNullException.ThrowIfNull(tools);
+        return tools.OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+    }
+
     public static ChatMessage BuildStablePrefix(
         string projectRoot,
         Profile profile,

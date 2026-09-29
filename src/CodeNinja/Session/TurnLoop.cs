@@ -17,20 +17,46 @@ public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = nu
 
 /// <summary>
 /// Executes a prompt turn over the transcript and chat client (AD-2, AD-5).
-/// Streams text and dimmed reasoning, collapses reasoning on answer start,
-/// discards partial messages on failure, and commits completed exchange units.
+/// Streams text and dimmed reasoning, collapses reasoning per round, and commits one exchange unit per
+/// completed round (assistant message + one tool message holding a result for every call, in call order).
+/// On failure/cancel the trailing assistant message is discarded when none of its calls ran; otherwise it is
+/// committed with the results that exist and <c>error: not executed</c> for the rest.
 /// </summary>
 public class TurnLoop
 {
+    public const string NotExecutedResult = "error: not executed";
+
     private readonly Session _session;
     private readonly IChatClient _chatClient;
     private readonly ITerminal _terminal;
+    private readonly IReadOnlyList<AITool>? _tools;
 
-    public TurnLoop(Session session, IChatClient chatClient, ITerminal terminal)
+    public TurnLoop(Session session, IChatClient chatClient, ITerminal terminal, IReadOnlyList<AITool>? tools = null)
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
+        _tools = tools;
+    }
+
+    /// <summary>
+    /// Accumulates one round: the assistant message's content and the results for its calls.
+    /// </summary>
+    private sealed class Round
+    {
+        public readonly StringBuilder Reasoning = new();
+        public readonly StringBuilder Text = new();
+        public readonly Stopwatch ReasoningStopwatch = new();
+        public readonly List<FunctionCallContent> Calls = new();
+        public readonly Dictionary<string, FunctionResultContent> Results = new(StringComparer.Ordinal);
+        public bool HasUpdates;
+        public bool HasReasoning;
+        public bool ReasoningCollapsed;
+        public string? MessageId;
+        public string? Origin;
+        public string? ProtectedReasoning;
+
+        public bool AllCallsAnswered => Calls.Count > 0 && Calls.All(c => Results.ContainsKey(c.CallId));
     }
 
     public async Task<TurnResult> RunTurnAsync(
@@ -52,145 +78,196 @@ public class TurnLoop
         };
         requestMessages.AddRange(_session.Transcript);
 
+        ChatOptions? options = _tools is { Count: > 0 } ? new ChatOptions { Tools = _tools.ToList() } : null;
+
         // 3. Register turn cancellation for Ctrl+C interception (AC)
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);
 
-        var reasoningBuilder = new StringBuilder();
-        var textBuilder = new StringBuilder();
-        var reasoningStopwatch = new Stopwatch();
-        bool hasReasoning = false;
-        bool reasoningCollapsed = false;
-
-        string? messageId = null;
-        string? modelId = null;
-        string? origin = null;
-        string? protectedReasoning = null;
+        var round = new Round();
+        ChatMessage? lastCommitted = null;
 
         try
         {
-            var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, null, linkedCts.Token);
+            var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, options, linkedCts.Token);
 
             await foreach (var update in streamingResponse.WithCancellation(linkedCts.Token).ConfigureAwait(false))
             {
-                messageId ??= update.MessageId;
-                modelId ??= update.ModelId;
-
-                if (update.AdditionalProperties != null &&
-                    update.AdditionalProperties.TryGetValue("cn.origin", out var originObj) &&
-                    originObj is string originStr)
+                var results = update.Contents?.OfType<FunctionResultContent>().ToList() ?? [];
+                if (update.Role == ChatRole.Tool || results.Count > 0)
                 {
-                    origin ??= originStr;
-                }
-
-                bool hasUpdateContents = update.Contents != null && update.Contents.Count > 0;
-
-                if (hasUpdateContents)
-                {
-                    foreach (var content in update.Contents!)
+                    foreach (var frc in results)
                     {
-                        if (content is TextReasoningContent trc)
-                        {
-                            if (!hasReasoning)
-                            {
-                                hasReasoning = true;
-                                reasoningStopwatch.Restart();
-                            }
-
-                            if (!string.IsNullOrEmpty(trc.Text))
-                            {
-                                reasoningBuilder.Append(trc.Text);
-                                _terminal.WriteReasoningDelta(trc.Text);
-                            }
-
-                            if (trc.ProtectedData != null)
-                            {
-                                protectedReasoning ??= trc.ProtectedData.ToString();
-                            }
-                        }
-                        else if (content is TextContent tc)
-                        {
-                            if (hasReasoning && !reasoningCollapsed)
-                            {
-                                reasoningCollapsed = true;
-                                _terminal.CollapseReasoning(reasoningStopwatch.Elapsed);
-                            }
-
-                            if (!string.IsNullOrEmpty(tc.Text))
-                            {
-                                textBuilder.Append(tc.Text);
-                                _terminal.Write(tc.Text);
-                            }
-                        }
-                    }
-                }
-                else if (!string.IsNullOrEmpty(update.Text))
-                {
-                    if (hasReasoning && !reasoningCollapsed)
-                    {
-                        reasoningCollapsed = true;
-                        _terminal.CollapseReasoning(reasoningStopwatch.Elapsed);
+                        round.Results[frc.CallId] = frc;
                     }
 
-                    textBuilder.Append(update.Text);
-                    _terminal.Write(update.Text);
+                    // Round boundary: every call of the current assistant message has its result.
+                    if (round.AllCallsAnswered)
+                    {
+                        lastCommitted = CommitRound(round);
+                        round = new Round();
+                    }
+
+                    // A Ctrl+C during a tool arrives as `error: cancelled` results; stop before the next round.
+                    linkedCts.Token.ThrowIfCancellationRequested();
+                    continue;
                 }
+
+                ProcessAssistantUpdate(round, update);
             }
 
-            if (hasReasoning && !reasoningCollapsed)
+            // Stream end: commit any pending round (missing results → not executed) and the final message.
+            if (round.HasUpdates || lastCommitted == null)
             {
-                reasoningCollapsed = true;
-                _terminal.CollapseReasoning(reasoningStopwatch.Elapsed);
+                lastCommitted = CommitRound(round);
             }
 
-            _terminal.WriteLine();
-
-            // 4. Construct complete assistant message
-            var assistantContents = new List<AIContent>();
-
-            if (reasoningBuilder.Length > 0 || protectedReasoning != null)
-            {
-                var reasoningContent = new TextReasoningContent(reasoningBuilder.ToString())
-                {
-                    ProtectedData = protectedReasoning
-                };
-                assistantContents.Add(reasoningContent);
-            }
-
-            if (textBuilder.Length > 0)
-            {
-                assistantContents.Add(new TextContent(textBuilder.ToString()));
-            }
-
-            var assistantMessage = new ChatMessage(ChatRole.Assistant, assistantContents)
-            {
-                MessageId = messageId
-            };
-
-            if (!string.IsNullOrEmpty(origin))
-            {
-                assistantMessage.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                assistantMessage.AdditionalProperties["cn.origin"] = origin;
-            }
-
-            // 5. Commit assistant exchange unit to transcript (AD-2)
-            _session.CommitAssistantExchange(assistantMessage);
-
-            return TurnResult.Success(assistantMessage);
+            return TurnResult.Success(lastCommitted);
         }
         catch (OperationCanceledException)
         {
-            // Turn cancelled: discard partial assistant message, keep completed units in transcript (AC)
+            // Keep completed units; commit the trailing round only if some of its calls ran (AD-2).
+            CommitIfAnyResult(round);
             _terminal.WriteLine();
             _terminal.WriteError("Turn cancelled.");
             return TurnResult.Cancelled();
         }
         catch (Exception ex)
         {
-            // Provider or turn error: discard partial assistant message, write to stderr, session remains usable (AC)
+            CommitIfAnyResult(round);
             _terminal.WriteLine();
             _terminal.WriteError($"Error: {ex.Message}");
             return TurnResult.Failed(ex);
         }
+    }
+
+    private void ProcessAssistantUpdate(Round round, ChatResponseUpdate update)
+    {
+        round.HasUpdates = true;
+        round.MessageId ??= update.MessageId;
+
+        if (update.AdditionalProperties != null &&
+            update.AdditionalProperties.TryGetValue("cn.origin", out var originObj) &&
+            originObj is string originStr)
+        {
+            round.Origin ??= originStr;
+        }
+
+        if (update.Contents != null && update.Contents.Count > 0)
+        {
+            foreach (var content in update.Contents)
+            {
+                switch (content)
+                {
+                    case TextReasoningContent trc:
+                        if (!round.HasReasoning)
+                        {
+                            round.HasReasoning = true;
+                            round.ReasoningStopwatch.Restart();
+                        }
+
+                        if (!string.IsNullOrEmpty(trc.Text))
+                        {
+                            round.Reasoning.Append(trc.Text);
+                            _terminal.WriteReasoningDelta(trc.Text);
+                        }
+
+                        if (trc.ProtectedData != null)
+                        {
+                            round.ProtectedReasoning ??= trc.ProtectedData.ToString();
+                        }
+                        break;
+
+                    case TextContent tc:
+                        CollapseReasoning(round);
+                        if (!string.IsNullOrEmpty(tc.Text))
+                        {
+                            round.Text.Append(tc.Text);
+                            _terminal.Write(tc.Text);
+                        }
+                        break;
+
+                    case FunctionCallContent fcc:
+                        CollapseReasoning(round);
+                        round.Calls.Add(fcc);
+                        break;
+                }
+            }
+        }
+        else if (!string.IsNullOrEmpty(update.Text))
+        {
+            CollapseReasoning(round);
+            round.Text.Append(update.Text);
+            _terminal.Write(update.Text);
+        }
+    }
+
+    private void CollapseReasoning(Round round)
+    {
+        if (round.HasReasoning && !round.ReasoningCollapsed)
+        {
+            round.ReasoningCollapsed = true;
+            _terminal.CollapseReasoning(round.ReasoningStopwatch.Elapsed);
+        }
+    }
+
+    private void CommitIfAnyResult(Round round)
+    {
+        if (round.Calls.Count > 0 && round.Calls.Any(c => round.Results.ContainsKey(c.CallId)))
+        {
+            CommitRound(round);
+        }
+    }
+
+    /// <summary>
+    /// Builds the round's assistant message and tool-results message and commits them as one unit (AD-2).
+    /// </summary>
+    private ChatMessage CommitRound(Round round)
+    {
+        CollapseReasoning(round);
+        _terminal.WriteLine();
+
+        var assistantContents = new List<AIContent>();
+
+        if (round.Reasoning.Length > 0 || round.ProtectedReasoning != null)
+        {
+            assistantContents.Add(new TextReasoningContent(round.Reasoning.ToString())
+            {
+                ProtectedData = round.ProtectedReasoning
+            });
+        }
+
+        if (round.Text.Length > 0)
+        {
+            assistantContents.Add(new TextContent(round.Text.ToString()));
+        }
+
+        assistantContents.AddRange(round.Calls);
+
+        var assistantMessage = new ChatMessage(ChatRole.Assistant, assistantContents)
+        {
+            MessageId = round.MessageId
+        };
+
+        if (!string.IsNullOrEmpty(round.Origin))
+        {
+            assistantMessage.AdditionalProperties ??= new AdditionalPropertiesDictionary();
+            assistantMessage.AdditionalProperties["cn.origin"] = round.Origin;
+        }
+
+        IReadOnlyList<ChatMessage>? functionResults = null;
+        if (round.Calls.Count > 0)
+        {
+            var resultContents = round.Calls
+                .Select(call => round.Results.TryGetValue(call.CallId, out var frc)
+                    ? frc
+                    : new FunctionResultContent(call.CallId, NotExecutedResult))
+                .Cast<AIContent>()
+                .ToList();
+            functionResults = [new ChatMessage(ChatRole.Tool, resultContents)];
+        }
+
+        _session.CommitAssistantExchange(assistantMessage, functionResults);
+        return assistantMessage;
     }
 }

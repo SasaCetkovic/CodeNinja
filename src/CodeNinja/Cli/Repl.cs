@@ -1,6 +1,7 @@
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
@@ -21,16 +22,32 @@ public class Repl
     private readonly Session.Session _session;
     private IChatClient _currentClient;
     private ChatMessage _currentPrefix;
+    private readonly IReadOnlyList<AITool> _tools;
+    private readonly ToolSettings _toolSettings;
+    private readonly ToolInvoker _toolInvoker;
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
+
+    /// <summary>
+    /// The client turns run through: the profile's protocol client wrapped in FICC with the choke point.
+    /// </summary>
+    public IChatClient Client => _currentClient;
+
+    /// <summary>
+    /// The session's tools parameter (part of the stable prefix), sorted by name.
+    /// </summary>
+    public IReadOnlyList<AITool> Tools => _tools;
+
+    public ToolInvoker ToolInvoker => _toolInvoker;
 
     public Repl(
         string projectRoot,
         Settings settings,
         Profile initialProfile,
         ITerminal terminal,
-        Func<Profile, IChatClient>? clientFactory = null)
+        Func<Profile, IChatClient>? clientFactory = null,
+        string? sessionFolder = null)
     {
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -40,7 +57,16 @@ public class Repl
         _clientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(), p));
 
         _session = new Session.Session(_projectRoot, _currentProfile);
-        _currentClient = _clientFactory(_currentProfile);
+
+        // Tools and the choke point are built once per session (AD-5, AD-7).
+        _toolSettings = _settings.Tools ?? new ToolSettings();
+        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings));
+        _toolInvoker = new ToolInvoker(
+            sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot),
+            _session.SessionId,
+            _toolSettings);
+
+        _currentClient = CreateClient(_currentProfile);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_projectRoot, _currentProfile);
     }
 
@@ -77,12 +103,15 @@ public class Repl
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var turnLoop = new TurnLoop(_session, _currentClient, _terminal);
+            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
             await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken).ConfigureAwait(false);
         }
 
         return 0;
     }
+
+    private IChatClient CreateClient(Profile profile) =>
+        FunctionInvocation.Wrap(_clientFactory(profile), _toolSettings, _toolInvoker);
 
     private bool HandleSlashCommand(string input)
     {
@@ -131,7 +160,7 @@ public class Repl
                     var resolved = ProfileResolver.ResolveProfile(_settings, profileName);
                     _currentProfile = resolved;
                     _session.CurrentProfile = resolved;
-                    _currentClient = _clientFactory(resolved);
+                    _currentClient = CreateClient(resolved);
                     _currentPrefix = PromptAssembler.BuildStablePrefix(_projectRoot, resolved);
                     _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
                 }
