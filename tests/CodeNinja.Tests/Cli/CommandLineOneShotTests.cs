@@ -1,0 +1,641 @@
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Session;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace CodeNinja.Tests.Cli;
+
+[Collection("SequentialCli")]
+public sealed class CommandLineOneShotTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-cli-oneshot-" + Guid.NewGuid().ToString("N"));
+    private readonly string _projectRoot;
+    private readonly string _stateHome;
+    private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+    private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+
+    public CommandLineOneShotTests()
+    {
+        _projectRoot = Path.Combine(_root, "project");
+        _stateHome = Path.Combine(_root, "state");
+        Directory.CreateDirectory(Path.Combine(_projectRoot, ".codeninja"));
+        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
+        {
+            "defaultProfile": "mock",
+            "profiles": {
+                "mock": {
+                    "modelId": "mock-model",
+                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
+                }
+            }
+        }
+        """);
+
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
+        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _stateHome);
+    }
+
+    public void Dispose()
+    {
+        Program.ClientFactoryOverride = null;
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
+        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
+        if (Directory.Exists(_root))
+        {
+            try
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
+
+    private static (int ExitCode, string Stdout, string Stderr) RunMain(params string[] args)
+    {
+        var originalOut = Console.Out;
+        var originalErr = Console.Error;
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Console.SetOut(stdout);
+        Console.SetError(stderr);
+        try
+        {
+            int exitCode = Program.Main(args);
+            return (exitCode, stdout.ToString(), stderr.ToString());
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalErr);
+        }
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunMainWithStdin(string stdin, params string[] args)
+    {
+        var originalIn = Console.In;
+        var originalOut = Console.Out;
+        var originalErr = Console.Error;
+        var originalRedirect = Program.IsInputRedirectedOverride;
+        using var stdinReader = new StringReader(stdin);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        Console.SetIn(stdinReader);
+        Console.SetOut(stdout);
+        Console.SetError(stderr);
+        Program.IsInputRedirectedOverride = () => true;
+        try
+        {
+            int exitCode = Program.Main(args);
+            return (exitCode, stdout.ToString(), stderr.ToString());
+        }
+        finally
+        {
+            Program.IsInputRedirectedOverride = originalRedirect;
+            Console.SetIn(originalIn);
+            Console.SetOut(originalOut);
+            Console.SetError(originalErr);
+        }
+    }
+
+    private class OneShotMockChatClient : IChatClient
+    {
+        private readonly Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>> _streamingHandler;
+
+        public OneShotMockChatClient(string responseText)
+        {
+            _streamingHandler = _ => SingleResponse(responseText);
+        }
+
+        public OneShotMockChatClient(Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>> streamingHandler)
+        {
+            _streamingHandler = streamingHandler;
+        }
+
+        public ChatClientMetadata Metadata { get; } = new("mock", new Uri("https://mock.example.com"), "mock-model");
+
+        private static async IAsyncEnumerable<ChatResponseUpdate> SingleResponse(string text)
+        {
+            yield return new ChatResponseUpdate
+            {
+                Contents = [new TextContent(text)],
+                Role = ChatRole.Assistant
+            };
+            await Task.Yield();
+        }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> chatMessages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            throw new NotImplementedException();
+        }
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> chatMessages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            return _streamingHandler(chatMessages);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void OneShot_PromptViaFlag_OutputsOnlyFinalAnswerToStdout_StatusToStderr_Exit0()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("The answer is 42.");
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "What is the meaning of life?");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("The answer is 42.\n", stdout);
+        Assert.Contains("CodeNinja initialized for repository", stderr);
+        Assert.DoesNotContain("The answer is 42.", stderr);
+        Assert.DoesNotContain(">", stdout);
+        Assert.DoesNotContain("CodeNinja initialized for repository", stdout);
+    }
+
+    [Fact]
+    public void OneShot_PromptViaLongFlag_OutputsOnlyFinalAnswerToStdout()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Response from --prompt");
+
+        var (exitCode, stdout, stderr) = RunMain("--prompt", "Explain quantum computing");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("Response from --prompt\n", stdout);
+        Assert.Contains("CodeNinja initialized for repository", stderr);
+    }
+
+    [Fact]
+    public void OneShot_PromptViaStdin_OutputsOnlyFinalAnswerToStdout_Exit0()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Answer from piped stdin.");
+
+        var (exitCode, stdout, stderr) = RunMainWithStdin("Tell me a joke\n");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("Answer from piped stdin.\n", stdout);
+        Assert.Contains("CodeNinja initialized for repository", stderr);
+        Assert.DoesNotContain("Answer from piped stdin.", stderr);
+    }
+
+    [Fact]
+    public void OneShot_DefaultMode_IsAsk()
+    {
+        CliRequest? captured = null;
+        var root = CommandLineBuilder.BuildRootCommand(req => { captured = req; return 0; });
+
+        int exitCode = root.Parse(new[] { "-p", "hello" }).Invoke();
+
+        Assert.Equal(0, exitCode);
+        Assert.NotNull(captured);
+        Assert.Equal("ask", captured!.Mode);
+        Assert.Equal("hello", captured.Prompt);
+    }
+
+    [Theory]
+    [InlineData("ask")]
+    [InlineData("ASK")]
+    public void OneShot_ExplicitValidMode_Accepted_Exit0(string mode)
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("OK");
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", mode);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("OK\n", stdout);
+    }
+
+    [Theory]
+    [InlineData("plan")]
+    [InlineData("edit")]
+    public void OneShot_UnavailableMode_Exits2_ReportsToStderr_NothingOnStdout(string mode)
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", mode);
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains($"Mode '{mode}' is not available yet.", stderr);
+    }
+
+    [Fact]
+    public void OneShot_UnknownMode_Exits2_ReportsToStderr_NothingOnStdout()
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "invalid");
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Mode 'invalid' is not available yet.", stderr);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void OneShot_EmptyPromptViaFlag_Exits2_ReportsToStderr_NothingOnStdout(string emptyPrompt)
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", emptyPrompt);
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Prompt cannot be empty.", stderr);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   \n")]
+    public void OneShot_EmptyPromptViaStdin_Exits2_ReportsToStderr_NothingOnStdout(string emptyStdin)
+    {
+        var (exitCode, stdout, stderr) = RunMainWithStdin(emptyStdin);
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Prompt cannot be empty.", stderr);
+    }
+
+    [Fact]
+    public void OneShot_UnknownCliOption_Exits2_ReportsToStderr_NothingOnStdout()
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--unknown-option");
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("unrecognized", stderr, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void OneShot_ProviderFailure_Exits1_ReportsToStderr_NothingOnStdout()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => ThrowErrorAsync("Provider connection lost"));
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "trigger error");
+
+        Assert.Equal(1, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Error: Provider connection lost", stderr);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ThrowErrorAsync(string message)
+    {
+        await Task.Yield();
+        throw new HttpRequestException(message);
+#pragma warning disable CS0162
+        yield break;
+#pragma warning restore CS0162
+    }
+
+    [Fact]
+    public void OneShot_TurnCancellation_Exits1_ReportsToStderr_NothingOnStdout()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => ThrowCancelAsync());
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "trigger cancel");
+
+        Assert.Equal(1, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Turn cancelled.", stderr);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> ThrowCancelAsync()
+    {
+        await Task.Yield();
+        throw new OperationCanceledException();
+#pragma warning disable CS0162
+        yield break;
+#pragma warning restore CS0162
+    }
+
+    [Fact]
+    public void OneShot_SessionPersisted_AndCanBeResumed()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Persisted answer.");
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "What is stored?");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("Persisted answer.\n", stdout);
+
+        // Verify session file exists in state folder
+        string? latestSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(latestSession);
+
+        var (store, loaded) = SessionStore.Open(latestSession!);
+        using (store)
+        {
+            Assert.Equal(2, loaded.Units.Count);
+            Assert.IsType<UserExchangeUnit>(loaded.Units[0]);
+            var userUnit = (UserExchangeUnit)loaded.Units[0];
+            Assert.Equal("What is stored?", userUnit.UserMessage.Text);
+
+            Assert.IsType<AssistantExchangeUnit>(loaded.Units[1]);
+            var assistantUnit = (AssistantExchangeUnit)loaded.Units[1];
+            Assert.Equal("Persisted answer.", assistantUnit.AssistantMessage.Text);
+        }
+
+        // Test resume via codeninja --resume
+        var (resumeExit, resumeStdout, resumeStderr) = RunMain("--resume");
+        Assert.True(resumeExit == 0, resumeStderr);
+    }
+
+    [Fact]
+    public async Task OneShotTerminal_SuppressesIntermediateOutputFromStdout()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        terminal.Write("intermediate chunk");
+        terminal.WriteLine(" intermediate line");
+
+        Assert.Empty(stdout.ToString());
+        Assert.Empty(stderr.ToString());
+
+        terminal.DeliverFinalAnswer("final answer");
+
+        Assert.Equal("final answer\n", stdout.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_DeliverFinalAnswer_DoesNotAddDuplicateTrailingNewline()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        terminal.DeliverFinalAnswer("already has newline\n");
+
+        Assert.Equal("already has newline\n", stdout.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_ReasoningDefaultsDisabled_EmitsNothing()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        Assert.False(terminal.ReasoningVisible);
+
+        terminal.WriteReasoningDelta("thinking deeply");
+        terminal.CollapseReasoning(TimeSpan.FromSeconds(2));
+
+        Assert.Empty(stdout.ToString());
+        Assert.Empty(stderr.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_ReasoningEnabled_EmitsToStderr()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr)
+        {
+            ReasoningVisible = true
+        };
+
+        terminal.WriteReasoningDelta("thinking deeply");
+        terminal.CollapseReasoning(TimeSpan.FromSeconds(2));
+
+        Assert.Empty(stdout.ToString());
+        string err = stderr.ToString();
+        Assert.Contains("thinking deeply", err);
+        Assert.Contains("thought for 2s", err);
+    }
+
+    [Fact]
+    public void OneShotTerminal_WriteRetry_EmitsToStderr()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        terminal.WriteRetry("malformed tool call");
+
+        Assert.Empty(stdout.ToString());
+        Assert.Equal("↻ retrying: malformed tool call\n", stderr.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_WriteError_EmitsToStderr()
+    {
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        terminal.WriteError("Error: something failed");
+
+        Assert.Empty(stdout.ToString());
+        Assert.Equal("Error: something failed\n", stderr.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_ReadLine_ReturnsNull()
+    {
+        using var terminal = new OneShotTerminal();
+        Assert.Null(terminal.ReadLine());
+    }
+
+    [Fact]
+    public async Task RunOneShotAsync_MultiRound_OnlyFinalAnswerOnStdout()
+    {
+        int callCount = 0;
+        var client = new OneShotMockChatClient(chatMessages =>
+        {
+            callCount++;
+            if (callCount == 1)
+            {
+                // Round 1: Model calls a tool and produces intermediate text
+                return StreamRound1();
+            }
+            // Round 2: Model gives final answer
+            return StreamRound2();
+        });
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        using var terminal = new OneShotTerminal(stdout, stderr);
+
+        var settings = new Settings(
+            DefaultProfile: "mock",
+            Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mock"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"))
+            });
+
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["mock"],
+            terminal,
+            clientFactory: _ => client,
+            sessionFolder: SessionFolder);
+
+        int exitCode = await repl.RunOneShotAsync("find the answer");
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("The final answer after tool execution.\n", stdout.ToString());
+        Assert.DoesNotContain("Thinking about searching", stdout.ToString());
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamRound1()
+    {
+        yield return new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents =
+            [
+                new TextContent("Thinking about searching..."),
+                new FunctionCallContent("call_1", "Glob", new Dictionary<string, object?> { ["pattern"] = "*.cs" })
+            ]
+        };
+        await Task.Yield();
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamRound2()
+    {
+        yield return new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents = [new TextContent("The final answer after tool execution.")]
+        };
+        await Task.Yield();
+    }
+
+    [Fact]
+    public void OneShot_Resume_WithPromptFlag_ContinuesSession_Exit0()
+    {
+        int turn = 0;
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(msgs =>
+        {
+            turn++;
+            return SingleTextUpdate($"Answer for turn {turn}");
+        });
+
+        // Turn 1: Initial one-shot run
+        var (exitCode1, stdout1, stderr1) = RunMain("-p", "First prompt");
+        Assert.Equal(0, exitCode1);
+        Assert.Equal("Answer for turn 1\n", stdout1);
+
+        // Turn 2: Resume with -p
+        var (exitCode2, stdout2, stderr2) = RunMain("--resume", "-p", "Second prompt");
+        Assert.Equal(0, exitCode2);
+        Assert.Equal("Answer for turn 2\n", stdout2);
+
+        // Verify session now has 4 units
+        string? latestSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(latestSession);
+
+        var (store, loaded) = SessionStore.Open(latestSession!);
+        using (store)
+        {
+            Assert.Equal(4, loaded.Units.Count);
+            Assert.Equal("First prompt", ((UserExchangeUnit)loaded.Units[0]).UserMessage.Text);
+            Assert.Equal("Answer for turn 1", ((AssistantExchangeUnit)loaded.Units[1]).AssistantMessage.Text);
+            Assert.Equal("Second prompt", ((UserExchangeUnit)loaded.Units[2]).UserMessage.Text);
+            Assert.Equal("Answer for turn 2", ((AssistantExchangeUnit)loaded.Units[3]).AssistantMessage.Text);
+        }
+    }
+
+    [Fact]
+    public void OneShot_Resume_WithPipedStdin_ContinuesSession_Exit0()
+    {
+        int turn = 0;
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(msgs =>
+        {
+            turn++;
+            return SingleTextUpdate($"Answer for turn {turn}");
+        });
+
+        // Turn 1: Initial one-shot run
+        var (exitCode1, stdout1, stderr1) = RunMain("-p", "First prompt");
+        Assert.Equal(0, exitCode1);
+
+        // Turn 2: Resume with piped stdin
+        var (exitCode2, stdout2, stderr2) = RunMainWithStdin("Second prompt from stdin\n", "--resume");
+        Assert.Equal(0, exitCode2);
+        Assert.Equal("Answer for turn 2\n", stdout2);
+
+        // Verify session continuation
+        string? latestSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(latestSession);
+
+        var (store, loaded) = SessionStore.Open(latestSession!);
+        using (store)
+        {
+            Assert.Equal(4, loaded.Units.Count);
+            Assert.Equal("Second prompt from stdin", ((UserExchangeUnit)loaded.Units[2]).UserMessage.Text);
+        }
+    }
+
+    [Fact]
+    public void OneShot_Resume_InvalidResumeId_WithPromptFlag_Exits2()
+    {
+        string fakeId = Guid.CreateVersion7().ToString();
+        var (exitCode, stdout, stderr) = RunMain("--resume", fakeId, "-p", "hello");
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains($"session not found: {fakeId}", stderr);
+    }
+
+    [Fact]
+    public void OneShot_UnknownProfile_Exits2_ReportsToStderr_NothingOnStdout()
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--profile", "non-existent-profile");
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("non-existent-profile", stderr);
+    }
+
+    [Fact]
+    public void OneShotTerminal_HandleCancelKey_FirstCancel_CancelsToken()
+    {
+        using var terminal = new OneShotTerminal();
+        using var cts = new CancellationTokenSource();
+        using var registration = terminal.RegisterTurnCancellation(cts);
+
+        Assert.False(cts.IsCancellationRequested);
+
+        terminal.HandleCancelKey(null);
+
+        Assert.True(cts.IsCancellationRequested);
+    }
+
+    [Fact]
+    public void OneShotTerminal_HandleCancelKey_SecondCancel_InvokesExitCallback()
+    {
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(onExit: code => exitCode = code);
+        using var cts = new CancellationTokenSource();
+        using var registration = terminal.RegisterTurnCancellation(cts);
+
+        // First Ctrl+C cancels the active CTS
+        terminal.HandleCancelKey(null);
+        Assert.True(cts.IsCancellationRequested);
+        Assert.Null(exitCode);
+
+        // Second Ctrl+C triggers exit with code 1
+        terminal.HandleCancelKey(null);
+        Assert.Equal(1, exitCode);
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> SingleTextUpdate(string text)
+    {
+        yield return new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            Contents = [new TextContent(text)]
+        };
+        await Task.Yield();
+    }
+}

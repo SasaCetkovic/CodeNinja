@@ -13,7 +13,9 @@ public sealed record CliRequest(
     Profile? Profile,
     string? ProfileName,
     bool Resume,
-    string? ResumeId);
+    string? ResumeId,
+    string? Prompt = null,
+    string? Mode = "ask");
 
 public static class CommandLineBuilder
 {
@@ -40,6 +42,18 @@ public static class CommandLineBuilder
             Arity = ArgumentArity.ZeroOrOne
         };
         rootCommand.Add(resumeOption);
+
+        var promptOption = new Option<string?>("--prompt", "-p")
+        {
+            Description = "Prompt to execute in one-shot mode"
+        };
+        rootCommand.Add(promptOption);
+
+        var modeOption = new Option<string?>("--mode")
+        {
+            Description = "Execution mode (default: ask)"
+        };
+        rootCommand.Add(modeOption);
 
         // Subcommand: profiles
         var profilesCommand = new Command("profiles", "List and manage model profiles");
@@ -126,13 +140,38 @@ public static class CommandLineBuilder
                 bool resume = parseResult.GetResult(resumeOption) != null;
                 string? resumeId = resume ? parseResult.GetValue(resumeOption) : null;
 
+                bool promptSpecified = parseResult.GetResult(promptOption) != null;
+                string? prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
+                if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
+                {
+                    Console.Error.WriteLine("Prompt cannot be empty.");
+                    return 2;
+                }
+
+                string? mode = parseResult.GetValue(modeOption);
+                if (mode != null)
+                {
+                    if (!string.Equals(mode, "ask", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.Error.WriteLine($"Mode '{mode}' is not available yet.");
+                        return 2;
+                    }
+                    mode = "ask";
+                }
+                else
+                {
+                    mode = "ask";
+                }
+
                 return onExecute(new CliRequest(
                     projectRoot,
                     settings,
                     resolvedProfile,
                     string.IsNullOrEmpty(profileName) ? null : profileName,
                     resume,
-                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId));
+                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
+                    prompt,
+                    mode));
             }
             catch (SettingsValidationException ex)
             {
@@ -144,9 +183,33 @@ public static class CommandLineBuilder
                 Console.Error.WriteLine(ex.Message);
                 return 2;
             }
+            catch (KeyNotFoundException ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
         });
 
         return rootCommand;
+    }
+
+    /// <summary>
+    /// Parses the command-line arguments and invokes the appropriate action.
+    /// If there are parse errors (e.g. unrecognized options), writes them to stderr and returns exit code 2.
+    /// </summary>
+    public static int ParseAndInvoke(RootCommand rootCommand, string[] args)
+    {
+        var parseResult = rootCommand.Parse(args);
+        if (parseResult.Errors.Count > 0)
+        {
+            foreach (var error in parseResult.Errors)
+            {
+                Console.Error.WriteLine(error.Message);
+            }
+            return 2;
+        }
+
+        return parseResult.Invoke();
     }
 
     public static void PrintProfiles(Settings settings)

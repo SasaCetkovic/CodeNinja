@@ -1,11 +1,18 @@
 using System.Runtime.InteropServices;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using Microsoft.Extensions.AI;
 
 namespace CodeNinja;
 
 public class Program
 {
+    public static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
+    public static Func<bool>? IsInputRedirectedOverride { get; set; }
+
+    private static bool IsInputRedirected() =>
+        IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
+
     public static int Main(string[] args)
     {
         // Check Windows first: v1 supports Linux and macOS only (NFR1, AD-17)
@@ -34,7 +41,7 @@ public class Program
 
         try
         {
-            return rootCommand.Parse(args).Invoke();
+            return CommandLineBuilder.ParseAndInvoke(rootCommand, args);
         }
         catch (SettingsValidationException ex)
         {
@@ -46,7 +53,12 @@ public class Program
             Console.Error.WriteLine(ex.Message);
             return 2;
         }
-        catch (Exception ex) when (ex.InnerException is SettingsValidationException || ex.InnerException is UnsetEnvironmentVariableException)
+        catch (KeyNotFoundException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex.InnerException is SettingsValidationException || ex.InnerException is UnsetEnvironmentVariableException || ex.InnerException is KeyNotFoundException)
         {
             Console.Error.WriteLine(ex.InnerException.Message);
             return 2;
@@ -55,10 +67,67 @@ public class Program
 
     private static int Run(CliRequest request)
     {
-        Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
-
         var settings = request.Settings;
         string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
+
+        bool isOneShot = request.Prompt != null;
+        string? prompt = request.Prompt;
+
+        if (!isOneShot && IsInputRedirected())
+        {
+            string stdinContent = Console.In.ReadToEnd();
+            if (string.IsNullOrWhiteSpace(stdinContent))
+            {
+                Console.Error.WriteLine("Prompt cannot be empty.");
+                return 2;
+            }
+            isOneShot = true;
+            prompt = stdinContent.TrimEnd('\r', '\n');
+        }
+
+        if (isOneShot)
+        {
+            if (string.IsNullOrWhiteSpace(prompt))
+            {
+                Console.Error.WriteLine("Prompt cannot be empty.");
+                return 2;
+            }
+
+            if (!string.Equals(request.Mode, "ask", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"Mode '{request.Mode}' is not available yet.");
+                return 2;
+            }
+
+            Console.Error.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+
+            if (request.Resume)
+            {
+                Profile resumeProfile = request.Profile
+                    ?? settings.Profiles?.GetValueOrDefault(profileName)
+                    ?? new Profile();
+                using var terminal = new OneShotTerminal();
+                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
+
+                if (!repl.Resume(request.ResumeId, request.ProfileName))
+                {
+                    return 2;
+                }
+
+                return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
+            }
+            else
+            {
+                Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                using var terminal = new OneShotTerminal();
+                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
+
+                return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
+            }
+        }
+
+        // Interactive / resume path
+        Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
 
         if (!request.Resume)
         {
@@ -70,7 +139,7 @@ public class Program
 
             Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
             using var terminal = new ConsoleTerminal();
-            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, profileName: profileName);
+            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName);
             return repl.RunAsync().GetAwaiter().GetResult();
         }
 
@@ -80,7 +149,7 @@ public class Program
             ?? settings.Profiles?.GetValueOrDefault(profileName)
             ?? new Profile();
         using var resumeTerminal = new ConsoleTerminal();
-        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, profileName: profileName))
+        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName))
         {
             if (!repl.Resume(request.ResumeId, request.ProfileName))
             {

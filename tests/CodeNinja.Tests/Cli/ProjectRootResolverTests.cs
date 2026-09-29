@@ -3,6 +3,7 @@ using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
+[Collection("SequentialCli")]
 public class ProjectRootResolverTests
 {
     private class FakeProcessRunner : IProcessRunner

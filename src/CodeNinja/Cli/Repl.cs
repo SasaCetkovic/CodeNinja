@@ -139,6 +139,42 @@ public class Repl : IDisposable
         return 0;
     }
 
+    /// <summary>
+    /// Executes a single one-shot prompt turn over <see cref="TurnLoop"/> (AD-14), persisting the exchange
+    /// units to <see cref="SessionStore"/>.
+    /// Returns 0 on success (with the final answer delivered to stdout via terminal) or 1 on turn failure/cancellation.
+    /// </summary>
+    public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+
+        var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken).ConfigureAwait(false);
+
+        if (result.IsSuccess)
+        {
+            string answer = result.AssistantMessage?.Text ?? string.Empty;
+            if (_terminal is OneShotTerminal oneShotTerminal)
+            {
+                oneShotTerminal.DeliverFinalAnswer(answer);
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(answer))
+                {
+                    _terminal.Write(answer);
+                    if (!answer.EndsWith('\n'))
+                    {
+                        _terminal.WriteLine();
+                    }
+                }
+            }
+            return 0;
+        }
+
+        return 1;
+    }
+
     private IChatClient CreateClient(Profile profile) =>
         FunctionInvocation.Wrap(
             new RepairChatClient(_clientFactory(profile), _maxRepairs, a => _diagnostics.Write("retry", a)),
