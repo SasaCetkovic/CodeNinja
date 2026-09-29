@@ -10,6 +10,8 @@
 !tests/
 !tests/**
 
+.DS_Store
+
 # Build outputs
 **/bin/
 **/obj/
