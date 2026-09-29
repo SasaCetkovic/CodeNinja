@@ -11,7 +11,8 @@ public class ProjectRootResolver
 
     public string ResolveProjectRoot(string? currentWorkingDirectory = null)
     {
-        var cwd = currentWorkingDirectory ?? Directory.GetCurrentDirectory();
+        string? envRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        var cwd = currentWorkingDirectory ?? (!string.IsNullOrEmpty(envRoot) ? envRoot : Directory.GetCurrentDirectory());
 
         var result = _processRunner.Run("git", "rev-parse --show-toplevel", cwd);
         if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))

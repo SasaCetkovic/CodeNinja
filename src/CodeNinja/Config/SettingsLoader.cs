@@ -1,0 +1,666 @@
+using System.Text.Json;
+
+namespace CodeNinja.Config;
+
+/// <summary>
+/// Loads and merges layered settings files with XDG path resolution, strict validation, and AD-13 merge rules.
+/// </summary>
+public static class SettingsLoader
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    /// <summary>
+    /// Loads the resolved settings for a project repository.
+    /// Precedence: CLI flags > project local > project > user XDG > defaults.
+    /// </summary>
+    public static Settings Load(string projectRoot, Settings? cliOverrides = null, string? xdgConfigHomeOverride = null)
+    {
+        // 1. Built-in defaults
+        var settings = BuiltInProfiles.GetDefaultSettings();
+
+        // 2. User XDG settings: $XDG_CONFIG_HOME/codeninja/settings.json (or ~/.config/codeninja/settings.json)
+        string userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride);
+        if (File.Exists(userConfigPath))
+        {
+            var userSettings = LoadAndValidateSettingsFile(userConfigPath);
+            settings = MergeSettings(settings, userSettings);
+        }
+
+        // 3. User Claude settings: ~/.claude/settings.json (hooks only, if claude.hooks is on)
+        if (settings.Claude?.Hooks ?? true)
+        {
+            string userClaudePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
+            if (File.Exists(userClaudePath))
+            {
+                var claudeHooks = LoadClaudeHooks(userClaudePath);
+                if (claudeHooks != null)
+                {
+                    settings = MergeHooks(settings, claudeHooks);
+                }
+            }
+        }
+
+        // 4. Project settings: .codeninja/settings.json
+        string projectConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.json");
+        if (File.Exists(projectConfigPath))
+        {
+            var projectSettings = LoadAndValidateSettingsFile(projectConfigPath);
+            settings = MergeSettings(settings, projectSettings);
+        }
+
+        // 5. Project Claude settings: .claude/settings.json (hooks only, if claude.hooks is on)
+        if (settings.Claude?.Hooks ?? true)
+        {
+            string projectClaudePath = Path.Combine(projectRoot, ".claude", "settings.json");
+            if (File.Exists(projectClaudePath))
+            {
+                var claudeHooks = LoadClaudeHooks(projectClaudePath);
+                if (claudeHooks != null)
+                {
+                    settings = MergeHooks(settings, claudeHooks);
+                }
+            }
+        }
+
+        // 6. Project local settings: .codeninja/settings.local.json
+        string localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
+        if (File.Exists(localConfigPath))
+        {
+            var localSettings = LoadAndValidateSettingsFile(localConfigPath);
+            settings = MergeSettings(settings, localSettings);
+        }
+
+        // 7. Project local Claude settings: .claude/settings.local.json (hooks only, if claude.hooks is on)
+        if (settings.Claude?.Hooks ?? true)
+        {
+            string localClaudePath = Path.Combine(projectRoot, ".claude", "settings.local.json");
+            if (File.Exists(localClaudePath))
+            {
+                var claudeHooks = LoadClaudeHooks(localClaudePath);
+                if (claudeHooks != null)
+                {
+                    settings = MergeHooks(settings, claudeHooks);
+                }
+            }
+        }
+
+        // 8. CLI flags on top
+        if (cliOverrides != null)
+        {
+            settings = MergeSettings(settings, cliOverrides);
+        }
+
+        return settings;
+    }
+
+    /// <summary>
+    /// Resolves the user XDG configuration path.
+    /// </summary>
+    public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null)
+    {
+        string? xdgHome = xdgConfigHomeOverride ?? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgHome))
+        {
+            return Path.Combine(xdgHome, "codeninja", "settings.json");
+        }
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(home, ".config", "codeninja", "settings.json");
+    }
+
+    /// <summary>
+    /// Loads a settings file and strictly validates that it contains no unknown keys or invalid value types.
+    /// </summary>
+    public static Settings LoadAndValidateSettingsFile(string filePath)
+    {
+        string jsonText = File.ReadAllText(filePath);
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(jsonText);
+        }
+        catch (JsonException ex)
+        {
+            throw new SettingsValidationException(filePath, "syntax", ex.Message);
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new SettingsValidationException(filePath, "root", "Root must be a JSON object");
+            }
+
+            ValidateRootElement(filePath, doc.RootElement);
+
+            try
+            {
+                var settings = JsonSerializer.Deserialize<Settings>(jsonText, JsonOptions);
+                return settings ?? new Settings();
+            }
+            catch (JsonException ex)
+            {
+                string key = ex.Path ?? "unknown";
+                throw new SettingsValidationException(filePath, key, ex.Message);
+            }
+        }
+    }
+
+    private static void ValidateRootElement(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string propName = property.Name;
+            switch (propName.ToLowerInvariant())
+            {
+                case "defaultprofile":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.String);
+                    break;
+                case "profiles":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateProfilesObject(filePath, property.Value);
+                    break;
+                case "providers":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateProvidersObject(filePath, property.Value);
+                    break;
+                case "tools":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateToolsObject(filePath, property.Value);
+                    break;
+                case "hooks":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateHooksObject(filePath, property.Value);
+                    break;
+                case "jev":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateJevObject(filePath, property.Value);
+                    break;
+                case "mcp":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateMcpObject(filePath, property.Value);
+                    break;
+                case "codeintel":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateCodeIntelObject(filePath, property.Value);
+                    break;
+                case "search":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateSearchObject(filePath, property.Value);
+                    break;
+                case "claude":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateClaudeObject(filePath, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, propName, $"Unknown key '{propName}'");
+            }
+        }
+    }
+
+    private static void ValidateToolsObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"tools.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "maxresultchars":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateSearchObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"search.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "respectignore":
+                    CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateClaudeObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"claude.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "hooks":
+                case "skills":
+                case "agents":
+                    CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateCodeIntelObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"codeIntel.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "repomaptokens":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateJevObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"jev.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "timeout":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                case "preview":
+                    CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                case "model":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                    break;
+                case "rerank":
+                case "route":
+                case "hint":
+                case "askbrake":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    ValidateJevPointObject(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateJevPointObject(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "threshold":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateMcpObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"mcp.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "servers":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateHooksObject(string filePath, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"hooks.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "askdefault":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                    break;
+                case "maxstopcontinuations":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                case "sessionstart":
+                case "userpromptsubmit":
+                case "pretooluse":
+                case "posttooluse":
+                case "stop":
+                case "subagentstop":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Array);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
+    {
+        foreach (var profileProp in profilesElement.EnumerateObject())
+        {
+            string profileName = profileProp.Name;
+            if (profileProp.Value.ValueKind != JsonValueKind.Object)
+            {
+                throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");
+            }
+
+            foreach (var field in profileProp.Value.EnumerateObject())
+            {
+                string key = $"profiles.{profileName}.{field.Name}";
+                switch (field.Name.ToLowerInvariant())
+                {
+                    case "modelid":
+                    case "protocol":
+                    case "reasoningeffort":
+                    case "promptvariant":
+                    case "editformat":
+                    case "apikey":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
+                        break;
+                    case "provider":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
+                        ValidateProviderDetails(filePath, key, field.Value);
+                        break;
+                    case "sampling":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
+                        ValidateSamplingDetails(filePath, key, field.Value);
+                        break;
+                    case "extras":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
+                        break;
+                    default:
+                        throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
+                }
+            }
+        }
+    }
+
+    private static void ValidateProviderDetails(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var prop in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{prop.Name}";
+            switch (prop.Name.ToLowerInvariant())
+            {
+                case "endpoint":
+                case "apikey":
+                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.String);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{prop.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateSamplingDetails(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var prop in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{prop.Name}";
+            switch (prop.Name.ToLowerInvariant())
+            {
+                case "temperature":
+                case "topp":
+                case "topk":
+                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.Number);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{prop.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateProvidersObject(string filePath, JsonElement providersElement)
+    {
+        foreach (var providerProp in providersElement.EnumerateObject())
+        {
+            string providerName = providerProp.Name;
+            if (providerProp.Value.ValueKind != JsonValueKind.Object)
+            {
+                throw new SettingsValidationException(filePath, $"providers.{providerName}", "Provider must be a JSON object");
+            }
+
+            ValidateProviderDetails(filePath, $"providers.{providerName}", providerProp.Value);
+        }
+    }
+
+    private static void CheckBooleanValue(string filePath, string key, JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.True && value.ValueKind != JsonValueKind.False)
+        {
+            throw new SettingsValidationException(filePath, key, $"Expected boolean value for key '{key}'");
+        }
+    }
+
+    private static void CheckValueKind(string filePath, string key, JsonElement value, JsonValueKind expectedKind)
+    {
+        if (value.ValueKind != expectedKind)
+        {
+            throw new SettingsValidationException(filePath, key, $"Expected {expectedKind} value for key '{key}', got {value.ValueKind}");
+        }
+    }
+
+    /// <summary>
+    /// Merges high-precedence settings over low-precedence settings according to AD-13.
+    /// Objects merge key by key, lists replace, and a profile replaces as a whole by name.
+    /// </summary>
+    public static Settings MergeSettings(Settings lower, Settings higher)
+    {
+        // 1. defaultProfile: higher wins if non-null
+        string? defaultProfile = higher.DefaultProfile ?? lower.DefaultProfile;
+
+        // 2. Profiles: a profile replaces as a whole by name (AD-13)
+        var profiles = MergeProfiles(lower.Profiles, higher.Profiles);
+
+        // 3. Providers: merge key by key
+        var providers = MergeDictionary(lower.Providers, higher.Providers);
+
+        // 4. Tools: object merge
+        var tools = MergeTools(lower.Tools, higher.Tools);
+
+        // 5. Hooks: concatenate in precedence order (higher first, then lower)
+        var hooks = MergeHooksInternal(lower.Hooks, higher.Hooks);
+
+        // 6. Jev: object merge
+        var jev = MergeJev(lower.Jev, higher.Jev);
+
+        // 7. Mcp: object merge
+        var mcp = MergeMcp(lower.Mcp, higher.Mcp);
+
+        // 8. CodeIntel: object merge
+        var codeIntel = MergeCodeIntel(lower.CodeIntel, higher.CodeIntel);
+
+        // 9. Search: object merge
+        var search = MergeSearch(lower.Search, higher.Search);
+
+        // 10. Claude: object merge
+        var claude = MergeClaude(lower.Claude, higher.Claude);
+
+        return new Settings(
+            DefaultProfile: defaultProfile,
+            Profiles: profiles,
+            Providers: providers,
+            Tools: tools,
+            Hooks: hooks,
+            Jev: jev,
+            Mcp: mcp,
+            CodeIntel: codeIntel,
+            Search: search,
+            Claude: claude
+        );
+    }
+
+    private static Dictionary<string, Profile>? MergeProfiles(Dictionary<string, Profile>? lower, Dictionary<string, Profile>? higher)
+    {
+        if (lower == null && higher == null) return null;
+        var result = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase);
+
+        if (lower != null)
+        {
+            foreach (var kvp in lower)
+            {
+                result[kvp.Key] = kvp.Value;
+            }
+        }
+
+        if (higher != null)
+        {
+            foreach (var kvp in higher)
+            {
+                // Profile replaces as a whole by name (AD-13)
+                result[kvp.Key] = kvp.Value;
+            }
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, T>? MergeDictionary<T>(Dictionary<string, T>? lower, Dictionary<string, T>? higher)
+    {
+        if (lower == null && higher == null) return null;
+        var result = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+
+        if (lower != null)
+        {
+            foreach (var kvp in lower)
+            {
+                result[kvp.Key] = kvp.Value;
+            }
+        }
+
+        if (higher != null)
+        {
+            foreach (var kvp in higher)
+            {
+                result[kvp.Key] = kvp.Value;
+            }
+        }
+
+        return result;
+    }
+
+    private static ToolSettings? MergeTools(ToolSettings? lower, ToolSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new ToolSettings(higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars);
+    }
+
+    private static SearchSettings? MergeSearch(SearchSettings? lower, SearchSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return higher; // Simple object with one property
+    }
+
+    private static ClaudeSettings? MergeClaude(ClaudeSettings? lower, ClaudeSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return higher;
+    }
+
+    private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new CodeIntelSettings(higher.RepoMapTokens != 0 ? higher.RepoMapTokens : lower.RepoMapTokens);
+    }
+
+    private static JevSettings? MergeJev(JevSettings? lower, JevSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new JevSettings(
+            Timeout: higher.Timeout != 0 ? higher.Timeout : lower.Timeout,
+            Preview: higher.Preview || lower.Preview,
+            Model: higher.Model ?? lower.Model,
+            Rerank: higher.Rerank ?? lower.Rerank,
+            Route: higher.Route ?? lower.Route,
+            Hint: higher.Hint ?? lower.Hint,
+            AskBrake: higher.AskBrake ?? lower.AskBrake
+        );
+    }
+
+    private static McpSettings? MergeMcp(McpSettings? lower, McpSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        var servers = MergeDictionary(lower.Servers, higher.Servers);
+        return new McpSettings(Servers: servers);
+    }
+
+    private static HookSettings? MergeHooksInternal(HookSettings? lower, HookSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+
+        return new HookSettings(
+            AskDefault: higher.AskDefault ?? lower.AskDefault,
+            MaxStopContinuations: higher.MaxStopContinuations != 0 ? higher.MaxStopContinuations : lower.MaxStopContinuations,
+            SessionStart: ConcatHookLists(higher.SessionStart, lower.SessionStart),
+            UserPromptSubmit: ConcatHookLists(higher.UserPromptSubmit, lower.UserPromptSubmit),
+            PreToolUse: ConcatHookLists(higher.PreToolUse, lower.PreToolUse),
+            PostToolUse: ConcatHookLists(higher.PostToolUse, lower.PostToolUse),
+            Stop: ConcatHookLists(higher.Stop, lower.Stop),
+            SubagentStop: ConcatHookLists(higher.SubagentStop, lower.SubagentStop)
+        );
+    }
+
+    private static List<HookMatcherEntry>? ConcatHookLists(List<HookMatcherEntry>? higher, List<HookMatcherEntry>? lower)
+    {
+        if (higher == null && lower == null) return null;
+        var list = new List<HookMatcherEntry>();
+        if (higher != null) list.AddRange(higher);
+        if (lower != null) list.AddRange(lower);
+        return list;
+    }
+
+    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath)
+    {
+        try
+        {
+            string json = File.ReadAllText(claudeSettingsPath);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("hooks", out var hooksElement) &&
+                hooksElement.ValueKind == JsonValueKind.Object)
+            {
+                return JsonSerializer.Deserialize<HookSettings>(hooksElement.GetRawText(), JsonOptions);
+            }
+        }
+        catch
+        {
+            // Claude settings parsing errors for hooks are ignored or non-fatal
+        }
+
+        return null;
+    }
+
+    private static Settings MergeHooks(Settings settings, HookSettings claudeHooks)
+    {
+        var mergedHooks = MergeHooksInternal(settings.Hooks, claudeHooks);
+        return settings with { Hooks = mergedHooks };
+    }
+}

@@ -1,0 +1,161 @@
+using System.Text.Json.Serialization;
+
+namespace CodeNinja.Config;
+
+/// <summary>
+/// Root settings record tree for CodeNinja.
+/// Serves as the single source of truth for all components (AD-13).
+/// </summary>
+public record Settings(
+    [property: JsonPropertyName("defaultProfile")] string? DefaultProfile = null,
+    [property: JsonPropertyName("profiles")] Dictionary<string, Profile>? Profiles = null,
+    [property: JsonPropertyName("providers")] Dictionary<string, ProviderSettings>? Providers = null,
+    [property: JsonPropertyName("tools")] ToolSettings? Tools = null,
+    [property: JsonPropertyName("hooks")] HookSettings? Hooks = null,
+    [property: JsonPropertyName("jev")] JevSettings? Jev = null,
+    [property: JsonPropertyName("mcp")] McpSettings? Mcp = null,
+    [property: JsonPropertyName("codeIntel")] CodeIntelSettings? CodeIntel = null,
+    [property: JsonPropertyName("search")] SearchSettings? Search = null,
+    [property: JsonPropertyName("claude")] ClaudeSettings? Claude = null
+);
+
+/// <summary>
+/// Model profile definition (AD-4, AD-13).
+/// </summary>
+public record Profile(
+    [property: JsonPropertyName("modelId")] string? ModelId = null,
+    [property: JsonPropertyName("provider")] ProviderSettings? Provider = null,
+    [property: JsonPropertyName("protocol")] string Protocol = "chat-completions",
+    [property: JsonPropertyName("sampling")] SamplingSettings? Sampling = null,
+    [property: JsonPropertyName("reasoningEffort")] string? ReasoningEffort = null,
+    [property: JsonPropertyName("promptVariant")] string? PromptVariant = null,
+    [property: JsonPropertyName("editFormat")] string? EditFormat = null,
+    [property: JsonPropertyName("extras")] Dictionary<string, object?>? Extras = null,
+    [property: JsonPropertyName("apiKey")] string? ApiKey = null
+);
+
+/// <summary>
+/// Provider settings (endpoint and apiKey reference).
+/// </summary>
+public record ProviderSettings(
+    [property: JsonPropertyName("endpoint")] string? Endpoint = null,
+    [property: JsonPropertyName("apiKey")] string? ApiKey = null
+);
+
+/// <summary>
+/// Model sampling parameters (temperature, top_p, top_k).
+/// </summary>
+public record SamplingSettings(
+    [property: JsonPropertyName("temperature")] double? Temperature = null,
+    [property: JsonPropertyName("topP")] double? TopP = null,
+    [property: JsonPropertyName("topK")] int? TopK = null
+);
+
+/// <summary>
+/// Tool execution settings.
+/// </summary>
+public record ToolSettings(
+    [property: JsonPropertyName("maxResultChars")] int MaxResultChars = 10000
+);
+
+/// <summary>
+/// Search configuration (AD-11).
+/// </summary>
+public record SearchSettings(
+    [property: JsonPropertyName("respectIgnore")] bool RespectIgnore = false
+);
+
+/// <summary>
+/// Claude compatibility flags (AD-13).
+/// </summary>
+public record ClaudeSettings(
+    [property: JsonPropertyName("hooks")] bool Hooks = true,
+    [property: JsonPropertyName("skills")] bool Skills = true,
+    [property: JsonPropertyName("agents")] bool Agents = true
+);
+
+/// <summary>
+/// Hook settings following Claude Code shape (AD-8).
+/// </summary>
+public record HookSettings(
+    [property: JsonPropertyName("askDefault")] string AskDefault = "allow",
+    [property: JsonPropertyName("maxStopContinuations")] int MaxStopContinuations = 3,
+    [property: JsonPropertyName("sessionStart")] List<HookMatcherEntry>? SessionStart = null,
+    [property: JsonPropertyName("userPromptSubmit")] List<HookMatcherEntry>? UserPromptSubmit = null,
+    [property: JsonPropertyName("preToolUse")] List<HookMatcherEntry>? PreToolUse = null,
+    [property: JsonPropertyName("postToolUse")] List<HookMatcherEntry>? PostToolUse = null,
+    [property: JsonPropertyName("stop")] List<HookMatcherEntry>? Stop = null,
+    [property: JsonPropertyName("subagentStop")] List<HookMatcherEntry>? SubagentStop = null
+);
+
+/// <summary>
+/// Hook matcher entry.
+/// </summary>
+public record HookMatcherEntry(
+    [property: JsonPropertyName("matcher")] string? Matcher = null,
+    [property: JsonPropertyName("hooks")] List<HookCommandEntry>? Hooks = null
+);
+
+/// <summary>
+/// Hook command execution entry.
+/// </summary>
+public record HookCommandEntry(
+    [property: JsonPropertyName("type")] string? Type = "command",
+    [property: JsonPropertyName("command")] string? Command = null,
+    [property: JsonPropertyName("timeout")] int? Timeout = null
+);
+
+/// <summary>
+/// Jev decision point settings (AD-10).
+/// </summary>
+public record JevSettings(
+    [property: JsonPropertyName("timeout")] int Timeout = 2,
+    [property: JsonPropertyName("preview")] bool Preview = false,
+    [property: JsonPropertyName("model")] string Model = "jev-latest",
+    [property: JsonPropertyName("rerank")] JevDecisionPointSettings? Rerank = null,
+    [property: JsonPropertyName("route")] JevDecisionPointSettings? Route = null,
+    [property: JsonPropertyName("hint")] JevDecisionPointSettings? Hint = null,
+    [property: JsonPropertyName("askBrake")] JevDecisionPointSettings? AskBrake = null
+);
+
+/// <summary>
+/// Threshold settings for an individual Jev decision point.
+/// </summary>
+public record JevDecisionPointSettings(
+    [property: JsonPropertyName("threshold")] double? Threshold = null
+);
+
+/// <summary>
+/// MCP server configuration (AD-13).
+/// </summary>
+public record McpSettings(
+    [property: JsonPropertyName("servers")] Dictionary<string, McpServerSettings>? Servers = null
+);
+
+/// <summary>
+/// Single MCP server configuration.
+/// </summary>
+public record McpServerSettings(
+    [property: JsonPropertyName("command")] string? Command = null,
+    [property: JsonPropertyName("args")] List<string>? Args = null,
+    [property: JsonPropertyName("url")] string? Url = null,
+    [property: JsonPropertyName("env")] Dictionary<string, string>? Env = null,
+    [property: JsonPropertyName("access")] string? Access = null,
+    [property: JsonPropertyName("readOnlyHint")] bool? ReadOnlyHint = null,
+    [property: JsonPropertyName("tools")] McpToolAllowDenySettings? Tools = null
+);
+
+/// <summary>
+/// Allow/deny rules for MCP server tools.
+/// </summary>
+public record McpToolAllowDenySettings(
+    [property: JsonPropertyName("allow")] List<string>? Allow = null,
+    [property: JsonPropertyName("deny")] List<string>? Deny = null
+);
+
+/// <summary>
+/// Tree-sitter code intelligence configuration (AD-12).
+/// </summary>
+public record CodeIntelSettings(
+    [property: JsonPropertyName("repoMapTokens")] int RepoMapTokens = 1024
+);

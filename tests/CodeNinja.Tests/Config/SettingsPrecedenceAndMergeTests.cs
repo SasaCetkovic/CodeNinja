@@ -1,0 +1,136 @@
+using CodeNinja.Config;
+using Xunit;
+
+namespace CodeNinja.Tests.Config;
+
+public class SettingsPrecedenceAndMergeTests
+{
+    [Fact]
+    public void MergeSettings_AppliesPrecedence_FlagsOverLocalOverProjectOverUserOverDefaults()
+    {
+        // Setup a temporary directory with layered settings files
+        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_test_" + Guid.NewGuid().ToString("N"));
+        string xdgDir = Path.Combine(tempDir, "xdg");
+        string projectDir = Path.Combine(tempDir, "project");
+
+        Directory.CreateDirectory(Path.Combine(xdgDir, "codeninja"));
+        Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
+
+        try
+        {
+            // User XDG settings
+            string userSettingsFile = Path.Combine(xdgDir, "codeninja", "settings.json");
+            File.WriteAllText(userSettingsFile, """
+            {
+                "defaultProfile": "user-profile",
+                "tools": {
+                    "maxResultChars": 20000
+                },
+                "search": {
+                    "respectIgnore": true
+                }
+            }
+            """);
+
+            // Project settings (.codeninja/settings.json)
+            string projectSettingsFile = Path.Combine(projectDir, ".codeninja", "settings.json");
+            File.WriteAllText(projectSettingsFile, """
+            {
+                "defaultProfile": "project-profile",
+                "tools": {
+                    "maxResultChars": 30000
+                }
+            }
+            """);
+
+            // Project local settings (.codeninja/settings.local.json)
+            string localSettingsFile = Path.Combine(projectDir, ".codeninja", "settings.local.json");
+            File.WriteAllText(localSettingsFile, """
+            {
+                "defaultProfile": "local-profile"
+            }
+            """);
+
+            // 1. Without flags: local-profile wins, tools.maxResultChars comes from project (30000), search.respectIgnore comes from user (true)
+            var loaded = SettingsLoader.Load(projectDir, null, xdgDir);
+            Assert.Equal("local-profile", loaded.DefaultProfile);
+            Assert.Equal(30000, loaded.Tools?.MaxResultChars);
+            Assert.True(loaded.Search?.RespectIgnore);
+
+            // 2. With CLI flag override: flags win
+            var cliOverrides = new Settings(DefaultProfile: "cli-flag-profile");
+            var loadedWithFlags = SettingsLoader.Load(projectDir, cliOverrides, xdgDir);
+            Assert.Equal("cli-flag-profile", loadedWithFlags.DefaultProfile);
+            Assert.Equal(30000, loadedWithFlags.Tools?.MaxResultChars);
+            Assert.True(loadedWithFlags.Search?.RespectIgnore);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void MergeSettings_ProfileReplacesAsAWholeByName()
+    {
+        // Base settings with GLM-5.3 default
+        var defaults = BuiltInProfiles.GetDefaultSettings();
+        var originalGlm = defaults.Profiles!["GLM-5.3"];
+        Assert.Equal("diff", originalGlm.EditFormat);
+        Assert.Equal("glm", originalGlm.PromptVariant);
+        Assert.Equal("glm-5.3", originalGlm.ModelId);
+
+        // Custom override redefining GLM-5.3 with only modelId and provider
+        var customGlm = new Profile(
+            ModelId: "custom-glm-model",
+            Provider: new ProviderSettings(Endpoint: "https://custom.endpoint/v1", ApiKey: "custom-key"),
+            Protocol: "chat-completions",
+            EditFormat: null, // Note: replaced as a whole, does NOT retain "diff"
+            PromptVariant: null
+        );
+
+        var higher = new Settings(
+            Profiles: new Dictionary<string, Profile>
+            {
+                ["GLM-5.3"] = customGlm
+            }
+        );
+
+        var merged = SettingsLoader.MergeSettings(defaults, higher);
+
+        // GLM-5.3 is replaced as a whole
+        var mergedGlm = merged.Profiles!["GLM-5.3"];
+        Assert.Equal("custom-glm-model", mergedGlm.ModelId);
+        Assert.Equal("https://custom.endpoint/v1", mergedGlm.Provider?.Endpoint);
+        Assert.Null(mergedGlm.EditFormat); // Replaced as a whole (AD-13), not merged field by field
+        Assert.Null(mergedGlm.PromptVariant);
+
+        // Other profiles are preserved
+        Assert.True(merged.Profiles.ContainsKey("DeepSeek-V4.1-Flash"));
+        Assert.True(merged.Profiles.ContainsKey("Kimi K3"));
+        Assert.True(merged.Profiles.ContainsKey("Qwen3.8"));
+    }
+
+    [Fact]
+    public void ComponentReadsTypedSlice_WithoutSecondParser()
+    {
+        var settings = BuiltInProfiles.GetDefaultSettings();
+
+        // Components receive typed slices directly
+        ToolSettings tools = settings.Tools!;
+        SearchSettings search = settings.Search!;
+        ClaudeSettings claude = settings.Claude!;
+        CodeIntelSettings codeIntel = settings.CodeIntel!;
+
+        Assert.NotNull(tools);
+        Assert.Equal(10000, tools.MaxResultChars);
+        Assert.False(search.RespectIgnore);
+        Assert.True(claude.Hooks);
+        Assert.True(claude.Skills);
+        Assert.True(claude.Agents);
+        Assert.Equal(1024, codeIntel.RepoMapTokens);
+    }
+}

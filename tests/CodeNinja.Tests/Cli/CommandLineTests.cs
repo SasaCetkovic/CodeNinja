@@ -2,6 +2,7 @@ using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
+[Collection("SequentialCli")]
 public class CommandLineTests
 {
     [Fact]

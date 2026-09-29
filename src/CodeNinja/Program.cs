@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using CodeNinja.Cli;
+using CodeNinja.Config;
 
 namespace CodeNinja;
 
@@ -29,11 +30,29 @@ public class Program
             }
         }
 
-        var rootCommand = CommandLineBuilder.BuildRootCommand(projectRoot =>
+        var rootCommand = CommandLineBuilder.BuildRootCommand((projectRoot, settings, profile) =>
         {
             Console.WriteLine($"CodeNinja initialized for repository: {projectRoot}");
         });
 
-        return rootCommand.Parse(args).Invoke();
+        try
+        {
+            return rootCommand.Parse(args).Invoke();
+        }
+        catch (SettingsValidationException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+        catch (UnsetEnvironmentVariableException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+        catch (Exception ex) when (ex.InnerException is SettingsValidationException || ex.InnerException is UnsetEnvironmentVariableException)
+        {
+            Console.Error.WriteLine(ex.InnerException.Message);
+            return 2;
+        }
     }
 }
