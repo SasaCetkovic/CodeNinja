@@ -115,7 +115,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
 
         var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
-        Assert.Equal(["Glob", "Grep", "Read"], toolNames);
+        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], toolNames);
 
         var committed = repl.Session.Transcript
             .Where(m => m.Role == ChatRole.Tool)
@@ -136,7 +136,57 @@ public sealed class ReplRepairPipelineTests : IDisposable
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var toolNames = doc.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal(["Glob", "Grep", "Read"], toolNames);
-        Assert.Equal(["Glob", "Grep", "Read"], repl.Tools.Select(t => t.Name));
+        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], toolNames);
+        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], repl.Tools.Select(t => t.Name));
+    }
+
+    private static string ToolCall(string id, string name, object arguments) =>
+        JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    delta = new
+                    {
+                        tool_calls = new[]
+                        {
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                        }
+                    },
+                    finish_reason = "tool_calls"
+                }
+            }
+        });
+
+    [Fact]
+    public async Task WriteThenEdit_ThroughReplFiccAndChokePoint_ChangesFileOnDisk()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "cn-e2e-" + Guid.NewGuid().ToString("N"));
+        string file = Path.Combine(dir, "sub", "hello.txt");
+        try
+        {
+            var handler = new ScriptedHandler(
+                [ToolCall("call_w", "Write", new { file_path = file, content = "hello world\n" })],
+                [ToolCall("call_e", "Edit", new { file_path = file, old_string = "world", new_string = "there" })],
+                [Content("done")]);
+            var repl = CreateRepl(handler, CreateSettings(), new StringWriter());
+
+            await repl.RunAsync();
+
+            Assert.Equal("hello there\n", File.ReadAllText(file));
+            var results = repl.Session.Transcript
+                .Where(m => m.Role == ChatRole.Tool)
+                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+                .ToList();
+            Assert.Equal(["call_w", "call_e"], results.Select(r => r.CallId));
+            Assert.Equal($"File created successfully at: {file}", results[0].Result as string);
+            Assert.Equal($"The file {file} has been updated (1 replacement).", results[1].Result as string);
+            Assert.Equal("done", repl.Session.Transcript[^1].Text);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
     }
 }

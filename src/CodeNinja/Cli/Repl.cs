@@ -80,7 +80,7 @@ public class Repl : IDisposable
 
         // Tools and the choke point are built once per session (AD-5, AD-7).
         _toolSettings = _settings.Tools ?? new ToolSettings();
-        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings));
+        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat));
         _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
         _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
 

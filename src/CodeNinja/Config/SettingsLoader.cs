@@ -410,9 +410,15 @@ public static class SettingsLoader
                     case "protocol":
                     case "reasoningeffort":
                     case "promptvariant":
-                    case "editformat":
                     case "apikey":
                         CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
+                        break;
+                    case "editformat":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
+                        if (field.Value.GetString() != EditFormats.SearchReplace)
+                        {
+                            throw new SettingsValidationException(filePath, key, $"'{field.Value.GetString()}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+                        }
                         break;
                     case "provider":
                         CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);

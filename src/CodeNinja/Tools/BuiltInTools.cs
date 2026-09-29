@@ -9,7 +9,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 public static class BuiltInTools
 {
-    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings)
+    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -19,7 +19,18 @@ public static class BuiltInTools
         [
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
-            new GlobTool(projectRoot, respectIgnore).Create()
+            new GlobTool(projectRoot, respectIgnore).Create(),
+            WriteTool.Create(),
+            EditingTool(editFormat)
         ];
     }
+
+    /// <summary>
+    /// Resolves a profile's <c>editFormat</c> to its editing tool: <c>searchReplace</c> (or unset) → <c>Edit</c>.
+    /// </summary>
+    public static ToolFunction EditingTool(string? editFormat) => editFormat switch
+    {
+        null or EditFormats.SearchReplace => EditTool.Create(),
+        _ => throw new ArgumentException($"Unsupported editFormat '{editFormat}'; must be '{EditFormats.SearchReplace}'", nameof(editFormat))
+    };
 }

@@ -41,7 +41,7 @@ public class BuiltInProfilesTests
         // 1. GLM-5.3
         var glm = profiles["GLM-5.3"];
         Assert.Equal("glm-5.3", glm.ModelId);
-        Assert.Equal("diff", glm.EditFormat);
+        Assert.Equal("searchReplace", glm.EditFormat);
         Assert.Equal("glm", glm.PromptVariant);
         Assert.Equal(1.0, glm.Sampling?.Temperature);
         Assert.Equal("high", glm.ReasoningEffort);
@@ -49,14 +49,14 @@ public class BuiltInProfilesTests
         // 2. DeepSeek-V4.1-Flash
         var deepseek = profiles["DeepSeek-V4.1-Flash"];
         Assert.Equal("deepseek-flash", deepseek.ModelId);
-        Assert.Equal("diff", deepseek.EditFormat);
+        Assert.Equal("searchReplace", deepseek.EditFormat);
         Assert.Equal("deepseek", deepseek.PromptVariant);
         Assert.Equal("medium", deepseek.ReasoningEffort);
 
         // 3. Kimi K3
         var kimi = profiles["Kimi K3"];
         Assert.Equal("kimi-k3", kimi.ModelId);
-        Assert.Equal("diff", kimi.EditFormat);
+        Assert.Equal("searchReplace", kimi.EditFormat);
         Assert.Equal("kimi", kimi.PromptVariant);
         Assert.Equal(1.0, kimi.Sampling?.Temperature);
         Assert.Equal(1.0, kimi.Sampling?.TopP);
@@ -65,7 +65,7 @@ public class BuiltInProfilesTests
         // 4. Qwen3.8
         var qwen = profiles["Qwen3.8"];
         Assert.Equal("qwen3.8", qwen.ModelId);
-        Assert.Equal("str_replace", qwen.EditFormat);
+        Assert.Equal("searchReplace", qwen.EditFormat);
         Assert.Equal("qwen", qwen.PromptVariant);
         Assert.Equal(1.0, qwen.Sampling?.Temperature);
         Assert.Equal(0.95, qwen.Sampling?.TopP);

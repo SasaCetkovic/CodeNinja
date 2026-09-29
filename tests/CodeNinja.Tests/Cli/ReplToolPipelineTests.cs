@@ -68,17 +68,57 @@ public sealed class ReplToolPipelineTests : IDisposable
 
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var tools = doc.RootElement.GetProperty("tools").EnumerateArray().ToList();
-        Assert.Equal(["Glob", "Grep", "Read"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
+        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
 
         foreach (var tool in tools)
         {
             AssertKeysSorted(tool.GetProperty("function").GetProperty("parameters"));
         }
 
-        var readParams = tools[2].GetProperty("function").GetProperty("parameters");
+        var readParams = tools[3].GetProperty("function").GetProperty("parameters");
         Assert.Equal(["file_path"], readParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
 
-        Assert.All(repl.Tools, t => Assert.Equal("read", t.AdditionalProperties["cn.access"]));
+        Assert.All(repl.Tools, t => Assert.Equal(t.Name is "Write" or "Edit" ? "write" : "read", t.AdditionalProperties["cn.access"]));
+    }
+
+    [Fact]
+    public async Task TwoSessions_SendIdenticalToolsJson_WithWriteAndEditShapes_AndNoMetadata()
+    {
+        async Task<(string ToolsJson, CodeNinja.Session.PrefixHashes Hashes)> RunOnce()
+        {
+            var handler = new CapturingHandler();
+            var terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), new StringWriter(), new StringWriter());
+            var settings = CreateSettings();
+            using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
+                p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder);
+            await repl.RunAsync();
+            using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
+            return (doc.RootElement.GetProperty("tools").GetRawText(),
+                CodeNinja.Session.PrefixHashes.Compute(repl.Tools, "v", "i"));
+        }
+
+        var first = await RunOnce();
+        var second = await RunOnce();
+
+        Assert.Equal(first.ToolsJson, second.ToolsJson);
+        Assert.Equal(first.Hashes.Tools, second.Hashes.Tools);
+        Assert.DoesNotContain("cn.", first.ToolsJson);
+
+        using var tools = JsonDocument.Parse(first.ToolsJson);
+        var byName = tools.RootElement.EnumerateArray()
+            .ToDictionary(t => t.GetProperty("function").GetProperty("name").GetString()!, t => t.GetProperty("function").GetProperty("parameters"));
+
+        var write = byName["Write"];
+        Assert.Equal(["content", "file_path"], write.GetProperty("properties").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["file_path", "content"], write.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.False(write.GetProperty("additionalProperties").GetBoolean());
+
+        var edit = byName["Edit"];
+        Assert.Equal(["file_path", "new_string", "old_string", "replace_all"], edit.GetProperty("properties").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["file_path", "old_string", "new_string"], edit.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("boolean", edit.GetProperty("properties").GetProperty("replace_all").GetProperty("type").GetString());
+        Assert.False(edit.GetProperty("properties").GetProperty("replace_all").GetProperty("default").GetBoolean());
+        Assert.False(edit.GetProperty("additionalProperties").GetBoolean());
     }
 
     [Fact]

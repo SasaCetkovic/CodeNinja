@@ -122,4 +122,52 @@ public class SettingsValidationTests
             File.Delete(tempFile);
         }
     }
+
+    [Theory]
+    [InlineData("diff")]
+    [InlineData("str_replace")]
+    public void LoadAndValidateSettingsFile_UnsupportedEditFormat_ThrowsNamingProfileKey(string editFormat)
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, $$"""
+            {
+                "profiles": { "mine": { "modelId": "m", "editFormat": "{{editFormat}}" } }
+            }
+            """);
+
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(tempFile));
+
+            Assert.Equal(tempFile, ex.FilePath);
+            Assert.Equal("profiles.mine.editFormat", ex.Key);
+            Assert.Contains("searchReplace", ex.Message);
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void LoadAndValidateSettingsFile_SearchReplaceEditFormat_IsAccepted()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, """
+            {
+                "profiles": { "mine": { "modelId": "m", "editFormat": "searchReplace" } }
+            }
+            """);
+
+            var settings = SettingsLoader.LoadAndValidateSettingsFile(tempFile);
+
+            Assert.Equal("searchReplace", settings.Profiles!["mine"].EditFormat);
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
 }

@@ -1,0 +1,133 @@
+using System.Globalization;
+using System.Text;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Tools;
+
+/// <summary>
+/// <c>Edit</c>: exact (ordinal) string replacement in an existing file (Claude Code shape, <c>editFormat</c> <c>searchReplace</c>).
+/// A failed edit leaves the file byte-for-byte unchanged; a leading UTF-8 BOM is preserved.
+/// </summary>
+public static class EditTool
+{
+    public const string Name = "Edit";
+
+    private static readonly UTF8Encoding Utf8Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly byte[] Bom = [0xEF, 0xBB, 0xBF];
+
+    private const string Description =
+        "Performs exact string replacements in files. The file_path parameter must be an absolute path. " +
+        "old_string must match the file's text exactly, including whitespace and indentation. " +
+        "The edit fails if old_string is not unique in the file; either include more surrounding context to make it unique " +
+        "or set replace_all to true to replace every occurrence. new_string must differ from old_string.";
+
+    private const string Schema = """
+        {
+          "type": "object",
+          "properties": {
+            "file_path": { "type": "string", "description": "The absolute path to the file to modify" },
+            "old_string": { "type": "string", "description": "The text to replace" },
+            "new_string": { "type": "string", "description": "The text to replace it with (must be different from old_string)" },
+            "replace_all": { "type": "boolean", "default": false, "description": "Replace all occurrences of old_string (default false)" }
+          },
+          "required": ["file_path", "old_string", "new_string"],
+          "additionalProperties": false
+        }
+        """;
+
+    public static ToolFunction Create() =>
+        new(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
+
+    public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    {
+        string filePath = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+        if (!Path.IsPathFullyQualified(filePath))
+        {
+            return "error: file_path must be an absolute path";
+        }
+
+        string oldString = ToolArgs.GetString(args, "old_string") ?? string.Empty;
+        string newString = ToolArgs.GetString(args, "new_string") ?? string.Empty;
+        bool replaceAll = ToolArgs.GetBool(args, "replace_all") ?? false;
+
+        if (oldString.Length == 0)
+        {
+            return "error: old_string must not be empty";
+        }
+
+        if (string.Equals(oldString, newString, StringComparison.Ordinal))
+        {
+            return "error: old_string and new_string are identical";
+        }
+
+        if (Directory.Exists(filePath))
+        {
+            return $"error: {filePath} is a directory";
+        }
+
+        if (!File.Exists(filePath))
+        {
+            return $"error: file not found: {filePath}";
+        }
+
+        byte[] bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+        bool hasBom = bytes.AsSpan().StartsWith(Bom);
+        string text;
+        try
+        {
+            text = Utf8Strict.GetString(bytes, hasBom ? Bom.Length : 0, bytes.Length - (hasBom ? Bom.Length : 0));
+        }
+        catch (DecoderFallbackException)
+        {
+            return $"error: {filePath} is not valid UTF-8 text";
+        }
+
+        int count = CountOccurrences(text, oldString);
+        if (count == 0)
+        {
+            // The file's CRLF line breaks cannot match an LF-only multi-line old_string; say so instead of fuzzy matching.
+            bool crlfHint = text.Contains("\r\n", StringComparison.Ordinal)
+                && oldString.Contains('\n', StringComparison.Ordinal)
+                && !oldString.Contains("\r\n", StringComparison.Ordinal);
+            return crlfHint
+                ? $"error: old_string not found in {filePath} (the file uses CRLF line endings; use \\r\\n line breaks in old_string)"
+                : $"error: old_string not found in {filePath}";
+        }
+
+        if (count > 1 && !replaceAll)
+        {
+            return $"error: old_string found {count.ToString(CultureInfo.InvariantCulture)} times in {filePath}; " +
+                "set replace_all to true or include more surrounding context to make it unique";
+        }
+
+        string updated = replaceAll
+            ? text.Replace(oldString, newString, StringComparison.Ordinal)
+            : ReplaceFirst(text, oldString, newString);
+
+        byte[] body = Utf8Strict.GetBytes(updated);
+        byte[] output = hasBom ? [.. Bom, .. body] : body;
+        // Not cancellable: a cancel mid-write could leave the file truncated.
+        await File.WriteAllBytesAsync(filePath, output, CancellationToken.None).ConfigureAwait(false);
+
+        string noun = count == 1 ? "replacement" : "replacements";
+        return $"The file {filePath} has been updated ({count.ToString(CultureInfo.InvariantCulture)} {noun}).";
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        int count = 0;
+        int index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
+    }
+
+    private static string ReplaceFirst(string text, string oldString, string newString)
+    {
+        int index = text.IndexOf(oldString, StringComparison.Ordinal);
+        return string.Concat(text.AsSpan(0, index), newString, text.AsSpan(index + oldString.Length));
+    }
+}

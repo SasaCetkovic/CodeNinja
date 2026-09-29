@@ -9,7 +9,7 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
-/// Order: validate arguments against the tool's JSON Schema → invoke (with timeout) → truncate/spill.
+/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → invoke (with timeout) → truncate/spill.
 /// Every failure becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
 /// <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
@@ -19,6 +19,7 @@ public sealed class ToolInvoker
     private readonly string _sessionId;
     private readonly ToolSettings _settings;
     private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
+    private readonly WriteSequencer _sequencer = new();
 
     public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings)
     {
@@ -36,8 +37,12 @@ public sealed class ToolInvoker
 
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
+        IDisposable? turn = null;
         try
         {
+            // 0. Write/exec calls of one assistant message run one at a time, in call order (AD-6); read calls pass straight through.
+            turn = await _sequencer.EnterAsync(context, cancellationToken).ConfigureAwait(false);
+
             var function = context.Function;
             var arguments = context.Arguments ?? new AIFunctionArguments();
 
@@ -65,6 +70,10 @@ public sealed class ToolInvoker
         catch (Exception ex)
         {
             return $"error: {OneLine(ex.Message)}";
+        }
+        finally
+        {
+            turn?.Dispose();
         }
     }
 

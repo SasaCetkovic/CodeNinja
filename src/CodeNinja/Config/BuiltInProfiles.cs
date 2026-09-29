@@ -24,7 +24,7 @@ public static class BuiltInProfiles
                 Sampling: new SamplingSettings(Temperature: 1.0),
                 ReasoningEffort: "high",
                 PromptVariant: "glm",
-                EditFormat: "diff",
+                EditFormat: EditFormats.SearchReplace,
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
@@ -40,7 +40,7 @@ public static class BuiltInProfiles
                 Sampling: new SamplingSettings(Temperature: 1.0),
                 ReasoningEffort: "medium",
                 PromptVariant: "deepseek",
-                EditFormat: "diff",
+                EditFormat: EditFormats.SearchReplace,
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
@@ -56,7 +56,7 @@ public static class BuiltInProfiles
                 Sampling: new SamplingSettings(Temperature: 1.0, TopP: 1.0),
                 ReasoningEffort: "high",
                 PromptVariant: "kimi",
-                EditFormat: "diff",
+                EditFormat: EditFormats.SearchReplace,
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
@@ -72,7 +72,7 @@ public static class BuiltInProfiles
                 Sampling: new SamplingSettings(Temperature: 1.0, TopP: 0.95, TopK: 20),
                 ReasoningEffort: "high",
                 PromptVariant: "qwen",
-                EditFormat: "str_replace",
+                EditFormat: EditFormats.SearchReplace,
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true,

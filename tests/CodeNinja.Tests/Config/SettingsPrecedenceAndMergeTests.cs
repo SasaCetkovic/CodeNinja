@@ -79,7 +79,7 @@ public class SettingsPrecedenceAndMergeTests
         // Base settings with GLM-5.3 default
         var defaults = BuiltInProfiles.GetDefaultSettings();
         var originalGlm = defaults.Profiles!["GLM-5.3"];
-        Assert.Equal("diff", originalGlm.EditFormat);
+        Assert.Equal("searchReplace", originalGlm.EditFormat);
         Assert.Equal("glm", originalGlm.PromptVariant);
         Assert.Equal("glm-5.3", originalGlm.ModelId);
 
@@ -88,7 +88,7 @@ public class SettingsPrecedenceAndMergeTests
             ModelId: "custom-glm-model",
             Provider: new ProviderSettings(Endpoint: "https://custom.endpoint/v1", ApiKey: "custom-key"),
             Protocol: "chat-completions",
-            EditFormat: null, // Note: replaced as a whole, does NOT retain "diff"
+            EditFormat: null, // Note: replaced as a whole, does NOT retain "searchReplace"
             PromptVariant: null
         );
 

@@ -13,6 +13,7 @@ namespace CodeNinja.Tools;
 public sealed class ToolFunction : AIFunction
 {
     public const string AccessKey = "cn.access";
+    public const string PathArgsKey = "cn.pathArgs";
 
     private readonly Func<AIFunctionArguments, CancellationToken, Task<string>> _handler;
     private readonly IReadOnlyDictionary<string, object?> _additionalProperties;
@@ -22,7 +23,8 @@ public sealed class ToolFunction : AIFunction
         string description,
         string schemaJson,
         string access,
-        Func<AIFunctionArguments, CancellationToken, Task<string>> handler)
+        Func<AIFunctionArguments, CancellationToken, Task<string>> handler,
+        IReadOnlyList<string>? pathArgs = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
@@ -31,7 +33,23 @@ public sealed class ToolFunction : AIFunction
         Description = description ?? string.Empty;
         JsonSchema = Canonicalize(schemaJson);
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
-        _additionalProperties = new Dictionary<string, object?> { [AccessKey] = access };
+        var properties = new Dictionary<string, object?> { [AccessKey] = access };
+        if (pathArgs is { Count: > 0 })
+        {
+            properties[PathArgsKey] = pathArgs.ToArray();
+        }
+        _additionalProperties = properties;
+    }
+
+    /// <summary>
+    /// The tool's <c>cn.access</c> (<c>read</c>, <c>write</c> or <c>exec</c>); a tool without it is treated as <c>exec</c>.
+    /// </summary>
+    public static string ToolAccess(AIFunction function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        return function.AdditionalProperties.TryGetValue(AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
+            ? access
+            : "exec";
     }
 
     public override string Name { get; }
