@@ -1,11 +1,18 @@
-# Ignore everything
-*
+# Ignore everything at root by default
+/*
 !.gitignore
 
 # Folders
 !docs/
+!docs/**
 !src/
+!src/**
 !tests/
+!tests/**
+
+# Build outputs
+**/bin/
+**/obj/
 
 # Files
 !CodeNinja.slnx
