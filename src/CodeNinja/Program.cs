@@ -33,6 +33,17 @@ public class Program
         var rootCommand = CommandLineBuilder.BuildRootCommand((projectRoot, settings, profile) =>
         {
             Console.WriteLine($"CodeNinja initialized for repository: {projectRoot}");
+
+            // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
+            if (Console.IsOutputRedirected)
+            {
+                return;
+            }
+
+            Profile effectiveProfile = profile ?? ProfileResolver.ResolveProfile(settings, settings.DefaultProfile ?? BuiltInProfiles.Glm53);
+            var terminal = new ConsoleTerminal();
+            var repl = new Repl(projectRoot, settings, effectiveProfile, terminal);
+            repl.RunAsync().GetAwaiter().GetResult();
         });
 
         try
