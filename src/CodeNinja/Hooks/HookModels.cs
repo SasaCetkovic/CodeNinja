@@ -1,0 +1,119 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using CodeNinja.Tools;
+
+namespace CodeNinja.Hooks;
+
+/// <summary>
+/// Possible decisions returned by Claude Code hooks.
+/// </summary>
+public enum HookDecision
+{
+    Allow,
+    Deny,
+    Ask
+}
+
+/// <summary>
+/// Context provided to hook execution.
+/// </summary>
+public record HookContext(
+    string SessionId,
+    string TranscriptPath,
+    string Cwd,
+    AgentMode? Mode = null,
+    string? PermissionMode = null,
+    string? ToolName = null,
+    object? ToolInput = null,
+    object? ToolResponse = null,
+    string? Prompt = null,
+    string? Source = null,
+    bool? StopHookActive = null,
+    string? AgentId = null,
+    string? AgentTranscriptPath = null,
+    IReadOnlyDictionary<string, object?>? ExtraFields = null
+)
+{
+    /// <summary>
+    /// Effective permission mode string ('default', 'plan', or 'bypassPermissions').
+    /// </summary>
+    public string EffectivePermissionMode =>
+        PermissionMode ?? Mode?.ToPermissionMode() ?? "default";
+}
+
+/// <summary>
+/// Stdin JSON payload streamed to a hook process.
+/// </summary>
+public record HookStdinPayload(
+    [property: JsonPropertyName("session_id")] string SessionId,
+    [property: JsonPropertyName("transcript_path")] string TranscriptPath,
+    [property: JsonPropertyName("cwd")] string Cwd,
+    [property: JsonPropertyName("permission_mode")] string PermissionMode,
+    [property: JsonPropertyName("hook_event_name")] string HookEventName,
+    [property: JsonPropertyName("tool_name")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolName = null,
+    [property: JsonPropertyName("tool_input")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? ToolInput = null,
+    [property: JsonPropertyName("tool_response")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? ToolResponse = null,
+    [property: JsonPropertyName("prompt")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Prompt = null,
+    [property: JsonPropertyName("source")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null,
+    [property: JsonPropertyName("stop_hook_active")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? StopHookActive = null,
+    [property: JsonPropertyName("agent_id")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentId = null,
+    [property: JsonPropertyName("agent_transcript_path")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentTranscriptPath = null
+);
+
+/// <summary>
+/// Raw output from executing a hook subprocess.
+/// </summary>
+public record HookProcessOutput(
+    int? ExitCode,
+    string Stdout,
+    string Stderr,
+    bool TimedOut,
+    TimeSpan Duration,
+    Exception? Exception = null
+);
+
+/// <summary>
+/// Parsed outcome of an individual hook execution.
+/// </summary>
+public record HookResult(
+    string Command,
+    int? ExitCode,
+    HookDecision? Decision,
+    string? Reason,
+    string? AdditionalContext,
+    JsonElement? UpdatedInput,
+    bool IsError,
+    bool TimedOut,
+    string Outcome,
+    TimeSpan Duration,
+    string? Stderr,
+    string? Stdout
+);
+
+/// <summary>
+/// Merged decision and context across parallel matching hooks for an event.
+/// </summary>
+public record MergedHookResult(
+    HookDecision? RawDecision,
+    HookDecision EffectiveDecision,
+    string? Reason,
+    string? AdditionalContext,
+    JsonElement? UpdatedInput,
+    bool HasInputConflict,
+    IReadOnlyList<HookResult> Results
+)
+{
+    public bool IsBlocked => EffectiveDecision == HookDecision.Deny;
+    public bool HasErrors => Results.Any(r => r.IsError);
+
+    public static MergedHookResult Empty { get; } = new(
+        RawDecision: null,
+        EffectiveDecision: HookDecision.Allow,
+        Reason: null,
+        AdditionalContext: null,
+        UpdatedInput: null,
+        HasInputConflict: false,
+        Results: Array.Empty<HookResult>()
+    );
+}

@@ -15,99 +15,127 @@ public static class SettingsLoader
     /// <summary>
     /// Loads the resolved settings for a project repository.
     /// Precedence: CLI flags > project local > project > user XDG > defaults.
+    /// Concatenates hooks in precedence order, positioning each .claude layer directly below its CodeNinja counterpart.
     /// </summary>
-    public static Settings Load(string projectRoot, Settings? cliOverrides = null, string? xdgConfigHomeOverride = null)
+    public static Settings Load(
+        string projectRoot,
+        Settings? cliOverrides = null,
+        string? xdgConfigHomeOverride = null,
+        string? userHomeOverride = null)
     {
         // 1. Built-in defaults
         var settings = BuiltInProfiles.GetDefaultSettings();
 
-        // 2. User XDG settings: $XDG_CONFIG_HOME/codeninja/settings.json (or ~/.config/codeninja/settings.json)
-        string userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride);
-        if (File.Exists(userConfigPath))
-        {
-            var userSettings = LoadAndValidateSettingsFile(userConfigPath);
-            settings = MergeSettings(settings, userSettings);
-        }
+        // 2. Discover CodeNinja layers
+        string userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
+        Settings? userSettings = File.Exists(userConfigPath)
+            ? LoadAndValidateSettingsFile(userConfigPath)
+            : null;
 
-        // 3. User Claude settings: ~/.claude/settings.json (hooks only, if claude.hooks is on)
-        if (settings.Claude?.Hooks ?? true)
-        {
-            string userClaudePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
-            if (File.Exists(userClaudePath))
-            {
-                var claudeHooks = LoadClaudeHooks(userClaudePath);
-                if (claudeHooks != null)
-                {
-                    settings = MergeHooks(settings, claudeHooks);
-                }
-            }
-        }
-
-        // 4. Project settings: .codeninja/settings.json
         string projectConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.json");
-        if (File.Exists(projectConfigPath))
-        {
-            var projectSettings = LoadAndValidateSettingsFile(projectConfigPath);
-            settings = MergeSettings(settings, projectSettings);
-        }
+        Settings? projectSettings = File.Exists(projectConfigPath)
+            ? LoadAndValidateSettingsFile(projectConfigPath)
+            : null;
 
-        // 5. Project Claude settings: .claude/settings.json (hooks only, if claude.hooks is on)
-        if (settings.Claude?.Hooks ?? true)
-        {
-            string projectClaudePath = Path.Combine(projectRoot, ".claude", "settings.json");
-            if (File.Exists(projectClaudePath))
-            {
-                var claudeHooks = LoadClaudeHooks(projectClaudePath);
-                if (claudeHooks != null)
-                {
-                    settings = MergeHooks(settings, claudeHooks);
-                }
-            }
-        }
-
-        // 6. Project local settings: .codeninja/settings.local.json
         string localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
-        if (File.Exists(localConfigPath))
-        {
-            var localSettings = LoadAndValidateSettingsFile(localConfigPath);
-            settings = MergeSettings(settings, localSettings);
-        }
+        Settings? localSettings = File.Exists(localConfigPath)
+            ? LoadAndValidateSettingsFile(localConfigPath)
+            : null;
 
-        // 7. Project local Claude settings: .claude/settings.local.json (hooks only, if claude.hooks is on)
-        if (settings.Claude?.Hooks ?? true)
+        // Determine effective claude.hooks toggle across CodeNinja tiers & CLI
+        bool claudeHooksEnabled = settings.Claude?.Hooks ?? true;
+        if (userSettings?.Claude?.Hooks != null) claudeHooksEnabled = userSettings.Claude.Hooks.Value;
+        if (projectSettings?.Claude?.Hooks != null) claudeHooksEnabled = projectSettings.Claude.Hooks.Value;
+        if (localSettings?.Claude?.Hooks != null) claudeHooksEnabled = localSettings.Claude.Hooks.Value;
+        if (cliOverrides?.Claude?.Hooks != null) claudeHooksEnabled = cliOverrides.Claude.Hooks.Value;
+
+        // Claude hook paths across tiers
+        string home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string userClaudePath = Path.Combine(home, ".claude", "settings.json");
+        string projectClaudePath = Path.Combine(projectRoot, ".claude", "settings.json");
+        string localClaudePath = Path.Combine(projectRoot, ".claude", "settings.local.json");
+
+        // Merge in ascending precedence order (lowest to highest):
+        // Each higher layer's hooks are prepended to the merged list.
+        var current = settings;
+
+        // Tier 6: User Claude (~/.claude/settings.json)
+        if (claudeHooksEnabled && File.Exists(userClaudePath))
         {
-            string localClaudePath = Path.Combine(projectRoot, ".claude", "settings.local.json");
-            if (File.Exists(localClaudePath))
+            var userClaudeHooks = LoadClaudeHooks(userClaudePath);
+            if (userClaudeHooks != null)
             {
-                var claudeHooks = LoadClaudeHooks(localClaudePath);
-                if (claudeHooks != null)
-                {
-                    settings = MergeHooks(settings, claudeHooks);
-                }
+                current = MergeHooks(current, userClaudeHooks);
             }
         }
 
-        // 8. CLI flags on top
+        // Tier 5: User XDG ($XDG_CONFIG_HOME/codeninja/settings.json)
+        if (userSettings != null)
+        {
+            current = MergeSettings(current, userSettings);
+        }
+
+        // Tier 4: Project Claude (.claude/settings.json)
+        if (claudeHooksEnabled && File.Exists(projectClaudePath))
+        {
+            var projectClaudeHooks = LoadClaudeHooks(projectClaudePath);
+            if (projectClaudeHooks != null)
+            {
+                current = MergeHooks(current, projectClaudeHooks);
+            }
+        }
+
+        // Tier 3: Project (.codeninja/settings.json)
+        if (projectSettings != null)
+        {
+            current = MergeSettings(current, projectSettings);
+        }
+
+        // Tier 2: Project local Claude (.claude/settings.local.json)
+        if (claudeHooksEnabled && File.Exists(localClaudePath))
+        {
+            var localClaudeHooks = LoadClaudeHooks(localClaudePath);
+            if (localClaudeHooks != null)
+            {
+                current = MergeHooks(current, localClaudeHooks);
+            }
+        }
+
+        // Tier 1: Project local (.codeninja/settings.local.json)
+        if (localSettings != null)
+        {
+            current = MergeSettings(current, localSettings);
+        }
+
+        // Tier 0: CLI flags on top
         if (cliOverrides != null)
         {
-            settings = MergeSettings(settings, cliOverrides);
+            current = MergeSettings(current, cliOverrides);
         }
 
-        return settings;
+        return current;
     }
 
     /// <summary>
     /// Resolves the user XDG configuration path.
     /// </summary>
-    public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null)
+    public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
-        string? xdgHome = xdgConfigHomeOverride ?? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        if (!string.IsNullOrWhiteSpace(xdgHome))
+        if (!string.IsNullOrWhiteSpace(xdgConfigHomeOverride))
         {
-            return Path.Combine(xdgHome, "codeninja", "settings.json");
+            return Path.Combine(xdgConfigHomeOverride, "codeninja", "settings.json");
         }
 
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(userHomeOverride))
+        {
+            string? envXdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            if (!string.IsNullOrWhiteSpace(envXdg))
+            {
+                return Path.Combine(envXdg, "codeninja", "settings.json");
+            }
+        }
+
+        string home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return Path.Combine(home, ".config", "codeninja", "settings.json");
     }
 
@@ -139,7 +167,7 @@ public static class SettingsLoader
             try
             {
                 var settings = JsonSerializer.Deserialize<Settings>(jsonText, JsonOptions) ?? new Settings();
-                return WithUnsetToolKeysZeroed(settings, doc.RootElement);
+                return WithUnsetKeysNormalized(settings, doc.RootElement);
             }
             catch (JsonException ex)
             {
@@ -147,6 +175,14 @@ public static class SettingsLoader
                 throw new SettingsValidationException(filePath, key, ex.Message);
             }
         }
+    }
+
+    private static Settings WithUnsetKeysNormalized(Settings settings, JsonElement root)
+    {
+        settings = WithUnsetToolKeysZeroed(settings, root);
+        settings = WithUnsetHookKeysNormalized(settings, root);
+        settings = WithUnsetClaudeKeysNormalized(settings, root);
+        return settings;
     }
 
     /// <summary>
@@ -181,6 +217,82 @@ public static class SettingsLoader
                 MaxIterations: present.Contains("maxIterations") ? tools.MaxIterations : 0,
                 TimeoutSeconds: present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0,
                 Bash: tools.Bash)
+        };
+    }
+
+    private static Settings WithUnsetHookKeysNormalized(Settings settings, JsonElement root)
+    {
+        if (settings.Hooks == null)
+        {
+            return settings;
+        }
+
+        bool hasHooks = false;
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "hooks", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                hasHooks = true;
+                foreach (var hookProp in property.Value.EnumerateObject())
+                {
+                    present.Add(hookProp.Name);
+                }
+            }
+        }
+
+        if (!hasHooks)
+        {
+            return settings;
+        }
+
+        var hooks = settings.Hooks;
+        return settings with
+        {
+            Hooks = hooks with
+            {
+                AskDefault = present.Contains("askDefault") ? hooks.AskDefault : null,
+                MaxStopContinuations = present.Contains("maxStopContinuations") ? hooks.MaxStopContinuations : null
+            }
+        };
+    }
+
+    private static Settings WithUnsetClaudeKeysNormalized(Settings settings, JsonElement root)
+    {
+        if (settings.Claude == null)
+        {
+            return settings;
+        }
+
+        bool hasClaude = false;
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "claude", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                hasClaude = true;
+                foreach (var claudeProp in property.Value.EnumerateObject())
+                {
+                    present.Add(claudeProp.Name);
+                }
+            }
+        }
+
+        if (!hasClaude)
+        {
+            return settings;
+        }
+
+        var claude = settings.Claude;
+        return settings with
+        {
+            Claude = new ClaudeSettings(
+                Hooks: present.Contains("hooks") ? claude.Hooks : null,
+                Skills: present.Contains("skills") ? claude.Skills : null,
+                Agents: present.Contains("agents") ? claude.Agents : null
+            )
         };
     }
 
@@ -680,7 +792,11 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return higher;
+        return new ClaudeSettings(
+            Hooks: higher.Hooks ?? lower.Hooks,
+            Skills: higher.Skills ?? lower.Skills,
+            Agents: higher.Agents ?? lower.Agents
+        );
     }
 
     private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)
@@ -719,8 +835,8 @@ public static class SettingsLoader
         if (higher == null) return lower;
 
         return new HookSettings(
-            AskDefault: higher.AskDefault ?? lower.AskDefault,
-            MaxStopContinuations: higher.MaxStopContinuations != 0 ? higher.MaxStopContinuations : lower.MaxStopContinuations,
+            AskDefault: !string.IsNullOrEmpty(higher.AskDefault) ? higher.AskDefault : lower.AskDefault,
+            MaxStopContinuations: higher.MaxStopContinuations ?? lower.MaxStopContinuations,
             SessionStart: ConcatHookLists(higher.SessionStart, lower.SessionStart),
             UserPromptSubmit: ConcatHookLists(higher.UserPromptSubmit, lower.UserPromptSubmit),
             PreToolUse: ConcatHookLists(higher.PreToolUse, lower.PreToolUse),
@@ -745,11 +861,20 @@ public static class SettingsLoader
         {
             string json = File.ReadAllText(claudeSettingsPath);
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("hooks", out var hooksElement) &&
-                hooksElement.ValueKind == JsonValueKind.Object)
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                return JsonSerializer.Deserialize<HookSettings>(hooksElement.GetRawText(), JsonOptions);
+                foreach (var prop in doc.RootElement.EnumerateObject())
+                {
+                    if (string.Equals(prop.Name, "hooks", StringComparison.OrdinalIgnoreCase) &&
+                        prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        var hooks = JsonSerializer.Deserialize<HookSettings>(prop.Value.GetRawText(), JsonOptions);
+                        if (hooks != null)
+                        {
+                            return hooks with { AskDefault = null, MaxStopContinuations = null };
+                        }
+                    }
+                }
             }
         }
         catch

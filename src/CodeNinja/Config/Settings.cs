@@ -113,17 +113,17 @@ public record SearchSettings(
 /// Claude compatibility flags (AD-13).
 /// </summary>
 public record ClaudeSettings(
-    [property: JsonPropertyName("hooks")] bool Hooks = true,
-    [property: JsonPropertyName("skills")] bool Skills = true,
-    [property: JsonPropertyName("agents")] bool Agents = true
+    [property: JsonPropertyName("hooks")] bool? Hooks = true,
+    [property: JsonPropertyName("skills")] bool? Skills = true,
+    [property: JsonPropertyName("agents")] bool? Agents = true
 );
 
 /// <summary>
 /// Hook settings following Claude Code shape (AD-8).
 /// </summary>
 public record HookSettings(
-    [property: JsonPropertyName("askDefault")] string AskDefault = "allow",
-    [property: JsonPropertyName("maxStopContinuations")] int MaxStopContinuations = 3,
+    [property: JsonPropertyName("askDefault")] string? AskDefault = "allow",
+    [property: JsonPropertyName("maxStopContinuations")] int? MaxStopContinuations = 3,
     [property: JsonPropertyName("sessionStart")] List<HookMatcherEntry>? SessionStart = null,
     [property: JsonPropertyName("userPromptSubmit")] List<HookMatcherEntry>? UserPromptSubmit = null,
     [property: JsonPropertyName("preToolUse")] List<HookMatcherEntry>? PreToolUse = null,

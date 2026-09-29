@@ -46,6 +46,18 @@ public static class AgentModes
     };
 
     /// <summary>
+    /// Maps the agent mode to the Claude Code hook permission_mode string:
+    /// ask -> default, plan -> plan, edit -> bypassPermissions.
+    /// </summary>
+    public static string ToPermissionMode(this AgentMode mode) => mode switch
+    {
+        AgentMode.Ask => "default",
+        AgentMode.Plan => "plan",
+        AgentMode.Edit => "bypassPermissions",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
+    };
+
+    /// <summary>
     /// The <c>&lt;cn-context kind="mode"&gt;</c> block announcing <paramref name="mode"/> to the model.
     /// </summary>
     public static string ContextBlock(this AgentMode mode) => mode switch
