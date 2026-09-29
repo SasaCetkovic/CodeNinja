@@ -68,17 +68,22 @@ public sealed class ReplToolPipelineTests : IDisposable
 
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var tools = doc.RootElement.GetProperty("tools").EnumerateArray().ToList();
-        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
 
         foreach (var tool in tools)
         {
             AssertKeysSorted(tool.GetProperty("function").GetProperty("parameters"));
         }
 
-        var readParams = tools[3].GetProperty("function").GetProperty("parameters");
+        var readParams = tools[4].GetProperty("function").GetProperty("parameters");
         Assert.Equal(["file_path"], readParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
 
-        Assert.All(repl.Tools, t => Assert.Equal(t.Name is "Write" or "Edit" ? "write" : "read", t.AdditionalProperties["cn.access"]));
+        Assert.All(repl.Tools, t => Assert.Equal(
+            t.Name switch { "Write" or "Edit" => "write", "Bash" => "exec", _ => "read" },
+            t.AdditionalProperties["cn.access"]));
+
+        var bashParams = tools[0].GetProperty("function").GetProperty("parameters");
+        Assert.Equal(["command"], bashParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
     }
 
     [Fact]
@@ -119,6 +124,12 @@ public sealed class ReplToolPipelineTests : IDisposable
         Assert.Equal("boolean", edit.GetProperty("properties").GetProperty("replace_all").GetProperty("type").GetString());
         Assert.False(edit.GetProperty("properties").GetProperty("replace_all").GetProperty("default").GetBoolean());
         Assert.False(edit.GetProperty("additionalProperties").GetBoolean());
+
+        var bash = byName["Bash"];
+        Assert.Equal(["command", "timeout"], bash.GetProperty("properties").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["command"], bash.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(0, bash.GetProperty("properties").GetProperty("timeout").GetProperty("exclusiveMinimum").GetInt32());
+        Assert.False(bash.GetProperty("additionalProperties").GetBoolean());
     }
 
     [Fact]

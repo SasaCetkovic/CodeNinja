@@ -17,7 +17,7 @@ public sealed class BuiltInToolSetTests
     [Fact]
     public void ToolSet_IsSortedByName()
     {
-        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], Build().Select(t => t.Name));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], Build().Select(t => t.Name));
     }
 
     [Theory]
@@ -40,6 +40,26 @@ public sealed class BuiltInToolSetTests
             Assert.Equal("read", ToolFunction.ToolAccess(tool));
             Assert.False(tool.AdditionalProperties.ContainsKey(ToolFunction.PathArgsKey));
         }
+    }
+
+    [Fact]
+    public void Bash_IsExec_WithoutPathArgs_AndRequiresCommand()
+    {
+        var tool = Assert.IsType<ToolFunction>(Build().Single(t => t.Name == "Bash"));
+
+        Assert.Equal("exec", tool.AdditionalProperties[ToolFunction.AccessKey]);
+        Assert.Equal("exec", ToolFunction.ToolAccess(tool));
+        Assert.False(tool.AdditionalProperties.ContainsKey(ToolFunction.PathArgsKey));
+        Assert.True(tool.ManagesOwnTimeout);
+        Assert.Equal(["command"], tool.JsonSchema.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public void BashTimeoutSetting_ReachesBashTool()
+    {
+        var tools = BuiltInTools.Create("/tmp/repo", new Settings(Tools: new ToolSettings(Bash: new BashToolSettings(60))));
+
+        Assert.Contains("up to 60000 ms", tools.OfType<AIFunction>().Single(t => t.Name == "Bash").Description);
     }
 
     [Fact]

@@ -82,7 +82,10 @@ public sealed class ToolInvoker
     private async Task<string> InvokeWithTimeoutAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
+        if (function is not ToolFunction { ManagesOwnTimeout: true })
+        {
+            callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
+        }
 
         Task<object?> invocation = function.InvokeAsync(arguments, callCts.Token).AsTask();
         try

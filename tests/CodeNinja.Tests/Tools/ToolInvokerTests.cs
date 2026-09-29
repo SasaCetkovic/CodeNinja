@@ -15,9 +15,12 @@ public sealed class ToolInvokerTests : IDisposable
 
     private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-invoker-" + Guid.NewGuid().ToString("N"));
 
+    private readonly string _bashRoot = Directory.CreateTempSubdirectory("cn-invoker-bash-").FullName;
+
     public void Dispose()
     {
         if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
+        if (Directory.Exists(_bashRoot)) Directory.Delete(_bashRoot, recursive: true);
     }
 
     private ToolInvoker CreateInvoker(int maxResultChars = 10000, int timeoutSeconds = 120) =>
@@ -30,6 +33,46 @@ public sealed class ToolInvokerTests : IDisposable
             Arguments = new AIFunctionArguments(args ?? new Dictionary<string, object?>()),
             CallContent = new FunctionCallContent(callId, function.Name, args)
         };
+
+    private static FunctionInvocationContext BashContext(AIFunction function, string callId, IDictionary<string, object?> args) =>
+        Context(function, callId, args);
+
+    [Fact]
+    public async Task Invoker_BashTimeoutLongerThanGenericTimeout_IsNotPreempted()
+    {
+        var args = new Dictionary<string, object?> { ["command"] = "sleep 1.5; echo done", ["timeout"] = 10000 };
+
+        var result = await CreateInvoker(timeoutSeconds: 1).InvokeAsync(BashContext(new BashTool(_bashRoot, null).Create(), "c1", args), CancellationToken.None);
+
+        Assert.Equal("done\nexit code: 0", result);
+    }
+
+    [Fact]
+    public async Task Invoker_LargeOutput_TruncatedAndSpilled()
+    {
+        var args = new Dictionary<string, object?> { ["command"] = "head -c 500 /dev/zero | tr '\\0' a" };
+
+        var result = Assert.IsType<string>(await CreateInvoker(maxResultChars: 40)
+            .InvokeAsync(BashContext(new BashTool(_bashRoot, null).Create(), "call_big", args), CancellationToken.None));
+
+        string spillPath = Path.Combine(_sessionFolder, "sess-1.spill", "call_big.txt");
+        Assert.Equal(new string('a', 40) + $"\n[output truncated: showing 40 of 513 characters; full output saved to {spillPath}]", result);
+        Assert.Equal(new string('a', 500) + "\nexit code: 0", File.ReadAllText(spillPath));
+    }
+
+    [Fact]
+    public async Task Invoker_Cancelled_ReturnsCancelledError_AndTreeIsKilled()
+    {
+        using var cts = new CancellationTokenSource();
+        var args = new Dictionary<string, object?> { ["command"] = "sleep 30 & echo $! > pid; wait" };
+        var call = CreateInvoker().InvokeAsync(BashContext(new BashTool(_bashRoot, null).Create(), "c1", args), cts.Token).AsTask();
+        int pid = await BashToolTests.ReadPidAsync(_bashRoot, "pid");
+
+        cts.Cancel();
+
+        Assert.Equal("error: cancelled", await call);
+        await BashToolTests.AssertGoneAsync(pid);
+    }
 
     private static ToolFunction Tool(string name, Func<AIFunctionArguments, CancellationToken, Task<string>> handler, string schema = EmptyObjectSchema) =>
         new(name, name + " tool", schema, "read", handler);

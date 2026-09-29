@@ -107,6 +107,86 @@ public class ToolSettingsAndSessionPathsTests
     }
 
     [Fact]
+    public void BashTimeout_DefaultsUnset_CapIs600()
+    {
+        Assert.Null(BuiltInProfiles.GetDefaultSettings().Tools!.Bash?.Timeout);
+        Assert.Equal(600, BashToolSettings.DefaultTimeoutSeconds);
+    }
+
+    [Fact]
+    public void BashTimeout_LoadsAndMerges_HigherLayerWins_AndOtherToolKeysKept()
+    {
+        string userFile = WriteTemp("""{ "tools": { "bash": { "timeout": 30 }, "maxIterations": 9 } }""");
+        string projectFile = WriteTemp("""{ "tools": { "bash": { "timeout": 5 } } }""");
+        string emptyFile = WriteTemp("""{ "tools": { "maxResultChars": 77 } }""");
+        try
+        {
+            var user = SettingsLoader.MergeSettings(BuiltInProfiles.GetDefaultSettings(), SettingsLoader.LoadAndValidateSettingsFile(userFile));
+            Assert.Equal(30, user.Tools!.Bash!.Timeout);
+
+            var project = SettingsLoader.MergeSettings(user, SettingsLoader.LoadAndValidateSettingsFile(projectFile));
+            Assert.Equal(5, project.Tools!.Bash!.Timeout);
+            Assert.Equal(9, project.Tools.MaxIterations);
+
+            var top = SettingsLoader.MergeSettings(project, SettingsLoader.LoadAndValidateSettingsFile(emptyFile));
+            Assert.Equal(5, top.Tools!.Bash!.Timeout);
+            Assert.Equal(77, top.Tools.MaxResultChars);
+        }
+        finally
+        {
+            File.Delete(userFile);
+            File.Delete(projectFile);
+            File.Delete(emptyFile);
+        }
+    }
+
+    [Fact]
+    public void BashTimeout_MergeRecords_NullTimeoutDoesNotOverride()
+    {
+        var lower = new Settings(Tools: new ToolSettings(Bash: new BashToolSettings(40)));
+        var higher = new Settings(Tools: new ToolSettings(Bash: new BashToolSettings()));
+
+        Assert.Equal(40, SettingsLoader.MergeSettings(lower, higher).Tools!.Bash!.Timeout);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-3")]
+    [InlineData("1.5")]
+    [InlineData("\"10\"")]
+    [InlineData("true")]
+    public void BashTimeout_Invalid_ThrowsNamingKey(string value)
+    {
+        string file = WriteTemp($$"""{ "tools": { "bash": { "timeout": {{value}} } } }""");
+        try
+        {
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(file));
+            Assert.Equal("tools.bash.timeout", ex.Key);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "tools": { "bash": { "timeoutMs": 3 } } }""", "tools.bash.timeoutMs")]
+    [InlineData("""{ "tools": { "bash": 5 } }""", "tools.bash")]
+    public void BashSettings_UnknownOrMalformed_ThrowsNamingKey(string json, string key)
+    {
+        string file = WriteTemp(json);
+        try
+        {
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(file));
+            Assert.Equal(key, ex.Key);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void SessionFolder_UsesXdgStateHome_AndSanitizesProjectRoot()
     {
         string folder = SessionPaths.GetSessionFolder("/home/u/my.repo_x", xdgStateHome: "/state", home: "/home/u");

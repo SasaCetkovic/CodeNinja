@@ -179,7 +179,8 @@ public static class SettingsLoader
             Tools = new ToolSettings(
                 MaxResultChars: present.Contains("maxResultChars") ? tools.MaxResultChars : 0,
                 MaxIterations: present.Contains("maxIterations") ? tools.MaxIterations : 0,
-                TimeoutSeconds: present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0)
+                TimeoutSeconds: present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0,
+                Bash: tools.Bash)
         };
     }
 
@@ -246,6 +247,31 @@ public static class SettingsLoader
                 case "maxiterations":
                 case "timeoutseconds":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    break;
+                case "bash":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    ValidateBashToolObject(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateBashToolObject(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "timeout":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int timeout) ||
+                        timeout <= 0)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -623,7 +649,15 @@ public static class SettingsLoader
         return new ToolSettings(
             MaxResultChars: higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars,
             MaxIterations: higher.MaxIterations != 0 ? higher.MaxIterations : lower.MaxIterations,
-            TimeoutSeconds: higher.TimeoutSeconds != 0 ? higher.TimeoutSeconds : lower.TimeoutSeconds);
+            TimeoutSeconds: higher.TimeoutSeconds != 0 ? higher.TimeoutSeconds : lower.TimeoutSeconds,
+            Bash: MergeBashTool(lower.Bash, higher.Bash));
+    }
+
+    private static BashToolSettings? MergeBashTool(BashToolSettings? lower, BashToolSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new BashToolSettings(Timeout: higher.Timeout ?? lower.Timeout);
     }
 
     private static SearchSettings? MergeSearch(SearchSettings? lower, SearchSettings? higher)

@@ -24,7 +24,8 @@ public sealed class ToolFunction : AIFunction
         string schemaJson,
         string access,
         Func<AIFunctionArguments, CancellationToken, Task<string>> handler,
-        IReadOnlyList<string>? pathArgs = null)
+        IReadOnlyList<string>? pathArgs = null,
+        bool managesOwnTimeout = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
@@ -33,6 +34,7 @@ public sealed class ToolFunction : AIFunction
         Description = description ?? string.Empty;
         JsonSchema = Canonicalize(schemaJson);
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+        ManagesOwnTimeout = managesOwnTimeout;
         var properties = new Dictionary<string, object?> { [AccessKey] = access };
         if (pathArgs is { Count: > 0 })
         {
@@ -53,6 +55,12 @@ public sealed class ToolFunction : AIFunction
     }
 
     public override string Name { get; }
+
+    /// <summary>
+    /// True when the tool enforces its own timeout (e.g. <c>Bash</c>), so the invoker skips the generic <c>tools.timeoutSeconds</c> limit.
+    /// Deliberately not in <see cref="AdditionalProperties"/>.
+    /// </summary>
+    public bool ManagesOwnTimeout { get; }
 
     public override string Description { get; }
 

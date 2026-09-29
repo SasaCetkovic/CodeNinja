@@ -52,8 +52,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Providers: maxRepairs == null ? null : new ProvidersSettings(maxRepairs),
         Tools: new ToolSettings(MaxIterations: 5));
 
-    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout) =>
-        new("/tmp/repo", settings, settings.Profiles!["p"],
+    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string projectRoot = "/tmp/repo") =>
+        new(projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
             p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder);
 
@@ -115,7 +115,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
 
         var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
-        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], toolNames);
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], toolNames);
 
         var committed = repl.Session.Transcript
             .Where(m => m.Role == ChatRole.Tool)
@@ -136,8 +136,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var toolNames = doc.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], toolNames);
-        Assert.Equal(["Edit", "Glob", "Grep", "Read", "Write"], repl.Tools.Select(t => t.Name));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], toolNames);
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], repl.Tools.Select(t => t.Name));
     }
 
     private static string ToolCall(string id, string name, object arguments) =>
@@ -187,6 +187,47 @@ public sealed class ReplRepairPipelineTests : IDisposable
         finally
         {
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task EditTwoFilesThenBashCheck_ThroughReplFiccAndChokePoint_RecordsResultBeforeAnswer()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "cn-e2e-bash-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string a = Path.Combine(root, "a.txt");
+        string b = Path.Combine(root, "b.txt");
+        File.WriteAllText(b, "old value\n");
+        try
+        {
+            var handler = new ScriptedHandler(
+                [ToolCall("call_w", "Write", new { file_path = a, content = "new value\n" })],
+                [ToolCall("call_e", "Edit", new { file_path = b, old_string = "old", new_string = "new" })],
+                [ToolCall("call_b", "Bash", new { command = "grep -q new a.txt && grep -q new b.txt && echo PASS" })],
+                [Content("all checks pass")]);
+            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), root);
+
+            await repl.RunAsync();
+
+            Assert.Equal("new value\n", File.ReadAllText(a));
+            Assert.Equal("new value\n", File.ReadAllText(b));
+
+            var transcript = repl.Session.Transcript;
+            var results = transcript
+                .Where(m => m.Role == ChatRole.Tool)
+                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+                .ToList();
+            Assert.Equal(["call_w", "call_e", "call_b"], results.Select(r => r.CallId));
+            Assert.Equal("PASS\nexit code: 0", results[2].Result as string);
+
+            int bashIndex = transcript.ToList().FindIndex(m => m.Contents.OfType<FunctionResultContent>().Any(r => r.CallId == "call_b"));
+            Assert.True(bashIndex >= 0 && bashIndex < transcript.Count - 1);
+            Assert.Equal(ChatRole.Assistant, transcript[^1].Role);
+            Assert.Equal("all checks pass", transcript[^1].Text);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
 }

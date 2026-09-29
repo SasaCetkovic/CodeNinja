@@ -267,10 +267,10 @@ public sealed class SearchToolTests : IDisposable
     {
         var tools = BuiltInTools.Create(_root, new Settings());
 
-        Assert.Equal(["Read", "Grep", "Glob", "Write", "Edit"], tools.Select(t => t.Name));
+        Assert.Equal(["Bash", "Read", "Grep", "Glob", "Write", "Edit"], tools.Select(t => t.Name));
         foreach (var tool in tools.Cast<AIFunction>())
         {
-            string expectedAccess = tool.Name is "Write" or "Edit" ? "write" : "read";
+            string expectedAccess = tool.Name switch { "Write" or "Edit" => "write", "Bash" => "exec", _ => "read" };
             Assert.Equal(expectedAccess, tool.AdditionalProperties["cn.access"]);
             Assert.DoesNotContain("ripgrep", tool.Description, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("rg ", tool.Description);

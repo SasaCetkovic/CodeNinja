@@ -70,8 +70,27 @@ public record SamplingSettings(
 public record ToolSettings(
     [property: JsonPropertyName("maxResultChars")] int MaxResultChars = 10000,
     [property: JsonPropertyName("maxIterations")] int MaxIterations = 40,
-    [property: JsonPropertyName("timeoutSeconds")] int TimeoutSeconds = 120
+    [property: JsonPropertyName("timeoutSeconds")] int TimeoutSeconds = 120,
+    [property: JsonPropertyName("bash")] BashToolSettings? Bash = null
 );
+
+/// <summary>
+/// Settings of the <c>Bash</c> tool (<c>tools.bash.*</c>).
+/// </summary>
+public record BashToolSettings(
+    [property: JsonPropertyName("timeout")] int? Timeout = null
+)
+{
+    /// <summary>
+    /// Per-call timeout cap in seconds when <c>tools.bash.timeout</c> is unset (Claude Code's 10 min max).
+    /// </summary>
+    public const int DefaultTimeoutSeconds = 600;
+
+    /// <summary>
+    /// Timeout in milliseconds used when a call omits <c>timeout</c> (Claude Code's 2 min default), before the cap.
+    /// </summary>
+    public const int DefaultCallTimeoutMs = 120_000;
+}
 
 /// <summary>
 /// Search configuration (AD-11).

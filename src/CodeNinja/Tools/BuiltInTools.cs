@@ -17,6 +17,7 @@ public static class BuiltInTools
         bool respectIgnore = settings.Search?.RespectIgnore ?? false;
         return
         [
+            new BashTool(projectRoot, settings.Tools?.Bash?.Timeout).Create(),
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
             new GlobTool(projectRoot, respectIgnore).Create(),
