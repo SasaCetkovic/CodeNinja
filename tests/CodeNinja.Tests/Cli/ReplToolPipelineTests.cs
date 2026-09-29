@@ -176,4 +176,23 @@ public sealed class ReplToolPipelineTests : IDisposable
         Assert.Equal("m2", repl.CurrentProfile.ModelId);
         AssertFicc();
     }
+
+    [Fact]
+    public void ToolInvoker_ReceivesHookRunner()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "cn-repl-hooks-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var settings = CreateSettings();
+            var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
+            using var repl = new Repl("/tmp/repo", settings, settings.Profiles!["p"], terminal,
+                p => new ChatCompletionsClient(new HttpClient(), p), sessionFolder: folder);
+
+            Assert.NotNull(repl.ToolInvoker.HookRunner);
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
 }

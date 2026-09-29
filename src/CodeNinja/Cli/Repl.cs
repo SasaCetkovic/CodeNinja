@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
@@ -570,8 +571,9 @@ public class Repl : IDisposable
 
     private (ToolInvoker, DiagnosticsLog, IChatClient) BindSession(Session.Session session)
     {
-        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate);
         _diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
+        var hookRunner = new HookRunner(_settings, diagnostics: _diagnostics);
+        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
         return (_toolInvoker, _diagnostics, CreateClient(_currentProfile));
     }
 

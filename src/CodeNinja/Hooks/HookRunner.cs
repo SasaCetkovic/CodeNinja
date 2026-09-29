@@ -367,20 +367,39 @@ public class HookRunner
                     if (TryGetPropertyCaseInsensitive(root, "decision", out var decProp) &&
                         decProp.ValueKind == JsonValueKind.String)
                     {
-                        string decStr = decProp.GetString()?.Trim().ToLowerInvariant() ?? "";
-                        decision = decStr switch
+                        decision = ParseDecisionString(decProp.GetString());
+                    }
+
+                    if ((TryGetPropertyCaseInsensitive(root, "permissionDecision", out var topPermDec) ||
+                         TryGetPropertyCaseInsensitive(root, "permission_decision", out topPermDec)) &&
+                        topPermDec.ValueKind == JsonValueKind.String)
+                    {
+                        string permStr = topPermDec.GetString()?.Trim().ToLowerInvariant() ?? "";
+                        if (permStr == "defer")
                         {
-                            "deny" or "block" => HookDecision.Deny,
-                            "allow" or "approve" => HookDecision.Allow,
-                            "ask" => HookDecision.Ask,
-                            _ => null
-                        };
+                            decision = null;
+                        }
+                        else
+                        {
+                            var parsed = ParseDecisionString(permStr);
+                            if (parsed != null)
+                            {
+                                decision = parsed;
+                            }
+                        }
                     }
 
                     if (TryGetPropertyCaseInsensitive(root, "reason", out var reasonProp) &&
                         reasonProp.ValueKind == JsonValueKind.String)
                     {
                         reason = reasonProp.GetString();
+                    }
+
+                    if ((TryGetPropertyCaseInsensitive(root, "permissionDecisionReason", out var topPermReason) ||
+                         TryGetPropertyCaseInsensitive(root, "permission_decision_reason", out topPermReason)) &&
+                        topPermReason.ValueKind == JsonValueKind.String)
+                    {
+                        reason = topPermReason.GetString();
                     }
 
                     if ((TryGetPropertyCaseInsensitive(root, "additionalContext", out var ctxProp) ||
@@ -395,6 +414,49 @@ public class HookRunner
                         inputProp.ValueKind == JsonValueKind.Object)
                     {
                         updatedInput = inputProp.Clone();
+                    }
+
+                    if ((TryGetPropertyCaseInsensitive(root, "hookSpecificOutput", out var hsoProp) ||
+                         TryGetPropertyCaseInsensitive(root, "hook_specific_output", out hsoProp)) &&
+                        hsoProp.ValueKind == JsonValueKind.Object)
+                    {
+                        if ((TryGetPropertyCaseInsensitive(hsoProp, "permissionDecision", out var hsoDec) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "permission_decision", out hsoDec) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "decision", out hsoDec)) &&
+                            hsoDec.ValueKind == JsonValueKind.String)
+                        {
+                            string decStr = hsoDec.GetString()?.Trim().ToLowerInvariant() ?? "";
+                            if (decStr == "defer")
+                            {
+                                decision = null;
+                            }
+                            else
+                            {
+                                decision = ParseDecisionString(decStr);
+                            }
+                        }
+
+                        if ((TryGetPropertyCaseInsensitive(hsoProp, "permissionDecisionReason", out var hsoReason) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "permission_decision_reason", out hsoReason) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "reason", out hsoReason)) &&
+                            hsoReason.ValueKind == JsonValueKind.String)
+                        {
+                            reason = hsoReason.GetString();
+                        }
+
+                        if ((TryGetPropertyCaseInsensitive(hsoProp, "additionalContext", out var hsoCtx) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "additional_context", out hsoCtx)) &&
+                            hsoCtx.ValueKind == JsonValueKind.String)
+                        {
+                            additionalContext = hsoCtx.GetString();
+                        }
+
+                        if ((TryGetPropertyCaseInsensitive(hsoProp, "updatedInput", out var hsoInput) ||
+                             TryGetPropertyCaseInsensitive(hsoProp, "updated_input", out hsoInput)) &&
+                            hsoInput.ValueKind == JsonValueKind.Object)
+                        {
+                            updatedInput = hsoInput.Clone();
+                        }
                     }
 
                     string outcome = decision switch
@@ -501,7 +563,10 @@ public class HookRunner
             if (r.Decision == HookDecision.Deny)
             {
                 rawDecision = HookDecision.Deny;
-                denyReason ??= r.Reason;
+                if (string.IsNullOrWhiteSpace(denyReason) && !string.IsNullOrWhiteSpace(r.Reason))
+                {
+                    denyReason = r.Reason;
+                }
             }
             else if (r.Decision == HookDecision.Ask)
             {
@@ -509,7 +574,10 @@ public class HookRunner
                 {
                     rawDecision = HookDecision.Ask;
                 }
-                askReason ??= r.Reason;
+                if (string.IsNullOrWhiteSpace(askReason) && !string.IsNullOrWhiteSpace(r.Reason))
+                {
+                    askReason = r.Reason;
+                }
             }
             else if (r.Decision == HookDecision.Allow)
             {
@@ -593,6 +661,19 @@ public class HookRunner
             HasInputConflict: hasConflict,
             Results: results
         );
+    }
+
+    private static HookDecision? ParseDecisionString(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string decStr = value.Trim().ToLowerInvariant();
+        return decStr switch
+        {
+            "deny" or "block" => HookDecision.Deny,
+            "allow" or "approve" => HookDecision.Allow,
+            "ask" => HookDecision.Ask,
+            _ => null
+        };
     }
 
     private static bool JsonElementsEqual(JsonElement a, JsonElement b)

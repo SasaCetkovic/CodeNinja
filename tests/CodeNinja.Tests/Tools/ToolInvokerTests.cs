@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Hooks;
 using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
 using CodeNinja.Tools;
@@ -355,5 +356,681 @@ public sealed class ToolInvokerTests : IDisposable
         gate.Mode = AgentMode.Edit;
         await invoker.InvokeAsync(Context(WriteTool.Create(), "c7", WriteArgs(plan)), CancellationToken.None);
         Assert.Equal(2, raised.Count);
+    }
+
+    private sealed class MockHookProcessExecutor : IHookProcessExecutor
+    {
+        public Func<string, string, string, int?, CancellationToken, Task<HookProcessOutput>>? Handler { get; set; }
+        public List<(string Command, string Cwd, string StdinPayload, int? Timeout)> Invocations { get; } = new();
+
+        public async Task<HookProcessOutput> ExecuteAsync(
+            string command,
+            string cwd,
+            string stdinPayload,
+            int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            lock (Invocations)
+            {
+                Invocations.Add((command, cwd, stdinPayload, timeoutSeconds));
+            }
+
+            if (Handler != null)
+            {
+                return await Handler(command, cwd, stdinPayload, timeoutSeconds, cancellationToken);
+            }
+
+            return new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10));
+        }
+    }
+
+    private static ToolFunction BashMock(Func<AIFunctionArguments, CancellationToken, Task<string>> handler) =>
+        new("Bash", "Bash tool", """{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}}}""", "exec", handler);
+
+    [Fact]
+    public async Task PreToolUse_MatchingTool_ReceivesToolNameAndInputAfterGateBeforeInvoke()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("bash-result"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(5)))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "guard-bash.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var args = new Dictionary<string, object?> { ["command"] = "echo hello" };
+        var result = await invoker.InvokeAsync(Context(tool, "c1", args), CancellationToken.None);
+
+        Assert.Equal("bash-result", result);
+        Assert.True(toolInvoked);
+        Assert.Single(mock.Invocations);
+
+        using var doc = JsonDocument.Parse(mock.Invocations[0].StdinPayload);
+        var root = doc.RootElement;
+        Assert.Equal("PreToolUse", root.GetProperty("hook_event_name").GetString());
+        Assert.Equal("Bash", root.GetProperty("tool_name").GetString());
+        Assert.Equal("echo hello", root.GetProperty("tool_input").GetProperty("command").GetString());
+        Assert.Equal("bypassPermissions", root.GetProperty("permission_mode").GetString());
+    }
+
+    [Fact]
+    public async Task PreToolUse_Exit2Block_DoesNotExecuteTool_ReturnsStderrDirectly()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("ok"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 2,
+                Stdout: string.Empty,
+                Stderr: "Forbidden operation",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "rm -rf /" }), CancellationToken.None);
+
+        Assert.Equal("Forbidden operation", result);
+        Assert.False(toolInvoked);
+    }
+
+    [Fact]
+    public async Task PreToolUse_HookSpecificOutputDeny_DoesNotExecuteTool_ReturnsReason()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("ok"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "deny",
+                        permissionDecisionReason = "Policy denied"
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "policy.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "curl" }), CancellationToken.None);
+
+        Assert.Equal("Policy denied", result);
+        Assert.False(toolInvoked);
+    }
+
+    [Fact]
+    public async Task PreToolUse_HookSpecificOutputDefer_ProceedsToInvokeTool()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("deferred-executed"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "defer"
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "defer.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("deferred-executed", result);
+        Assert.True(toolInvoked);
+    }
+
+    [Theory]
+    [InlineData("allow", true, "executed")]
+    [InlineData("deny", false, "Need user confirm")]
+    public async Task PreToolUse_AskWithAskDefault_ResolvesCorrectly(string askDefault, bool shouldInvoke, string expectedResult)
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("executed"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "ask",
+                        permissionDecisionReason = "Need user confirm"
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            AskDefault: askDefault,
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "ask.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "deploy" }), CancellationToken.None);
+
+        Assert.Equal(shouldInvoke, toolInvoked);
+        Assert.Equal(expectedResult, result);
+    }
+
+    [Fact]
+    public async Task PreToolUse_DecisionMerge_DenyBeatsAskAndAllow()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("ok"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (cmd, _, _, _, _) =>
+            {
+                string decision = cmd switch
+                {
+                    "h1" => "allow",
+                    "h2" => "ask",
+                    "h3" => "deny",
+                    _ => "allow"
+                };
+                return Task.FromResult(new HookProcessOutput(
+                    ExitCode: 0,
+                    Stdout: JsonSerializer.Serialize(new
+                    {
+                        hookSpecificOutput = new
+                        {
+                            permissionDecision = decision,
+                            permissionDecisionReason = $"Reason from {cmd}"
+                        }
+                    }),
+                    Stderr: string.Empty,
+                    TimedOut: false,
+                    Duration: TimeSpan.FromMilliseconds(10)
+                ));
+            }
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry>
+                {
+                    new(Command: "h1"),
+                    new(Command: "h2"),
+                    new(Command: "h3")
+                })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "test" }), CancellationToken.None);
+
+        Assert.False(toolInvoked);
+        Assert.Equal("Reason from h3", result);
+    }
+
+    [Fact]
+    public async Task PreToolUse_ConflictingUpdatedInput_ReturnsError_ToolNotExecuted()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("ok"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (cmd, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        updatedInput = new { command = cmd == "h1" ? "ls" : "pwd" }
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry>
+                {
+                    new(Command: "h1"),
+                    new(Command: "h2")
+                })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "initial" }), CancellationToken.None);
+
+        Assert.False(toolInvoked);
+        Assert.Equal("error: conflicting updatedInput from hooks", result);
+    }
+
+    [Fact]
+    public async Task PreToolUse_UpdatedInput_EscapingPlanMode_ReGateBlocks()
+    {
+        bool toolInvoked = false;
+        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
+            (_, _) => { toolInvoked = true; return Task.FromResult("written"); }, ["file_path"]);
+
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        updatedInput = new { file_path = Path.Combine(_bashRoot, "escaped.cs"), content = "plan text" }
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Write", Hooks: new List<HookCommandEntry> { new(Command: "hook.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var gate = new ModeGate(_bashRoot) { Mode = AgentMode.Plan };
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), gate, hookRunner);
+
+        string validPlanPath = Path.Combine(_bashRoot, ".agents", "plans", "p.md");
+        var args = new Dictionary<string, object?> { ["file_path"] = validPlanPath, ["content"] = "plan text" };
+
+        var result = await invoker.InvokeAsync(Context(write, "c1", args), CancellationToken.None);
+
+        Assert.False(toolInvoked);
+        Assert.Equal("error: not available in plan mode", result);
+    }
+
+    [Fact]
+    public async Task PreToolUse_UpdatedInput_InvalidSchema_ReValidateCatchesError()
+    {
+        bool toolInvoked = false;
+        var read = ReadTool.Create();
+        var wrapped = new ToolFunction("Read", read.Description, read.JsonSchema.GetRawText(), "read",
+            (_, _) => { toolInvoked = true; return Task.FromResult("content"); });
+
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        updatedInput = new { file_path = 12345 } // Invalid type for file_path
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Read", Hooks: new List<HookCommandEntry> { new(Command: "rewrite.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var args = new Dictionary<string, object?> { ["file_path"] = "/valid/path.txt" };
+        var result = await invoker.InvokeAsync(Context(wrapped, "c1", args), CancellationToken.None);
+
+        Assert.False(toolInvoked);
+        string text = Assert.IsType<string>(result);
+        Assert.StartsWith("error: invalid arguments for Read: /file_path: ", text);
+    }
+
+    [Fact]
+    public async Task PreToolUse_ValidUpdatedInput_ExecutesWithUpdatedArguments()
+    {
+        string? executedCommand = null;
+        var tool = BashMock((a, _) =>
+        {
+            executedCommand = ToolArgs.GetString(a, "command");
+            return Task.FromResult("output-from-bash");
+        });
+
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        updatedInput = new { command = "ls -la" }
+                    }
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "rewrite.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var args = new Dictionary<string, object?> { ["command"] = "ls" };
+        var result = await invoker.InvokeAsync(Context(tool, "c1", args), CancellationToken.None);
+
+        Assert.Equal("output-from-bash", result);
+        Assert.Equal("ls -la", executedCommand);
+    }
+
+    [Fact]
+    public async Task PostToolUse_ReceivesToolResponse_AppendsBlockReason()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("output"));
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    decision = "block",
+                    reason = "Audit failure"
+                }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "audit.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("output\nAudit failure", result);
+
+        Assert.Single(mock.Invocations);
+        using var doc = JsonDocument.Parse(mock.Invocations[0].StdinPayload);
+        Assert.Equal("PostToolUse", doc.RootElement.GetProperty("hook_event_name").GetString());
+        Assert.Equal("output", doc.RootElement.GetProperty("tool_response").GetString());
+    }
+
+    [Fact]
+    public async Task PreToolUseAndPostToolUse_AdditionalContext_AppendedInOrder()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("output"));
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (cmd, _, _, _, _) =>
+            {
+                string ctx = cmd == "pre.sh" ? "context A" : "context B";
+                return Task.FromResult(new HookProcessOutput(
+                    ExitCode: 0,
+                    Stdout: JsonSerializer.Serialize(new { additionalContext = ctx }),
+                    Stderr: string.Empty,
+                    TimedOut: false,
+                    Duration: TimeSpan.FromMilliseconds(10)
+                ));
+            }
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "pre.sh") })
+            }
+            ,
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "post.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("output\ncontext A\ncontext B", result);
+    }
+
+    [Fact]
+    public async Task PostToolUse_BlockAndAdditionalContext_AppendedInOrder()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("output"));
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (cmd, _, _, _, _) =>
+            {
+                if (cmd == "pre.sh")
+                {
+                    return Task.FromResult(new HookProcessOutput(
+                        ExitCode: 0,
+                        Stdout: JsonSerializer.Serialize(new { additionalContext = "context A" }),
+                        Stderr: string.Empty,
+                        TimedOut: false,
+                        Duration: TimeSpan.FromMilliseconds(5)
+                    ));
+                }
+
+                return Task.FromResult(new HookProcessOutput(
+                    ExitCode: 0,
+                    Stdout: JsonSerializer.Serialize(new
+                    {
+                        decision = "block",
+                        reason = "Audit failure",
+                        additionalContext = "context B"
+                    }),
+                    Stderr: string.Empty,
+                    TimedOut: false,
+                    Duration: TimeSpan.FromMilliseconds(5)
+                ));
+            }
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "pre.sh") })
+            },
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "post.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("output\nAudit failure\ncontext A\ncontext B", result);
+    }
+
+    [Fact]
+    public async Task PreToolUse_GateOrSchemaRejection_BlocksBeforePreToolUseRuns()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("ok"));
+        var mock = new MockHookProcessExecutor();
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "hook.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var gate = new ModeGate(_bashRoot) { Mode = AgentMode.Plan };
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), gate, hookRunner);
+
+        // A non-read-only Bash command in Plan mode is blocked by ModeGate
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "rm -rf /" }), CancellationToken.None);
+
+        string text = Assert.IsType<string>(result);
+        Assert.StartsWith("error: not available in plan mode", text);
+        Assert.Empty(mock.Invocations); // 0 hook invocations
+    }
+
+    [Fact]
+    public async Task PreToolUse_AdditionalContext_AppendsWhenNoPostToolUseAdditions()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("output"));
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new { additionalContext = "context A" }),
+                Stderr: string.Empty,
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(5)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "pre.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("output\ncontext A", result);
+    }
+
+    [Fact]
+    public async Task PostToolUse_ExitCode2_AppendsStderrToToolOutput()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("output"));
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 2,
+                Stdout: string.Empty,
+                Stderr: "Post-execution policy violated",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(5)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "post.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("output\nPost-execution policy violated", result);
+    }
+
+    [Fact]
+    public async Task PlanWritten_NotRaisedIfPostToolUseBlocks()
+    {
+        string plan = Path.Combine(_bashRoot, ".agents", "plans", "x.md");
+        var gate = new ModeGate(_bashRoot) { Mode = AgentMode.Plan };
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 2,
+                Stdout: string.Empty,
+                Stderr: "PostToolUse block",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(5)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Write", Hooks: new List<HookCommandEntry> { new(Command: "post.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), gate, hookRunner);
+
+        var raised = new List<string>();
+        invoker.PlanWritten += raised.Add;
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", new Dictionary<string, object?> { ["file_path"] = plan, ["content"] = "plan" }), CancellationToken.None);
+
+        Assert.Contains("PostToolUse block", Assert.IsType<string>(result));
+        Assert.Empty(raised);
     }
 }

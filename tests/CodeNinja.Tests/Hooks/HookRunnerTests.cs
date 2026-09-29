@@ -837,4 +837,282 @@ public class HookRunnerTests
         Assert.Equal("custom_value", doc.RootElement.GetProperty("custom_key").GetString());
         Assert.True(doc.RootElement.GetProperty("custom_flag").GetBoolean());
     }
+
+    [Fact]
+    public async Task RunHooksAsync_HookSpecificOutput_DenyWithReason_ReturnsDenyDecision()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "deny",
+                        permissionDecisionReason = "Policy denied"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.True(result.IsBlocked);
+        Assert.Equal(HookDecision.Deny, result.EffectiveDecision);
+        Assert.Equal("Policy denied", result.Reason);
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_HookSpecificOutput_Defer_CountsAsNoDecision()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "defer"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.False(result.IsBlocked);
+        Assert.Equal(HookDecision.Allow, result.EffectiveDecision);
+        Assert.Null(result.RawDecision);
+    }
+
+    [Theory]
+    [InlineData("approve", HookDecision.Allow)]
+    [InlineData("block", HookDecision.Deny)]
+    [InlineData("allow", HookDecision.Allow)]
+    [InlineData("deny", HookDecision.Deny)]
+    public async Task RunHooksAsync_HookSpecificOutput_LegacyAndModernDecisions_MapCorrectly(string decision, HookDecision expected)
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = decision,
+                        permissionDecisionReason = "Legacy test"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Equal(expected, result.EffectiveDecision);
+        if (expected == HookDecision.Deny)
+        {
+            Assert.True(result.IsBlocked);
+            Assert.Equal("Legacy test", result.Reason);
+        }
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_HookSpecificOutput_UpdatedInputAndAdditionalContext_ParsedCorrectly()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        additionalContext = "Injected context",
+                        updatedInput = new { command = "ls -la" }
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Equal("Injected context", result.AdditionalContext);
+        Assert.NotNull(result.UpdatedInput);
+        Assert.Equal("ls -la", result.UpdatedInput.Value.GetProperty("command").GetString());
+    }
+
+    [Theory]
+    [InlineData("allow", HookDecision.Allow)]
+    [InlineData("deny", HookDecision.Deny)]
+    public async Task RunHooksAsync_HookSpecificOutput_Ask_ResolvesToAskDefault(string askDefault, HookDecision expected)
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "ask",
+                        permissionDecisionReason = "User confirmation needed"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            AskDefault: askDefault,
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Equal(expected, result.EffectiveDecision);
+        if (expected == HookDecision.Deny)
+        {
+            Assert.True(result.IsBlocked);
+            Assert.Equal("User confirmation needed", result.Reason);
+        }
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_HookSpecificOutput_UnrecognizedDecision_SetsDecisionToNull()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    decision = "deny",
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "unknown_choice"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Null(result.RawDecision);
+        Assert.Equal(HookDecision.Allow, result.EffectiveDecision);
+        Assert.False(result.IsBlocked);
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_MergeResults_DenyWithWhitespaceReason_RetainsSubsequentNonEmptyReason()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (cmd, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    decision = "deny",
+                    reason = cmd == "h1" ? "   " : "Actual deny reason"
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry>
+                {
+                    new(Command: "h1"),
+                    new(Command: "h2")
+                })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.True(result.IsBlocked);
+        Assert.Equal("Actual deny reason", result.Reason);
+    }
 }

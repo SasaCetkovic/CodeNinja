@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Hooks;
 using Json.Schema;
 using Microsoft.Extensions.AI;
 
@@ -9,8 +10,9 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
-/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → invoke (with timeout) →
-/// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) → truncate/spill.
+/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
+/// re-validate/re-gate if updatedInput → invoke (with timeout) → report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) →
+/// truncate/spill → PostToolUse hooks → append block reason and additionalContext.
 /// Every failure, including a gate block, becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
 /// <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
@@ -22,8 +24,19 @@ public sealed class ToolInvoker
     private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
     private readonly WriteSequencer _sequencer = new();
     private readonly ModeGate? _gate;
+    private readonly HookRunner? _hookRunner;
 
     public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings, ModeGate? gate = null)
+        : this(sessionFolder, sessionId, settings, gate, hookRunner: null)
+    {
+    }
+
+    public ToolInvoker(
+        string sessionFolder,
+        string sessionId,
+        ToolSettings settings,
+        ModeGate? gate,
+        HookRunner? hookRunner)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -31,12 +44,18 @@ public sealed class ToolInvoker
         _sessionId = sessionId;
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _gate = gate;
+        _hookRunner = hookRunner;
     }
 
     /// <summary>
     /// The mode gate consulted after validation; null means every call is allowed.
     /// </summary>
     public ModeGate? Gate => _gate;
+
+    /// <summary>
+    /// The hook runner consulted for PreToolUse and PostToolUse hooks; null means no hooks are run.
+    /// </summary>
+    public HookRunner? HookRunner => _hookRunner;
 
     /// <summary>
     /// Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope"/> ran and its
@@ -74,18 +93,130 @@ public sealed class ToolInvoker
                 return blocked;
             }
 
-            // 3. Invoke with timeout.
+            // 3. PreToolUse hook execution (AD-6).
+            MergedHookResult? preResult = null;
+            if (_hookRunner != null)
+            {
+                var preContext = new HookContext(
+                    SessionId: _sessionId,
+                    TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
+                    Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
+                    Mode: _gate?.Mode,
+                    ToolName: function.Name,
+                    ToolInput: new Dictionary<string, object?>(arguments)
+                );
+
+                preResult = await _hookRunner.RunHooksAsync("PreToolUse", preContext, cancellationToken).ConfigureAwait(false);
+
+                if (preResult.IsBlocked)
+                {
+                    return !string.IsNullOrWhiteSpace(preResult.Reason) ? preResult.Reason : "Hook execution blocked";
+                }
+
+                if (preResult.HasInputConflict)
+                {
+                    return "error: conflicting updatedInput from hooks";
+                }
+
+                if (preResult.UpdatedInput.HasValue)
+                {
+                    var updatedArgs = new AIFunctionArguments();
+                    foreach (var prop in preResult.UpdatedInput.Value.EnumerateObject())
+                    {
+                        updatedArgs[prop.Name] = ConvertJsonElement(prop.Value);
+                    }
+                    arguments = updatedArgs;
+                    context.Arguments = arguments;
+
+                    string? revalError = Validate(function, arguments);
+                    if (revalError != null)
+                    {
+                        return $"error: invalid arguments for {function.Name}: {revalError}";
+                    }
+
+                    string? regateBlocked = _gate?.Check(function, arguments);
+                    if (regateBlocked != null)
+                    {
+                        return regateBlocked;
+                    }
+                }
+            }
+
+            // 4. Invoke with timeout.
             string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
 
-            // 3a. Report a completed plan write to the turn loop (FR17).
-            if (_gate != null && !output.StartsWith("error:", StringComparison.Ordinal) &&
+            // 5. Truncate and spill.
+            output = Truncate(output, context.CallContent?.CallId);
+
+            // 6. PostToolUse hook execution (AD-6).
+            MergedHookResult? postResult = null;
+            if (_hookRunner != null)
+            {
+                try
+                {
+                    var postContext = new HookContext(
+                        SessionId: _sessionId,
+                        TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
+                        Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
+                        Mode: _gate?.Mode,
+                        ToolName: function.Name,
+                        ToolInput: new Dictionary<string, object?>(arguments),
+                        ToolResponse: output
+                    );
+
+                    postResult = await _hookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Unexpected PostToolUse execution failure does not discard tool output.
+                }
+            }
+
+            // 6a. Report a completed plan write to the turn loop (FR17) only if PostToolUse did not block.
+            if (_gate != null && postResult?.IsBlocked != true &&
+                !output.StartsWith("error:", StringComparison.Ordinal) &&
                 _gate.PlanWritePath(function, arguments) is { } plan)
             {
                 PlanWritten?.Invoke(Path.GetFullPath(plan, _gate.ProjectRoot));
             }
 
-            // 4. Truncate and spill.
-            return Truncate(output, context.CallContent?.CallId);
+            // 7. Result composition.
+            bool hasAdditions = (postResult?.IsBlocked == true) ||
+                                !string.IsNullOrWhiteSpace(preResult?.AdditionalContext) ||
+                                !string.IsNullOrWhiteSpace(postResult?.AdditionalContext);
+
+            if (!hasAdditions)
+            {
+                return output;
+            }
+
+            var parts = new List<string>();
+            string trimmed = output.TrimEnd('\r', '\n');
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                parts.Add(trimmed);
+            }
+
+            if (postResult?.IsBlocked == true)
+            {
+                parts.Add(!string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
+            }
+
+            if (!string.IsNullOrWhiteSpace(preResult?.AdditionalContext))
+            {
+                parts.Add(preResult.AdditionalContext);
+            }
+
+            if (!string.IsNullOrWhiteSpace(postResult?.AdditionalContext))
+            {
+                parts.Add(postResult.AdditionalContext);
+            }
+
+            return string.Join('\n', parts);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -264,4 +395,14 @@ public sealed class ToolInvoker
 
     private static string OneLine(string text) =>
         string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private static object? ConvertJsonElement(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString(),
+        JsonValueKind.Number => element.TryGetInt32(out int i) ? i : element.TryGetInt64(out long l) ? l : element.GetDouble(),
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Null => null,
+        _ => element.Clone()
+    };
 }
