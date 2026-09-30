@@ -217,34 +217,14 @@ public class Repl : IDisposable
             }
 
             // UserPromptSubmit hook
-            var promptContext = new HookContext(
-                SessionId: _session.SessionId,
-                TranscriptPath: _store.FilePath,
-                Cwd: _projectRoot,
-                PermissionMode: _requestedMode.ToPermissionMode(),
-                Prompt: trimmed
-            );
-            var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+            var promptHookResult = await RunUserPromptSubmitHookAsync(trimmed, cancellationToken).ConfigureAwait(false);
             if (promptHookResult.IsBlocked)
             {
-                string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
-                    ? promptHookResult.Reason
-                    : "Prompt blocked by hook.";
-                _terminal.WriteError(reason);
                 continue;
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var contextBlocks = BeginTurn().ToList();
-            if (!string.IsNullOrEmpty(_pendingSessionStartContext))
-            {
-                contextBlocks.Add(_pendingSessionStartContext);
-                _pendingSessionStartContext = null;
-            }
-            if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
-            {
-                contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
-            }
+            var contextBlocks = PrepareTurnContextBlocks(promptHookResult);
 
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
             var result = await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
@@ -252,7 +232,6 @@ public class Repl : IDisposable
             // Post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null).
             while (true)
             {
-                // Stop handling (Epic 3) goes here, before the offer.
                 result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
 
                 if (!result.IsSuccess || result.PlanPath is not { } plan)
@@ -288,33 +267,13 @@ public class Repl : IDisposable
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
-        var promptContext = new HookContext(
-            SessionId: _session.SessionId,
-            TranscriptPath: _store.FilePath,
-            Cwd: _projectRoot,
-            PermissionMode: _requestedMode.ToPermissionMode(),
-            Prompt: trimmedPrompt
-        );
-        var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+        var promptHookResult = await RunUserPromptSubmitHookAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
         if (promptHookResult.IsBlocked)
         {
-            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
-                ? promptHookResult.Reason
-                : "Prompt blocked by hook.";
-            _terminal.WriteError(reason);
             return 1;
         }
 
-        var contextBlocks = BeginTurn().ToList();
-        if (!string.IsNullOrEmpty(_pendingSessionStartContext))
-        {
-            contextBlocks.Add(_pendingSessionStartContext);
-            _pendingSessionStartContext = null;
-        }
-        if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
-        {
-            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
-        }
+        var contextBlocks = PrepareTurnContextBlocks(promptHookResult);
 
         var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
         var result = await turnLoop.RunTurnAsync(trimmedPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
@@ -378,6 +337,47 @@ public class Repl : IDisposable
         {
             _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
         }
+    }
+
+    private async Task<MergedHookResult> RunUserPromptSubmitHookAsync(string prompt, CancellationToken cancellationToken)
+    {
+        var promptContext = new HookContext(
+            SessionId: _session.SessionId,
+            TranscriptPath: _store.FilePath,
+            Cwd: _projectRoot,
+            PermissionMode: _requestedMode.ToPermissionMode(),
+            Prompt: prompt
+        );
+        var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+        if (promptHookResult.IsBlocked)
+        {
+            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
+                ? promptHookResult.Reason
+                : "Prompt blocked by hook.";
+            _terminal.WriteError(reason);
+        }
+
+        return promptHookResult;
+    }
+
+    private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null)
+    {
+        var contextBlocks = BeginTurn().ToList();
+        if (!string.IsNullOrEmpty(_pendingSessionStartContext))
+        {
+            contextBlocks.Add(_pendingSessionStartContext);
+            _pendingSessionStartContext = null;
+        }
+        if (!string.IsNullOrWhiteSpace(extraBlock))
+        {
+            contextBlocks.Add(extraBlock);
+        }
+        if (!string.IsNullOrWhiteSpace(promptHookResult?.AdditionalContext))
+        {
+            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+        }
+
+        return contextBlocks;
     }
 
     private async Task<TurnResult> HandleStopHooksAsync(
@@ -485,7 +485,14 @@ public class Repl : IDisposable
         }
 
         RequestMode(AgentMode.Edit);
-        var contextBlocks = BeginTurn().ToList();
+
+        var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
+        if (promptHookResult.IsBlocked)
+        {
+            return (null, null);
+        }
+
+        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, AgentModes.PlanContextBlock(content));
         try
         {
             _store.AppendPlanAcceptedEvent(relative);
@@ -493,28 +500,6 @@ public class Repl : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
-        }
-        contextBlocks.Add(AgentModes.PlanContextBlock(content));
-
-        var promptContext = new HookContext(
-            SessionId: _session.SessionId,
-            TranscriptPath: _store.FilePath,
-            Cwd: _projectRoot,
-            PermissionMode: _requestedMode.ToPermissionMode(),
-            Prompt: prompt
-        );
-        var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
-        if (promptHookResult.IsBlocked)
-        {
-            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
-                ? promptHookResult.Reason
-                : "Prompt blocked by hook.";
-            _terminal.WriteError(reason);
-            return (null, null);
-        }
-        if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
-        {
-            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
         }
 
         var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
@@ -684,9 +669,6 @@ public class Repl : IDisposable
         _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
     }
 
-    private bool HandleSlashCommand(string input) =>
-        Task.Run(async () => await HandleSlashCommandAsync(input)).GetAwaiter().GetResult();
-
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
         string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -766,12 +748,18 @@ public class Repl : IDisposable
     /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
     /// <param name="modeOverride">An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
     /// (the current mode is kept when none is recorded).</param>
-    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null) =>
-        Task.Run(async () => await ResumeAsync(id, profileOverride, modeOverride)).GetAwaiter().GetResult();
+    /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
+    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default) =>
+        ResumeAsync(id, profileOverride, modeOverride, cancellationToken).GetAwaiter().GetResult();
 
     /// <summary>
     /// Resumes a saved session of this project (AD-14) asynchronously and executes SessionStart lifecycle hook.
     /// </summary>
+    /// <param name="id">The unique identifier of the session to resume, or null for the latest session.</param>
+    /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
+    /// <param name="modeOverride">An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
+    /// (the current mode is kept when none is recorded).</param>
+    /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     public async Task<bool> ResumeAsync(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
     {
         string path;
@@ -876,6 +864,7 @@ public class Repl : IDisposable
             newProvider = bound.Provider;
 
             // The commit point: profile and prefix events reach the file together or not at all.
+            cancellationToken.ThrowIfCancellationRequested();
             store.AppendTransitionEvents(
                 string.Equals(chosenName, recordedName, StringComparison.Ordinal) ? null : chosenName,
                 changed.Count > 0 ? hashes : null);
@@ -908,6 +897,10 @@ public class Repl : IDisposable
                 previousProvider.Dispose();
             }
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex) when (!committed)
         {
             _terminal.WriteError($"cannot resume session {path}: {ex.Message}");
@@ -930,31 +923,8 @@ public class Repl : IDisposable
 
         _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
 
-        _sessionStartExecuted = true;
-        _pendingSessionStartContext = null;
-        try
-        {
-            var hookContext = new HookContext(
-                SessionId: session.SessionId,
-                TranscriptPath: _store.FilePath,
-                Cwd: _projectRoot,
-                PermissionMode: _requestedMode.ToPermissionMode(),
-                Source: "resume"
-            );
-            var hookResult = await _hookRunner.RunHooksAsync("SessionStart", hookContext, cancellationToken).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(hookResult.AdditionalContext))
-            {
-                _pendingSessionStartContext = HookModels.FormatHookContextBlock(hookResult.AdditionalContext);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
-        }
+        _sessionStartExecuted = false;
+        await EnsureSessionStartAsync("resume", cancellationToken).ConfigureAwait(false);
 
         return true;
     }

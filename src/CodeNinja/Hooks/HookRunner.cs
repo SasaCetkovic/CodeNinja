@@ -36,9 +36,6 @@ public class HookRunner
     /// <summary>
     /// Gets the configured matcher entries for a given event name (case-insensitive).
     /// </summary>
-    /// <summary>
-    /// Gets the configured matcher entries for a given event name (case-insensitive).
-    /// </summary>
     public IReadOnlyList<HookMatcherEntry>? GetMatchersForEvent(string? eventName)
     {
         if (string.IsNullOrWhiteSpace(eventName))
@@ -60,6 +57,7 @@ public class HookRunner
 
     /// <summary>
     /// Resolves all matching hook commands for an event and optional tool/source name in config precedence order.
+    /// Configured matchers are ignored for UserPromptSubmit and Stop events, which always match.
     /// </summary>
     public IReadOnlyList<HookCommandEntry> ResolveMatchingHooks(string eventName, string? target)
     {
@@ -69,10 +67,13 @@ public class HookRunner
             return Array.Empty<HookCommandEntry>();
         }
 
+        bool ignoreMatcher = string.Equals(eventName, "userpromptsubmit", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(eventName, "stop", StringComparison.OrdinalIgnoreCase);
+
         var matchingCommands = new List<HookCommandEntry>();
         foreach (var entry in matchers)
         {
-            if (IsMatcherMatch(entry.Matcher, target))
+            if (ignoreMatcher || IsMatcherMatch(entry.Matcher, target))
             {
                 if (entry.Hooks != null)
                 {
@@ -231,7 +232,8 @@ public class HookRunner
         string? target = eventName.ToLowerInvariant() switch
         {
             "sessionstart" => context.Source,
-            "userpromptsubmit" => context.Prompt,
+            "userpromptsubmit" => null,
+            "stop" => null,
             "pretooluse" or "posttooluse" => context.ToolName,
             "subagentstop" => context.AgentId,
             _ => context.Source ?? context.ToolName ?? context.Prompt

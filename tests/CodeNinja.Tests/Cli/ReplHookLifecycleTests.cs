@@ -437,7 +437,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
     }
 
     [Fact]
-    public async Task UserPromptSubmit_RegexMatcher_MatchesPromptAsTarget()
+    public async Task UserPromptSubmit_IgnoresMatcher_ExecutesForAllPrompts()
     {
         var hookSettings = new HookSettings(
             UserPromptSubmit: new List<HookMatcherEntry>
@@ -460,13 +460,14 @@ public sealed class ReplHookLifecycleTests : IDisposable
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
 
-        // Only "deploy to prod" should have triggered the hook
-        Assert.Single(mockExecutor.Invocations);
+        // Both prompts trigger the hook because UserPromptSubmit ignores matchers
+        Assert.Equal(2, mockExecutor.Invocations.Count);
         Assert.Equal("deploy-hook", mockExecutor.Invocations[0].Command);
+        Assert.Equal("deploy-hook", mockExecutor.Invocations[1].Command);
 
         var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
         Assert.Equal(2, userMessages.Count);
-        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessages[0].Text);
+        Assert.Contains("<cn-context kind=\"hook\">\ndeploy warning\n</cn-context>", userMessages[0].Text);
         Assert.Contains("<cn-context kind=\"hook\">\ndeploy warning\n</cn-context>", userMessages[1].Text);
     }
 
@@ -923,10 +924,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("ok")]);
-        string multilinePrompt = "deploy\nwith\nmultiple\nlines";
-        using var repl = CreateRepl(handler, multilinePrompt + "\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        string multilinePrompt = "status\nmultiline";
+        using var repl = CreateRepl(handler, string.Empty, new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
-        int exitCode = await repl.RunAsync();
+        int exitCode = await repl.RunOneShotAsync(multilinePrompt);
         Assert.Equal(0, exitCode);
 
         Assert.Single(mockExecutor.Invocations);
@@ -1047,5 +1048,175 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         Assert.Contains("Plan execution not permitted", stderr.ToString());
     }
+
+    [Fact]
+    public async Task Stop_SpecificMatcher_ExecutesRegardlessOfMatcherPattern()
+    {
+        var hookSettings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "non-wildcard", Hooks: new List<HookCommandEntry> { new(Command: "stop-checker") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("done")]);
+        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        Assert.Single(mockExecutor.Invocations);
+        Assert.Equal("stop-checker", mockExecutor.Invocations[0].Command);
+    }
+
+    [Fact]
+    public async Task SessionStart_StartupMatcher_DoesNotExecuteOnResume()
+    {
+        // 1. Run initial session without hooks
+        var initialHandler = new ScriptedHandler([Content("first turn answer")]);
+        string sessionId;
+        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        {
+            await initialRepl.RunAsync();
+            sessionId = initialRepl.Session.SessionId;
+        }
+
+        // 2. Setup resumed REPL with SessionStart hook matching only "startup"
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "startup", Hooks: new List<HookCommandEntry> { new(Command: "echo startup-only") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor();
+
+        var resumedHandler = new ScriptedHandler([Content("resumed turn 2 answer")]);
+        using var resumedRepl = CreateRepl(
+            resumedHandler,
+            "turn 2\n",
+            new StringWriter(),
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        bool resumed = resumedRepl.Resume(sessionId, null);
+        Assert.True(resumed);
+
+        // Verify hook was NOT executed because source is "resume" and matcher is "startup"
+        Assert.Empty(mockExecutor.Invocations);
+    }
+
+    [Fact]
+    public async Task Resume_SessionStartHangs_CancelledTokenThrowsOperationCanceledException()
+    {
+        // 1. Run initial session
+        var initialHandler = new ScriptedHandler([Content("first turn answer")]);
+        string sessionId;
+        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        {
+            await initialRepl.RunAsync();
+            sessionId = initialRepl.Session.SessionId;
+        }
+
+        // 2. Setup resumed REPL with SessionStart hook that hangs until cancelled
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "hanging-hook") })
+            }
+        );
+        using var cts = new CancellationTokenSource();
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = async (cmd, cwd, stdin, timeout, ct) =>
+            {
+                cts.Cancel();
+                await Task.Delay(10000, ct);
+                return new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10));
+            }
+        };
+
+        using var resumedRepl = CreateRepl(
+            new ScriptedHandler(),
+            "",
+            new StringWriter(),
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            resumedRepl.Resume(sessionId, null, cancellationToken: cts.Token)
+        );
+    }
+
+    [Fact]
+    public async Task SlashResume_InActiveReplSession_ExecutesSessionStartHook()
+    {
+        // 1. Create a prior session to resume later
+        var priorHandler = new ScriptedHandler([Content("prior answer")]);
+        string priorSessionId;
+        using (var priorRepl = CreateRepl(priorHandler, "prior turn\n", new StringWriter()))
+        {
+            await priorRepl.RunAsync();
+            priorSessionId = priorRepl.Session.SessionId;
+        }
+
+        // 2. Run active REPL with SessionStart hook configured
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo session-hook") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string source = doc.RootElement.GetProperty("source").GetString() ?? "";
+                return Task.FromResult(new HookProcessOutput(0, $"context from {source}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("first answer")],
+            [Content("resumed answer")]
+        );
+        using var repl = CreateRepl(
+            handler,
+            $"turn 1\n/resume {priorSessionId}\nturn 2\n",
+            new StringWriter(),
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // SessionStart was executed twice: startup, then resume
+        Assert.Equal(2, mockExecutor.Invocations.Count);
+        using (var stdinDoc0 = JsonDocument.Parse(mockExecutor.Invocations[0].StdinPayload))
+        {
+            Assert.Equal("SessionStart", stdinDoc0.RootElement.GetProperty("hook_event_name").GetString());
+            Assert.Equal("startup", stdinDoc0.RootElement.GetProperty("source").GetString());
+        }
+        using (var stdinDoc1 = JsonDocument.Parse(mockExecutor.Invocations[1].StdinPayload))
+        {
+            Assert.Equal("SessionStart", stdinDoc1.RootElement.GetProperty("hook_event_name").GetString());
+            Assert.Equal("resume", stdinDoc1.RootElement.GetProperty("source").GetString());
+            Assert.Equal(priorSessionId, stdinDoc1.RootElement.GetProperty("session_id").GetString());
+        }
+
+        // turn 2 in the resumed session contains the hook context from resume
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count); // prior turn, turn 2
+        Assert.Contains("<cn-context kind=\"hook\">\ncontext from resume\n</cn-context>", userMessages[1].Text);
+    }
 }
+
 

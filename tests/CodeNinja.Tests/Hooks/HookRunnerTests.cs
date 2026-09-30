@@ -1205,4 +1205,142 @@ public class HookRunnerTests
         Assert.True(result.IsBlocked);
         Assert.Equal("Actual deny reason", result.Reason);
     }
+
+    [Fact]
+    public void ResolveMatchingHooks_UserPromptSubmit_IgnoresMatcher()
+    {
+        var settings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "^deploy.*", Hooks: new List<HookCommandEntry> { new(Command: "deploy-hook") })
+            }
+        );
+        var runner = new HookRunner(settings);
+
+        var matchingNonMatch = runner.ResolveMatchingHooks("UserPromptSubmit", "hello world");
+        Assert.Single(matchingNonMatch);
+        Assert.Equal("deploy-hook", matchingNonMatch[0].Command);
+
+        var matchingNull = runner.ResolveMatchingHooks("UserPromptSubmit", null);
+        Assert.Single(matchingNull);
+        Assert.Equal("deploy-hook", matchingNull[0].Command);
+    }
+
+    [Fact]
+    public void ResolveMatchingHooks_Stop_IgnoresMatcher()
+    {
+        var settings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "specific-matcher", Hooks: new List<HookCommandEntry> { new(Command: "stop-hook") })
+            }
+        );
+        var runner = new HookRunner(settings);
+
+        var matchingNonMatch = runner.ResolveMatchingHooks("Stop", "other-target");
+        Assert.Single(matchingNonMatch);
+        Assert.Equal("stop-hook", matchingNonMatch[0].Command);
+
+        var matchingNull = runner.ResolveMatchingHooks("Stop", null);
+        Assert.Single(matchingNull);
+        Assert.Equal("stop-hook", matchingNull[0].Command);
+    }
+
+    [Fact]
+    public void ResolveMatchingHooks_SessionStart_EnforcesMatcher()
+    {
+        var settings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "startup", Hooks: new List<HookCommandEntry> { new(Command: "startup-hook") })
+            }
+        );
+        var runner = new HookRunner(settings);
+
+        var matchingStartup = runner.ResolveMatchingHooks("SessionStart", "startup");
+        Assert.Single(matchingStartup);
+        Assert.Equal("startup-hook", matchingStartup[0].Command);
+
+        var matchingResume = runner.ResolveMatchingHooks("SessionStart", "resume");
+        Assert.Empty(matchingResume);
+    }
+
+    [Fact]
+    public void ResolveMatchingHooks_ToolHooks_EnforcesMatcher()
+    {
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "bash-hook") })
+            },
+            PostToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Write", Hooks: new List<HookCommandEntry> { new(Command: "write-hook") })
+            }
+        );
+        var runner = new HookRunner(settings);
+
+        var preBash = runner.ResolveMatchingHooks("PreToolUse", "Bash");
+        Assert.Single(preBash);
+        Assert.Equal("bash-hook", preBash[0].Command);
+
+        var preWrite = runner.ResolveMatchingHooks("PreToolUse", "Write");
+        Assert.Empty(preWrite);
+
+        var postWrite = runner.ResolveMatchingHooks("PostToolUse", "Write");
+        Assert.Single(postWrite);
+        Assert.Equal("write-hook", postWrite[0].Command);
+
+        var postBash = runner.ResolveMatchingHooks("PostToolUse", "Bash");
+        Assert.Empty(postBash);
+    }
+
+    [Fact]
+    public void ResolveMatchingHooks_SubagentStop_EnforcesMatcher()
+    {
+        var settings = new HookSettings(
+            SubagentStop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "agent-alpha", Hooks: new List<HookCommandEntry> { new(Command: "subagent-hook") })
+            }
+        );
+        var runner = new HookRunner(settings);
+
+        var matchingAlpha = runner.ResolveMatchingHooks("SubagentStop", "agent-alpha");
+        Assert.Single(matchingAlpha);
+        Assert.Equal("subagent-hook", matchingAlpha[0].Command);
+
+        var matchingBeta = runner.ResolveMatchingHooks("SubagentStop", "agent-beta");
+        Assert.Empty(matchingBeta);
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_UserPromptSubmitAndStop_ExecuteRegardlessOfMatcher()
+    {
+        var executor = new MockHookProcessExecutor();
+        var settings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "^deploy.*", Hooks: new List<HookCommandEntry> { new(Command: "prompt-hook") })
+            },
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "non-wildcard", Hooks: new List<HookCommandEntry> { new(Command: "stop-hook") })
+            }
+        );
+        var runner = new HookRunner(settings, executor);
+
+        var promptContext = new HookContext("s1", "/t", "/c", Prompt: "hello world");
+        var promptResult = await runner.RunHooksAsync("UserPromptSubmit", promptContext);
+        Assert.False(promptResult.IsBlocked);
+        Assert.Single(executor.Invocations);
+        Assert.Equal("prompt-hook", executor.Invocations[0].Command);
+
+        var stopContext = new HookContext("s1", "/t", "/c");
+        var stopResult = await runner.RunHooksAsync("Stop", stopContext);
+        Assert.False(stopResult.IsBlocked);
+        Assert.Equal(2, executor.Invocations.Count);
+        Assert.Equal("stop-hook", executor.Invocations[1].Command);
+    }
 }
+
