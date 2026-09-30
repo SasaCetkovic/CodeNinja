@@ -18,7 +18,7 @@ public class Repl : IDisposable
     private readonly string _projectRoot;
     private readonly Settings _settings;
     private readonly ITerminal _terminal;
-    private readonly Func<Profile, IChatClient> _clientFactory;
+    private readonly Func<Profile, ISet<string>, IChatClient> _clientFactory;
     private readonly string _sessionFolder;
 
     private Profile _currentProfile;
@@ -26,6 +26,9 @@ public class Repl : IDisposable
     private Session.Session _session;
     private SessionStore _store;
     private IChatClient _currentClient;
+    private IChatClient _provider;
+    private ISet<string> _sessionCallIds;
+    private bool _disposed;
     private PrefixParts _prefixParts;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
@@ -84,6 +87,42 @@ public class Repl : IDisposable
     /// </summary>
     public string SessionFilePath => _store.FilePath;
 
+    /// <summary>
+    /// The current session's tool-call id set (DW-2): passed to every provider client created by the default factory or
+    /// a <c>sessionClientFactory</c>, so a provider-reused call id is replaced even across <c>/profile</c> switches.
+    /// Clients from the legacy <c>clientFactory</c> never receive it. A resume starts a new set seeded with the restored
+    /// calls' and results' ids.
+    /// </summary>
+    public ISet<string> SessionCallIds => _sessionCallIds;
+
+    /// <summary>
+    /// The default provider client: a <see cref="ChatCompletionsClient"/> that owns (and disposes) its
+    /// <see cref="HttpClient"/> and synthesizes ids against <paramref name="sessionCallIds"/>.
+    /// </summary>
+    /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
+    public static ChatCompletionsClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(sessionCallIds);
+        var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
+        try
+        {
+            return new ChatCompletionsClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
+        }
+        catch
+        {
+            httpClient.Dispose();
+            throw;
+        }
+    }
+
+    /// <param name="clientFactory">Legacy provider-client factory. Its clients do not receive <see cref="SessionCallIds"/>.
+    /// The REPL owns every client it returns and disposes it when replaced or when the REPL is disposed (a client
+    /// reference-equal to the one in use is never disposed early). Cannot be combined with <paramref name="sessionClientFactory"/>.</param>
+    /// <param name="sessionClientFactory">Session-aware provider-client factory, called with the profile and the session's
+    /// call-id set (<see cref="SessionCallIds"/>). The REPL owns and disposes the clients it returns, as for
+    /// <paramref name="clientFactory"/>. When neither factory is given, <see cref="CreateDefaultClient"/> is used, which
+    /// also receives the session call-id set.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -94,8 +133,14 @@ public class Repl : IDisposable
         string? profileName = null,
         AgentMode initialMode = AgentMode.Ask,
         IHookProcessExecutor? hookExecutor = null,
-        HookRunner? hookRunner = null)
+        HookRunner? hookRunner = null,
+        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null)
     {
+        if (clientFactory != null && sessionClientFactory != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(clientFactory)} or {nameof(sessionClientFactory)}, not both.", nameof(sessionClientFactory));
+        }
+
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
@@ -104,7 +149,8 @@ public class Repl : IDisposable
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
 
-        _clientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(), p));
+        _clientFactory = sessionClientFactory
+            ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
         _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
 
         // Tools and the choke point are built once per session (AD-5, AD-7).
@@ -127,7 +173,13 @@ public class Repl : IDisposable
             return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
         });
         _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store);
-        (_toolInvoker, _diagnostics, _currentClient) = BindSession(_session);
+        _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
+        var bound = BindSession(_session, _currentProfile, _sessionCallIds);
+        _diagnostics = bound.Diagnostics;
+        _hookRunner = bound.HookRunner;
+        _toolInvoker = bound.ToolInvoker;
+        _currentClient = bound.Client;
+        _provider = bound.Provider;
     }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
@@ -522,12 +574,115 @@ public class Repl : IDisposable
         return [mode.ContextBlock()];
     }
 
-    private IChatClient CreateClient(Profile profile) =>
-        FunctionInvocation.Wrap(
-            new RepairChatClient(_clientFactory(profile), _maxRepairs, a => _diagnostics.Write("retry", a)),
-            _toolSettings,
-            _toolInvoker,
-            additionalTools: [_invalidToolCall]);
+    /// <summary>
+    /// Creates a provider client for <paramref name="profile"/> over <paramref name="callIds"/> and wraps it in the
+    /// repair decorator and FICC. Returns the pipeline and the raw provider (which the REPL owns and disposes).
+    /// No field is changed; if wrapping fails the new provider is disposed (unless it is the one in use).
+    /// </summary>
+    private (IChatClient Pipeline, IChatClient Provider) CreateClient(
+        Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics)
+    {
+        IChatClient provider = _clientFactory(profile, callIds)
+            ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
+        try
+        {
+            IChatClient pipeline = FunctionInvocation.Wrap(
+                new RepairChatClient(provider, _maxRepairs, a => diagnostics.Write("retry", a)),
+                _toolSettings,
+                invoker,
+                additionalTools: [_invalidToolCall]);
+            return (pipeline, provider);
+        }
+        catch
+        {
+            DisposeIfNotCurrent(provider);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Disposes a newly created provider client that is not being kept, unless it is the very instance still in use
+    /// (test factories may return one shared client).
+    /// </summary>
+    private void DisposeIfNotCurrent(IChatClient? provider)
+    {
+        if (provider != null && !ReferenceEquals(provider, _provider))
+        {
+            provider.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// <c>/profile &lt;name&gt;</c> (AD-14): builds the new profile, prefix and provider into locals, persists the
+    /// <c>profile</c> (and, if the prefix changed, <c>prefix</c>) event in one append when the session file exists,
+    /// and only then commits and disposes the replaced provider. Any failure keeps the current profile.
+    /// </summary>
+    private void SwitchProfile(string profileName)
+    {
+        IChatClient? newProvider = null;
+        Profile resolved;
+        string canonicalName;
+        PrefixParts parts;
+        ChatMessage prefix;
+        IChatClient pipeline;
+        try
+        {
+            resolved = ProfileResolver.ResolveProfile(_settings, profileName);
+            canonicalName = CanonicalProfileName(profileName);
+            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved);
+            prefix = PromptAssembler.BuildStablePrefix(parts);
+            (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
+        }
+        catch (Exception ex)
+        {
+            DisposeIfNotCurrent(newProvider);
+            _terminal.WriteError($"Cannot switch to profile '{profileName}': {ex.Message}");
+            _terminal.WriteLine("Available profiles:");
+            if (_settings.Profiles != null)
+            {
+                foreach (var name in _settings.Profiles.Keys)
+                {
+                    _terminal.WriteLine($"  - {name}");
+                }
+            }
+            return;
+        }
+
+        // Before the file exists nothing is persisted: its lazily built header captures the committed state.
+        PrefixHashes? recordedPrefix = _recordedPrefix;
+        if (_store.IsCreated)
+        {
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions);
+            PrefixHashes? prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
+            try
+            {
+                _store.AppendTransitionEvents(canonicalName, prefixEvent);
+            }
+            catch (Exception ex)
+            {
+                DisposeIfNotCurrent(newProvider);
+                _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
+                return;
+            }
+            recordedPrefix = prefixEvent ?? _recordedPrefix;
+        }
+
+        var previousProvider = _provider;
+        _currentProfile = resolved;
+        _profileName = canonicalName;
+        _session.CurrentProfile = resolved;
+        _prefixParts = parts;
+        _currentPrefix = prefix;
+        _recordedPrefix = recordedPrefix;
+        _currentClient = pipeline;
+        _provider = newProvider;
+        if (!ReferenceEquals(previousProvider, newProvider))
+        {
+            previousProvider.Dispose();
+        }
+
+        _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
+    }
 
     private bool HandleSlashCommand(string input) =>
         Task.Run(async () => await HandleSlashCommandAsync(input)).GetAwaiter().GetResult();
@@ -573,31 +728,7 @@ public class Repl : IDisposable
                     return false;
                 }
 
-                string profileName = profileArg;
-                try
-                {
-                    var resolved = ProfileResolver.ResolveProfile(_settings, profileName);
-                    _currentProfile = resolved;
-                    _profileName = CanonicalProfileName(profileName);
-                    _session.CurrentProfile = resolved;
-                    _currentClient = CreateClient(resolved);
-                    _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved);
-                    _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
-                    RecordProfileSwitch();
-                    _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
-                }
-                catch (Exception ex)
-                {
-                    _terminal.WriteError($"Cannot switch to profile '{profileName}': {ex.Message}");
-                    _terminal.WriteLine("Available profiles:");
-                    if (_settings.Profiles != null)
-                    {
-                        foreach (var name in _settings.Profiles.Keys)
-                        {
-                            _terminal.WriteLine($"  - {name}");
-                        }
-                    }
-                }
+                SwitchProfile(profileArg);
                 return false;
 
             case "/mode":
@@ -695,6 +826,12 @@ public class Repl : IDisposable
             return false;
         }
 
+        // Prepare everything into locals; nothing about the current session changes until the events are persisted.
+        IChatClient? newProvider = null;
+        bool committed = false;
+        Session.Session session;
+        string chosenName;
+        IReadOnlyList<string> changed;
         try
         {
             string recordedName = loaded.ProfileName;
@@ -702,11 +839,10 @@ public class Repl : IDisposable
             if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
             {
                 _terminal.WriteError($"profile '{requestedName}' not found; available profiles: {string.Join(", ", _settings.Profiles?.Keys ?? Enumerable.Empty<string>())}");
-                store.Dispose();
                 return false;
             }
 
-            string chosenName = CanonicalProfileName(requestedName);
+            chosenName = CanonicalProfileName(requestedName);
             Profile profile;
             try
             {
@@ -715,13 +851,13 @@ public class Repl : IDisposable
             catch (Exception ex)
             {
                 _terminal.WriteError($"Cannot use profile '{chosenName}': {ex.Message}");
-                store.Dispose();
                 return false;
             }
 
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile);
+            var prefix = PromptAssembler.BuildStablePrefix(parts);
             var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions);
-            var changed = loaded.Prefix.ChangedParts(hashes);
+            changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
             string targetOrigin = ChatCompletionsClient.OriginFor(profile);
@@ -730,120 +866,160 @@ public class Repl : IDisposable
                     : u)
                 .ToList();
 
-            if (!string.Equals(chosenName, recordedName, StringComparison.Ordinal))
-            {
-                store.AppendProfileEvent(chosenName);
-            }
-            if (changed.Count > 0)
-            {
-                store.AppendPrefixEvent(hashes);
-            }
+            // DW-2: the resumed session's call ids are unique against everything it already contains.
+            var callIds = SeedCallIds(loaded.Units);
 
-            // Switch over: release the previous session's lock and bind the resumed one.
-            var previousStore = _store;
-            var session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store);
+            session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store);
             session.Restore(units);
+
+            var bound = BindSession(session, profile, callIds);
+            newProvider = bound.Provider;
+
+            // The commit point: profile and prefix events reach the file together or not at all.
+            store.AppendTransitionEvents(
+                string.Equals(chosenName, recordedName, StringComparison.Ordinal) ? null : chosenName,
+                changed.Count > 0 ? hashes : null);
+
+            // Switch over: bind the resumed session, then release what it replaced.
+            var previousStore = _store;
+            var previousProvider = _provider;
 
             _store = store;
             _session = session;
             _currentProfile = profile;
             _profileName = chosenName;
             _prefixParts = parts;
-            _currentPrefix = PromptAssembler.BuildStablePrefix(parts);
+            _currentPrefix = prefix;
             _recordedPrefix = hashes;
             AgentMode? recordedMode = AgentModes.TryParse(loaded.Mode, out var parsedMode) ? parsedMode : null;
             _announcedMode = recordedMode;
             _requestedMode = modeOverride ?? recordedMode ?? _requestedMode;
-            (_toolInvoker, _diagnostics, _currentClient) = BindSession(session);
+            _sessionCallIds = callIds;
+            _diagnostics = bound.Diagnostics;
+            _hookRunner = bound.HookRunner;
+            _toolInvoker = bound.ToolInvoker;
+            _currentClient = bound.Client;
+            _provider = bound.Provider;
+            committed = true;
+
             previousStore.Dispose();
-
-            if (changed.Count > 0)
+            if (!ReferenceEquals(previousProvider, _provider))
             {
-                _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
-                _diagnostics.Write("cache", new { reason = "prefix changed", changed });
+                previousProvider.Dispose();
             }
-
-            _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
-
-            _sessionStartExecuted = true;
-            _pendingSessionStartContext = null;
-            try
-            {
-                var hookContext = new HookContext(
-                    SessionId: session.SessionId,
-                    TranscriptPath: store.FilePath,
-                    Cwd: _projectRoot,
-                    Mode: _requestedMode,
-                    Source: "resume"
-                );
-                var hookResult = await _hookRunner.RunHooksAsync("SessionStart", hookContext, cancellationToken).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(hookResult.AdditionalContext))
-                {
-                    _pendingSessionStartContext = HookModels.FormatHookContextBlock(hookResult.AdditionalContext);
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
-            }
-
-            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (!committed)
         {
-            store.Dispose();
             _terminal.WriteError($"cannot resume session {path}: {ex.Message}");
             return false;
         }
+        finally
+        {
+            if (!committed)
+            {
+                DisposeIfNotCurrent(newProvider);
+                store.Dispose();
+            }
+        }
+
+        if (changed.Count > 0)
+        {
+            _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
+            _diagnostics.Write("cache", new { reason = "prefix changed", changed });
+        }
+
+        _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
+
+        _sessionStartExecuted = true;
+        _pendingSessionStartContext = null;
+        try
+        {
+            var hookContext = new HookContext(
+                SessionId: session.SessionId,
+                TranscriptPath: _store.FilePath,
+                Cwd: _projectRoot,
+                Mode: _requestedMode,
+                Source: "resume"
+            );
+            var hookResult = await _hookRunner.RunHooksAsync("SessionStart", hookContext, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(hookResult.AdditionalContext))
+            {
+                _pendingSessionStartContext = HookModels.FormatHookContextBlock(hookResult.AdditionalContext);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
+        }
+
+        return true;
     }
 
+    /// <summary>
+    /// Disposes the current provider client, then the session store (releasing the file lock).
+    /// </summary>
     public void Dispose()
     {
-        _store.Dispose();
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        try
+        {
+            _provider.Dispose();
+        }
+        finally
+        {
+            _store.Dispose();
+        }
         GC.SuppressFinalize(this);
     }
 
-    private (ToolInvoker, DiagnosticsLog, IChatClient) BindSession(Session.Session session)
+    /// <summary>
+    /// A new call-id set holding every call id and result id in <paramref name="units"/>.
+    /// </summary>
+    private static HashSet<string> SeedCallIds(IEnumerable<ExchangeUnit> units)
     {
-        _diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
-        _hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: _diagnostics);
-        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, _hookRunner);
-        return (_toolInvoker, _diagnostics, CreateClient(_currentProfile));
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var message in units.SelectMany(u => u.Messages))
+        {
+            foreach (var content in message.Contents)
+            {
+                string? id = content switch
+                {
+                    FunctionCallContent call => call.CallId,
+                    FunctionResultContent result => result.CallId,
+                    _ => null
+                };
+                if (!string.IsNullOrEmpty(id))
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+        return ids;
+    }
+
+    /// <summary>
+    /// Builds a session's diagnostics log, hook runner, tool invoker and client pipeline without touching any field.
+    /// </summary>
+    private (DiagnosticsLog Diagnostics, HookRunner HookRunner, ToolInvoker ToolInvoker, IChatClient Client, IChatClient Provider) BindSession(
+        Session.Session session, Profile profile, ISet<string> callIds)
+    {
+        var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
+        var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
+        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
+        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics);
+        return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
 
     private PrefixHashes CurrentPrefixHashes() =>
         PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions);
-
-    /// <summary>
-    /// Records a <c>/profile</c> switch in an already created session file. Before the file exists,
-    /// its lazily built header captures the current profile and prefix instead.
-    /// </summary>
-    private void RecordProfileSwitch()
-    {
-        if (!_store.IsCreated)
-        {
-            return;
-        }
-
-        try
-        {
-            _store.AppendProfileEvent(_profileName);
-            var hashes = CurrentPrefixHashes();
-            if (_recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0)
-            {
-                _store.AppendPrefixEvent(hashes);
-                _recordedPrefix = hashes;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
-        }
-    }
 
     private string CanonicalProfileName(string name) =>
         _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Session;
+using CodeNinja.Tests.Cli;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -416,5 +417,73 @@ public sealed class SessionStoreTests : IDisposable
         opened.Dispose();
         Assert.Single(loaded.Units);
         Assert.Null(loaded.Mode);
+    }
+
+    [Fact]
+    public void TransitionEvents_WriteProfileThenPrefixInOneAppend_LatestWinOnOpen()
+    {
+        string path;
+        var newer = Hashes with { Instructions = PrefixHashes.Hash("changed") };
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            long before = new FileInfo(store.FilePath).Length;
+
+            // One append: the first (and only) write recorded carries both the profile and the prefix line.
+            string? written = null;
+            SessionStoreFaults.FailWrites(store, text => { written ??= text; return false; }, () => new IOException("unused"));
+            store.AppendTransitionEvents("q", newer);
+            path = store.FilePath;
+
+            Assert.NotNull(written);
+            var appended = written!.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(2, appended.Length);
+            Assert.Contains("\"kind\":\"profile\"", appended[0]);
+            Assert.Contains("\"kind\":\"prefix\"", appended[1]);
+            Assert.True(new FileInfo(store.FilePath).Length > before);
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Equal("q", loaded.ProfileName);
+        Assert.Equal(newer, loaded.Prefix);
+    }
+
+    [Fact]
+    public void TransitionEvents_EachPartOptional_NoOpWhenBothNull()
+    {
+        var newer = Hashes with { Variant = PrefixHashes.Hash("v2") };
+        using var store = NewStore();
+        store.AppendTransitionEvents(null, null);
+        Assert.False(store.IsCreated);
+
+        store.AppendTransitionEvents(null, newer);
+        store.AppendTransitionEvents("q", null);
+        var lines = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("\"kind\":\"prefix\"", lines[1]);
+        Assert.Contains("\"kind\":\"profile\"", lines[2]);
+    }
+
+    [Fact]
+    public void TransitionEvents_FailedAppend_LeavesNeitherLine()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+            SessionStoreFaults.FailWrites(store, text => text.Contains("\"kind\":\"prefix\""), () => new IOException("disk full"));
+
+            var ex = Assert.Throws<IOException>(() => store.AppendTransitionEvents("q", Hashes with { Instructions = PrefixHashes.Hash("x") }));
+            Assert.Equal("disk full", ex.Message);
+        }
+
+        Assert.DoesNotContain(File.ReadAllLines(path), l => l.Contains("\"t\":\"event\""));
+        var (opened, loaded) = SessionStore.Open(path);
+        opened.Dispose();
+        Assert.Equal("p", loaded.ProfileName);
+        Assert.Equal(Hashes, loaded.Prefix);
+        Assert.Single(loaded.Units);
     }
 }

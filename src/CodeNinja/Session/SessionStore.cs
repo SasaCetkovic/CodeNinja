@@ -171,13 +171,7 @@ public sealed class SessionStore : IDisposable
     public void AppendProfileEvent(string profileName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
-        var buffer = new MemoryStream();
-        WriteLine(buffer, "event", w =>
-        {
-            w.WriteString("kind", "profile");
-            w.WriteString("name", profileName);
-        });
-        Append(buffer);
+        AppendTransitionEvents(profileName, null);
     }
 
     /// <summary>
@@ -215,13 +209,44 @@ public sealed class SessionStore : IDisposable
     public void AppendPrefixEvent(PrefixHashes prefix)
     {
         ArgumentNullException.ThrowIfNull(prefix);
-        var buffer = new MemoryStream();
-        WriteLine(buffer, "event", w =>
+        AppendTransitionEvents(null, prefix);
+    }
+
+    /// <summary>
+    /// Records a profile/prefix transition as one buffered write: the <c>profile</c> event line (when
+    /// <paramref name="profileName"/> is non-null), then the <c>prefix</c> event line (when <paramref name="prefix"/>
+    /// is non-null). Either both lines reach the file or neither does. A no-op when both are null.
+    /// </summary>
+    public void AppendTransitionEvents(string? profileName, PrefixHashes? prefix)
+    {
+        if (profileName == null && prefix == null)
         {
-            w.WriteString("kind", "prefix");
-            w.WritePropertyName("prefix");
-            prefix.ToJson().WriteTo(w);
-        });
+            return;
+        }
+        if (profileName != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
+        }
+
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        if (profileName != null)
+        {
+            WriteLine(buffer, "event", w =>
+            {
+                w.WriteString("kind", "profile");
+                w.WriteString("name", profileName);
+            });
+        }
+        if (prefix != null)
+        {
+            WriteLine(buffer, "event", w =>
+            {
+                w.WriteString("kind", "prefix");
+                w.WritePropertyName("prefix");
+                prefix.ToJson().WriteTo(w);
+            });
+        }
         Append(buffer);
     }
 

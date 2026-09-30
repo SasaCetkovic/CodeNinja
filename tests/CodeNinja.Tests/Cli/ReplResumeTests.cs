@@ -39,6 +39,13 @@ public sealed class ReplResumeTests : IDisposable
         public ScriptedHandler(params string[][] responses) => _responses = new Queue<string[]>(responses);
         public List<string> Bodies { get; } = new();
         public Action<int>? OnRequest { get; set; }
+        public int DisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeCount++;
+            base.Dispose(disposing);
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -101,6 +108,49 @@ public sealed class ReplResumeTests : IDisposable
             p => new ChatCompletionsClient(new HttpClient(handler), p),
             sessionFolder: sessionFolder ?? _sessionFolder,
             profileName: profile);
+    }
+
+    /// <summary>
+    /// A provider client wrapper that counts its disposals (and disposes the wrapped client).
+    /// </summary>
+    private sealed class TrackedClient(IChatClient inner) : DelegatingChatClient(inner)
+    {
+        public int DisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) DisposeCount++;
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// A REPL whose session-aware factory wraps each new <see cref="ChatCompletionsClient"/> over <paramref name="handler"/>
+    /// in a <see cref="TrackedClient"/> recorded in <paramref name="created"/>. Factory call number
+    /// <paramref name="failOnCall"/> (1-based; the constructor's is call 1) throws instead.
+    /// </summary>
+    private Repl CreateTrackedRepl(ScriptedHandler handler, string input, List<TrackedClient> created,
+        StringWriter? stdout = null, StringWriter? stderr = null, int? failOnCall = null)
+    {
+        var settings = CreateSettings();
+        int calls = 0;
+        return new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
+            sessionFolder: _sessionFolder,
+            profileName: "ds",
+            sessionClientFactory: (p, ids) =>
+            {
+                if (++calls == failOnCall) throw new InvalidOperationException("factory boom");
+                var client = new TrackedClient(new ChatCompletionsClient(new HttpClient(handler), p, sessionCallIds: ids));
+                created.Add(client);
+                return client;
+            });
+    }
+
+    private static string Model(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("model").GetString()!;
     }
 
     private static string Json(ChatMessage m) => JsonSerializer.Serialize(m, AIJsonUtilities.DefaultOptions);
@@ -452,13 +502,17 @@ public sealed class ReplResumeTests : IDisposable
     [Theory]
     [InlineData(typeof(IOException))]
     [InlineData(typeof(UnauthorizedAccessException))]
-    public async Task SlashProfile_EventWriteFails_ReportsError_ReplKeepsRunning(Type exceptionType)
+    public async Task SlashProfile_EventWriteFails_RollsBack_ReportsError_ReplKeepsRunning(Type exceptionType)
     {
         var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var created = new List<TrackedClient>();
+        var stdout = new StringWriter();
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateRepl(handler, "hello\n/profile other\nmore\n/exit\n", stderr: stderr))
+        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr))
         {
+            var clientBefore = repl.Client;
+
             // By the first request the store holds the file (created by the first turn's mode event).
             handler.OnRequest = n =>
             {
@@ -472,11 +526,25 @@ public sealed class ReplResumeTests : IDisposable
             Assert.Equal(0, await repl.RunAsync());
             path = repl.SessionFilePath;
             Assert.Contains($"cannot record profile switch in {repl.SessionFilePath}: disk full", stderr.ToString());
-            Assert.Equal("other", repl.CurrentProfileName);
-        }
+            Assert.DoesNotContain("Switched to profile", stdout.ToString());
 
-        // A following turn runs and is persisted; no profile event reached the file.
+            // Nothing changed: profile, name, client and session stay as they were.
+            Assert.Equal("ds", repl.CurrentProfileName);
+            Assert.Equal("deepseek-flash", repl.CurrentProfile.ModelId);
+            Assert.Equal("deepseek-flash", repl.Session.CurrentProfile.ModelId);
+            Assert.Same(clientBefore, repl.Client);
+
+            // The provider built for the failed switch was disposed; the current one is still live.
+            Assert.Equal(2, created.Count);
+            Assert.Equal(0, created[0].DisposeCount);
+            Assert.Equal(1, created[1].DisposeCount);
+        }
+        Assert.Equal(1, created[0].DisposeCount);
+        Assert.Equal(1, created[1].DisposeCount);
+
+        // The following turn ran on the old model and is persisted; no profile event reached the file.
         Assert.Equal(2, handler.Bodies.Count);
+        Assert.Equal("deepseek-flash", Model(handler.Bodies[1]));
         var lines = Lines(path);
         Assert.DoesNotContain(lines, l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
         Assert.Contains(lines, l => l.GetProperty("t").GetString() == "msg"
@@ -488,6 +556,265 @@ public sealed class ReplResumeTests : IDisposable
         store.Dispose();
         Assert.Equal(4, loaded.Units.Count);
         Assert.Equal("ds", loaded.ProfileName);
+    }
+
+    [Fact]
+    public async Task SlashProfile_Success_WritesOneAppend_DisposesPreviousProviderOnce_CurrentOnReplDispose()
+    {
+        var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var created = new List<TrackedClient>();
+        var stdout = new StringWriter();
+        var profileWrites = new List<string>();
+        string path;
+        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout))
+        {
+            handler.OnRequest = n =>
+            {
+                if (n == 1)
+                {
+                    SessionStoreFaults.FailWrites(repl.Session.Store!, text =>
+                    {
+                        if (text.Contains("\"kind\":\"profile\"") || text.Contains("\"kind\":\"prefix\"")) profileWrites.Add(text);
+                        return false;
+                    }, () => new IOException("unused"));
+                }
+            };
+
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+            Assert.Contains("Switched to profile 'other'", stdout.ToString());
+            Assert.Equal("other", repl.CurrentProfileName);
+            Assert.Equal("other-model", Model(handler.Bodies[1]));
+
+            Assert.Equal(2, created.Count);
+            Assert.Equal(1, created[0].DisposeCount);
+            Assert.Equal(0, created[1].DisposeCount);
+            Assert.Same(created[1], repl.Client.GetService<TrackedClient>());
+        }
+        Assert.Equal(1, created[0].DisposeCount);
+        Assert.Equal(1, created[1].DisposeCount);
+
+        var write = Assert.Single(profileWrites);
+        Assert.Contains("\"name\":\"other\"", write);
+        Assert.Contains(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public async Task SlashProfile_FactoryThrows_NothingChanges()
+    {
+        var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var created = new List<TrackedClient>();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr, failOnCall: 2))
+        {
+            var clientBefore = repl.Client;
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+
+            Assert.Contains("Cannot switch to profile 'other': factory boom", stderr.ToString());
+            Assert.Contains("Available profiles:", stdout.ToString());
+            Assert.DoesNotContain("Switched to profile", stdout.ToString());
+            Assert.Equal("ds", repl.CurrentProfileName);
+            Assert.Equal("deepseek-flash", repl.CurrentProfile.ModelId);
+            Assert.Same(clientBefore, repl.Client);
+            Assert.Equal(0, Assert.Single(created).DisposeCount);
+        }
+
+        Assert.Equal("deepseek-flash", Model(handler.Bodies[1]));
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public async Task DefaultClient_OwnsItsHandler_SwitchAndDisposeReleaseBothHandlers()
+    {
+        var first = new ScriptedHandler();
+        var second = new ScriptedHandler();
+        var handlers = new Queue<ScriptedHandler>([first, second]);
+        var settings = CreateSettings();
+        var stdout = new StringWriter();
+        using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, new StringWriter()),
+            sessionFolder: _sessionFolder, profileName: "ds",
+            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handlers.Dequeue())))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            Assert.Contains("Switched to profile 'other'", stdout.ToString());
+            Assert.Equal(1, first.DisposeCount);
+            Assert.Equal(0, second.DisposeCount);
+        }
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(1, second.DisposeCount);
+    }
+
+    [Fact]
+    public async Task DefaultFactory_ClientSharesSessionCallIds_AtStartup_AfterProfileSwitch_AndAfterResume()
+    {
+        var (id, _, _) = PersistToolSession();
+        var settings = CreateSettings();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, stderr),
+            sessionFolder: _sessionFolder, profileName: "ds");
+
+        Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
+
+        Assert.Equal(0, await repl.RunAsync());
+        Assert.Contains("Switched to profile 'other'", stdout.ToString());
+        Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
+
+        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.Contains("call_r1", repl.SessionCallIds);
+        Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
+    }
+
+    [Fact]
+    public void Constructor_BothFactories_Throws()
+    {
+        var settings = CreateSettings();
+        Assert.Throws<ArgumentException>(() => new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter()),
+            clientFactory: p => new ChatCompletionsClient(new HttpClient(), p),
+            sessionFolder: _sessionFolder,
+            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids)));
+    }
+
+    [Fact]
+    public async Task CallIdReuse_AcrossSlashProfile_IsSynthesized_AndEveryClientSharesTheSessionSet()
+    {
+        string file = Path.Combine(_projectRoot, "a.txt");
+        var handler = new ScriptedHandler(
+            [ReadCall("call_r1", file)], [Content("alpha")],
+            [ReadCall("call_r1", file)], [Content("still alpha")]);
+        var clients = new List<ChatCompletionsClient>();
+        var settings = CreateSettings();
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader("read it\n/profile other\nread again\n/exit\n"), new StringWriter(), new StringWriter()),
+            sessionFolder: _sessionFolder, profileName: "ds",
+            sessionClientFactory: (p, ids) =>
+            {
+                var client = Repl.CreateDefaultClient(p, ids, handler);
+                clients.Add(client);
+                return client;
+            });
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var callIds = repl.Session.Transcript.SelectMany(m => m.Contents.OfType<FunctionCallContent>()).Select(c => c.CallId).ToList();
+        Assert.Equal(2, callIds.Count);
+        Assert.Equal("call_r1", callIds[0]);
+        Assert.NotEqual("call_r1", callIds[1]);
+        Assert.False(string.IsNullOrEmpty(callIds[1]));
+
+        // Each call's result carries the (synthesized) id of its call.
+        var resultIds = repl.Session.Transcript.SelectMany(m => m.Contents.OfType<FunctionResultContent>()).Select(r => r.CallId).ToList();
+        Assert.Equal(callIds, resultIds);
+
+        Assert.Equal(2, clients.Count);
+        Assert.All(clients, c => Assert.Same(repl.SessionCallIds, c.SessionCallIds));
+        Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
+    }
+
+    [Fact]
+    public async Task CallIdReuse_AfterResume_IsSynthesized_SetSeededFromRestoredHistory()
+    {
+        var (id, _, _) = PersistToolSession();
+        string file = Path.Combine(_projectRoot, "a.txt");
+        var handler = new ScriptedHandler([ReadCall("call_r1", file)], [Content("alpha")]);
+        var clients = new List<ChatCompletionsClient>();
+        var settings = CreateSettings();
+        var stderr = new StringWriter();
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+            new ConsoleTerminal(new StringReader("read again\n/exit\n"), new StringWriter(), stderr),
+            sessionFolder: _sessionFolder, profileName: "ds",
+            sessionClientFactory: (p, ids) =>
+            {
+                var client = Repl.CreateDefaultClient(p, ids, handler);
+                clients.Add(client);
+                return client;
+            });
+
+        var setBefore = repl.SessionCallIds;
+        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.NotSame(setBefore, repl.SessionCallIds);
+        Assert.Contains("call_r1", repl.SessionCallIds);
+        Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var callIds = repl.Session.Transcript.SelectMany(m => m.Contents.OfType<FunctionCallContent>()).Select(c => c.CallId).ToList();
+        Assert.Equal(2, callIds.Count);
+        Assert.Equal("call_r1", callIds[0]);
+        Assert.NotEqual("call_r1", callIds[1]);
+        Assert.Same(repl.SessionCallIds, clients[^1].SessionCallIds);
+    }
+
+    [Fact]
+    public void Resume_Success_DisposesPreviousProvider_AndReleasesPreviousStore()
+    {
+        var (id, _, _) = PersistToolSession();
+        var created = new List<TrackedClient>();
+        using var repl = CreateTrackedRepl(new ScriptedHandler(), "", created);
+
+        Assert.True(repl.Resume(id, null));
+        Assert.Equal(2, created.Count);
+        Assert.Equal(1, created[0].DisposeCount);
+        Assert.Equal(0, created[1].DisposeCount);
+        Assert.Same(created[1], repl.Client.GetService<TrackedClient>());
+
+        repl.Dispose();
+        Assert.Equal(1, created[1].DisposeCount);
+        repl.Dispose();
+        Assert.Equal(1, created[1].DisposeCount);
+    }
+
+    [Fact]
+    public void Resume_FactoryThrows_KeepsCurrentSession_DisposesOpenedStore()
+    {
+        var (id, path, _) = PersistToolSession();
+        var created = new List<TrackedClient>();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateTrackedRepl(new ScriptedHandler(), "", created, stdout, stderr, failOnCall: 2);
+        string sessionBefore = repl.Session.SessionId;
+        string fileBefore = repl.SessionFilePath;
+        var clientBefore = repl.Client;
+        var callIdsBefore = repl.SessionCallIds;
+
+        Assert.False(repl.Resume(id, "other"));
+
+        Assert.Contains($"cannot resume session {path}: factory boom", stderr.ToString());
+        Assert.DoesNotContain("Resumed session", stdout.ToString());
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+        Assert.Equal(fileBefore, repl.SessionFilePath);
+        Assert.Equal("ds", repl.CurrentProfileName);
+        Assert.Equal("deepseek-flash", repl.CurrentProfile.ModelId);
+        Assert.Same(clientBefore, repl.Client);
+        Assert.Same(callIdsBefore, repl.SessionCallIds);
+        Assert.Equal(0, Assert.Single(created).DisposeCount);
+
+        // The opened store was released and nothing was written to the resumed file.
+        var (store, loaded) = SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal("ds", loaded.ProfileName);
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public void Resume_ProfileMissing_DisposesOpenedStore()
+    {
+        var (id, path, _) = PersistToolSession();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+
+        Assert.False(repl.Resume(id, "nope"));
+        Assert.Contains("'nope' not found", stderr.ToString());
+
+        var (store, _) = SessionStore.Open(path);
+        store.Dispose();
     }
 
     [Fact]
@@ -551,12 +878,28 @@ public sealed class ReplResumeTests : IDisposable
             var handler = new ScriptedHandler([Content("hi")]);
             string id;
             string path;
+            var eventWrites = new List<string>();
             using (var repl = CreateRepl(handler, "hello\n/profile variant2\n/exit\n", settings: settings))
             {
+                handler.OnRequest = n =>
+                {
+                    if (n == 1)
+                    {
+                        SessionStoreFaults.FailWrites(repl.Session.Store!, text =>
+                        {
+                            if (text.Contains("\"kind\":\"profile\"") || text.Contains("\"kind\":\"prefix\"")) eventWrites.Add(text);
+                            return false;
+                        }, () => new IOException("unused"));
+                    }
+                };
                 await repl.RunAsync();
                 id = repl.Session.SessionId;
                 path = repl.SessionFilePath;
             }
+
+            // The profile and prefix events went out in one append, profile first.
+            var write = Assert.Single(eventWrites);
+            Assert.True(write.IndexOf("\"kind\":\"profile\"", StringComparison.Ordinal) < write.IndexOf("\"kind\":\"prefix\"", StringComparison.Ordinal));
 
             var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
             string newVariant = PromptAssembler.BuildPrefixParts(_projectRoot, settings.Profiles["variant2"]).Variant;
