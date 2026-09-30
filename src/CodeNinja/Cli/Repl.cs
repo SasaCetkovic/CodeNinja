@@ -433,7 +433,13 @@ public class Repl : IDisposable
                 : "Stop hook continuation";
 
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
-            var contextBlocks = BeginTurn();
+            // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
+            // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
+            var contextBlocks = BeginTurn().ToList();
+            if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+            {
+                contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+            }
             currentResult = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
 
             if (currentResult.PlanPath != null)

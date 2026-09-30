@@ -844,6 +844,209 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Equal("Fixed answer after continuation\n", stdout.ToString());
     }
 
+    private const string StopBlockWithContextJson =
+        "{\"decision\":\"block\",\"reason\":\"Run linter\",\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"lint output\"}}";
+
+    private const string LintHookBlock = "<cn-context kind=\"hook\">\nlint output\n</cn-context>";
+
+    private static HookSettings StopHookSettings(string command) => new(
+        Stop: new List<HookMatcherEntry>
+        {
+            new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: command) })
+        }
+    );
+
+    private static HookProcessOutput HookOut(int exitCode, string stdout, string stderr = "") =>
+        new(exitCode, stdout, stderr, false, TimeSpan.FromMilliseconds(10));
+
+    [Fact]
+    public async Task Stop_BlocksWithAdditionalContext_ContinuationCarriesHookBlock()
+    {
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "linter-hook")
+                {
+                    stopCallCount++;
+                    return Task.FromResult(stopCallCount == 1 ? HookOut(0, StopBlockWithContextJson) : HookOut(0, "{}"));
+                }
+                return Task.FromResult(HookOut(0, "{}"));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")],
+            [Content("turn 2 answer")]
+        );
+        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+        Assert.Equal(2, stopCallCount);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+        Assert.DoesNotContain("lint output", userMessages[0].Text);
+        Assert.Equal(LintHookBlock + "\nRun linter", userMessages[1].Text);
+    }
+
+    [Fact]
+    public async Task Stop_BlocksWithAdditionalContext_AfterModeChange_ModeBlockPrecedesHookBlock()
+    {
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "linter-hook")
+                {
+                    stopCallCount++;
+                    return Task.FromResult(stopCallCount == 1 ? HookOut(0, StopBlockWithContextJson) : HookOut(0, "{}"));
+                }
+                return Task.FromResult(HookOut(0, "{}"));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")],
+            [Content("turn 2 answer")]
+        );
+        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), mode: AgentMode.Edit, settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+        handler.OnRequest = n => { if (n == 1) repl.RequestMode(AgentMode.Ask); };
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+        Assert.Equal(AgentMode.Ask.ContextBlock() + "\n" + LintHookBlock + "\nRun linter", userMessages[1].Text);
+    }
+
+    [Fact]
+    public async Task Stop_SecondContinuationWithoutContext_DoesNotCarryPreviousHookBlock()
+    {
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "linter-hook")
+                {
+                    stopCallCount++;
+                    return Task.FromResult(stopCallCount switch
+                    {
+                        1 => HookOut(0, StopBlockWithContextJson),
+                        2 => HookOut(2, string.Empty, "Run tests"),
+                        _ => HookOut(0, "{}")
+                    });
+                }
+                return Task.FromResult(HookOut(0, "{}"));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")],
+            [Content("turn 2 answer")],
+            [Content("turn 3 answer")],
+            [Content("turn 4 answer")]
+        );
+        using var repl = CreateRepl(handler, "start work\nnext prompt\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(4, userMessages.Count);
+        Assert.Contains(LintHookBlock, userMessages[1].Text);
+        Assert.EndsWith("Run linter", userMessages[1].Text);
+        Assert.Equal("Run tests", userMessages[2].Text);
+        // A later user prompt does not inherit the Stop hook's context either.
+        Assert.DoesNotContain("lint output", userMessages[3].Text);
+        Assert.EndsWith("next prompt", userMessages[3].Text);
+    }
+
+    [Fact]
+    public async Task Stop_AllowsWithAdditionalContext_RunsNoContinuation()
+    {
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "linter-hook")
+                {
+                    stopCallCount++;
+                    return Task.FromResult(HookOut(0,
+                        "{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"lint output\"}}"));
+                }
+                return Task.FromResult(HookOut(0, "{}"));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")]
+        );
+        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+        Assert.Equal(1, stopCallCount);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Single(userMessages);
+        Assert.DoesNotContain("lint output", userMessages[0].Text);
+        Assert.Single(repl.Session.Transcript, m => m.Role == ChatRole.Assistant);
+    }
+
+    [Fact]
+    public async Task Stop_InOneShot_BlocksWithAdditionalContext_ContinuationCarriesHookBlock()
+    {
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "stop-hook")
+                {
+                    stopCallCount++;
+                    return Task.FromResult(stopCallCount == 1 ? HookOut(0, StopBlockWithContextJson) : HookOut(0, "{}"));
+                }
+                return Task.FromResult(HookOut(0, "{}"));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("Initial answer")],
+            [Content("Answer after lint")]
+        );
+
+        var stdout = new StringWriter();
+        var terminal = new OneShotTerminal(stdout, new StringWriter());
+        var settings = CreateSettingsWithHooks(StopHookSettings("stop-hook"));
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunOneShotAsync("Do work");
+        Assert.Equal(0, exitCode);
+        Assert.Equal(2, stopCallCount);
+        Assert.Equal("Answer after lint\n", stdout.ToString());
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+        Assert.Contains(LintHookBlock, userMessages[1].Text);
+        Assert.EndsWith("Run linter", userMessages[1].Text);
+    }
+
     [Fact]
     public async Task Stop_ContinuationWritesPlan_PresentsHandoffOffer()
     {
