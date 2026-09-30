@@ -166,6 +166,51 @@ public sealed class ReplPlanHandoffTests : IDisposable
         Assert.Equal(ExpectedHandoff("Implement the plan."), next.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
     }
 
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task PlanAcceptedWriteFails_ReportsError_EditTurnProceeds(Type exceptionType)
+    {
+        var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("implemented")]);
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateRepl(handler, new StringReader("go\nY\n/exit\n"), new StringWriter(), stderr))
+        {
+            // By the first request the store holds the file (created by the plan turn's mode event).
+            handler.OnRequest = n =>
+            {
+                if (n == 1)
+                {
+                    SessionStoreFaults.FailWrites(repl.Session.Store!, l => l.Contains("\"kind\":\"planAccepted\""),
+                        () => (Exception)Activator.CreateInstance(exceptionType, "disk full")!);
+                }
+            };
+
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+            Assert.Contains($"cannot record planAccepted in {repl.SessionFilePath}: disk full", stderr.ToString());
+            Assert.Equal(AgentMode.Edit, repl.Mode);
+        }
+
+        // The edit turn's request is sent carrying the plan block.
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Equal(ExpectedHandoff("Implement the plan."), LastUserText(handler.Bodies[2]));
+
+        // mode(plan), mode(edit) recorded; no planAccepted; the edit turn's user msg follows the edit mode event.
+        var lines = Lines(path);
+        Assert.Equal(["mode", "mode"], EventKinds(path));
+        int edit = lines.FindLastIndex(l => l.GetProperty("t").GetString() == "event");
+        Assert.Equal("edit", lines[edit].GetProperty("mode").GetString());
+        var next = lines[edit + 1];
+        Assert.Equal("user", next.GetProperty("msg").GetProperty("role").GetString());
+        Assert.Equal(ExpectedHandoff("Implement the plan."), next.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
+
+        // Unmatched writes went through unchanged: the file still loads.
+        var (store, loaded) = CodeNinja.Session.SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal("edit", loaded.Mode);
+    }
+
     [Fact]
     public async Task Instructions_BecomeThePrompt_WithSamePlanBlock()
     {

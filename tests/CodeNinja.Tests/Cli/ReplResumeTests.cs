@@ -449,6 +449,47 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Contains(events, e => e.GetProperty("kind").GetString() == "profile" && e.GetProperty("name").GetString() == "other");
     }
 
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task SlashProfile_EventWriteFails_ReportsError_ReplKeepsRunning(Type exceptionType)
+    {
+        var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateRepl(handler, "hello\n/profile other\nmore\n/exit\n", stderr: stderr))
+        {
+            // By the first request the store holds the file (created by the first turn's mode event).
+            handler.OnRequest = n =>
+            {
+                if (n == 1)
+                {
+                    SessionStoreFaults.FailWrites(repl.Session.Store!, l => l.Contains("\"kind\":\"profile\""),
+                        () => (Exception)Activator.CreateInstance(exceptionType, "disk full")!);
+                }
+            };
+
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+            Assert.Contains($"cannot record profile switch in {repl.SessionFilePath}: disk full", stderr.ToString());
+            Assert.Equal("other", repl.CurrentProfileName);
+        }
+
+        // A following turn runs and is persisted; no profile event reached the file.
+        Assert.Equal(2, handler.Bodies.Count);
+        var lines = Lines(path);
+        Assert.DoesNotContain(lines, l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+        Assert.Contains(lines, l => l.GetProperty("t").GetString() == "msg"
+            && l.GetProperty("msg").GetProperty("role").GetString() == "user"
+            && l.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString() == "more");
+
+        // Unmatched writes went through unchanged: the file still loads.
+        var (store, loaded) = SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal(4, loaded.Units.Count);
+        Assert.Equal("ds", loaded.ProfileName);
+    }
+
     [Fact]
     public async Task SlashProfile_BeforeFirstPrompt_HeaderRecordsCurrentProfile()
     {

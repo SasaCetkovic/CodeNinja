@@ -76,11 +76,11 @@ public sealed class ReplModeTests : IDisposable
         },
         Tools: new ToolSettings(MaxIterations: 5, Bash: readOnlyPrefixes == null ? null : new BashToolSettings(ReadOnlyPrefixes: readOnlyPrefixes)));
 
-    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, AgentMode mode = AgentMode.Ask, Settings? settings = null)
+    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, AgentMode mode = AgentMode.Ask, Settings? settings = null, StringWriter? stderr = null)
     {
         settings ??= CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles!["p"],
-            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), new StringWriter()),
+            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p", initialMode: mode);
     }
 
@@ -158,6 +158,58 @@ public sealed class ReplModeTests : IDisposable
         Assert.Equal(3, toolsJson.Count);
         Assert.Equal(toolsJson[0], toolsJson[1]);
         Assert.Equal(toolsJson[0], toolsJson[2]);
+    }
+
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public async Task ModeEventWriteFails_ReportsError_TurnProceedsWithBlock(Type exceptionType)
+    {
+        var handler = new ScriptedHandler([Content("a")], [Content("b")]);
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateRepl(handler, "hi\n/mode edit\nthere\n/exit\n", stderr: stderr))
+        {
+            // By the first request the store holds the file (created by the ask turn's mode event).
+            handler.OnRequest = n =>
+            {
+                if (n == 1)
+                {
+                    SessionStoreFaults.FailWrites(repl.Session.Store!, l => l.Contains("\"kind\":\"mode\""),
+                        () => (Exception)Activator.CreateInstance(exceptionType, "disk full")!);
+                }
+            };
+
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+            Assert.Contains($"cannot record mode in {repl.SessionFilePath}: disk full", stderr.ToString());
+            Assert.Equal(AgentMode.Edit, repl.Gate.Mode);
+        }
+
+        // The second turn's request is sent and carries the edit-mode block.
+        Assert.Equal(2, handler.Bodies.Count);
+        using (var body = JsonDocument.Parse(handler.Bodies[1]))
+        {
+            var lastUser = body.RootElement.GetProperty("messages").EnumerateArray().Last(m => m.GetProperty("role").GetString() == "user");
+            Assert.Equal(AgentMode.Edit.ContextBlock() + "\nthere", MessageText(lastUser));
+        }
+
+        // Its user message is persisted; the failed edit mode event is not.
+        var lines = Lines(path);
+        var modes = lines
+            .Where(l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "mode")
+            .Select(l => l.GetProperty("mode").GetString());
+        Assert.Equal(["ask"], modes);
+        var userTexts = lines
+            .Where(l => l.GetProperty("t").GetString() == "msg" && l.GetProperty("msg").GetProperty("role").GetString() == "user")
+            .Select(l => l.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
+        Assert.Equal([AgentMode.Ask.ContextBlock() + "\nhi", AgentMode.Edit.ContextBlock() + "\nthere"], userTexts);
+
+        // Unmatched writes went through unchanged: the file still loads.
+        var (store, loaded) = SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal(4, loaded.Units.Count);
+        Assert.Equal("ask", loaded.Mode);
     }
 
     [Theory]
