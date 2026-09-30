@@ -242,16 +242,73 @@ public class ToolSettingsAndSessionPathsTests
     }
 
     [Fact]
-    public void SessionFolder_UsesXdgStateHome_AndSanitizesProjectRoot()
+    public void SessionFolder_UsesXdgStateHome_AndSanitizesProjectRoot_WithHashSuffix()
     {
         string folder = SessionPaths.GetSessionFolder("/home/u/my.repo_x", xdgStateHome: "/state", home: "/home/u");
-        Assert.Equal("/state/codeninja/sessions/-home-u-my-repo-x", folder);
+        // Golden value: SHA-256("/home/u/my.repo_x") truncated to 12 hex chars. A change here orphans existing sessions.
+        Assert.Equal("/state/codeninja/sessions/-home-u-my-repo-x-bff23fb8400d", folder);
     }
 
     [Fact]
     public void SessionFolder_FallsBackToLocalState()
     {
         string folder = SessionPaths.GetSessionFolder("/r", xdgStateHome: "", home: "/home/u");
-        Assert.Equal("/home/u/.local/state/codeninja/sessions/-r", folder);
+        Assert.Equal("/home/u/.local/state/codeninja/sessions/-r-6588117f7b51", folder);
+    }
+
+    [Theory]
+    [InlineData("/home/u/my.repo", "/home/u/my-repo")]
+    [InlineData("/a/b-c", "/a/b/c")]
+    public void SessionFolder_DistinctRootsWithSameSanitizedPrefix_GetDifferentFolders(string rootA, string rootB)
+    {
+        string a = SessionPaths.GetSessionFolder(rootA, xdgStateHome: "/state");
+        string b = SessionPaths.GetSessionFolder(rootB, xdgStateHome: "/state");
+
+        string nameA = Path.GetFileName(a);
+        string nameB = Path.GetFileName(b);
+        Assert.Equal(nameA[..^13], nameB[..^13]);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public void SessionFolder_IsStableAcrossCalls()
+    {
+        Assert.Equal(
+            SessionPaths.GetSessionFolder("/home/u/proj", xdgStateHome: "/state"),
+            SessionPaths.GetSessionFolder("/home/u/proj", xdgStateHome: "/state"));
+    }
+
+    [Fact]
+    public void SessionFolder_TrailingSeparator_MapsToSameFolder()
+    {
+        Assert.Equal(
+            SessionPaths.GetSessionFolder("/r", xdgStateHome: "/state"),
+            SessionPaths.GetSessionFolder("/r/", xdgStateHome: "/state"));
+    }
+
+    [Fact]
+    public void SessionFolder_RelativeRoot_MatchesFullPath()
+    {
+        Assert.Equal(
+            SessionPaths.GetSessionFolder(Path.GetFullPath("."), xdgStateHome: "/state"),
+            SessionPaths.GetSessionFolder(".", xdgStateHome: "/state"));
+    }
+
+    [Theory]
+    [InlineData("/home/u/my.repo_x")]
+    [InlineData("/a/b c/ünï")]
+    [InlineData(".")]
+    public void SanitizeProjectRoot_ContainsOnlyAsciiAlphanumericsAndDashes(string root)
+    {
+        string name = SessionPaths.SanitizeProjectRoot(root);
+        Assert.Matches("^[A-Za-z0-9-]+-[0-9a-f]{12}$", name);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void SessionFolder_BlankRoot_Throws(string root)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => SessionPaths.GetSessionFolder(root, xdgStateHome: "/state"));
     }
 }
