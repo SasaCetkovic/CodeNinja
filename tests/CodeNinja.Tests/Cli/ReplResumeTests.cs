@@ -818,6 +818,155 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task SlashProfile_UnknownPromptVariant_FailsClosed_StateUnchanged()
+    {
+        var settings = CreateSettings();
+        settings.Profiles!["bad"] = settings.Profiles["ds"] with { PromptVariant = "nosuch" };
+
+        var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateRepl(handler, "hello\n/profile bad\nmore\n/exit\n", stdout, stderr, settings))
+        {
+            var clientBefore = repl.Client;
+            string sessionBefore = repl.Session.SessionId;
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+
+            Assert.Contains("Cannot switch to profile 'bad': Unknown prompt variant 'nosuch'", stderr.ToString());
+            Assert.Contains("Available profiles:", stdout.ToString());
+            Assert.DoesNotContain("Switched", stdout.ToString());
+            Assert.Equal("ds", repl.CurrentProfileName);
+            Assert.Equal("deepseek-flash", repl.CurrentProfile.ModelId);
+            Assert.Equal("deepseek-flash", repl.Session.CurrentProfile.ModelId);
+            Assert.Equal(sessionBefore, repl.Session.SessionId);
+            Assert.Same(clientBefore, repl.Client);
+        }
+
+        Assert.Equal("deepseek-flash", Model(handler.Bodies[1]));
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public async Task SlashProfile_UnsetEnvironmentVariable_FailsClosed_NamingVariable()
+    {
+        string unsetVar = "DW17_UNSET_" + Guid.NewGuid().ToString("N");
+        var settings = CreateSettings();
+        settings.Profiles!["envp"] = settings.Profiles["ds"] with { ApiKey = "${" + unsetVar + "}" };
+
+        var handler = new ScriptedHandler([Content("hi")], [Content("again")]);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        string path;
+        using (var repl = CreateRepl(handler, "hello\n/profile envp\nmore\n/exit\n", stdout, stderr, settings))
+        {
+            var clientBefore = repl.Client;
+            string sessionBefore = repl.Session.SessionId;
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+
+            Assert.Contains("Cannot switch to profile 'envp'", stderr.ToString());
+            Assert.Contains(unsetVar, stderr.ToString());
+            Assert.DoesNotContain("Switched", stdout.ToString());
+            Assert.Equal("ds", repl.CurrentProfileName);
+            Assert.Equal("deepseek-flash", repl.CurrentProfile.ModelId);
+            Assert.Equal("deepseek-flash", repl.Session.CurrentProfile.ModelId);
+            Assert.Equal(sessionBefore, repl.Session.SessionId);
+            Assert.Same(clientBefore, repl.Client);
+        }
+
+        Assert.Equal("deepseek-flash", Model(handler.Bodies[1]));
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public async Task SlashProfile_NoArgument_PrintsUsageAndCurrentProfile()
+    {
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "/profile\n/exit\n", stdout);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("Usage: /profile <name>", stdout.ToString());
+        Assert.Contains("Current profile: deepseek-flash", stdout.ToString());
+        Assert.Equal("ds", repl.CurrentProfileName);
+    }
+
+    [Fact]
+    public void Resume_UnknownPromptVariant_KeepsCurrentSession_ReleasesStore()
+    {
+        var (id, path, _) = PersistToolSession();
+        var settings = CreateSettings();
+        settings.Profiles!["bad"] = settings.Profiles["ds"] with { PromptVariant = "nosuch" };
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+        string sessionBefore = repl.Session.SessionId;
+        string fileBefore = repl.SessionFilePath;
+        var clientBefore = repl.Client;
+
+        Assert.False(repl.Resume(id, "bad"));
+
+        Assert.Contains($"cannot resume session {path}: Unknown prompt variant 'nosuch'", stderr.ToString());
+        Assert.DoesNotContain("Resumed session", stdout.ToString());
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+        Assert.Equal(fileBefore, repl.SessionFilePath);
+        Assert.Equal("ds", repl.CurrentProfileName);
+        Assert.Same(clientBefore, repl.Client);
+
+        var (store, loaded) = SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal("ds", loaded.ProfileName);
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public void Resume_UnsetEnvironmentVariable_FailsNamingProfile_ReleasesStore()
+    {
+        string unsetVar = "DW17_UNSET_" + Guid.NewGuid().ToString("N");
+        var (id, path, _) = PersistToolSession();
+        var settings = CreateSettings();
+        settings.Profiles!["envp"] = settings.Profiles["ds"] with { ApiKey = "${" + unsetVar + "}" };
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+        string sessionBefore = repl.Session.SessionId;
+        string fileBefore = repl.SessionFilePath;
+        var clientBefore = repl.Client;
+
+        Assert.False(repl.Resume(id, "envp"));
+
+        Assert.Contains("Cannot use profile 'envp'", stderr.ToString());
+        Assert.Contains(unsetVar, stderr.ToString());
+        Assert.DoesNotContain("Resumed session", stdout.ToString());
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+        Assert.Equal(fileBefore, repl.SessionFilePath);
+        Assert.Equal("ds", repl.CurrentProfileName);
+        Assert.Same(clientBefore, repl.Client);
+
+        var (store, loaded) = SessionStore.Open(path);
+        store.Dispose();
+        Assert.Equal("ds", loaded.ProfileName);
+        Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    [Fact]
+    public void Resume_NonGuidId_FailsWithSessionNotFound()
+    {
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        string sessionBefore = repl.Session.SessionId;
+
+        Assert.False(repl.Resume("abc", null));
+
+        Assert.Contains("session not found: abc", stderr.ToString());
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
+    [Fact]
     public async Task SlashProfile_BeforeFirstPrompt_HeaderRecordsCurrentProfile()
     {
         var handler = new ScriptedHandler([Content("hi")]);

@@ -169,4 +169,56 @@ public class EnvironmentCheckerTests
         Assert.Equal(0, result.ExitCode);
         Assert.Null(result.ErrorMessage);
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("ripgrep")]
+    [InlineData("ripgrep version unknown")]
+    [InlineData("garbage")]
+    [InlineData("ripgrep 99999999999.0.0")]
+    public void CheckEnvironment_WhenRipgrepSucceedsWithUnparseableVersion_ReturnsExitCode2WithRawOutput(string rgOutput)
+    {
+        var runner = new FakeProcessRunner();
+        runner.Responses["git --version"] = new ProcessResult(0, "git version 2.45.0", "");
+        runner.Responses["bash --version"] = new ProcessResult(0, "GNU bash, version 5.2.0", "");
+        runner.Responses["rg --version"] = new ProcessResult(0, rgOutput, "");
+
+        var checker = new EnvironmentChecker(
+            processRunner: runner,
+            isWindows: () => false,
+            isMacOS: () => false);
+
+        var result = checker.CheckEnvironment();
+
+        Assert.False(result.Success);
+        Assert.Equal(2, result.ExitCode);
+        Assert.NotNull(result.ErrorMessage);
+        Assert.Contains("rg version could not be parsed", result.ErrorMessage);
+        Assert.Contains($"'{rgOutput.Trim()}'", result.ErrorMessage);
+        Assert.Contains("sudo apt install ripgrep", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void CheckEnvironment_WhenRipgrepPrintsMultiLineRealFormat_UsesFirstVersionAndSucceeds()
+    {
+        var runner = new FakeProcessRunner();
+        runner.Responses["git --version"] = new ProcessResult(0, "git version 2.45.0", "");
+        runner.Responses["bash --version"] = new ProcessResult(0, "GNU bash, version 5.2.0", "");
+        runner.Responses["rg --version"] = new ProcessResult(
+            0,
+            "ripgrep 15.1.0 (rev abc)\n\nfeatures:+pcre2\nPCRE2 10.42 is available",
+            "");
+
+        var checker = new EnvironmentChecker(
+            processRunner: runner,
+            isWindows: () => false,
+            isMacOS: () => false);
+
+        var result = checker.CheckEnvironment();
+
+        Assert.True(result.Success);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(result.ErrorMessage);
+    }
 }
