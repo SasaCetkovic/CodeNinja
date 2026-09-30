@@ -1,4 +1,8 @@
+using System.Collections;
 using System.CommandLine;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Tools;
 
@@ -233,7 +237,7 @@ public static class CommandLineBuilder
             Console.WriteLine($"  - {name}:");
             Console.WriteLine($"      Model ID: {profile.ModelId}");
             Console.WriteLine($"      Provider Endpoint: {profile.Provider?.Endpoint}");
-            Console.WriteLine($"      Provider ApiKey: {profile.Provider?.ApiKey ?? profile.ApiKey}");
+            Console.WriteLine($"      Provider ApiKey: {RedactSecret(profile.Provider?.ApiKey ?? profile.ApiKey)}");
             Console.WriteLine($"      Protocol: {profile.Protocol}");
             if (profile.Sampling != null)
             {
@@ -244,9 +248,110 @@ public static class CommandLineBuilder
             Console.WriteLine($"      Edit Format: {profile.EditFormat}");
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
-                string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={kvp.Value}"));
+                string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
                 Console.WriteLine($"      Extras: {extrasStr}");
             }
+        }
+    }
+
+    internal const string RedactedPlaceholder = "[redacted]";
+
+    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$", RegexOptions.Compiled);
+
+    private static readonly string[] SecretKeyFragments =
+        ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
+
+    /// <summary>
+    /// Whether a profile value stored under <paramref name="key"/> may hold a secret: <c>header:*</c> keys become HTTP
+    /// headers, and any key naming a key, secret, token, password, auth, credential, cookie or signature is treated as one.
+    /// </summary>
+    internal static bool IsSecretKey(string key) =>
+        key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
+        || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference is shown
+    /// unchanged (it names a variable and holds no secret), anything else prints <see cref="RedactedPlaceholder"/>.
+    /// </summary>
+    internal static string RedactSecret(string? value)
+    {
+        if (value == null)
+        {
+            return string.Empty;
+        }
+
+        return PureEnvReferenceRegex.IsMatch(value) ? value : RedactedPlaceholder;
+    }
+
+    /// <summary>
+    /// Renders a profile value for listing, redacting it when <paramref name="key"/> is secret-bearing. JSON objects,
+    /// arrays and dictionaries are rendered recursively, applying the same rule to each property.
+    /// </summary>
+    internal static string FormatProfileValue(string key, object? value)
+    {
+        if (IsSecretKey(key))
+        {
+            return value switch
+            {
+                null => string.Empty,
+                string text => RedactSecret(text),
+                JsonElement { ValueKind: JsonValueKind.String } element => RedactSecret(element.GetString()),
+                JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => string.Empty,
+                _ => RedactedPlaceholder
+            };
+        }
+
+        return FormatValue(value);
+    }
+
+    private static string FormatValue(object? value)
+    {
+        switch (value)
+        {
+            case null:
+                return string.Empty;
+            case string text:
+                return text;
+            case JsonElement element:
+                return FormatJsonElement(element);
+            case IDictionary dictionary:
+            {
+                var parts = new List<string>();
+                foreach (DictionaryEntry entry in dictionary)
+                {
+                    string entryKey = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
+                    parts.Add($"{entryKey}={FormatProfileValue(entryKey, entry.Value)}");
+                }
+                return "{" + string.Join(", ", parts) + "}";
+            }
+            case IEnumerable sequence:
+            {
+                var parts = new List<string>();
+                foreach (object? item in sequence)
+                {
+                    parts.Add(FormatValue(item));
+                }
+                return "[" + string.Join(", ", parts) + "]";
+            }
+            default:
+                return value.ToString() ?? string.Empty;
+        }
+    }
+
+    private static string FormatJsonElement(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                return "{" + string.Join(", ", element.EnumerateObject()
+                    .Select(property => $"{property.Name}={FormatProfileValue(property.Name, property.Value)}")) + "}";
+            case JsonValueKind.Array:
+                return "[" + string.Join(", ", element.EnumerateArray().Select(FormatJsonElement)) + "]";
+            case JsonValueKind.Null:
+            case JsonValueKind.Undefined:
+                return string.Empty;
+            default:
+                return element.ToString();
         }
     }
 }

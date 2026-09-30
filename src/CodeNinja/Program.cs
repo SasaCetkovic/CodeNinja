@@ -18,6 +18,12 @@ public class Program
     /// </summary>
     public static Func<ITerminal>? TerminalFactoryOverride { get; set; }
 
+    /// <summary>
+    /// Test seam: when set, the session path checks runtime prerequisites (git, bash, rg) with the checker it returns
+    /// instead of a default <see cref="EnvironmentChecker"/>. Unset in production.
+    /// </summary>
+    public static Func<EnvironmentChecker>? EnvironmentCheckerFactoryOverride { get; set; }
+
     private static bool IsInputRedirected() =>
         IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
 
@@ -37,21 +43,6 @@ public class Program
         {
             Console.Error.WriteLine("CodeNinja v1 supports Linux and macOS only. On Windows, please use WSL (Windows Subsystem for Linux).");
             return 2;
-        }
-
-        // Check if this is a standalone version request
-        bool isVersionRequest = args.Length == 1 && (args[0] == "--version" || args[0] == "-v");
-
-        // If not a version request, check prerequisites at startup
-        if (!isVersionRequest)
-        {
-            var envChecker = new EnvironmentChecker();
-            var checkResult = envChecker.CheckEnvironment();
-            if (!checkResult.Success)
-            {
-                Console.Error.WriteLine(checkResult.ErrorMessage);
-                return checkResult.ExitCode;
-            }
         }
 
         var rootCommand = CommandLineBuilder.BuildRootCommand(Run);
@@ -84,6 +75,15 @@ public class Program
 
     private static int Run(CliRequest request)
     {
+        // Only session commands need the runtime tools; help, version and profile listing never reach here.
+        var envChecker = EnvironmentCheckerFactoryOverride?.Invoke() ?? new EnvironmentChecker();
+        var checkResult = envChecker.CheckEnvironment();
+        if (!checkResult.Success)
+        {
+            Console.Error.WriteLine(checkResult.ErrorMessage);
+            return checkResult.ExitCode;
+        }
+
         var settings = request.Settings;
         string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
 

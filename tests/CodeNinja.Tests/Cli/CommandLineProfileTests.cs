@@ -135,4 +135,150 @@ public class CommandLineProfileTests
             }
         }
     }
+
+    [Fact]
+    public void Program_ProfilesCommand_RedactsLiteralSecretsAndKeepsEnvReferences()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_redact_" + Guid.NewGuid().ToString("N"));
+        string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
+        Directory.CreateDirectory(codeNinjaDir);
+
+        var originalOut = Console.Out;
+        using var sw = new StringWriter();
+        Console.SetOut(sw);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(codeNinjaDir, "settings.json"), """
+            {
+                "profiles": {
+                    "literal-top": {
+                        "modelId": "literal-top-model",
+                        "apiKey": "sk-live-top-123"
+                    },
+                    "literal-provider": {
+                        "modelId": "literal-provider-model",
+                        "provider": {
+                            "endpoint": "https://example.test/v1/",
+                            "apiKey": "sk-live-provider-456"
+                        },
+                        "extras": {
+                            "api_key": "abc-extra-secret",
+                            "header:Authorization": "Bearer xyz-header-secret",
+                            "x-auth-token": "t-token-secret",
+                            "top_k": 40,
+                            "provider": { "order": ["alpha-route"], "secret": "nested-secret-value" }
+                        }
+                    },
+                    "mixed-value": {
+                        "modelId": "mixed-model",
+                        "apiKey": "Bearer ${SOME_TOKEN}"
+                    },
+                    "env-ref": {
+                        "modelId": "env-ref-model",
+                        "apiKey": "${MY_REF_API_KEY}",
+                        "extras": { "header:X-Key": "${HEADER_REF}" }
+                    }
+                }
+            }
+            """);
+
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
+
+            int exitCode = Program.Main(new[] { "profiles" });
+            Assert.Equal(0, exitCode);
+            string output = sw.ToString();
+
+            Assert.DoesNotContain("sk-live-top-123", output);
+            Assert.DoesNotContain("sk-live-provider-456", output);
+            Assert.DoesNotContain("abc-extra-secret", output);
+            Assert.DoesNotContain("xyz-header-secret", output);
+            Assert.DoesNotContain("t-token-secret", output);
+            Assert.DoesNotContain("nested-secret-value", output);
+            Assert.DoesNotContain("${SOME_TOKEN}", output);
+            Assert.Contains("Provider ApiKey: [redacted]", output);
+            Assert.Contains("api_key=[redacted]", output);
+            Assert.Contains("header:Authorization=[redacted]", output);
+            Assert.Contains("x-auth-token=[redacted]", output);
+            Assert.Contains("secret=[redacted]", output);
+
+            Assert.Contains("https://example.test/v1/", output);
+            Assert.Contains("top_k=40", output);
+            Assert.Contains("alpha-route", output);
+            Assert.Contains("Provider ApiKey: ${MY_REF_API_KEY}", output);
+            Assert.Contains("header:X-Key=${HEADER_REF}", output);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Console.SetOut(originalOut);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Program_ProfilesCommand_BuiltInProfilesShowEnvReferenceAndNonSecretExtras()
+    {
+        var originalOut = Console.Out;
+        using var sw = new StringWriter();
+        Console.SetOut(sw);
+        try
+        {
+            int exitCode = Program.Main(new[] { "profiles" });
+            Assert.Equal(0, exitCode);
+            string output = sw.ToString();
+
+            Assert.Contains("Provider ApiKey: ${ZHIPU_API_KEY}", output);
+            Assert.Contains("preserve_thinking=True", output);
+            Assert.DoesNotContain("[redacted]", output);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+        }
+    }
+
+    [Fact]
+    public void Program_ProfilesCommand_ProfileWithoutKeyPrintsEmptyApiKey()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_nokey_" + Guid.NewGuid().ToString("N"));
+        string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
+        Directory.CreateDirectory(codeNinjaDir);
+
+        var originalOut = Console.Out;
+        using var sw = new StringWriter();
+        Console.SetOut(sw);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(codeNinjaDir, "settings.json"), """
+            {
+                "profiles": {
+                    "no-key": { "modelId": "no-key-model" }
+                }
+            }
+            """);
+
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
+
+            int exitCode = Program.Main(new[] { "profiles" });
+            Assert.Equal(0, exitCode);
+            string output = sw.ToString();
+
+            string noKeyBlock = output[output.IndexOf("no-key:", StringComparison.Ordinal)..];
+            Assert.Contains("Provider ApiKey: " + Environment.NewLine, noKeyBlock);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Console.SetOut(originalOut);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
 }
