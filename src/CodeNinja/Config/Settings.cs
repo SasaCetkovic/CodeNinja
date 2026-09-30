@@ -153,9 +153,9 @@ public record HookCommandEntry(
 /// Jev decision point settings (AD-10).
 /// </summary>
 public record JevSettings(
-    [property: JsonPropertyName("timeout")] int Timeout = 2,
-    [property: JsonPropertyName("preview")] bool Preview = false,
-    [property: JsonPropertyName("model")] string Model = "jev-latest",
+    [property: JsonPropertyName("timeout")] int? Timeout = 2,
+    [property: JsonPropertyName("preview")] bool? Preview = false,
+    [property: JsonPropertyName("model")] string? Model = "jev-latest",
     [property: JsonPropertyName("rerank")] JevDecisionPointSettings? Rerank = null,
     [property: JsonPropertyName("route")] JevDecisionPointSettings? Route = null,
     [property: JsonPropertyName("hint")] JevDecisionPointSettings? Hint = null,

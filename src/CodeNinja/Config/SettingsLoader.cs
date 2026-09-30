@@ -182,6 +182,7 @@ public static class SettingsLoader
         settings = WithUnsetToolKeysZeroed(settings, root);
         settings = WithUnsetHookKeysNormalized(settings, root);
         settings = WithUnsetClaudeKeysNormalized(settings, root);
+        settings = WithUnsetJevKeysNormalized(settings, root);
         return settings;
     }
 
@@ -296,6 +297,50 @@ public static class SettingsLoader
         };
     }
 
+    /// <summary>
+    /// Record defaults would make a file that sets one <c>jev.*</c> key override the others with their defaults.
+    /// Scalar keys the file does not set become null so lower layers (ultimately the built-in defaults) win.
+    /// Decision points deserialize to null when absent; their inner keys are merged by presence in <c>MergeJevPoint</c>.
+    /// </summary>
+    private static Settings WithUnsetJevKeysNormalized(Settings settings, JsonElement root)
+    {
+        if (settings.Jev == null)
+        {
+            return settings;
+        }
+
+        bool hasJev = false;
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "jev", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                hasJev = true;
+                foreach (var jevProp in property.Value.EnumerateObject())
+                {
+                    present.Add(jevProp.Name);
+                }
+            }
+        }
+
+        if (!hasJev)
+        {
+            return settings;
+        }
+
+        var jev = settings.Jev;
+        return settings with
+        {
+            Jev = jev with
+            {
+                Timeout = present.Contains("timeout") ? jev.Timeout : null,
+                Preview = present.Contains("preview") ? jev.Preview : null,
+                Model = present.Contains("model") ? jev.Model : null
+            }
+        };
+    }
+
     private static void ValidateRootElement(string filePath, JsonElement element)
     {
         foreach (var property in element.EnumerateObject())
@@ -356,6 +401,13 @@ public static class SettingsLoader
             switch (property.Name.ToLowerInvariant())
             {
                 case "maxresultchars":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int maxResultChars) ||
+                        maxResultChars <= 0)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer for key '{key}'");
+                    }
+                    break;
                 case "maxiterations":
                 case "timeoutseconds":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
@@ -502,10 +554,133 @@ public static class SettingsLoader
             {
                 case "servers":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    foreach (var server in property.Value.EnumerateObject())
+                    {
+                        string serverKey = $"{key}.{server.Name}";
+                        CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
+                        ValidateMcpServerObject(filePath, serverKey, server.Value);
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
+        }
+    }
+
+    private static void ValidateMcpServerObject(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "command":
+                case "url":
+                case "access":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                    break;
+                case "args":
+                    CheckStringArray(filePath, key, property.Value);
+                    break;
+                case "env":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    foreach (var envVar in property.Value.EnumerateObject())
+                    {
+                        CheckValueKind(filePath, $"{key}.{envVar.Name}", envVar.Value, JsonValueKind.String);
+                    }
+                    break;
+                case "readonlyhint":
+                    CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                case "tools":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    ValidateMcpToolsObject(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateMcpToolsObject(string filePath, string parentKey, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"{parentKey}.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "allow":
+                case "deny":
+                    CheckStringArray(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateHookMatcherEntries(string filePath, string parentKey, JsonElement array)
+    {
+        int index = 0;
+        foreach (var entry in array.EnumerateArray())
+        {
+            string entryKey = $"{parentKey}[{index}]";
+            CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
+            foreach (var property in entry.EnumerateObject())
+            {
+                string key = $"{entryKey}.{property.Name}";
+                switch (property.Name.ToLowerInvariant())
+                {
+                    case "matcher":
+                        CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                        break;
+                    case "hooks":
+                        CheckValueKind(filePath, key, property.Value, JsonValueKind.Array);
+                        ValidateHookCommandEntries(filePath, key, property.Value);
+                        break;
+                    default:
+                        throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                }
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateHookCommandEntries(string filePath, string parentKey, JsonElement array)
+    {
+        int index = 0;
+        foreach (var entry in array.EnumerateArray())
+        {
+            string entryKey = $"{parentKey}[{index}]";
+            CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
+            foreach (var property in entry.EnumerateObject())
+            {
+                string key = $"{entryKey}.{property.Name}";
+                switch (property.Name.ToLowerInvariant())
+                {
+                    case "type":
+                    case "command":
+                        CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                        break;
+                    case "timeout":
+                        CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                        break;
+                    default:
+                        throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                }
+            }
+
+            index++;
+        }
+    }
+
+    private static void CheckStringArray(string filePath, string key, JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Array ||
+            value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+        {
+            throw new SettingsValidationException(filePath, key, $"Expected an array of strings for key '{key}'");
         }
     }
 
@@ -529,6 +704,7 @@ public static class SettingsLoader
                 case "stop":
                 case "subagentstop":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Array);
+                    ValidateHookMatcherEntries(filePath, key, property.Value);
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -811,14 +987,21 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         return new JevSettings(
-            Timeout: higher.Timeout != 0 ? higher.Timeout : lower.Timeout,
-            Preview: higher.Preview || lower.Preview,
+            Timeout: higher.Timeout ?? lower.Timeout,
+            Preview: higher.Preview ?? lower.Preview,
             Model: higher.Model ?? lower.Model,
-            Rerank: higher.Rerank ?? lower.Rerank,
-            Route: higher.Route ?? lower.Route,
-            Hint: higher.Hint ?? lower.Hint,
-            AskBrake: higher.AskBrake ?? lower.AskBrake
+            Rerank: MergeJevPoint(lower.Rerank, higher.Rerank),
+            Route: MergeJevPoint(lower.Route, higher.Route),
+            Hint: MergeJevPoint(lower.Hint, higher.Hint),
+            AskBrake: MergeJevPoint(lower.AskBrake, higher.AskBrake)
         );
+    }
+
+    private static JevDecisionPointSettings? MergeJevPoint(JevDecisionPointSettings? lower, JevDecisionPointSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new JevDecisionPointSettings(Threshold: higher.Threshold ?? lower.Threshold);
     }
 
     private static McpSettings? MergeMcp(McpSettings? lower, McpSettings? higher)
