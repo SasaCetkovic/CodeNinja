@@ -131,6 +131,7 @@ public class ChatCompletionsClient : IChatClient
         {
             var parser = SseParser.Create(stream);
             bool sseEventReceived = false;
+            bool terminalSignalReceived = false;
             var toolAccumulator = new ToolCallAccumulator();
 
             var enumerator = parser.EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
@@ -169,6 +170,7 @@ public class ChatCompletionsClient : IChatClient
 
                     if (string.Equals(data.Trim(), "[DONE]", StringComparison.Ordinal))
                     {
+                        terminalSignalReceived = true;
                         break;
                     }
 
@@ -203,6 +205,11 @@ public class ChatCompletionsClient : IChatClient
                             chunkFinishReason = ParseFinishReason(frProp.GetString());
                         }
 
+                        if (chunkFinishReason != null)
+                        {
+                            terminalSignalReceived = true;
+                        }
+
                         if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
                         {
                             if (chunkFinishReason != null)
@@ -225,6 +232,10 @@ public class ChatCompletionsClient : IChatClient
                         if (chunkFinishReason == null && delta.TryGetProperty("finish_reason", out var dfrProp) && dfrProp.ValueKind == JsonValueKind.String)
                         {
                             chunkFinishReason = ParseFinishReason(dfrProp.GetString());
+                            if (chunkFinishReason != null)
+                            {
+                                terminalSignalReceived = true;
+                            }
                         }
 
                         // Check for reasoning_content (or reasoning)
@@ -250,7 +261,14 @@ public class ChatCompletionsClient : IChatClient
                         {
                             foreach (var tcElem in tcProp.EnumerateArray())
                             {
-                                toolAccumulator.AddDelta(tcElem);
+                                try
+                                {
+                                    toolAccumulator.AddDelta(tcElem);
+                                }
+                                catch (InvalidDataException ex)
+                                {
+                                    throw new TurnFailureException($"SSE stream carried an invalid tool call delta: {ex.Message}", ex);
+                                }
                             }
                         }
 
@@ -285,6 +303,12 @@ public class ChatCompletionsClient : IChatClient
             finally
             {
                 await enumerator.DisposeAsync().ConfigureAwait(false);
+            }
+
+            // A clean EOF without [DONE] or a finish_reason means the response was truncated; never commit it as success.
+            if (!terminalSignalReceived)
+            {
+                throw new TurnFailureException("SSE stream ended without a terminal signal ([DONE] or finish_reason).");
             }
 
             // Emit tool calls only at the end of the stream as complete FunctionCallContent items (R3)

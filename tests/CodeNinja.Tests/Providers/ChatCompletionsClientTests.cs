@@ -940,4 +940,253 @@ public class ChatCompletionsClientTests
         var arg1 = (JsonElement)call.Arguments["arg1"]!;
         Assert.Equal(10, arg1.GetInt32());
     }
+
+    // DW-15: SSE terminal signal and tool-call delta index validation
+
+    private static HttpResponseMessage CreateRawSseResponse(string body)
+    {
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(body, Encoding.UTF8, "text/event-stream")
+        };
+    }
+
+    private static string SseEvents(params string[] events)
+    {
+        var sb = new StringBuilder();
+        foreach (var evt in events)
+        {
+            sb.Append("data: ").Append(evt).Append("\n\n");
+        }
+        return sb.ToString();
+    }
+
+    private static ChatCompletionsClient CreateClient(DelegatingTestHandler handler, int maxRetries = 3)
+    {
+        var httpClient = new HttpClient(handler);
+        var profile = new Profile(ModelId: "deepseek-flash");
+        return new ChatCompletionsClient(httpClient, profile, provider: "deepseek", maxRetries: maxRetries);
+    }
+
+    [Fact]
+    public async Task DW15_CleanEofAfterContent_WithoutTerminalSignal_ThrowsAfterContent_WithoutRetry()
+    {
+        int requestCount = 0;
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Partial "}}]}""",
+            """{"choices":[{"delta":{"content":"answer"}}]}""");
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Contains("ended without", ex.Message);
+        Assert.Equal(new[] { "Partial ", "answer" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW15_CleanEofWithToolDeltas_WithoutTerminalSignal_EmitsNoFunctionCalls()
+    {
+        int requestCount = 0;
+        var body = SseEvents(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"Read","arguments":"{\"path\":"}}]}}]}""",
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a.txt\"}"}}]}}]}""");
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Contains("ended without", ex.Message);
+        Assert.Empty(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW15_EmptyOkBody_ThrowsTurnFailure_WithoutRetry()
+    {
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(string.Empty));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Contains("ended without", ex.Message);
+        Assert.Empty(updates);
+        Assert.Equal(1, requestCount);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("tool_calls")]
+    [InlineData("some_vendor_reason")]
+    public async Task DW15_FinishReasonThenEof_WithoutDone_CompletesAndEmitsToolCalls(string finishReason)
+    {
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Calling tool"}}]}""",
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_fr","function":{"name":"Read","arguments":"{\"path\":\"a.txt\"}"}}]}}]}""",
+            $$"""{"choices":[{"delta":{},"finish_reason":"{{finishReason}}"}]}""");
+        var client = CreateClient(new DelegatingTestHandler((req, ct) => Task.FromResult(CreateRawSseResponse(body))));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        var call = Assert.Single(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal("Read", call.Name);
+        Assert.Equal("call_fr", call.CallId);
+        var expected = finishReason switch
+        {
+            "stop" => ChatFinishReason.Stop,
+            "tool_calls" => ChatFinishReason.ToolCalls,
+            _ => new ChatFinishReason(finishReason)
+        };
+        var actual = Assert.Single(updates, u => u.FinishReason != null).FinishReason;
+        Assert.Equal(expected.ToString(), actual.ToString());
+    }
+
+    [Fact]
+    public async Task DW15_ChoiceFinishReasonWithoutDelta_ThenEof_CompletesNormally()
+    {
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Done"}}]}""",
+            """{"choices":[{"finish_reason":"stop"}]}""");
+        var client = CreateClient(new DelegatingTestHandler((req, ct) => Task.FromResult(CreateRawSseResponse(body))));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
+    }
+
+    [Fact]
+    public async Task DW15_DeltaLevelFinishReason_ThenEof_CompletesNormally()
+    {
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Done","finish_reason":"stop"}}]}""");
+        var client = CreateClient(new DelegatingTestHandler((req, ct) => Task.FromResult(CreateRawSseResponse(body))));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
+    }
+
+    [Fact]
+    public async Task DW15_DoneWithoutFinishReason_CompletesNormally()
+    {
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+            Task.FromResult(CreateSseResponse("""{"choices":[{"delta":{"content":"Hello"}}]}"""))));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal("Hello", Assert.Single(updates.SelectMany(u => u.Contents).OfType<TextContent>()).Text);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":"0","id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":1.5,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":-1,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":null,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":3000000000,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    public async Task DW15_InvalidToolCallIndex_ThrowsTurnFailure_WithInvalidDataInner(string toolCallJson)
+    {
+        int requestCount = 0;
+        var chunk = """{"choices":[{"delta":{"tool_calls":[""" + toolCallJson + """]}}]}""";
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            // Includes [DONE] so the only failure cause is the invalid index.
+            return Task.FromResult(CreateSseResponse(chunk, """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"""));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.IsType<InvalidDataException>(ex.InnerException);
+        Assert.Contains("index", ex.Message);
+        Assert.Empty(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal(1, requestCount);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":"0","id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":1.5,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":-1,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":null,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    [InlineData("""{"index":3000000000,"id":"c","function":{"name":"Read","arguments":"{}"}}""")]
+    public void DW15_ToolCallAccumulator_InvalidIndex_ThrowsInvalidData_AndAccumulatesNothing(string toolCallJson)
+    {
+        var accumulator = new ToolCallAccumulator();
+        using var doc = JsonDocument.Parse(toolCallJson);
+
+        var ex = Assert.Throws<InvalidDataException>(() => accumulator.AddDelta(doc.RootElement));
+
+        Assert.Contains("index", ex.Message);
+        Assert.False(accumulator.HasCalls);
+    }
+
+    [Fact]
+    public void DW15_ToolCallAccumulator_ValidIndices_AccumulateSeparately()
+    {
+        var accumulator = new ToolCallAccumulator();
+        using var d0 = JsonDocument.Parse("""{"index":0,"id":"a","function":{"name":"A","arguments":"{}"}}""");
+        using var d1 = JsonDocument.Parse("""{"index":1,"id":"b","function":{"name":"B","arguments":"{}"}}""");
+
+        accumulator.AddDelta(d0.RootElement);
+        accumulator.AddDelta(d1.RootElement);
+
+        var calls = accumulator.GetFunctionCalls();
+        Assert.Equal(new[] { "A", "B" }, calls.Select(c => c.Name));
+    }
 }

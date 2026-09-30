@@ -53,10 +53,20 @@ public sealed class ToolCallAccumulator
 
     public void AddDelta(JsonElement toolCallElement)
     {
-        int index = 0;
-        if (toolCallElement.TryGetProperty("index", out var idxProp) && idxProp.ValueKind == JsonValueKind.Number)
+        // A missing or malformed index must not silently fuse deltas into call 0; reject before any state change.
+        if (!toolCallElement.TryGetProperty("index", out var idxProp))
         {
-            index = idxProp.GetInt32();
+            throw new InvalidDataException("Tool call delta is missing required 'index'.");
+        }
+
+        if (idxProp.ValueKind != JsonValueKind.Number)
+        {
+            throw new InvalidDataException($"Tool call delta 'index' must be a JSON number but was {idxProp.ValueKind}: {idxProp.GetRawText()}");
+        }
+
+        if (!idxProp.TryGetInt32(out int index) || index < 0)
+        {
+            throw new InvalidDataException($"Tool call delta 'index' must be a non-negative 32-bit integer but was {idxProp.GetRawText()}.");
         }
 
         string? id = null;
