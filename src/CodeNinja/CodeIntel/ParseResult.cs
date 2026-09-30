@@ -8,7 +8,13 @@ public sealed record SourceRange(SourceLocation Start, SourceLocation End);
 /// <summary>A tags match with the symbol's name range and the definition/reference node's range.</summary>
 public sealed record TagCapture(string Name, string CaptureName, SourceRange NameRange, SourceRange NodeRange);
 
-public sealed record ParseResult(string LanguageName, bool HasSyntaxErrors, IReadOnlyList<TagCapture> Captures);
+/// <summary>An ERROR or MISSING node, including anonymous punctuation and zero-width missing nodes.</summary>
+public sealed record SyntaxDiagnostic(string Kind, string NodeType, SourceRange Range);
+
+public sealed record ParseResult(string LanguageName, bool HasSyntaxErrors, IReadOnlyList<TagCapture> Captures)
+{
+    public IReadOnlyList<SyntaxDiagnostic> SyntaxDiagnostics { get; init; } = [];
+}
 
 /// <summary>A native, query or resource contract fault, distinct from malformed source.</summary>
 public sealed class CodeParserException : Exception

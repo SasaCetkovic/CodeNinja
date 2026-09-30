@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using Json.Schema;
@@ -11,8 +12,10 @@ namespace CodeNinja.Tools;
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
 /// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
-/// re-validate/re-gate if updatedInput → invoke (with timeout) → report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) →
-/// truncate/spill → PostToolUse hooks → append block reason and additionalContext.
+/// re-validate/re-gate if updatedInput → invoke (with timeout) → check successful Write/Edit syntax →
+/// truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
+/// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) only if PostToolUse did not block →
+/// append block reason and additionalContext.
 /// Every failure becomes a result string starting with <c>error:</c>, while gate blocks and PreToolUse hook blocks
 /// return <c>tool call blocked:</c>; nothing throws into FICC and <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
@@ -25,6 +28,7 @@ public sealed class ToolInvoker
     private readonly WriteSequencer _sequencer;
     private readonly ModeGate? _gate;
     private readonly HookRunner? _hookRunner;
+    private readonly ISyntaxChecker _syntaxChecker;
 
     public ToolInvoker(
         string sessionFolder,
@@ -32,7 +36,8 @@ public sealed class ToolInvoker
         ToolSettings settings,
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
-        WriteSequencer? sequencer = null)
+        WriteSequencer? sequencer = null,
+        ISyntaxChecker? syntaxChecker = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -42,6 +47,7 @@ public sealed class ToolInvoker
         _gate = gate;
         _hookRunner = hookRunner;
         _sequencer = sequencer ?? new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
+        _syntaxChecker = syntaxChecker ?? new SyntaxChecker();
     }
 
     /// <summary>
@@ -147,9 +153,14 @@ public sealed class ToolInvoker
 
             // 4. Invoke with timeout.
             string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
+            bool succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
+            string syntaxFeedback = succeeded
+                ? await CheckSyntaxAsync(function, arguments).ConfigureAwait(false)
+                : string.Empty;
 
-            // 5. Truncate and spill.
+            // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
             output = Truncate(output, context.CallContent?.CallId);
+            if (syntaxFeedback.Length > 0) output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
 
             // 6. PostToolUse hook execution (AD-6).
             MergedHookResult? postResult = null;
@@ -181,7 +192,7 @@ public sealed class ToolInvoker
 
             // 6a. Report a completed plan write to the turn loop (FR17) only if PostToolUse did not block.
             if (_gate != null && postResult?.IsBlocked != true &&
-                !output.StartsWith("error:", StringComparison.Ordinal) &&
+                succeeded &&
                 _gate.PlanWritePath(function, arguments) is { } plan)
             {
                 PlanWritten?.Invoke(Path.GetFullPath(plan, _gate.ProjectRoot));
@@ -240,6 +251,36 @@ public sealed class ToolInvoker
     }
 
     private int TimeoutSeconds => _settings.TimeoutSeconds > 0 ? _settings.TimeoutSeconds : 120;
+
+    private async Task<string> CheckSyntaxAsync(AIFunction function, AIFunctionArguments arguments)
+    {
+        if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
+            ToolFunction.ToolAccess(function) != "write") return string.Empty;
+
+        string? filePath = ToolArgs.GetString(arguments, "file_path");
+        if (filePath == null || !Path.IsPathFullyQualified(filePath)) return string.Empty;
+
+        try
+        {
+            if (!_syntaxChecker.SupportsPath(filePath)) return string.Empty;
+            filePath = Path.GetFullPath(filePath);
+            var diagnostics = await _syntaxChecker.CheckAsync(filePath).ConfigureAwait(false);
+            if (diagnostics.Count == 0) return string.Empty;
+
+            var lines = new List<string> { "Syntax check (one-based line/column; columns count UTF-16 code units):" };
+            foreach (var diagnostic in diagnostics)
+            {
+                var location = diagnostic.Range.Start;
+                lines.Add(FormattableString.Invariant($"{filePath}:{location.Line + 1}:{location.Column + 1}: {diagnostic.Kind} ({diagnostic.NodeType})"));
+            }
+            return string.Join('\n', lines);
+        }
+        catch (Exception ex)
+        {
+            // A completed mutation must remain successful even if reading or native parsing fails.
+            return $"Syntax-check warning for {filePath}: {OneLine(ex.Message)}";
+        }
+    }
 
     private async Task<string> InvokeWithTimeoutAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
