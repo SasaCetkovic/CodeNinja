@@ -302,7 +302,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.True(exit2 == 0, stderr2);
         Assert.Equal("finished\n", stdout2);
         Assert.False(File.Exists(file));
-        Assert.Equal("error: not available in ask mode", WriteResultOfLatestSession());
+        Assert.Equal("tool call blocked: not available in ask mode", WriteResultOfLatestSession());
 
         var (store, loaded) = SessionStore.Open(SessionStore.PathFor(SessionFolder, id));
         using (store)
@@ -325,7 +325,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("finished\n", stdout);
         Assert.False(File.Exists(file));
-        Assert.Equal("error: not available in ask mode", WriteResultOfLatestSession());
+        Assert.Equal("tool call blocked: not available in ask mode", WriteResultOfLatestSession());
     }
 
     [Theory]

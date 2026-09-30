@@ -63,11 +63,11 @@ public sealed class ModeGateTests : IDisposable
         string file = Path.Combine(_root, "a.txt");
         var gate = Gate(AgentMode.Ask);
 
-        Assert.Equal("error: not available in ask mode", gate.Check(WriteTool.Create(), WriteArgs(file)));
-        Assert.Equal("error: not available in ask mode", gate.Check(EditTool.Create(),
+        Assert.Equal("tool call blocked: not available in ask mode", gate.Check(WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("tool call blocked: not available in ask mode", gate.Check(EditTool.Create(),
             Args(("file_path", file), ("old_string", "a"), ("new_string", "b"))));
 
-        Assert.Equal("error: not available in ask mode", await InvokeThroughChokePoint(gate, WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("tool call blocked: not available in ask mode", await InvokeThroughChokePoint(gate, WriteTool.Create(), WriteArgs(file)));
         Assert.False(File.Exists(file));
     }
 
@@ -90,7 +90,7 @@ public sealed class ModeGateTests : IDisposable
         string? error = Gate(AgentMode.Ask).Check(new BashTool(_root, null).Create(), BashArgs(command));
 
         Assert.NotNull(error);
-        Assert.StartsWith("error: not available in ask mode: ", error);
+        Assert.StartsWith("tool call blocked: not available in ask mode: ", error);
         Assert.Contains("git log, git diff", error);
         Assert.Contains("rg", error);
         Assert.DoesNotContain('\n', error);
@@ -101,7 +101,7 @@ public sealed class ModeGateTests : IDisposable
     {
         var result = await InvokeThroughChokePoint(Gate(AgentMode.Ask), new BashTool(_root, null).Create(), BashArgs("ls; touch made"));
 
-        Assert.StartsWith("error: not available in ask mode: ", Assert.IsType<string>(result));
+        Assert.StartsWith("tool call blocked: not available in ask mode: ", Assert.IsType<string>(result));
         Assert.False(File.Exists(Path.Combine(_root, "made")));
     }
 
@@ -110,7 +110,7 @@ public sealed class ModeGateTests : IDisposable
     {
         var bash = new BashTool(_root, null).Create();
         Assert.Null(Gate(AgentMode.Plan).Check(bash, BashArgs("git status")));
-        Assert.StartsWith("error: not available in plan mode: ", Gate(AgentMode.Plan).Check(bash, BashArgs("rm x")));
+        Assert.StartsWith("tool call blocked: not available in plan mode: ", Gate(AgentMode.Plan).Check(bash, BashArgs("rm x")));
     }
 
     [Fact]
@@ -142,21 +142,21 @@ public sealed class ModeGateTests : IDisposable
     {
         string file = Path.Combine(_root, relative);
 
-        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs(file)));
-        Assert.Equal("error: not available in plan mode", await InvokeThroughChokePoint(Gate(AgentMode.Plan), WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("tool call blocked: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs(file)));
+        Assert.Equal("tool call blocked: not available in plan mode", await InvokeThroughChokePoint(Gate(AgentMode.Plan), WriteTool.Create(), WriteArgs(file)));
         Assert.False(File.Exists(Path.GetFullPath(file)));
     }
 
     [Fact]
     public void Plan_WriteOutsideRoot_Blocked()
     {
-        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs("/tmp/.agents/plans/x.md")));
+        Assert.Equal("tool call blocked: not available in plan mode", Gate(AgentMode.Plan).Check(WriteTool.Create(), WriteArgs("/tmp/.agents/plans/x.md")));
     }
 
     [Fact]
     public void Plan_OtherExecTools_Blocked()
     {
-        Assert.Equal("error: not available in plan mode", Gate(AgentMode.Plan).Check(Custom("exec"), Args()));
+        Assert.Equal("tool call blocked: not available in plan mode", Gate(AgentMode.Plan).Check(Custom("exec"), Args()));
     }
 
     [Fact]
@@ -212,7 +212,7 @@ public sealed class ModeGateTests : IDisposable
     public void UnknownMetadata_TreatedAsExec(AgentMode mode, bool allowed)
     {
         var gate = Gate(mode);
-        string expected = $"error: not available in {mode.ToWire()} mode";
+        string expected = $"tool call blocked: not available in {mode.ToWire()} mode";
         string plansPath = Path.Combine(_root, ".agents", "plans", "x.md");
 
         foreach (var (function, args) in new (AIFunction, AIFunctionArguments)[]
@@ -235,7 +235,7 @@ public sealed class ModeGateTests : IDisposable
         var gate = Gate(AgentMode.Plan);
 
         Assert.Null(gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", ".agents/plans/b.md"))));
-        Assert.Equal("error: not available in plan mode", gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", "src/b.md"))));
+        Assert.Equal("tool call blocked: not available in plan mode", gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", "src/b.md"))));
     }
 
     [Fact]

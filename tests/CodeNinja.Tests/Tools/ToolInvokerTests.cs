@@ -309,7 +309,7 @@ public sealed class ToolInvokerTests : IDisposable
 
         var result = await invoker.InvokeAsync(Context(write, "c1", args), CancellationToken.None);
 
-        Assert.Equal("error: not available in ask mode", result);
+        Assert.Equal("tool call blocked: not available in ask mode", result);
         Assert.False(invoked);
         Assert.NotNull(invoker.Gate);
     }
@@ -448,7 +448,38 @@ public sealed class ToolInvokerTests : IDisposable
 
         var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "rm -rf /" }), CancellationToken.None);
 
-        Assert.Equal("Forbidden operation", result);
+        Assert.Equal("tool call blocked: Forbidden operation", result);
+        Assert.False(toolInvoked);
+    }
+
+    [Fact]
+    public async Task PreToolUse_Exit2Block_EmptyStderr_ReturnsDefaultBlockedMessage()
+    {
+        bool toolInvoked = false;
+        var tool = BashMock((_, _) => { toolInvoked = true; return Task.FromResult("ok"); });
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 2,
+                Stdout: string.Empty,
+                Stderr: "   ",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+        var hookRunner = new HookRunner(settings, mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hookRunner);
+
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "rm -rf /" }), CancellationToken.None);
+
+        Assert.Equal("tool call blocked: Hook execution blocked", result);
         Assert.False(toolInvoked);
     }
 
@@ -486,7 +517,7 @@ public sealed class ToolInvokerTests : IDisposable
 
         var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "curl" }), CancellationToken.None);
 
-        Assert.Equal("Policy denied", result);
+        Assert.Equal("tool call blocked: Policy denied", result);
         Assert.False(toolInvoked);
     }
 
@@ -529,7 +560,7 @@ public sealed class ToolInvokerTests : IDisposable
 
     [Theory]
     [InlineData("allow", true, "executed")]
-    [InlineData("deny", false, "Need user confirm")]
+    [InlineData("deny", false, "tool call blocked: Need user confirm")]
     public async Task PreToolUse_AskWithAskDefault_ResolvesCorrectly(string askDefault, bool shouldInvoke, string expectedResult)
     {
         bool toolInvoked = false;
@@ -618,7 +649,7 @@ public sealed class ToolInvokerTests : IDisposable
         var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "test" }), CancellationToken.None);
 
         Assert.False(toolInvoked);
-        Assert.Equal("Reason from h3", result);
+        Assert.Equal("tool call blocked: Reason from h3", result);
     }
 
     [Fact]
@@ -702,7 +733,7 @@ public sealed class ToolInvokerTests : IDisposable
         var result = await invoker.InvokeAsync(Context(write, "c1", args), CancellationToken.None);
 
         Assert.False(toolInvoked);
-        Assert.Equal("error: not available in plan mode", result);
+        Assert.Equal("tool call blocked: not available in plan mode", result);
     }
 
     [Fact]
@@ -939,7 +970,7 @@ public sealed class ToolInvokerTests : IDisposable
         var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "rm -rf /" }), CancellationToken.None);
 
         string text = Assert.IsType<string>(result);
-        Assert.StartsWith("error: not available in plan mode", text);
+        Assert.StartsWith("tool call blocked: not available in plan mode", text);
         Assert.Empty(mock.Invocations); // 0 hook invocations
     }
 

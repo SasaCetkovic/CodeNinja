@@ -13,8 +13,8 @@ namespace CodeNinja.Tools;
 /// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
 /// re-validate/re-gate if updatedInput → invoke (with timeout) → report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) →
 /// truncate/spill → PostToolUse hooks → append block reason and additionalContext.
-/// Every failure, including a gate block, becomes a result string <c>error: &lt;one line&gt;</c>; nothing throws into FICC and
-/// <see cref="FunctionInvocationContext.Terminate"/> is never set.
+/// Every failure becomes a result string starting with <c>error:</c>, while gate blocks and PreToolUse hook blocks
+/// return <c>tool call blocked:</c>; nothing throws into FICC and <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// </summary>
 public sealed class ToolInvoker
 {
@@ -88,7 +88,7 @@ public sealed class ToolInvoker
                 return $"error: invalid arguments for {function.Name}: {schemaError}";
             }
 
-            // 2. Mode gate (AD-7): a block is an ordinary error result, never a turn failure.
+            // 2. Mode gate (AD-7): a block returns "tool call blocked:", never a turn failure.
             string? blocked = _gate?.Check(function, arguments);
             if (blocked != null)
             {
@@ -112,7 +112,8 @@ public sealed class ToolInvoker
 
                 if (preResult.IsBlocked)
                 {
-                    return !string.IsNullOrWhiteSpace(preResult.Reason) ? preResult.Reason : "Hook execution blocked";
+                    string reason = !string.IsNullOrWhiteSpace(preResult.Reason) ? preResult.Reason : "Hook execution blocked";
+                    return $"tool call blocked: {reason}";
                 }
 
                 if (preResult.HasInputConflict)

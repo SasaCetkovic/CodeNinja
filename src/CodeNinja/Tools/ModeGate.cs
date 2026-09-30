@@ -50,7 +50,7 @@ public sealed class ModeGate
 
     /// <summary>
     /// Decides one call; re-callable (Epic 3 re-runs it after a hook rewrites the input).
-    /// Returns null when the call may run, otherwise the one-line <c>error:</c> result.
+    /// Returns null when the call may run, otherwise a one-line <c>tool call blocked:</c> or <c>error:</c> result.
     /// </summary>
     public string? Check(AIFunction function, AIFunctionArguments arguments)
     {
@@ -113,18 +113,18 @@ public sealed class ModeGate
         {
             return BashReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), _readOnlyPrefixes)
                 ? null
-                : $"error: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
+                : $"tool call blocked: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
                   $"{string.Join(", ", _readOnlyPrefixes)} (without $(, backticks, or unquoted ; | & > < or newlines)";
         }
 
-        return $"error: not available in {mode.ToWire()} mode";
+        return $"tool call blocked: not available in {mode.ToWire()} mode";
     }
 
     private string? CheckWrite(AgentMode mode, IReadOnlyList<string> pathArgs, AIFunctionArguments arguments)
     {
         if (mode == AgentMode.Ask)
         {
-            return "error: not available in ask mode";
+            return "tool call blocked: not available in ask mode";
         }
 
         var scope = mode == AgentMode.Plan ? _planScope : _editScope;
@@ -134,7 +134,7 @@ public sealed class ModeGate
             if (!InScope(value, scope))
             {
                 return mode == AgentMode.Plan
-                    ? "error: not available in plan mode"
+                    ? "tool call blocked: not available in plan mode"
                     : $"error: {Describe(value, argName)} is outside the write scope";
             }
         }

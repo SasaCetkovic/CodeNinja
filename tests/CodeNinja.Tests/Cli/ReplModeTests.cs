@@ -259,7 +259,7 @@ public sealed class ReplModeTests : IDisposable
 
         Assert.Equal("1", File.ReadAllText(first));
         Assert.False(File.Exists(second));
-        Assert.Equal("error: not available in ask mode", ToolResult(repl, "call_2"));
+        Assert.Equal("tool call blocked: not available in ask mode", ToolResult(repl, "call_2"));
         Assert.Equal([AgentMode.Edit.ContextBlock() + "\ngo", AgentMode.Ask.ContextBlock() + "\nagain"], UserTexts(repl));
     }
 
@@ -276,7 +276,7 @@ public sealed class ReplModeTests : IDisposable
 
         Assert.Equal(0, exit);
         Assert.Equal("hi\nexit code: 0", ToolResult(repl, "call_echo"));
-        Assert.StartsWith("error: not available in ask mode", ToolResult(repl, "call_ls"));
+        Assert.StartsWith("tool call blocked: not available in ask mode", ToolResult(repl, "call_ls"));
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public sealed class ReplModeTests : IDisposable
 
         Assert.Equal(0, exit);
         Assert.False(File.Exists(file));
-        Assert.Equal("error: not available in plan mode", ToolResult(repl, "call_1"));
+        Assert.Equal("tool call blocked: not available in plan mode", ToolResult(repl, "call_1"));
         Assert.Equal([AgentMode.Plan.ContextBlock() + "\nwrite it"], UserTexts(repl));
     }
 
