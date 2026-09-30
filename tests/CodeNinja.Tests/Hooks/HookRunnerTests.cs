@@ -1051,8 +1051,87 @@ public class HookRunnerTests
         }
     }
 
+    [Theory]
+    [InlineData("deny", HookDecision.Deny, HookDecision.Deny, true)]
+    [InlineData("allow", HookDecision.Allow, HookDecision.Allow, false)]
+    [InlineData("ask", HookDecision.Ask, HookDecision.Allow, false)]
+    public async Task RunHooksAsync_HookSpecificOutput_UnrecognizedDecision_WithPriorDecision_PreservesDecision(
+        string priorDecision, HookDecision expectedRaw, HookDecision expectedEffective, bool expectedBlocked)
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    decision = priorDecision,
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "unknown_choice"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Equal(expectedRaw, result.RawDecision);
+        Assert.Equal(expectedEffective, result.EffectiveDecision);
+        Assert.Equal(expectedBlocked, result.IsBlocked);
+    }
+
     [Fact]
-    public async Task RunHooksAsync_HookSpecificOutput_UnrecognizedDecision_SetsDecisionToNull()
+    public async Task RunHooksAsync_HookSpecificOutput_UnrecognizedDecision_WithoutPriorDecision_SetsDecisionToNull()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(
+                ExitCode: 0,
+                Stdout: JsonSerializer.Serialize(new
+                {
+                    hookSpecificOutput = new
+                    {
+                        permissionDecision = "unknown_choice"
+                    }
+                }),
+                Stderr: "",
+                TimedOut: false,
+                Duration: TimeSpan.FromMilliseconds(10)
+            ))
+        };
+
+        var settings = new HookSettings(
+            PreToolUse: new List<HookMatcherEntry>
+            {
+                new(Matcher: "Bash", Hooks: new List<HookCommandEntry> { new(Command: "check.sh") })
+            }
+        );
+
+        var runner = new HookRunner(settings, mock);
+        var context = new HookContext("s1", "/t1", "/app", ToolName: "Bash");
+
+        var result = await runner.RunHooksAsync("PreToolUse", context);
+
+        Assert.Null(result.RawDecision);
+        Assert.Equal(HookDecision.Allow, result.EffectiveDecision);
+        Assert.False(result.IsBlocked);
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_HookSpecificOutput_DeferDecision_WithPriorDecision_ResetsDecisionToNull()
     {
         var mock = new MockHookProcessExecutor
         {
@@ -1063,7 +1142,7 @@ public class HookRunnerTests
                     decision = "deny",
                     hookSpecificOutput = new
                     {
-                        permissionDecision = "unknown_choice"
+                        permissionDecision = "defer"
                     }
                 }),
                 Stderr: "",

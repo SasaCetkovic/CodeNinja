@@ -438,7 +438,11 @@ public class HookRunner
                             }
                             else
                             {
-                                decision = ParseDecisionString(decStr);
+                                var parsed = ParseDecisionString(decStr);
+                                if (parsed != null)
+                                {
+                                    decision = parsed;
+                                }
                             }
                         }
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CodeNinja.Config;
 using Xunit;
 
@@ -415,6 +416,255 @@ public class HookSettingsLoadingTests
         finally
         {
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void LoadClaudeHooks_InvalidJsonSyntax_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, "{ invalid json syntax ");
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
+
+            Assert.Null(hooks);
+
+            string stderrOutput = stderr.ToString();
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
+            Assert.Contains(tempFile, stderrOutput);
+            Assert.Contains("(key 'hooks'):", stderrOutput);
+
+            Assert.Single(diagnostics.Entries);
+            var entry = diagnostics.Entries[0];
+            Assert.Equal("hook", entry.Kind);
+
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
+            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
+            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void LoadClaudeHooks_MismatchedFieldTypes_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, """
+            {
+                "hooks": {
+                    "preToolUse": [
+                        {
+                            "matcher": "Bash",
+                            "hooks": [
+                                { "command": "echo 1", "timeout": "30" }
+                            ]
+                        }
+                    ]
+                }
+            }
+            """);
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
+
+            Assert.Null(hooks);
+
+            string stderrOutput = stderr.ToString();
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
+            Assert.Contains(tempFile, stderrOutput);
+            Assert.Contains("(key 'hooks'):", stderrOutput);
+
+            Assert.Single(diagnostics.Entries);
+            var entry = diagnostics.Entries[0];
+            Assert.Equal("hook", entry.Kind);
+
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
+            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
+            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"not an object\"")]
+    [InlineData("123")]
+    [InlineData("[1, 2, 3]")]
+    [InlineData("true")]
+    public void LoadClaudeHooks_NonObjectHooks_WritesWarningAndDiagnostic_ReturnsNullNonFatally(string invalidHooksValue)
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, $$"""
+            {
+                "hooks": {{invalidHooksValue}}
+            }
+            """);
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
+
+            Assert.Null(hooks);
+
+            string stderrOutput = stderr.ToString();
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
+            Assert.Contains(tempFile, stderrOutput);
+            Assert.Contains("(key 'hooks'):", stderrOutput);
+
+            Assert.Single(diagnostics.Entries);
+            var entry = diagnostics.Entries[0];
+            Assert.Equal("hook", entry.Kind);
+
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
+            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
+            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void LoadClaudeHooks_NonObjectRoot_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, "[ { \"hooks\": {} } ]");
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
+
+            Assert.Null(hooks);
+
+            string stderrOutput = stderr.ToString();
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
+            Assert.Contains(tempFile, stderrOutput);
+            Assert.Contains("(key 'hooks'):", stderrOutput);
+
+            Assert.Single(diagnostics.Entries);
+            var entry = diagnostics.Entries[0];
+            Assert.Equal("hook", entry.Kind);
+
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
+            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
+            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void LoadClaudeHooks_ValidSettingsWithoutHooks_ReturnsNull_NoWarningOrDiagnostic()
+    {
+        string tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, """
+            {
+                "other": true,
+                "env": {
+                    "FOO": "bar"
+                }
+            }
+            """);
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
+
+            Assert.Null(hooks);
+            Assert.Empty(stderr.ToString());
+            Assert.Empty(diagnostics.Entries);
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void Load_WithMalformedClaudeSettings_SucceedsNonFatally_AndEmitsWarningAndDiagnostic()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "test_malformed_claude_" + Guid.NewGuid().ToString("N"));
+        string homeDir = Path.Combine(tempDir, "user_home");
+        try
+        {
+            Directory.CreateDirectory(homeDir);
+            Directory.CreateDirectory(Path.Combine(tempDir, ".claude"));
+            string claudeFile = Path.Combine(tempDir, ".claude", "settings.json");
+            File.WriteAllText(claudeFile, "{ malformed json: true }");
+
+            Directory.CreateDirectory(Path.Combine(tempDir, ".codeninja"));
+            File.WriteAllText(Path.Combine(tempDir, ".codeninja", "settings.json"), """
+            {
+                "tools": {
+                    "timeoutSeconds": 45
+                }
+            }
+            """);
+
+            var stderr = new StringWriter();
+            var diagnostics = new TestHookDiagnostics();
+
+            var loaded = SettingsLoader.Load(tempDir, userHomeOverride: homeDir, stderr: stderr, diagnostics: diagnostics);
+
+            Assert.NotNull(loaded);
+            Assert.Equal(45, loaded.Tools?.TimeoutSeconds);
+
+            string stderrOutput = stderr.ToString();
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
+            Assert.Contains(claudeFile, stderrOutput);
+            Assert.Contains("(key 'hooks'):", stderrOutput);
+
+            Assert.Single(diagnostics.Entries);
+            Assert.Equal("hook", diagnostics.Entries[0].Kind);
+
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(diagnostics.Entries[0].Fields));
+            Assert.Equal(Path.GetFullPath(claudeFile), doc.RootElement.GetProperty("file").GetString());
+            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    private sealed class TestHookDiagnostics : IHookDiagnostics
+    {
+        public List<(string Kind, object Fields)> Entries { get; } = new();
+
+        public void Write(string kind, object fields)
+        {
+            Entries.Add((kind, fields));
         }
     }
 }

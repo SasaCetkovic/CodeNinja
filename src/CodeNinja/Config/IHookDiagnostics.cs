@@ -1,8 +1,8 @@
-namespace CodeNinja.Hooks;
+namespace CodeNinja.Config;
 
 /// <summary>
-/// Sink for hook diagnostic events (one <c>hook</c> event per executed command). Owned by Hooks so the
-/// runner does not depend on Session; Session's <c>DiagnosticsLog</c> implements it.
+/// Sink for hook diagnostic events (e.g. hook execution and configuration loading).
+/// Owned by Config as a shared interface; Session's <c>DiagnosticsLog</c> implements it.
 /// </summary>
 public interface IHookDiagnostics
 {

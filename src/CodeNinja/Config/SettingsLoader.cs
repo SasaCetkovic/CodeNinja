@@ -21,7 +21,9 @@ public static class SettingsLoader
         string projectRoot,
         Settings? cliOverrides = null,
         string? xdgConfigHomeOverride = null,
-        string? userHomeOverride = null)
+        string? userHomeOverride = null,
+        TextWriter? stderr = null,
+        IHookDiagnostics? diagnostics = null)
     {
         // 1. Built-in defaults
         var settings = BuiltInProfiles.GetDefaultSettings();
@@ -62,7 +64,7 @@ public static class SettingsLoader
         // Tier 6: User Claude (~/.claude/settings.json)
         if (claudeHooksEnabled && File.Exists(userClaudePath))
         {
-            var userClaudeHooks = LoadClaudeHooks(userClaudePath);
+            var userClaudeHooks = LoadClaudeHooks(userClaudePath, stderr, diagnostics);
             if (userClaudeHooks != null)
             {
                 current = MergeHooks(current, userClaudeHooks);
@@ -78,7 +80,7 @@ public static class SettingsLoader
         // Tier 4: Project Claude (.claude/settings.json)
         if (claudeHooksEnabled && File.Exists(projectClaudePath))
         {
-            var projectClaudeHooks = LoadClaudeHooks(projectClaudePath);
+            var projectClaudeHooks = LoadClaudeHooks(projectClaudePath, stderr, diagnostics);
             if (projectClaudeHooks != null)
             {
                 current = MergeHooks(current, projectClaudeHooks);
@@ -94,7 +96,7 @@ public static class SettingsLoader
         // Tier 2: Project local Claude (.claude/settings.local.json)
         if (claudeHooksEnabled && File.Exists(localClaudePath))
         {
-            var localClaudeHooks = LoadClaudeHooks(localClaudePath);
+            var localClaudeHooks = LoadClaudeHooks(localClaudePath, stderr, diagnostics);
             if (localClaudeHooks != null)
             {
                 current = MergeHooks(current, localClaudeHooks);
@@ -693,9 +695,19 @@ public static class SettingsLoader
             {
                 case "askdefault":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                    string? askVal = property.Value.GetString();
+                    if (!string.Equals(askVal, "allow", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(askVal, "deny", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new SettingsValidationException(filePath, key, $"'{askVal}' is not supported; askDefault must be 'allow' or 'deny'");
+                    }
                     break;
                 case "maxstopcontinuations":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    if (!property.Value.TryGetInt32(out int maxStopVal) || maxStopVal < 0)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a non-negative integer for key '{key}'");
+                    }
                     break;
                 case "sessionstart":
                 case "userpromptsubmit":
@@ -1038,31 +1050,60 @@ public static class SettingsLoader
         return list;
     }
 
-    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath)
+    public static HookSettings? LoadClaudeHooks(
+        string claudeSettingsPath,
+        TextWriter? stderr = null,
+        IHookDiagnostics? diagnostics = null)
     {
+        if (!File.Exists(claudeSettingsPath))
+        {
+            return null;
+        }
+
         try
         {
             string json = File.ReadAllText(claudeSettingsPath);
             using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
             {
-                foreach (var prop in doc.RootElement.EnumerateObject())
+                throw new JsonException("Root element must be a JSON object.");
+            }
+
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, "hooks", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (string.Equals(prop.Name, "hooks", StringComparison.OrdinalIgnoreCase) &&
-                        prop.Value.ValueKind == JsonValueKind.Object)
+                    if (prop.Value.ValueKind != JsonValueKind.Object)
                     {
-                        var hooks = JsonSerializer.Deserialize<HookSettings>(prop.Value.GetRawText(), JsonOptions);
-                        if (hooks != null)
-                        {
-                            return hooks with { AskDefault = null, MaxStopContinuations = null };
-                        }
+                        throw new JsonException("Property 'hooks' must be a JSON object.");
+                    }
+
+                    var hooks = JsonSerializer.Deserialize<HookSettings>(prop.Value.GetRawText(), JsonOptions);
+                    if (hooks != null)
+                    {
+                        return hooks with { AskDefault = null, MaxStopContinuations = null };
                     }
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Claude settings parsing errors for hooks are ignored or non-fatal
+            try
+            {
+                string fullPath = Path.GetFullPath(claudeSettingsPath);
+                var err = stderr ?? Console.Error;
+                err.WriteLine($"Warning: Failed to parse Claude settings file '{claudeSettingsPath}' (key 'hooks'): {ex.Message}");
+                diagnostics?.Write("hook", new
+                {
+                    file = fullPath,
+                    key = "hooks",
+                    error = ex.Message
+                });
+            }
+            catch
+            {
+                // Defensive: logging failures must never break non-fatal loading
+            }
         }
 
         return null;

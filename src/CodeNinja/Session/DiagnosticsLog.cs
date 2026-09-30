@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using CodeNinja.Hooks;
+using CodeNinja.Config;
 
 namespace CodeNinja.Session;
 
