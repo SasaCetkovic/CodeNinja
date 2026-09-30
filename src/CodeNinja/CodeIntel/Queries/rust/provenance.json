@@ -1,0 +1,14 @@
+{
+  "bindingVersion": "1.3.0",
+  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "sources": [
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-rust/blob/261b20226c04ef601adbdf185a800512a5f66291/queries/tags.scm",
+      "grammarCommit": "261b20226c04ef601adbdf185a800512a5f66291",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "sha256": "f22867fdebde5cb091861c08d34690dc2540f4318068bf81be9f6b0d348ab8c1",
+      "byteLength": 1194
+    }
+  ]
+}

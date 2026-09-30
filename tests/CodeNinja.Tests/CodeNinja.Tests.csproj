@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <EmbeddedResource Include="CodeIntel/Fixtures/*.scm" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,14 @@
+{
+  "bindingVersion": "1.3.0",
+  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "sources": [
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-c-sharp/blob/f05a2ca99d329de2e6c32f26a21c6169b2bfcbb7/queries/tags.scm",
+      "grammarCommit": "f05a2ca99d329de2e6c32f26a21c6169b2bfcbb7",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "sha256": "4ed08da0162ecd48206ac34bebe7ea9757a8c7b617f6ad8f70c168d685d514fe",
+      "byteLength": 848
+    }
+  ]
+}

@@ -143,6 +143,37 @@ public class NamespaceDependencyTests
             && ComponentOf(r.Source) == "Tools");
     }
 
+    [Fact]
+    public void ProductAssembly_ConfinesTreeSitterToCodeIntel()
+    {
+        var failures = new List<string>();
+        var references = DependencyScanner.Scan(Product, failures, includeExternal: true).ToList();
+        Assert.Empty(failures);
+        var bindingReferences = references.Where(r => r.Target.Assembly.GetName().Name == "TreeSitter").ToList();
+        Assert.NotEmpty(bindingReferences);
+        Assert.Empty(BindingViolations(bindingReferences));
+    }
+
+    [Fact]
+    public void Scanner_DetectsExternalBindingInSignaturesAndMethodBodies()
+    {
+        var references = DependencyScanner.Scan(typeof(BindingScannerFixture).Assembly, includeExternal: true)
+            .Where(r => r.Source == typeof(BindingScannerFixture)).ToList();
+        Assert.Contains(references, r => r.Target == typeof(TreeSitter.Node) && r.Via == "signature");
+        Assert.Contains(references, r => r.Target == typeof(TreeSitter.Parser) && r.Via == "body");
+        Assert.NotEmpty(BindingViolations(references));
+        Assert.Empty(BindingViolations([new TypeReference(typeof(CodeNinja.CodeIntel.CodeParser), typeof(TreeSitter.Parser), "body")]));
+    }
+
+    private static IEnumerable<TypeReference> BindingViolations(IEnumerable<TypeReference> references) =>
+        references.Where(r => r.Target.Assembly.GetName().Name == "TreeSitter" && ComponentOf(r.Source) != "CodeIntel");
+
+    private sealed class BindingScannerFixture
+    {
+        public TreeSitter.Node? Echo(TreeSitter.Node? node) => node;
+        public void BodyOnly() { using var parser = new TreeSitter.Parser(); }
+    }
+
     private static bool IsAllowed(string source, string target) =>
         Allowed.TryGetValue(source, out var targets) && targets.Contains(target, StringComparer.Ordinal);
 
@@ -192,13 +223,14 @@ internal static class DependencyScanner
         assembly.GetTypes().Where(t => IsProductType(t, assembly));
 
     /// <param name="failures">Receives one line per method body part that could not be decoded or resolved.</param>
-    public static IEnumerable<TypeReference> Scan(Assembly assembly, List<string>? failures = null)
+    public static IEnumerable<TypeReference> Scan(Assembly assembly, List<string>? failures = null,
+        bool includeExternal = false)
     {
         foreach (var type in ProductTypes(assembly))
         {
             foreach (var (target, via) in TypeLevel(type, failures))
             {
-                foreach (var t in Unwrap(target).Where(t => IsProductType(t, assembly) && t != type))
+                foreach (var t in Unwrap(target).Where(t => (includeExternal || IsProductType(t, assembly)) && t != type))
                 {
                     yield return new TypeReference(type, t, via);
                 }

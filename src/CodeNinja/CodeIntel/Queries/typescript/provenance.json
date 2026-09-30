@@ -1,0 +1,22 @@
+{
+  "bindingVersion": "1.3.0",
+  "bindingCommit": "8cae484bc033dac6e492ed15166877f3d784850f",
+  "sources": [
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-javascript/blob/58404d8cf191d69f2674a8fd507bd5776f46cb11/queries/tags.scm",
+      "grammarCommit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+      "license": "MIT",
+      "licenseFile": "../javascript/LICENSE",
+      "sha256": "6ef988cce5a428a15b5460e3ee96f1478705f965fc6e848a91a18bfa6c6f0212",
+      "byteLength": 2218
+    },
+    {
+      "url": "https://github.com/tree-sitter/tree-sitter-typescript/blob/75b3874edb2dc714fb1fd77a32013d0f8699989f/queries/tags.scm",
+      "grammarCommit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "sha256": "b391288bcc71b513a5df7c9bb232d8bc7418d7e274b125aa0aa4bdd6121a0338",
+      "byteLength": 573
+    }
+  ]
+}

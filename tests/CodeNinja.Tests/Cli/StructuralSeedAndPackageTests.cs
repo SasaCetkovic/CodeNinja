@@ -52,6 +52,10 @@ public class StructuralSeedAndPackageTests
         Assert.NotNull(meai);
         Assert.Equal("10.10.0", (string?)meai.Attribute("Version"));
 
+        var treeSitter = packageRefs.FirstOrDefault(p => (string?)p.Attribute("Include") == "TreeSitter.DotNet");
+        Assert.NotNull(treeSitter);
+        Assert.Equal("1.3.0", (string?)treeSitter.Attribute("Version"));
+
         var sysCmd = packageRefs.FirstOrDefault(p => (string?)p.Attribute("Include") == "System.CommandLine");
         Assert.NotNull(sysCmd);
         Assert.Equal("2.0.12", (string?)sysCmd.Attribute("Version"));
