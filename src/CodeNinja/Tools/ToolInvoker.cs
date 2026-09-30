@@ -22,21 +22,17 @@ public sealed class ToolInvoker
     private readonly string _sessionId;
     private readonly ToolSettings _settings;
     private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
-    private readonly WriteSequencer _sequencer = new();
+    private readonly WriteSequencer _sequencer;
     private readonly ModeGate? _gate;
     private readonly HookRunner? _hookRunner;
-
-    public ToolInvoker(string sessionFolder, string sessionId, ToolSettings settings, ModeGate? gate = null)
-        : this(sessionFolder, sessionId, settings, gate, hookRunner: null)
-    {
-    }
 
     public ToolInvoker(
         string sessionFolder,
         string sessionId,
         ToolSettings settings,
-        ModeGate? gate,
-        HookRunner? hookRunner)
+        ModeGate? gate = null,
+        HookRunner? hookRunner = null,
+        WriteSequencer? sequencer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -45,7 +41,13 @@ public sealed class ToolInvoker
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _gate = gate;
         _hookRunner = hookRunner;
+        _sequencer = sequencer ?? new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
     }
+
+    /// <summary>
+    /// The write sequencer ordering non-read calls; never null.
+    /// </summary>
+    public WriteSequencer Sequencer => _sequencer;
 
     /// <summary>
     /// The mode gate consulted after validation; null means every call is allowed.

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 
@@ -12,26 +13,51 @@ public sealed class WriteSequencer
 {
     private readonly ConditionalWeakTable<FunctionCallContent, TaskCompletionSource> _done = new();
     private readonly SemaphoreSlim _fallback = new(1, 1);
+    private readonly TimeSpan _defaultTimeout;
+
+    public WriteSequencer(TimeSpan? defaultTimeout = null)
+    {
+        if (defaultTimeout.HasValue && defaultTimeout.Value < TimeSpan.Zero && defaultTimeout.Value != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
+        }
+
+        _defaultTimeout = defaultTimeout ?? TimeSpan.FromSeconds(120);
+    }
+
+    public TimeSpan DefaultTimeout => _defaultTimeout;
 
     /// <summary>
     /// Waits for this call's turn. Disposing the result marks the call finished; it must be disposed in a <c>finally</c>.
     /// </summary>
-    public async Task<IDisposable> EnterAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
+    public async Task<IDisposable> EnterAsync(
+        FunctionInvocationContext context,
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
+        }
 
         if (ToolFunction.ToolAccess(context.Function) == "read")
         {
             return NoOp.Instance;
         }
 
+        var waitTimeout = timeout ?? _defaultTimeout;
         var batch = CurrentBatch(context.Messages);
         var current = context.CallContent;
         int k = IndexOf(batch, current, context.FunctionCallIndex);
         if (k < 0)
         {
             // The call is not in the trailing assistant message: one at a time, order not guaranteed.
-            await _fallback.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!await _fallback.WaitAsync(waitTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                throw new TimeoutException(
+                    $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for fallback lock.");
+            }
             return new Releaser(() => _fallback.Release());
         }
 
@@ -45,7 +71,19 @@ public sealed class WriteSequencer
             {
                 if (IsSequenced(batch[j].Name, tools))
                 {
-                    await Done(batch[j]).Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await Done(batch[j]).Task.WaitAsync(waitTimeout, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException ex)
+                    {
+                        string callDetail = !string.IsNullOrEmpty(batch[j].CallId)
+                            ? $"call '{batch[j].Name}' ({batch[j].CallId}) at index {j}"
+                            : $"call '{batch[j].Name}' at index {j}";
+                        throw new TimeoutException(
+                            $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.",
+                            ex);
+                    }
                 }
             }
         }
