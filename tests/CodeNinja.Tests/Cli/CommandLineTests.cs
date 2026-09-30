@@ -27,19 +27,8 @@ public class CommandLineTests
     [Fact]
     public void Program_NormalExecution_OnSupportedSystem_ExitsWithZero()
     {
-        var originalOut = Console.Out;
-        using var sw = new StringWriter();
-        Console.SetOut(sw);
-        try
-        {
-            int exitCode = Program.Main(Array.Empty<string>());
-            Assert.Equal(0, exitCode);
-            string output = sw.ToString();
-            Assert.Contains("CodeNinja initialized for repository", output);
-        }
-        finally
-        {
-            Console.SetOut(originalOut);
-        }
+        var result = ProgramHarness.Run(Array.Empty<string>());
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("CodeNinja initialized for repository", result.Stdout);
     }
 }

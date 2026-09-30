@@ -11,8 +11,24 @@ public class Program
     public static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
     public static Func<bool>? IsInputRedirectedOverride { get; set; }
 
+    /// <summary>
+    /// Test seam: when set, the interactive and resume paths run the REPL through the terminal it returns,
+    /// even when stdout is redirected. Unset in production (a real <see cref="ConsoleTerminal"/> is used).
+    /// Program takes ownership of the returned terminal and disposes it when it implements <see cref="IDisposable"/>.
+    /// </summary>
+    public static Func<ITerminal>? TerminalFactoryOverride { get; set; }
+
     private static bool IsInputRedirected() =>
         IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
+
+    private static ITerminal CreateInteractiveTerminal() =>
+        TerminalFactoryOverride?.Invoke() ?? new ConsoleTerminal();
+
+    /// <summary>
+    /// Whether the REPL can run: an attached terminal override counts as interactive; otherwise stdout must not be redirected.
+    /// </summary>
+    private static bool CanRunInteractive() =>
+        TerminalFactoryOverride != null || !Console.IsOutputRedirected;
 
     public static int Main(string[] args)
     {
@@ -130,13 +146,14 @@ public class Program
         if (!request.Resume)
         {
             // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
-            if (Console.IsOutputRedirected)
+            if (!CanRunInteractive())
             {
                 return 0;
             }
 
             Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
-            using var terminal = new ConsoleTerminal();
+            ITerminal terminal = CreateInteractiveTerminal();
+            using var terminalScope = terminal as IDisposable;
             using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask);
             return repl.RunAsync().GetAwaiter().GetResult();
         }
@@ -146,7 +163,8 @@ public class Program
         Profile initialProfile = request.Profile
             ?? settings.Profiles?.GetValueOrDefault(profileName)
             ?? new Profile();
-        using var resumeTerminal = new ConsoleTerminal();
+        ITerminal resumeTerminal = CreateInteractiveTerminal();
+        using var resumeTerminalScope = resumeTerminal as IDisposable;
         using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName))
         {
             // An explicit --mode wins; otherwise the latest recorded mode is restored.
@@ -155,7 +173,7 @@ public class Program
                 return 2;
             }
 
-            if (Console.IsOutputRedirected)
+            if (!CanRunInteractive())
             {
                 return 0;
             }

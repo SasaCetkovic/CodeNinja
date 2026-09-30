@@ -49,24 +49,11 @@ public sealed class CommandLineResumeTests : IDisposable
         return id;
     }
 
+    // TTY stdin and no terminal: the resume path validates, then skips the REPL because stdout is redirected.
     private static (int ExitCode, string Stderr) RunMain(params string[] args)
     {
-        var originalOut = Console.Out;
-        var originalErr = Console.Error;
-        using var stdout = new StringWriter();
-        using var stderr = new StringWriter();
-        Console.SetOut(stdout);
-        Console.SetError(stderr);
-        try
-        {
-            int exitCode = Program.Main(args);
-            return (exitCode, stderr.ToString());
-        }
-        finally
-        {
-            Console.SetOut(originalOut);
-            Console.SetError(originalErr);
-        }
+        var result = ProgramHarness.Run(args);
+        return (result.ExitCode, result.Stderr);
     }
 
     [Theory]
