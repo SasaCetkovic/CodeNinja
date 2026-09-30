@@ -40,6 +40,35 @@ public record HookContext(
     /// </summary>
     public string EffectivePermissionMode =>
         PermissionMode ?? Mode?.ToPermissionMode() ?? "default";
+
+    /// <summary>
+    /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
+    /// </summary>
+    public static string FormatHookContextBlock(string content) => HookModels.FormatHookContextBlock(content);
+}
+
+/// <summary>
+/// Helper utilities for hook context and formatting.
+/// </summary>
+public static class HookModels
+{
+    /// <summary>
+    /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
+    /// One trailing newline of the content is dropped so no blank line precedes the closing tag.
+    /// </summary>
+    public static string FormatHookContextBlock(string content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        if (content.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            content = content[..^2];
+        }
+        else if (content.EndsWith('\n'))
+        {
+            content = content[..^1];
+        }
+        return "<cn-context kind=\"hook\">\n" + content + "\n</cn-context>";
+    }
 }
 
 /// <summary>

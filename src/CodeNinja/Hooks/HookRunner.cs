@@ -105,7 +105,7 @@ public class HookRunner
 
         try
         {
-            return Regex.IsMatch(target, $"^({matcher})$", RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+            return Regex.IsMatch(target, $"^({matcher})$", RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
         }
         catch
         {
@@ -229,7 +229,14 @@ public class HookRunner
         HookContext context,
         CancellationToken cancellationToken = default)
     {
-        string? target = context.Source ?? context.ToolName;
+        string? target = eventName.ToLowerInvariant() switch
+        {
+            "sessionstart" => context.Source,
+            "userpromptsubmit" => context.Prompt,
+            "pretooluse" or "posttooluse" => context.ToolName,
+            "subagentstop" => context.AgentId,
+            _ => context.Source ?? context.ToolName ?? context.Prompt
+        };
         var matchingHooks = ResolveMatchingHooks(eventName, target);
         if (matchingHooks.Count == 0)
         {

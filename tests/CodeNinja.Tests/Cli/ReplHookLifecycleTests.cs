@@ -1,0 +1,1017 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Hooks;
+using CodeNinja.Providers;
+using CodeNinja.Session;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace CodeNinja.Tests.Cli;
+
+public sealed class ReplHookLifecycleTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-hook-lifecycle-").FullName;
+    private readonly string _projectRoot;
+    private readonly string _sessionFolder;
+
+    public ReplHookLifecycleTests()
+    {
+        _projectRoot = Path.Combine(_root, "project");
+        _sessionFolder = Path.Combine(_root, "sessions");
+        Directory.CreateDirectory(_projectRoot);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private sealed class MockHookExecutor : IHookProcessExecutor
+    {
+        public Func<string, string, string, int?, CancellationToken, Task<HookProcessOutput>>? Handler { get; set; }
+        public List<(string Command, string Cwd, string StdinPayload, int? Timeout)> Invocations { get; } = new();
+
+        public async Task<HookProcessOutput> ExecuteAsync(
+            string command,
+            string cwd,
+            string stdinPayload,
+            int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            lock (Invocations)
+            {
+                Invocations.Add((command, cwd, stdinPayload, timeoutSeconds));
+            }
+
+            if (Handler != null)
+            {
+                return await Handler(command, cwd, stdinPayload, timeoutSeconds, cancellationToken);
+            }
+
+            return new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10));
+        }
+    }
+
+    private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = new();
+        public Action<int>? OnRequest { get; set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            OnRequest?.Invoke(Bodies.Count);
+            int index = Bodies.Count - 1;
+            var chunks = index < responses.Length ? responses[index] : [Content("ok")];
+            var sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
+    private static string Content(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+
+    private static string ToolCall(string id, string name, object arguments) =>
+        JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    delta = new
+                    {
+                        tool_calls = new[]
+                        {
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                        }
+                    },
+                    finish_reason = "tool_calls"
+                }
+            }
+        });
+
+    private static Settings CreateSettingsWithHooks(HookSettings hookSettings) => new(
+        DefaultProfile: "p",
+        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
+        },
+        Hooks: hookSettings,
+        Tools: new ToolSettings(MaxIterations: 5)
+    );
+
+    private Repl CreateRepl(
+        ScriptedHandler handler,
+        string input,
+        StringWriter stdout,
+        StringWriter? stderr = null,
+        AgentMode mode = AgentMode.Ask,
+        Settings? settings = null,
+        MockHookExecutor? hookExecutor = null)
+    {
+        settings ??= CreateSettingsWithHooks(new HookSettings());
+        return new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            new ConsoleTerminal(new StringReader(input), stdout, stderr ?? new StringWriter()),
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            initialMode: mode,
+            hookExecutor: hookExecutor
+        );
+    }
+
+    private static string MessageText(JsonElement message)
+    {
+        if (!message.TryGetProperty("content", out var content)) return string.Empty;
+        return content.ValueKind == JsonValueKind.String
+            ? content.GetString() ?? string.Empty
+            : string.Concat(content.EnumerateArray().Select(p => p.TryGetProperty("text", out var t) ? t.GetString() : ""));
+    }
+
+    [Fact]
+    public void FormatHookContextBlock_FormatsStandardKindHookBlock()
+    {
+        string formatted1 = HookModels.FormatHookContextBlock("context A");
+        Assert.Equal("<cn-context kind=\"hook\">\ncontext A\n</cn-context>", formatted1);
+
+        string formatted2 = HookModels.FormatHookContextBlock("context A\n");
+        Assert.Equal("<cn-context kind=\"hook\">\ncontext A\n</cn-context>", formatted2);
+
+        string formatted3 = HookModels.FormatHookContextBlock("context A\r\n");
+        Assert.Equal("<cn-context kind=\"hook\">\ncontext A\n</cn-context>", formatted3);
+
+        string formatted4 = HookModels.FormatHookContextBlock("line 1\nline 2");
+        Assert.Equal("<cn-context kind=\"hook\">\nline 1\nline 2\n</cn-context>", formatted4);
+
+        Assert.Throws<ArgumentNullException>(() => HookModels.FormatHookContextBlock(null!));
+    }
+
+    [Fact]
+    public async Task SessionStart_OnFreshLaunch_AddsHookContextBlockToFirstUserMessageOnly()
+    {
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo startup") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "context A", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("answer 1")],
+            [Content("answer 2")]
+        );
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, "prompt 1\nprompt 2\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify SessionStart was invoked once with source: startup
+        Assert.Single(mockExecutor.Invocations);
+        var (cmd, cwd, stdin, _) = mockExecutor.Invocations[0];
+        Assert.Equal("echo startup", cmd);
+        using (var stdinDoc = JsonDocument.Parse(stdin))
+        {
+            Assert.Equal("SessionStart", stdinDoc.RootElement.GetProperty("hook_event_name").GetString());
+            Assert.Equal("startup", stdinDoc.RootElement.GetProperty("source").GetString());
+            Assert.Equal("default", stdinDoc.RootElement.GetProperty("permission_mode").GetString());
+            Assert.Equal(_projectRoot, stdinDoc.RootElement.GetProperty("cwd").GetString());
+        }
+
+        // Verify first user message contains hook context block, second does not
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+
+        string expectedFirstBlock = "<cn-context kind=\"hook\">\ncontext A\n</cn-context>";
+        Assert.Contains(expectedFirstBlock, userMessages[0].Text);
+        Assert.EndsWith("prompt 1", userMessages[0].Text);
+
+        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessages[1].Text);
+        Assert.Equal("prompt 2", userMessages[1].Text);
+
+        // Verify stable prefix (first system message sent to client) never contains hook context block
+        Assert.True(handler.Bodies.Count >= 1);
+        foreach (var body in handler.Bodies)
+        {
+            using var doc = JsonDocument.Parse(body);
+            var messages = doc.RootElement.GetProperty("messages").EnumerateArray().ToList();
+            var systemMessage = messages.First(m => m.GetProperty("role").GetString() == "system");
+            Assert.DoesNotContain("<cn-context kind=\"hook\">", MessageText(systemMessage));
+        }
+    }
+
+    [Fact]
+    public async Task SessionStart_OnFreshLaunch_NonZeroExitOrTimeout_LogsDiagnosticAndContinues()
+    {
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "failing-cmd") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(1, string.Empty, "Startup hook failed", false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("hello answer")]);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(handler, "hello\n", stdout, stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Session continues without error
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Single(userMessages);
+        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessages[0].Text);
+
+        // Diagnostic log exists and contains hook failure event
+        string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
+        Assert.True(File.Exists(logPath));
+        string logContent = File.ReadAllText(logPath);
+        Assert.Contains("\"kind\":\"hook\"", logContent);
+        Assert.Contains("\"event\":\"SessionStart\"", logContent);
+        Assert.Contains("\"outcome\":\"error\"", logContent);
+    }
+
+    [Fact]
+    public async Task SessionStart_OnResume_DeliversHookContextToNextUserMessageAfterResume()
+    {
+        // 1. Run initial session without hooks
+        var initialHandler = new ScriptedHandler([Content("first turn answer")]);
+        string sessionId;
+        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        {
+            await initialRepl.RunAsync();
+            sessionId = initialRepl.Session.SessionId;
+        }
+
+        // 2. Setup resumed REPL with SessionStart hook
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo resume-hook") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "resumed context", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var resumedHandler = new ScriptedHandler(
+            [Content("resumed turn 2 answer")],
+            [Content("resumed turn 3 answer")]
+        );
+        using var resumedRepl = CreateRepl(
+            resumedHandler,
+            "turn 2\nturn 3\n",
+            new StringWriter(),
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        bool resumed = resumedRepl.Resume(sessionId, null);
+        Assert.True(resumed);
+
+        // Verify hook was executed with source: resume
+        Assert.Single(mockExecutor.Invocations);
+        using (var stdinDoc = JsonDocument.Parse(mockExecutor.Invocations[0].StdinPayload))
+        {
+            Assert.Equal("SessionStart", stdinDoc.RootElement.GetProperty("hook_event_name").GetString());
+            Assert.Equal("resume", stdinDoc.RootElement.GetProperty("source").GetString());
+            Assert.Equal(sessionId, stdinDoc.RootElement.GetProperty("session_id").GetString());
+        }
+
+        int exitCode = await resumedRepl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify turn 2 has the hook block, turn 3 does not
+        var userMessages = resumedRepl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(3, userMessages.Count); // turn 1 (from restore), turn 2, turn 3
+
+        Assert.EndsWith("turn 1", userMessages[0].Text);
+        Assert.Contains("<cn-context kind=\"hook\">\nresumed context\n</cn-context>", userMessages[1].Text);
+        Assert.EndsWith("turn 2", userMessages[1].Text);
+
+        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessages[2].Text);
+        Assert.Equal("turn 3", userMessages[2].Text);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_AllowedWithContext_AddsHookContextBlockToUserMessage()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo guideline") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string? prompt = doc.RootElement.GetProperty("prompt").GetString();
+                return Task.FromResult(new HookProcessOutput(0, "guideline B", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler([Content("hi answer")]);
+        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify UserPromptSubmit was executed with prompt
+        var promptInvocation = mockExecutor.Invocations.FirstOrDefault(i => i.Command == "echo guideline");
+        Assert.NotNull(promptInvocation.Command);
+        using (var stdinDoc = JsonDocument.Parse(promptInvocation.StdinPayload))
+        {
+            Assert.Equal("UserPromptSubmit", stdinDoc.RootElement.GetProperty("hook_event_name").GetString());
+            Assert.Equal("hello", stdinDoc.RootElement.GetProperty("prompt").GetString());
+        }
+
+        var userMessage = repl.Session.Transcript.Last(m => m.Role == ChatRole.User);
+        Assert.Contains("<cn-context kind=\"hook\">\nguideline B\n</cn-context>", userMessage.Text);
+        Assert.EndsWith("hello", userMessage.Text);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_BlockedInRepl_WritesReasonAndPromptsAgainWithoutCallingModel()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "gatekeeper") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string? prompt = doc.RootElement.GetProperty("prompt").GetString();
+                if (prompt == "forbidden")
+                {
+                    return Task.FromResult(new HookProcessOutput(2, string.Empty, "Rule violated", false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        // Model only called once (for allowed)
+        var handler = new ScriptedHandler([Content("allowed answer")]);
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(handler, "forbidden\nallowed\n", new StringWriter(), stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify error written to terminal
+        Assert.Contains("Rule violated", stderr.ToString());
+
+        // Verify only 1 turn reached LLM and transcript
+        Assert.Single(handler.Bodies);
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Single(userMessages);
+        Assert.EndsWith("allowed", userMessages[0].Text);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_BlockedInOneShot_WritesStderrAndExits1WithoutCallingModel()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "gatekeeper") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(2, string.Empty, "Blocked", false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler();
+        var stderr = new StringWriter();
+        var stdout = new StringWriter();
+        var terminal = new OneShotTerminal(stdout, stderr);
+        var settings = CreateSettingsWithHooks(hookSettings);
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunOneShotAsync("forbidden");
+        Assert.Equal(1, exitCode);
+        Assert.Contains("Blocked", stderr.ToString());
+        Assert.Empty(handler.Bodies);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_RegexMatcher_MatchesPromptAsTarget()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "^deploy.*", Hooks: new List<HookCommandEntry> { new(Command: "deploy-hook") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "deploy warning", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("hello ok")],
+            [Content("deploy ok")]
+        );
+        using var repl = CreateRepl(handler, "hello world\ndeploy to prod\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Only "deploy to prod" should have triggered the hook
+        Assert.Single(mockExecutor.Invocations);
+        Assert.Equal("deploy-hook", mockExecutor.Invocations[0].Command);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessages[0].Text);
+        Assert.Contains("<cn-context kind=\"hook\">\ndeploy warning\n</cn-context>", userMessages[1].Text);
+    }
+
+    [Fact]
+    public async Task Stop_BlocksThenAllows_RunsContinuationWithReasonAndSetsStopHookActive()
+    {
+        var hookSettings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "linter-hook") })
+            }
+        );
+
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "linter-hook")
+                {
+                    stopCallCount++;
+                    using var doc = JsonDocument.Parse(stdin);
+                    bool active = doc.RootElement.GetProperty("stop_hook_active").GetBoolean();
+
+                    if (stopCallCount == 1)
+                    {
+                        Assert.False(active);
+                        return Task.FromResult(new HookProcessOutput(2, string.Empty, "Run linter", false, TimeSpan.FromMilliseconds(10)));
+                    }
+                    else
+                    {
+                        Assert.True(active);
+                        return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                    }
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")],
+            [Content("turn 2 answer (linter fixed)")]
+        );
+        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+        Assert.Equal(2, stopCallCount);
+
+        // Verify continuation prompt was "Run linter"
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+        Assert.EndsWith("start work", userMessages[0].Text);
+        Assert.Equal("Run linter", userMessages[1].Text);
+
+        var assistantMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.Assistant).ToList();
+        Assert.Equal(2, assistantMessages.Count);
+        Assert.Equal("turn 2 answer (linter fixed)", assistantMessages[1].Text);
+    }
+
+    [Fact]
+    public async Task Stop_AlwaysBlocks_ReachesCap_EndsNormallyWithLastAnswerAndLogsDiagnostic()
+    {
+        var hookSettings = new HookSettings(
+            MaxStopContinuations: 3,
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "always-block") })
+            }
+        );
+
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "always-block")
+                {
+                    stopCallCount++;
+                    var json = JsonSerializer.Serialize(new { decision = "block", reason = $"Blocking reason {stopCallCount}" });
+                    return Task.FromResult(new HookProcessOutput(0, json, string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("Initial answer")],
+            [Content("Continuation answer 1")],
+            [Content("Continuation answer 2")],
+            [Content("Continuation answer 3 (final)")]
+        );
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var terminal = new OneShotTerminal(stdout, stderr);
+        var settings = CreateSettingsWithHooks(hookSettings);
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunOneShotAsync("Do work");
+        Assert.Equal(0, exitCode);
+
+        // 1 initial + 3 continuations = 4 turns
+        Assert.Equal(4, handler.Bodies.Count);
+        // Stop called 4 times (after initial, and after each of 3 continuations)
+        Assert.Equal(4, stopCallCount);
+
+        // Final answer delivered to stdout is from the 3rd continuation
+        Assert.Equal("Continuation answer 3 (final)\n", stdout.ToString());
+
+        // Diagnostic log exists and records cap_reached
+        string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
+        Assert.True(File.Exists(logPath));
+        string logContent = File.ReadAllText(logPath);
+        Assert.Contains("\"kind\":\"hook\"", logContent);
+        Assert.Contains("\"event\":\"Stop\"", logContent);
+        Assert.Contains("\"outcome\":\"cap_reached\"", logContent);
+    }
+
+    [Fact]
+    public async Task Stop_WithPlanHandoff_CompletesAllStopEvaluationsBeforeHandoffOffer()
+    {
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "test-plan.md");
+        var hookSettings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "check-plan") })
+            }
+        );
+
+        int stopCallCount = 0;
+        var orderOfEvents = new List<string>();
+
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "check-plan")
+                {
+                    stopCallCount++;
+                    orderOfEvents.Add($"StopCall_{stopCallCount}");
+                    if (stopCallCount == 1)
+                    {
+                        return Task.FromResult(new HookProcessOutput(2, string.Empty, "Check formatting", false, TimeSpan.FromMilliseconds(10)));
+                    }
+                    return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            // Turn 1 (plan mode): writes plan
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# My Plan" })],
+            // Stop continuation 1
+            [Content("Formatting checked and validated")],
+            // Edit turn from handoff acceptance
+            [Content("Plan executed")]
+        );
+
+        // User enters plan prompt, then accepts handoff offer with 'y'
+        var input = "create plan\ny\n";
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(
+            handler,
+            input,
+            stdout,
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify stop evaluations occurred before handoff offer
+        Assert.Equal(3, stopCallCount); // Call 1 after turn 1, Call 2 after continuation 1, Call 3 after edit turn
+        Assert.Contains("Implement in edit mode? [Y/n or type instructions]", stdout.ToString());
+
+        // Check order: StopCall_1, then StopCall_2, both before plan handoff offer executed edit turn
+        Assert.Equal("StopCall_1", orderOfEvents[0]);
+        Assert.Equal("StopCall_2", orderOfEvents[1]);
+        Assert.Equal("StopCall_3", orderOfEvents[2]);
+    }
+
+    [Fact]
+    public async Task SessionStart_InOneShot_AddsHookContextBlockToUserMessage()
+    {
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo startup") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "oneshot context", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("oneshot answer")]);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var terminal = new OneShotTerminal(stdout, stderr);
+        var settings = CreateSettingsWithHooks(hookSettings);
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunOneShotAsync("hello oneshot");
+        Assert.Equal(0, exitCode);
+        Assert.Equal("oneshot answer\n", stdout.ToString());
+
+        var userMessage = repl.Session.Transcript.First(m => m.Role == ChatRole.User);
+        Assert.Contains("<cn-context kind=\"hook\">\noneshot context\n</cn-context>", userMessage.Text);
+        Assert.EndsWith("hello oneshot", userMessage.Text);
+    }
+
+    [Fact]
+    public async Task SessionStart_And_UserPromptSubmit_BothAddHookContextBlocksToFirstUserMessage()
+    {
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "session-hook") })
+            },
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "prompt-hook") })
+            }
+        );
+
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "session-hook")
+                {
+                    return Task.FromResult(new HookProcessOutput(0, "session context A", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                if (cmd == "prompt-hook")
+                {
+                    return Task.FromResult(new HookProcessOutput(0, "prompt context B", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("turn 1 answer")],
+            [Content("turn 2 answer")]
+        );
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, "first\nsecond\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        Assert.Equal(2, userMessages.Count);
+
+        // Turn 1 has both sessionStart and userPromptSubmit hook blocks
+        Assert.Contains("<cn-context kind=\"hook\">\nsession context A\n</cn-context>", userMessages[0].Text);
+        Assert.Contains("<cn-context kind=\"hook\">\nprompt context B\n</cn-context>", userMessages[0].Text);
+        Assert.EndsWith("first", userMessages[0].Text);
+
+        // Turn 2 only has promptHookResult (sessionStart context was cleared)
+        Assert.DoesNotContain("session context A", userMessages[1].Text);
+        Assert.Contains("<cn-context kind=\"hook\">\nprompt context B\n</cn-context>", userMessages[1].Text);
+        Assert.EndsWith("second", userMessages[1].Text);
+    }
+
+    [Fact]
+    public async Task Stop_InOneShot_BlocksThenAllows_DeliversContinuationAnswer()
+    {
+        var hookSettings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "stop-hook") })
+            }
+        );
+
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "stop-hook")
+                {
+                    stopCallCount++;
+                    if (stopCallCount == 1)
+                    {
+                        return Task.FromResult(new HookProcessOutput(2, string.Empty, "Fix error", false, TimeSpan.FromMilliseconds(10)));
+                    }
+                    return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [Content("Initial answer with error")],
+            [Content("Fixed answer after continuation")]
+        );
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var terminal = new OneShotTerminal(stdout, stderr);
+        var settings = CreateSettingsWithHooks(hookSettings);
+        using var repl = new Repl(
+            _projectRoot,
+            settings,
+            settings.Profiles!["p"],
+            terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p),
+            sessionFolder: _sessionFolder,
+            profileName: "p",
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunOneShotAsync("Do work");
+        Assert.Equal(0, exitCode);
+        Assert.Equal(2, stopCallCount);
+        Assert.Equal("Fixed answer after continuation\n", stdout.ToString());
+    }
+
+    [Fact]
+    public async Task Stop_ContinuationWritesPlan_PresentsHandoffOffer()
+    {
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "continuation-plan.md");
+        var hookSettings = new HookSettings(
+            Stop: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "check-plan") })
+            }
+        );
+
+        int stopCallCount = 0;
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "check-plan")
+                {
+                    stopCallCount++;
+                    if (stopCallCount == 1)
+                    {
+                        // Block turn 1 to force continuation
+                        return Task.FromResult(new HookProcessOutput(2, string.Empty, "Write the plan now", false, TimeSpan.FromMilliseconds(10)));
+                    }
+                    return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            // Turn 1 (plan mode): does not write plan
+            [Content("I will write it in continuation")],
+            // Continuation 1: writes the plan
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# Continuation Plan" })],
+            // Edit turn from handoff acceptance
+            [Content("Continuation plan executed")]
+        );
+
+        // User enters plan prompt, then accepts handoff offer with 'y'
+        var input = "create plan\ny\n";
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(
+            handler,
+            input,
+            stdout,
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Verify handoff offer was shown even though plan was written in continuation!
+        Assert.Contains("Implement in edit mode? [Y/n or type instructions]", stdout.ToString());
+        var userMessages = repl.Session.Transcript.Where(m => m.Role == ChatRole.User).ToList();
+        // 3 user messages: turn 1, continuation ("Write the plan now"), edit turn ("Implement the plan.")
+        Assert.Equal(3, userMessages.Count);
+        Assert.EndsWith("create plan", userMessages[0].Text);
+        Assert.Equal("Write the plan now", userMessages[1].Text);
+        Assert.Contains("Continuation Plan", userMessages[2].Text);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_RegexMatcher_MultilinePrompt_MatchesSuccessfully()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "^deploy.*", Hooks: new List<HookCommandEntry> { new(Command: "deploy-multiline") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "multiline context", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("ok")]);
+        string multilinePrompt = "deploy\nwith\nmultiple\nlines";
+        using var repl = CreateRepl(handler, multilinePrompt + "\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        Assert.Single(mockExecutor.Invocations);
+        var userMessage = repl.Session.Transcript.First(m => m.Role == ChatRole.User);
+        Assert.Contains("<cn-context kind=\"hook\">\nmultiline context\n</cn-context>", userMessage.Text);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_NonZeroExitCode1_LogsDiagnosticAndProceedsNormally()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "failing-prompt-hook") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(1, string.Empty, "Non-blocking error", false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("answer despite hook error")]);
+        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        // Turn completes normally without blocking
+        var userMessage = repl.Session.Transcript.First(m => m.Role == ChatRole.User);
+        Assert.DoesNotContain("<cn-context kind=\"hook\">", userMessage.Text);
+        Assert.EndsWith("hello", userMessage.Text);
+
+        string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
+        Assert.True(File.Exists(logPath));
+        string logContent = File.ReadAllText(logPath);
+        Assert.Contains("\"kind\":\"hook\"", logContent);
+        Assert.Contains("\"outcome\":\"error\"", logContent);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_MultipleHooks_MergesContextBlocks()
+    {
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry>
+                {
+                    new(Command: "hook-a"),
+                    new(Command: "hook-b")
+                })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                if (cmd == "hook-a") return Task.FromResult(new HookProcessOutput(0, "context part A", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                if (cmd == "hook-b") return Task.FromResult(new HookProcessOutput(0, "context part B", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler([Content("answer")]);
+        using var repl = CreateRepl(handler, "run\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        var userMessage = repl.Session.Transcript.First(m => m.Role == ChatRole.User);
+        Assert.Contains("context part A", userMessage.Text);
+        Assert.Contains("context part B", userMessage.Text);
+    }
+
+    [Fact]
+    public async Task OfferPlanHandoff_UserPromptSubmitBlocked_RejectsAndShowsError()
+    {
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "test-plan.md");
+        var hookSettings = new HookSettings(
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "gatekeeper") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string? prompt = doc.RootElement.GetProperty("prompt").GetString();
+                if (prompt == "Implement the plan.")
+                {
+                    return Task.FromResult(new HookProcessOutput(2, string.Empty, "Plan execution not permitted", false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            // Turn 1: writes plan
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# Safe Plan" })]
+        );
+
+        var stderr = new StringWriter();
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(
+            handler,
+            "create plan\ny\n",
+            stdout,
+            stderr,
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(hookSettings),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        Assert.Contains("Plan execution not permitted", stderr.ToString());
+    }
+}
+

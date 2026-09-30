@@ -33,6 +33,11 @@ public class Repl : IDisposable
     private readonly ToolSettings _toolSettings;
     private ToolInvoker _toolInvoker;
     private DiagnosticsLog _diagnostics;
+    private HookRunner _hookRunner = null!;
+    private readonly IHookProcessExecutor? _hookExecutor;
+    private readonly HookRunner? _customHookRunner;
+    private bool _sessionStartExecuted;
+    private string? _pendingSessionStartContext;
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
     private readonly ModeGate _gate;
@@ -60,6 +65,11 @@ public class Repl : IDisposable
     public ToolInvoker ToolInvoker => _toolInvoker;
 
     /// <summary>
+    /// The session's hook runner executing lifecycle and tool hooks.
+    /// </summary>
+    public HookRunner HookRunner => _hookRunner;
+
+    /// <summary>
     /// The requested mode: the one the next prompt's turn runs in (a <c>/mode</c> switch applies at the next prompt).
     /// </summary>
     public AgentMode Mode => _requestedMode;
@@ -82,13 +92,17 @@ public class Repl : IDisposable
         Func<Profile, IChatClient>? clientFactory = null,
         string? sessionFolder = null,
         string? profileName = null,
-        AgentMode initialMode = AgentMode.Ask)
+        AgentMode initialMode = AgentMode.Ask,
+        IHookProcessExecutor? hookExecutor = null,
+        HookRunner? hookRunner = null)
     {
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
         _profileName = profileName ?? FindProfileName(initialProfile);
+        _hookExecutor = hookExecutor;
+        _customHookRunner = hookRunner;
 
         _clientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(), p));
         _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
@@ -120,6 +134,8 @@ public class Repl : IDisposable
     {
         _terminal.WriteLine($"CodeNinja interactive session started ({_currentProfile.ModelId}). Type /help for commands, Ctrl+D or /exit to quit.");
 
+        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+
         while (!cancellationToken.IsCancellationRequested)
         {
             _terminal.Write("> ");
@@ -140,7 +156,7 @@ public class Repl : IDisposable
 
             if (trimmed.StartsWith("/"))
             {
-                bool shouldExit = HandleSlashCommand(trimmed);
+                bool shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
                 if (shouldExit)
                 {
                     break;
@@ -148,8 +164,36 @@ public class Repl : IDisposable
                 continue;
             }
 
+            // UserPromptSubmit hook
+            var promptContext = new HookContext(
+                SessionId: _session.SessionId,
+                TranscriptPath: _store.FilePath,
+                Cwd: _projectRoot,
+                Mode: _requestedMode,
+                Prompt: trimmed
+            );
+            var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+            if (promptHookResult.IsBlocked)
+            {
+                string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
+                    ? promptHookResult.Reason
+                    : "Prompt blocked by hook.";
+                _terminal.WriteError(reason);
+                continue;
+            }
+
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var contextBlocks = BeginTurn();
+            var contextBlocks = BeginTurn().ToList();
+            if (!string.IsNullOrEmpty(_pendingSessionStartContext))
+            {
+                contextBlocks.Add(_pendingSessionStartContext);
+                _pendingSessionStartContext = null;
+            }
+            if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
+            {
+                contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+            }
+
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
             var result = await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
 
@@ -157,13 +201,15 @@ public class Repl : IDisposable
             while (true)
             {
                 // Stop handling (Epic 3) goes here, before the offer.
+                result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
+
                 if (!result.IsSuccess || result.PlanPath is not { } plan)
                 {
                     break;
                 }
 
                 var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
-                if (command != null && HandleSlashCommand(command))
+                if (command != null && await HandleSlashCommandAsync(command, cancellationToken).ConfigureAwait(false))
                 {
                     return 0;
                 }
@@ -186,10 +232,42 @@ public class Repl : IDisposable
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+        string trimmedPrompt = prompt.Trim();
 
-        var contextBlocks = BeginTurn();
-        var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+
+        var promptContext = new HookContext(
+            SessionId: _session.SessionId,
+            TranscriptPath: _store.FilePath,
+            Cwd: _projectRoot,
+            Mode: _requestedMode,
+            Prompt: trimmedPrompt
+        );
+        var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+        if (promptHookResult.IsBlocked)
+        {
+            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
+                ? promptHookResult.Reason
+                : "Prompt blocked by hook.";
+            _terminal.WriteError(reason);
+            return 1;
+        }
+
+        var contextBlocks = BeginTurn().ToList();
+        if (!string.IsNullOrEmpty(_pendingSessionStartContext))
+        {
+            contextBlocks.Add(_pendingSessionStartContext);
+            _pendingSessionStartContext = null;
+        }
+        if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
+        {
+            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+        }
+
+        var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
+        var result = await turnLoop.RunTurnAsync(trimmedPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+
+        result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
 
         if (result.IsSuccess)
         {
@@ -213,6 +291,109 @@ public class Repl : IDisposable
         }
 
         return 1;
+    }
+
+    private async Task EnsureSessionStartAsync(string source, CancellationToken cancellationToken)
+    {
+        if (_sessionStartExecuted)
+        {
+            return;
+        }
+
+        _sessionStartExecuted = true;
+        _pendingSessionStartContext = null;
+        try
+        {
+            var context = new HookContext(
+                SessionId: _session.SessionId,
+                TranscriptPath: _store.FilePath,
+                Cwd: _projectRoot,
+                Mode: _requestedMode,
+                Source: source
+            );
+
+            var result = await _hookRunner.RunHooksAsync("SessionStart", context, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(result.AdditionalContext))
+            {
+                _pendingSessionStartContext = HookModels.FormatHookContextBlock(result.AdditionalContext);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
+        }
+    }
+
+    private async Task<TurnResult> HandleStopHooksAsync(
+        TurnResult initialResult,
+        CancellationToken cancellationToken)
+    {
+        if (!initialResult.IsSuccess || initialResult.IsCancelled)
+        {
+            return initialResult;
+        }
+
+        var currentResult = initialResult;
+        string? planPath = initialResult.PlanPath;
+        int maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
+        int continuations = 0;
+        bool stopHookActive = false;
+
+        while (true)
+        {
+            var stopContext = new HookContext(
+                SessionId: _session.SessionId,
+                TranscriptPath: _store.FilePath,
+                Cwd: _projectRoot,
+                Mode: _requestedMode,
+                StopHookActive: stopHookActive
+            );
+
+            var stopResult = await _hookRunner.RunHooksAsync("Stop", stopContext, cancellationToken).ConfigureAwait(false);
+
+            if (!stopResult.IsBlocked)
+            {
+                return currentResult with { PlanPath = planPath };
+            }
+
+            if (continuations >= maxStopContinuations)
+            {
+                _diagnostics?.Write("hook", new
+                {
+                    @event = "Stop",
+                    outcome = "cap_reached",
+                    reason = "Max stop continuations reached",
+                    continuations,
+                    maxStopContinuations
+                });
+                return currentResult with { PlanPath = planPath };
+            }
+
+            continuations++;
+            stopHookActive = true;
+
+            string continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
+                ? stopResult.Reason
+                : "Stop hook continuation";
+
+            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
+            var contextBlocks = BeginTurn();
+            currentResult = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+
+            if (currentResult.PlanPath != null)
+            {
+                planPath = currentResult.PlanPath;
+            }
+
+            if (!currentResult.IsSuccess || currentResult.IsCancelled)
+            {
+                return currentResult with { PlanPath = planPath };
+            }
+        }
     }
 
     public const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
@@ -262,6 +443,27 @@ public class Repl : IDisposable
             _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
         }
         contextBlocks.Add(AgentModes.PlanContextBlock(content));
+
+        var promptContext = new HookContext(
+            SessionId: _session.SessionId,
+            TranscriptPath: _store.FilePath,
+            Cwd: _projectRoot,
+            Mode: _requestedMode,
+            Prompt: prompt
+        );
+        var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+        if (promptHookResult.IsBlocked)
+        {
+            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
+                ? promptHookResult.Reason
+                : "Prompt blocked by hook.";
+            _terminal.WriteError(reason);
+            return (null, null);
+        }
+        if (!string.IsNullOrWhiteSpace(promptHookResult.AdditionalContext))
+        {
+            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+        }
 
         var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
         var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
@@ -327,7 +529,10 @@ public class Repl : IDisposable
             _toolInvoker,
             additionalTools: [_invalidToolCall]);
 
-    private bool HandleSlashCommand(string input)
+    private bool HandleSlashCommand(string input) =>
+        Task.Run(async () => await HandleSlashCommandAsync(input)).GetAwaiter().GetResult();
+
+    private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
         string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         string command = parts[0].ToLowerInvariant();
@@ -410,7 +615,7 @@ public class Repl : IDisposable
 
             case "/resume":
                 string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
-                Resume(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null);
+                await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return false;
 
             default:
@@ -430,7 +635,13 @@ public class Repl : IDisposable
     /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
     /// <param name="modeOverride">An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
     /// (the current mode is kept when none is recorded).</param>
-    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null)
+    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null) =>
+        Task.Run(async () => await ResumeAsync(id, profileOverride, modeOverride)).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Resumes a saved session of this project (AD-14) asynchronously and executes SessionStart lifecycle hook.
+    /// </summary>
+    public async Task<bool> ResumeAsync(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
     {
         string path;
         if (id == null)
@@ -553,6 +764,33 @@ public class Repl : IDisposable
             }
 
             _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
+
+            _sessionStartExecuted = true;
+            _pendingSessionStartContext = null;
+            try
+            {
+                var hookContext = new HookContext(
+                    SessionId: session.SessionId,
+                    TranscriptPath: store.FilePath,
+                    Cwd: _projectRoot,
+                    Mode: _requestedMode,
+                    Source: "resume"
+                );
+                var hookResult = await _hookRunner.RunHooksAsync("SessionStart", hookContext, cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(hookResult.AdditionalContext))
+                {
+                    _pendingSessionStartContext = HookModels.FormatHookContextBlock(hookResult.AdditionalContext);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -572,8 +810,8 @@ public class Repl : IDisposable
     private (ToolInvoker, DiagnosticsLog, IChatClient) BindSession(Session.Session session)
     {
         _diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
-        var hookRunner = new HookRunner(_settings, diagnostics: _diagnostics);
-        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
+        _hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: _diagnostics);
+        _toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, _hookRunner);
         return (_toolInvoker, _diagnostics, CreateClient(_currentProfile));
     }
 
