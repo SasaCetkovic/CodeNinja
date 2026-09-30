@@ -826,6 +826,7 @@ public sealed class ToolInvokerTests : IDisposable
         using var doc = JsonDocument.Parse(mock.Invocations[0].StdinPayload);
         Assert.Equal("PostToolUse", doc.RootElement.GetProperty("hook_event_name").GetString());
         Assert.Equal("output", doc.RootElement.GetProperty("tool_response").GetString());
+        Assert.Equal("bypassPermissions", doc.RootElement.GetProperty("permission_mode").GetString());
     }
 
     [Fact]

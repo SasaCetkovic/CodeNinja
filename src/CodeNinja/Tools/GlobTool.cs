@@ -1,7 +1,7 @@
-using CodeNinja.Tools;
+using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
-namespace CodeNinja.Search;
+namespace CodeNinja.Tools;
 
 /// <summary>
 /// <c>Glob</c>: lists files matching a glob pattern (Claude Code shape). Returns absolute paths in path order.

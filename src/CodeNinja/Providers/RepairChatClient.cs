@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text;
-using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -32,7 +31,11 @@ public sealed class RepairChatClient : DelegatingChatClient
 {
     public const string DiscardKey = "cn.discard";
     public const string RetryReasonKey = "cn.retryReason";
-    public const string InvalidToolCallName = InvalidToolCallTool.Name;
+    /// <summary>
+    /// Name of the reserved tool malformed calls are rewritten to. Must equal <c>CodeNinja.Tools.InvalidToolCallTool.Name</c>;
+    /// duplicated as a literal because Providers may not reference Tools (ARCHITECTURE-SPINE), and pinned by a test.
+    /// </summary>
+    public const string InvalidToolCallName = "InvalidToolCall";
 
     private static readonly string[] ReasoningMarkers =
     [

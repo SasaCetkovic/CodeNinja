@@ -1,8 +1,8 @@
 using System.Globalization;
-using CodeNinja.Tools;
+using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
-namespace CodeNinja.Search;
+namespace CodeNinja.Tools;
 
 /// <summary>
 /// <c>Grep</c>: regex search over file contents (Claude Code shape). Returns raw hits in path order with absolute paths.

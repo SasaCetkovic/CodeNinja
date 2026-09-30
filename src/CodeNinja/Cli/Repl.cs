@@ -221,7 +221,7 @@ public class Repl : IDisposable
                 SessionId: _session.SessionId,
                 TranscriptPath: _store.FilePath,
                 Cwd: _projectRoot,
-                Mode: _requestedMode,
+                PermissionMode: _requestedMode.ToPermissionMode(),
                 Prompt: trimmed
             );
             var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
@@ -292,7 +292,7 @@ public class Repl : IDisposable
             SessionId: _session.SessionId,
             TranscriptPath: _store.FilePath,
             Cwd: _projectRoot,
-            Mode: _requestedMode,
+            PermissionMode: _requestedMode.ToPermissionMode(),
             Prompt: trimmedPrompt
         );
         var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
@@ -360,7 +360,7 @@ public class Repl : IDisposable
                 SessionId: _session.SessionId,
                 TranscriptPath: _store.FilePath,
                 Cwd: _projectRoot,
-                Mode: _requestedMode,
+                PermissionMode: _requestedMode.ToPermissionMode(),
                 Source: source
             );
 
@@ -401,7 +401,7 @@ public class Repl : IDisposable
                 SessionId: _session.SessionId,
                 TranscriptPath: _store.FilePath,
                 Cwd: _projectRoot,
-                Mode: _requestedMode,
+                PermissionMode: _requestedMode.ToPermissionMode(),
                 StopHookActive: stopHookActive
             );
 
@@ -500,7 +500,7 @@ public class Repl : IDisposable
             SessionId: _session.SessionId,
             TranscriptPath: _store.FilePath,
             Cwd: _projectRoot,
-            Mode: _requestedMode,
+            PermissionMode: _requestedMode.ToPermissionMode(),
             Prompt: prompt
         );
         var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
@@ -938,7 +938,7 @@ public class Repl : IDisposable
                 SessionId: session.SessionId,
                 TranscriptPath: _store.FilePath,
                 Cwd: _projectRoot,
-                Mode: _requestedMode,
+                PermissionMode: _requestedMode.ToPermissionMode(),
                 Source: "resume"
             );
             var hookResult = await _hookRunner.RunHooksAsync("SessionStart", hookContext, cancellationToken).ConfigureAwait(false);

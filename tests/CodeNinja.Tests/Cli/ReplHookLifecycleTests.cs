@@ -661,6 +661,40 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Equal("StopCall_3", orderOfEvents[2]);
     }
 
+    [Theory]
+    [InlineData(AgentMode.Plan, "plan")]
+    [InlineData(AgentMode.Edit, "bypassPermissions")]
+    public async Task SessionStartAndUserPromptSubmit_NonAskMode_SendMatchingPermissionMode(AgentMode mode, string expected)
+    {
+        var hookSettings = new HookSettings(
+            SessionStart: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo startup") })
+            },
+            UserPromptSubmit: new List<HookMatcherEntry>
+            {
+                new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "echo prompt") })
+            }
+        );
+        var mockExecutor = new MockHookExecutor();
+        var handler = new ScriptedHandler([Content("answer")]);
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, "prompt 1\n", stdout, mode: mode, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var events = new List<string>();
+        foreach (var (_, _, stdin, _) in mockExecutor.Invocations)
+        {
+            using var doc = JsonDocument.Parse(stdin);
+            events.Add(doc.RootElement.GetProperty("hook_event_name").GetString()!);
+            Assert.Equal(expected, doc.RootElement.GetProperty("permission_mode").GetString());
+        }
+
+        Assert.Contains("SessionStart", events);
+        Assert.Contains("UserPromptSubmit", events);
+    }
+
     [Fact]
     public async Task SessionStart_InOneShot_AddsHookContextBlockToUserMessage()
     {

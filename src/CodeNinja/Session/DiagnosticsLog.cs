@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Hooks;
 
 namespace CodeNinja.Session;
 
@@ -7,7 +8,7 @@ namespace CodeNinja.Session;
 /// Appends diagnostic events to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>, one camelCase JSON line each:
 /// <c>{ts, session, kind, ...fields}</c>. IO failures are swallowed; diagnostics never break a turn.
 /// </summary>
-public sealed class DiagnosticsLog
+public sealed class DiagnosticsLog : IHookDiagnostics
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 

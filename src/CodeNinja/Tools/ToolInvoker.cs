@@ -103,7 +103,7 @@ public sealed class ToolInvoker
                     SessionId: _sessionId,
                     TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
                     Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
-                    Mode: _gate?.Mode,
+                    PermissionMode: _gate?.Mode.ToPermissionMode(),
                     ToolName: function.Name,
                     ToolInput: new Dictionary<string, object?>(arguments)
                 );
@@ -160,7 +160,7 @@ public sealed class ToolInvoker
                         SessionId: _sessionId,
                         TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
                         Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
-                        Mode: _gate?.Mode,
+                        PermissionMode: _gate?.Mode.ToPermissionMode(),
                         ToolName: function.Name,
                         ToolInput: new Dictionary<string, object?>(arguments),
                         ToolResponse: output

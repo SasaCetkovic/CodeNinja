@@ -84,6 +84,13 @@ public class RepairChatClientTests
     };
 
     [Fact]
+    public void InvalidToolCallName_MatchesReservedToolName()
+    {
+        // Providers duplicates the literal because it may not reference Tools; this pins the contract.
+        Assert.Equal(InvalidToolCallTool.Name, RepairChatClient.InvalidToolCallName);
+    }
+
+    [Fact]
     public async Task ValidCalls_PassThroughUnchanged_OneRequest()
     {
         var call = Call("c1", "Read", """{"file_path":"/a"}""");

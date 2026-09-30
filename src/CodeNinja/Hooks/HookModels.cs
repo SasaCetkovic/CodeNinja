@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using CodeNinja.Tools;
 
 namespace CodeNinja.Hooks;
 
@@ -22,7 +21,6 @@ public record HookContext(
     string SessionId,
     string TranscriptPath,
     string Cwd,
-    AgentMode? Mode = null,
     string? PermissionMode = null,
     string? ToolName = null,
     object? ToolInput = null,
@@ -36,10 +34,10 @@ public record HookContext(
 )
 {
     /// <summary>
-    /// Effective permission mode string ('default', 'plan', or 'bypassPermissions').
+    /// Effective permission mode string ('default', 'plan', or 'bypassPermissions'); callers map their
+    /// agent mode to this primitive (Hooks does not reference Tools). Null means <c>default</c>.
     /// </summary>
-    public string EffectivePermissionMode =>
-        PermissionMode ?? Mode?.ToPermissionMode() ?? "default";
+    public string EffectivePermissionMode => PermissionMode ?? "default";
 
     /// <summary>
     /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.

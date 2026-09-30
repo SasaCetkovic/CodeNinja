@@ -1,0 +1,44 @@
+namespace CodeNinja.Session;
+
+/// <summary>
+/// The terminal output and cancellation surface the turn loop needs (AD-2). Owned by Session so the
+/// loop does not depend on Cli; Cli's <c>ITerminal</c> extends it.
+/// </summary>
+public interface ITurnTerminal
+{
+    /// <summary>
+    /// Writes text directly to standard output.
+    /// </summary>
+    void Write(string text);
+
+    /// <summary>
+    /// Writes a line of text to standard output.
+    /// </summary>
+    void WriteLine(string? line = null);
+
+    /// <summary>
+    /// Writes a reasoning delta dimmed while it streams.
+    /// </summary>
+    void WriteReasoningDelta(string delta);
+
+    /// <summary>
+    /// Collapses the streamed reasoning to one line: `thought for &lt;n&gt;s`.
+    /// </summary>
+    void CollapseReasoning(TimeSpan duration);
+
+    /// <summary>
+    /// Writes the line <c>↻ retrying: &lt;reason&gt;</c> to standard output after a rejected attempt.
+    /// </summary>
+    void WriteRetry(string reason);
+
+    /// <summary>
+    /// Writes an error message to standard error.
+    /// </summary>
+    void WriteError(string error);
+
+    /// <summary>
+    /// Registers a cancellation token source for an active turn, intercepting Ctrl+C.
+    /// Disposing the returned handle unregisters the turn.
+    /// </summary>
+    IDisposable RegisterTurnCancellation(CancellationTokenSource cts);
+}

@@ -46,7 +46,7 @@ public class HookRunnerTests
             SessionId: "session-123",
             TranscriptPath: "/path/to/transcript.jsonl",
             Cwd: "/workspace",
-            Mode: mode
+            PermissionMode: mode.ToPermissionMode()
         );
 
         string json = HookRunner.FormatStdin("PreToolUse", context);
@@ -61,13 +61,24 @@ public class HookRunnerTests
     }
 
     [Fact]
+    public void FormatStdin_NullPermissionMode_DefaultsToDefault()
+    {
+        var context = new HookContext("session-1", "/transcript.jsonl", "/app");
+
+        string json = HookRunner.FormatStdin("PreToolUse", context);
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.Equal("default", doc.RootElement.GetProperty("permission_mode").GetString());
+    }
+
+    [Fact]
     public void FormatStdin_IncludesEventSpecificFields()
     {
         var context = new HookContext(
             SessionId: "session-1",
             TranscriptPath: "/transcript.jsonl",
             Cwd: "/app",
-            Mode: AgentMode.Edit,
+            PermissionMode: AgentMode.Edit.ToPermissionMode(),
             ToolName: "Bash",
             ToolInput: new { command = "git status" },
             ToolResponse: "On branch main",
@@ -116,7 +127,7 @@ public class HookRunnerTests
         );
 
         var runner = new HookRunner(settings, mock);
-        var context = new HookContext("s1", "/t1", "/app", Mode: AgentMode.Ask, ToolName: "Bash");
+        var context = new HookContext("s1", "/t1", "/app", PermissionMode: AgentMode.Ask.ToPermissionMode(), ToolName: "Bash");
 
         var result = await runner.RunHooksAsync("PreToolUse", context);
 

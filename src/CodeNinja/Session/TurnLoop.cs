@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using CodeNinja.Cli;
 using CodeNinja.Providers;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -35,12 +34,12 @@ public class TurnLoop
 
     private readonly Session _session;
     private readonly IChatClient _chatClient;
-    private readonly ITerminal _terminal;
+    private readonly ITurnTerminal _terminal;
     private readonly IReadOnlyList<AITool>? _tools;
     private readonly ToolInvoker? _toolInvoker;
 
     /// <param name="toolInvoker">The choke point whose plan-write reports are collected for <see cref="TurnResult.PlanPath"/>.</param>
-    public TurnLoop(Session session, IChatClient chatClient, ITerminal terminal, IReadOnlyList<AITool>? tools = null, ToolInvoker? toolInvoker = null)
+    public TurnLoop(Session session, IChatClient chatClient, ITurnTerminal terminal, IReadOnlyList<AITool>? tools = null, ToolInvoker? toolInvoker = null)
     {
         _toolInvoker = toolInvoker;
         _session = session ?? throw new ArgumentNullException(nameof(session));

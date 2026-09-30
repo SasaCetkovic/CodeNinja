@@ -2,7 +2,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
-using CodeNinja.Session;
 
 namespace CodeNinja.Hooks;
 
@@ -14,12 +13,12 @@ public class HookRunner
 {
     private readonly HookSettings _settings;
     private readonly IHookProcessExecutor _executor;
-    private readonly DiagnosticsLog? _diagnostics;
+    private readonly IHookDiagnostics? _diagnostics;
 
     public HookRunner(
         HookSettings? settings,
         IHookProcessExecutor? executor = null,
-        DiagnosticsLog? diagnostics = null)
+        IHookDiagnostics? diagnostics = null)
     {
         _settings = settings ?? new HookSettings();
         _executor = executor ?? new DefaultHookProcessExecutor();
@@ -29,7 +28,7 @@ public class HookRunner
     public HookRunner(
         Settings settings,
         IHookProcessExecutor? executor = null,
-        DiagnosticsLog? diagnostics = null)
+        IHookDiagnostics? diagnostics = null)
         : this(settings?.Hooks, executor, diagnostics)
     {
     }
