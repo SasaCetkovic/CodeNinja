@@ -116,7 +116,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
 
         var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], toolNames);
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Symbols", "Write"], toolNames);
 
         var committed = repl.Session.Transcript
             .Where(m => m.Role == ChatRole.Tool)
@@ -137,8 +137,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var toolNames = doc.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], toolNames);
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Write"], repl.Tools.Select(t => t.Name));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Symbols", "Write"], toolNames);
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Symbols", "Write"], repl.Tools.Select(t => t.Name));
     }
 
     private static string ToolCall(string id, string name, object arguments) =>
