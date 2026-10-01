@@ -803,7 +803,7 @@ public class Repl : IDisposable
                 if (string.IsNullOrEmpty(profileArg))
                 {
                     _terminal.WriteLine("Usage: /profile <name>");
-                    _terminal.WriteLine($"Current profile: {_currentProfile.ModelId}");
+                    _terminal.WriteLine($"Current profile: {_profileName} ({_currentProfile.ModelId})");
                     return false;
                 }
 

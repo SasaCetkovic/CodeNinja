@@ -889,8 +889,20 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains("Usage: /profile <name>", stdout.ToString());
-        Assert.Contains("Current profile: deepseek-flash", stdout.ToString());
+        Assert.Contains("Current profile: ds (deepseek-flash)", stdout.ToString());
         Assert.Equal("ds", repl.CurrentProfileName);
+    }
+
+    [Fact]
+    public async Task SlashProfile_NoArgument_AfterSwitch_PrintsUpdatedProfileAndModel()
+    {
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "/profile other\n/profile\n/exit\n", stdout);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Contains("Current profile: other (other-model)", stdout.ToString());
+        Assert.Equal("other", repl.CurrentProfileName);
     }
 
     [Fact]
