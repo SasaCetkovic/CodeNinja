@@ -4,6 +4,7 @@ using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Search;
+using CodeNinja.Skills;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -32,6 +33,9 @@ public class Repl : IDisposable
     private ISet<string> _sessionCallIds;
     private bool _disposed;
     private PrefixParts _prefixParts;
+    private SkillCatalog _skillCatalog;
+    private readonly string? _userHomeOverride;
+    private readonly string? _xdgConfigHomeOverride;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
@@ -128,9 +132,11 @@ public class Repl : IDisposable
     /// <paramref name="clientFactory"/>. When neither factory is given, <see cref="CreateDefaultClient"/> is used, which
     /// also receives the session call-id set.</param>
     /// <param name="repoMap">An existing immutable root snapshot to share without discovery or parsing.</param>
-    /// <param name="deferRepoMap">For CLI resume placeholders only: ResumeAsync builds the map for the adopted session.</param>
+    /// <param name="deferRepoMap">For CLI resume placeholders only: ResumeAsync builds the map and catalog for the adopted session.</param>
     /// <param name="repoMapFactory">Optional map-builder seam; invoked once at root startup and once per resume.</param>
     /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
+    /// <param name="userHomeOverride">Optional hermetic user home for instruction and skill discovery.</param>
+    /// <param name="xdgConfigHomeOverride">Optional XDG configuration directory for native user skills.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -147,7 +153,9 @@ public class Repl : IDisposable
         bool deferRepoMap = false,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
         CancellationToken cancellationToken = default,
-        BufferedHookDiagnostics? diagnosticsBuffer = null)
+        BufferedHookDiagnostics? diagnosticsBuffer = null,
+        string? userHomeOverride = null,
+        string? xdgConfigHomeOverride = null)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -162,6 +170,8 @@ public class Repl : IDisposable
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer;
+        _userHomeOverride = userHomeOverride;
+        _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
         _clientFactory = sessionClientFactory
             ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
@@ -180,7 +190,8 @@ public class Repl : IDisposable
         var (snapshot, repoMapFailure) = repoMap is not null ? (repoMap, null)
             : deferRepoMap ? (RepoMapSnapshot.Empty, null)
             : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
-        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, repoMap: snapshot);
+        _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills();
+        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
         // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
@@ -663,7 +674,7 @@ public class Repl : IDisposable
         {
             resolved = ProfileResolver.ResolveProfile(_settings, profileName);
             canonicalName = CanonicalProfileName(profileName);
-            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, repoMap: _session.RepoMap);
+            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text);
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
         }
@@ -686,7 +697,7 @@ public class Repl : IDisposable
         PrefixHashes? recordedPrefix = _recordedPrefix;
         if (_store.IsCreated)
         {
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap);
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
             PrefixHashes? prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
             try
             {
@@ -892,9 +903,10 @@ public class Repl : IDisposable
             }
 
             var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
-            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, repoMap: snapshot);
+            var skillCatalog = DiscoverSkills();
+            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap);
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
@@ -927,6 +939,7 @@ public class Repl : IDisposable
             _session = session;
             _currentProfile = profile;
             _profileName = chosenName;
+            _skillCatalog = skillCatalog;
             _prefixParts = parts;
             _currentPrefix = prefix;
             _recordedPrefix = hashes;
@@ -1045,7 +1058,10 @@ public class Repl : IDisposable
     }
 
     private PrefixHashes CurrentPrefixHashes() =>
-        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap);
+        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap, _prefixParts.Catalog);
+
+    private SkillCatalog DiscoverSkills() =>
+        SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, _terminal.WriteError);
 
     /// <summary>
     /// CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal

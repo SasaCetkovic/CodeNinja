@@ -12,7 +12,8 @@ namespace CodeNinja.Session;
 /// 2. AGENTS.md from the project root (if present)
 /// 3. CLAUDE.md from the project root (if present)
 /// 4. ~/.claude/CLAUDE.md from the user profile (if present)
-/// 5. The frozen, budgeted repository map (if supplied and nonempty)
+/// 5. The frozen skill metadata catalog (if supplied and nonempty)
+/// 6. The frozen, budgeted repository map (if supplied and nonempty)
 /// Nested instruction files in subdirectories are explicitly not loaded in v1.
 /// </summary>
 public static class PromptAssembler
@@ -31,33 +32,36 @@ public static class PromptAssembler
         string projectRoot,
         Profile profile,
         string? userHomeDir = null,
-        RepoMapSnapshot? repoMap = null)
+        RepoMapSnapshot? repoMap = null,
+        string catalogText = "")
     {
-        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap));
+        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap, catalogText));
     }
 
     /// <summary>
-    /// Joins the prefix parts into one system message: variant, instruction files, then map, separated by a blank line.
+    /// Joins the prefix parts into one system message: variant, instructions, catalog, then map.
     /// </summary>
     public static ChatMessage BuildStablePrefix(PrefixParts parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
-        var sections = new List<string>(2);
+        var sections = new List<string>(4);
         if (parts.Variant.Length > 0) sections.Add(parts.Variant);
         if (parts.Instructions.Length > 0) sections.Add(parts.Instructions);
+        if (parts.Catalog.Length > 0) sections.Add(parts.Catalog);
         if (parts.RepoMap.Length > 0) sections.Add(parts.RepoMap);
         return new ChatMessage(ChatRole.System, string.Join("\n\n", sections));
     }
 
     /// <summary>
     /// Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
-    /// the trimmed prompt variant, joined AGENTS.md / CLAUDE.md / ~/.claude/CLAUDE.md text, and supplied map.
+    /// the trimmed prompt variant, joined instruction files, and supplied frozen catalog and map.
     /// </summary>
     public static PrefixParts BuildPrefixParts(
         string projectRoot,
         Profile profile,
         string? userHomeDir = null,
-        RepoMapSnapshot? repoMap = null)
+        RepoMapSnapshot? repoMap = null,
+        string catalogText = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
@@ -82,7 +86,7 @@ public static class PromptAssembler
             AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
         }
 
-        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty);
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText);
     }
 
     private static void AddFile(List<string> sections, string path)
@@ -99,6 +103,6 @@ public static class PromptAssembler
 }
 
 /// <summary>
-/// Stable-prefix part texts: prompt variant, joined instruction files, and optional frozen repository map.
+/// Stable-prefix part texts, with optional frozen repository map and skill catalog.
 /// </summary>
-public sealed record PrefixParts(string Variant, string Instructions, string RepoMap = "");
+public sealed record PrefixParts(string Variant, string Instructions, string RepoMap = "", string Catalog = "");

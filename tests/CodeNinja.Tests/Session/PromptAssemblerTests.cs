@@ -9,6 +9,19 @@ namespace CodeNinja.Tests.Session;
 public class PromptAssemblerTests
 {
     [Fact]
+    public void CatalogGoesBetweenInstructionsAndMapAndHasItsOwnHash()
+    {
+        var parts = new PrefixParts("variant", "instructions", "map", "catalog");
+        Assert.Equal("variant\n\ninstructions\n\ncatalog\n\nmap", PromptAssembler.BuildStablePrefix(parts).Text);
+        Assert.Equal("catalog", PromptAssembler.BuildStablePrefix(new PrefixParts("", "", Catalog: "catalog")).Text);
+        var before = PrefixHashes.Compute([], parts.Variant, parts.Instructions, parts.RepoMap);
+        var after = PrefixHashes.Compute([], parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
+        Assert.Equal(PrefixHashes.Hash(parts.Catalog), after.Catalog);
+        Assert.Equal(["catalog"], before.ChangedParts(after));
+        Assert.Equal(after, PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(after.ToJson())));
+    }
+
+    [Fact]
     public void RepoMapIsTheFinalOptionalPartAndHasItsOwnHash()
     {
         var parts = new PrefixParts("variant", "instructions", "Repository map\nsource.py:1:5: function Target\n");

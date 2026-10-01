@@ -20,7 +20,7 @@ public sealed record PrefixHashes(
 {
     public static readonly string EmptyHash = Hash(string.Empty);
 
-    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "")
+    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "")
     {
         ArgumentNullException.ThrowIfNull(tools);
         return new PrefixHashes(
@@ -28,7 +28,7 @@ public sealed record PrefixHashes(
             Variant: Hash(variantText ?? string.Empty),
             TypePrompt: EmptyHash,
             Instructions: Hash(instructionsText ?? string.Empty),
-            Catalog: EmptyHash,
+            Catalog: Hash(catalogText ?? string.Empty),
             RepoMap: Hash(repoMapText ?? string.Empty));
     }
 
