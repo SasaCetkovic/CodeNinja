@@ -58,7 +58,8 @@ public static class RipgrepRunner
     /// Runs the backend with the given argv (which must start with <see cref="BuildBaseArguments"/>).
     /// On cancellation the whole process tree is killed and <see cref="OperationCanceledException"/> is thrown.
     /// </summary>
-    public static async Task<RipgrepResult> RunAsync(IReadOnlyList<string> arguments, string workingDirectory, CancellationToken cancellationToken)
+    public static async Task<RipgrepResult> RunAsync(IReadOnlyList<string> arguments, string workingDirectory,
+        CancellationToken cancellationToken, string? standardInput = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -86,14 +87,25 @@ public static class RipgrepRunner
         {
             throw new InvalidOperationException("the search backend is not available on this system");
         }
-        process.StandardInput.Close();
-
+        using var cancellationRegistration = cancellationToken.Register(() =>
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+            }
+            catch (InvalidOperationException)
+            {
+                // Already exited.
+            }
+        });
         var stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        var inputTask = WriteInputAsync(process, standardInput, cancellationToken);
 
         try
         {
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.WhenAll(inputTask, process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
@@ -111,5 +123,32 @@ public static class RipgrepRunner
         string stdout = await stdoutTask.ConfigureAwait(false);
         string stderr = await stderrTask.ConfigureAwait(false);
         return new RipgrepResult(process.ExitCode, stdout, stderr);
+    }
+
+    private static async Task WriteInputAsync(Process process, string? input, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (input is not null)
+            {
+                await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (IOException)
+        {
+            // Invalid queries can make the child exit before consuming stdin. Its exit code and
+            // stderr still carry the useful error; cancellation continues through WaitForExitAsync.
+        }
+        finally
+        {
+            try
+            {
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // A child that rejected its arguments may already have closed its input pipe.
+            }
+        }
     }
 }

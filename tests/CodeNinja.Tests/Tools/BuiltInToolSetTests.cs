@@ -17,7 +17,7 @@ public sealed class BuiltInToolSetTests
     [Fact]
     public void ToolSet_IsSortedByName()
     {
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Symbols", "Write"], Build().Select(t => t.Name));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Search", "Symbols", "Write"], Build().Select(t => t.Name));
     }
 
     [Theory]
@@ -35,7 +35,7 @@ public sealed class BuiltInToolSetTests
     [Fact]
     public void ReadTools_HaveNoPathArgs()
     {
-        foreach (var tool in Build().Cast<AIFunction>().Where(t => t.Name is "Read" or "Grep" or "Glob" or "Symbols"))
+        foreach (var tool in Build().Cast<AIFunction>().Where(t => t.Name is "Read" or "Grep" or "Glob" or "Search" or "Symbols"))
         {
             Assert.Equal("read", ToolFunction.ToolAccess(tool));
             Assert.False(tool.AdditionalProperties.ContainsKey(ToolFunction.PathArgsKey));

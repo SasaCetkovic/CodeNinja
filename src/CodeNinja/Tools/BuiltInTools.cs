@@ -21,6 +21,7 @@ public static class BuiltInTools
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
             new GlobTool(projectRoot, respectIgnore).Create(),
+            new SearchTool(projectRoot, respectIgnore).Create(),
             new SymbolsTool(projectRoot).Create(),
             WriteTool.Create(),
             EditingTool(editFormat)

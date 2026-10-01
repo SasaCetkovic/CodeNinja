@@ -70,7 +70,7 @@ public sealed class ReplToolPipelineTests : IDisposable
 
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var tools = doc.RootElement.GetProperty("tools").EnumerateArray().ToList();
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Symbols", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
+        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Search", "Symbols", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
 
         foreach (var tool in tools)
         {
