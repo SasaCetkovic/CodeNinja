@@ -20,6 +20,8 @@ public partial class Repl
         "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
 
     private readonly object _childAllocationLock = new();
+    private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
     private readonly object _childStatusLock = new();
 
     private ToolFunction CreateAgentTool() => new("Agent",
@@ -192,14 +194,21 @@ public partial class Repl
         lock (_childAllocationLock)
         {
             Directory.CreateDirectory(_sessionFolder);
-            long highest = Directory.EnumerateFiles(_sessionFolder, parentId + ".*.jsonl")
-                .Select(Path.GetFileNameWithoutExtension)
-                .Select(name => long.TryParse(name![(parentId.Length + 1)..], NumberStyles.None,
-                    CultureInfo.InvariantCulture, out var number) ? number : 0).DefaultIfEmpty().Max();
+            if (!_childNumbers.TryGetValue(parentId, out long highest) || _childNumbersToRefresh.Contains(parentId))
+            {
+                long diskHighest = Directory.EnumerateFiles(_sessionFolder, parentId + ".*.jsonl")
+                    .Select(Path.GetFileNameWithoutExtension)
+                    .Select(name => long.TryParse(name![(parentId.Length + 1)..], NumberStyles.None,
+                        CultureInfo.InvariantCulture, out var number) ? number : 0).DefaultIfEmpty().Max();
+                _childNumbers[parentId] = highest = Math.Max(highest, diskHighest);
+                _childNumbersToRefresh.Remove(parentId);
+            }
             var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt);
             while (true)
             {
-                string id = parentId + "." + checked(++highest).ToString(CultureInfo.InvariantCulture);
+                // Advance under the reservation lock, even if another process owns the candidate.
+                _childNumbers[parentId] = highest = checked(highest + 1);
+                string id = parentId + "." + highest.ToString(CultureInfo.InvariantCulture);
                 var store = SessionStore.Create(_sessionFolder, id,
                     () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId));
                 try

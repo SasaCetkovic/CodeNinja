@@ -974,6 +974,8 @@ public partial class Repl : IDisposable
 
             _store = store;
             _session = session;
+            // A parent may have gained children while inactive, including on an earlier adoption by this REPL.
+            lock (_childAllocationLock) _childNumbersToRefresh.Add(session.SessionId);
             _currentProfile = profile;
             _profileName = chosenName;
             _skillCatalog = skillCatalog;

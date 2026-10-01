@@ -92,6 +92,15 @@ public sealed class ReplSubagentTests : IDisposable
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content, reasoning_content = reasoning,
             tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } } } } } } });
     private static string Agent(object? options = null) => Call("Agent", options ?? new { description = "inspect repository", prompt = "independent task" }, "spawn");
+    private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
+        {
+            tool_calls = calls.Select((call, index) => new
+            {
+                index, id = call.Id, type = "function",
+                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
+            }).ToArray()
+        } } } });
     private static JsonElement[] Messages(JsonElement request, string role) => request.GetProperty("messages").EnumerateArray()
         .Where(m => m.GetProperty("role").GetString() == role).ToArray();
     private static string Prefix(JsonElement request) => Assert.Single(Messages(request, "system")).GetProperty("content").GetString()!;
@@ -296,6 +305,223 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(2, events.Length);
         Assert.Equal(2, events.Select(e => e.GetProperty("childId").GetString()).Distinct().Count());
         Assert.Equal(spawnIds.OrderBy(id => id), events.Select(e => e.GetProperty("spawnCallId").GetString()).OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task SiblingWriteExecBatchesStayOrderedWhileBypassingWaitingParentSequencer()
+    {
+        var parentEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writesEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var childrenFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int writes = 0, finished = 0;
+        var order = new Dictionary<string, List<string>>();
+        var parentOrder = new List<string>();
+        string? parentId = null;
+        var executor = new CallbackExecutor(async (command, payload, token) =>
+        {
+            string id = payload.GetProperty("session_id").GetString()!;
+            string tool = payload.GetProperty("tool_name").GetString()!;
+            if (id == parentId)
+            {
+                lock (parentOrder) parentOrder.Add(command + ":" + tool);
+                if (command == "pre" && tool == "Bash")
+                {
+                    parentEntered.TrySetResult();
+                    // Both children must finish their write/exec batches while this parent slot is held.
+                    await childrenFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                }
+                if (command == "pre" && tool == "Write")
+                {
+                    Assert.True(childrenFinished.Task.IsCompletedSuccessfully);
+                    lock (parentOrder) Assert.Equal(new[] { "pre:Bash", "post:Bash", "pre:Write" }, parentOrder);
+                }
+                return;
+            }
+            lock (order)
+            {
+                if (!order.TryGetValue(id, out var calls)) order[id] = calls = [];
+                if (command == "pre" && tool == "Bash") Assert.Equal(new[] { "pre:Write", "post:Write" }, calls);
+                if (command == "pre" && tool == "Edit")
+                    Assert.Equal(new[] { "pre:Write", "post:Write", "pre:Bash", "post:Bash" }, calls);
+                calls.Add(command + ":" + tool);
+            }
+            if (command == "pre" && tool == "Write")
+            {
+                if (Interlocked.Increment(ref writes) == 2) writesEntered.TrySetResult();
+                await parentEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                await writesEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
+        });
+        Handler Child(string name) => new(Batch(
+            ("Write", new { file_path = Path.Combine(Project, "docs", name + ".md"), content = "first-" + name }, "write-" + name),
+            ("Bash", new { command = "printf exec-" + name }, "exec-" + name),
+            ("Edit", new { file_path = Path.Combine(Project, "docs", name + ".md"), old_string = "first-" + name, new_string = "last-" + name }, "edit-" + name)),
+            Text("FINAL " + name))
+        {
+            OnRequest = (count, _) =>
+            {
+                if (count == 2 && Interlocked.Increment(ref finished) == 2) childrenFinished.TrySetResult();
+            }
+        };
+        var first = Child("a");
+        var second = Child("b");
+        var parent = new Handler(Batch(
+            ("Bash", new { command = "printf parent" }, "parent-exec"),
+            ("Agent", new { description = "a", prompt = "task-a", writeScope = new[] { "docs/**" } }, "spawn-a"),
+            ("Write", new { file_path = Path.Combine(Project, "parent.txt"), content = "parent write" }, "parent-write"),
+            ("Agent", new { description = "b", prompt = "task-b", context = "fork", writeScope = new[] { "docs/**" } }, "spawn-b")));
+        var hooks = new HookSettings(PreToolUse: [new("Bash|Write|Edit", [new(Command: "pre")])],
+            PostToolUse: [new("Bash|Write|Edit", [new(Command: "post")])]);
+        using var repl = Create(parent, [first, second], AgentMode.Edit, Settings(hooks: hooks), executor);
+        parentId = repl.Session.SessionId;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Assert.Equal(0, await repl.RunOneShotAsync("go", deadline.Token));
+        Assert.Equal(2, writes);
+        Assert.Equal(2, finished);
+        Assert.Equal("last-a", File.ReadAllText(Path.Combine(Project, "docs", "a.md")));
+        Assert.Equal("last-b", File.ReadAllText(Path.Combine(Project, "docs", "b.md")));
+        Assert.Equal("parent write", File.ReadAllText(Path.Combine(Project, "parent.txt")));
+        Assert.Equal(new[] { "pre:Bash", "post:Bash", "pre:Write", "post:Write" }, parentOrder);
+        Assert.All(order.Values, calls => Assert.Equal(
+            new[] { "pre:Write", "post:Write", "pre:Bash", "post:Bash", "pre:Edit", "post:Edit" }, calls));
+        foreach (var handler in new[] { first, second })
+        {
+            Assert.Equal(3, Messages(handler.Requests[^1], "tool").Length);
+            Assert.All(Messages(handler.Requests[^1], "tool"), result =>
+            {
+                string output = result.GetProperty("content").GetString()!;
+                Assert.False(output.StartsWith("error:") || output.StartsWith("tool call blocked:"), output);
+            });
+            Assert.True(handler.Disposed);
+        }
+        var results = Messages(parent.Requests[^1], "tool").Where(m => m.GetProperty("tool_call_id").GetString()!.StartsWith("spawn-"))
+            .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString());
+        foreach (int suffix in new[] { 1, 2 })
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, parentId + "." + suffix + ".jsonl"));
+            using (store)
+            {
+                var exchanges = loaded.Units.OfType<AssistantExchangeUnit>().ToArray();
+                var writesExchange = Assert.Single(exchanges, e => e.AssistantMessage.Contents.OfType<FunctionCallContent>().Any());
+                Assert.Equal(new[] { "Write", "Bash", "Edit" }, writesExchange.AssistantMessage.Contents.OfType<FunctionCallContent>().Select(c => c.Name));
+                Assert.Equal(3, writesExchange.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count());
+                Assert.Equal(results[loaded.Header.SpawnCallId!], exchanges[^1].AssistantMessage.Text);
+            }
+        }
+        Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
+        Assert.DoesNotContain("FINAL", _stderr.ToString());
+        Assert.False(parent.Disposed);
+    }
+
+    [Theory]
+    [InlineData("fresh", "Write", false)]
+    [InlineData("fresh", "Edit", false)]
+    [InlineData("fork", "Write", false)]
+    [InlineData("fork", "Edit", false)]
+    [InlineData("fresh", "Write", true)]
+    [InlineData("fresh", "Edit", true)]
+    [InlineData("fork", "Write", true)]
+    [InlineData("fork", "Edit", true)]
+    public async Task ChildAndParentScopeIntersectionAllowsDocsAndPreservesDeniedSourceBytes(string context, string tool, bool restrictiveParent)
+    {
+        string allowed = Path.Combine(Project, "docs", "a.md");
+        string denied = Path.Combine(Project, "src", "a.cs");
+        byte[] original = Encoding.UTF8.GetBytes("original\r\nbytes\n");
+        foreach (string path in new[] { allowed, denied })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, original);
+        }
+        object Args(string path) => tool == "Write" ? new { file_path = path, content = "mutated" }
+            : new { file_path = path, old_string = "original", new_string = "mutated" };
+        var parent = new Handler(Agent(new { description = "scope", prompt = "task", context,
+            writeScope = new[] { restrictiveParent ? "**" : "docs/**" } }));
+        var child = new Handler(Batch((tool, Args(allowed), "allowed"), (tool, Args(denied), "denied")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        if (restrictiveParent)
+            typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+                new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        var results = Messages(child.Requests[^1], "tool");
+        Assert.False(results[0].GetProperty("content").GetString()!.StartsWith("error:"));
+        Assert.Contains("outside the write scope", results[1].GetProperty("content").GetString());
+        Assert.Equal(original, File.ReadAllBytes(denied));
+        Assert.Equal(tool == "Write" ? "mutated" : "mutated\r\nbytes\n", File.ReadAllText(allowed));
+    }
+
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("Edit")]
+    public async Task DifferentRestrictiveScopesPermitOnlyTheirIntersection(string tool)
+    {
+        string intersection = Path.Combine(Project, "docs", "shared", "a.md");
+        string parentOnly = Path.Combine(Project, "docs", "private.md");
+        string childOnly = Path.Combine(Project, "src", "shared", "a.md");
+        byte[] original = Encoding.UTF8.GetBytes("original\r\nbytes\n");
+        foreach (string path in new[] { intersection, parentOnly, childOnly })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, original);
+        }
+        object Args(string path) => tool == "Write" ? new { file_path = path, content = "mutated" }
+            : new { file_path = path, old_string = "original", new_string = "mutated" };
+        var parent = new Handler(Agent(new { description = "intersection", prompt = "task", writeScope = new[] { "**/shared/**" } }));
+        var child = new Handler(Batch((tool, Args(intersection), "intersection"),
+            (tool, Args(parentOnly), "parent-only"), (tool, Args(childOnly), "child-only")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        var results = Messages(child.Requests[^1], "tool");
+        Assert.False(results[0].GetProperty("content").GetString()!.StartsWith("error:"));
+        Assert.All(results.Skip(1), result => Assert.Contains("outside the write scope", result.GetProperty("content").GetString()));
+        Assert.Equal(tool == "Write" ? "mutated" : "mutated\r\nbytes\n", File.ReadAllText(intersection));
+        Assert.Equal(original, File.ReadAllBytes(parentOnly));
+        Assert.Equal(original, File.ReadAllBytes(childOnly));
+    }
+
+    [Theory]
+    [InlineData("Write", false)]
+    [InlineData("Write", true)]
+    [InlineData("Edit", false)]
+    [InlineData("Edit", true)]
+    public async Task HookRewrittenChildWritesRecheckBothRestrictiveScopes(string tool, bool deniedByParent)
+    {
+        string allowed = Path.Combine(Project, "docs", "shared", "a.md");
+        string denied = deniedByParent ? Path.Combine(Project, "src", "shared", "a.md")
+            : Path.Combine(Project, "docs", "private.md");
+        byte[] original = Encoding.UTF8.GetBytes("original\r\nbytes\n");
+        foreach (string path in new[] { allowed, denied })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, original);
+        }
+        object Args(string path) => tool == "Write" ? new { file_path = path, content = "mutated" }
+            : new { file_path = path, old_string = "original", new_string = "mutated" };
+        string rewrite = JsonSerializer.Serialize(new
+        {
+            hookSpecificOutput = new { hookEventName = "PreToolUse", updatedInput = Args(denied) }
+        });
+        int hookCalls = 0;
+        string? hookPath = null;
+        var executor = new CallbackExecutor((_, payload, _) =>
+        {
+            ++hookCalls;
+            hookPath = payload.GetProperty("tool_input").GetProperty("file_path").GetString();
+            return Task.CompletedTask;
+        }, rewrite);
+        var hooks = new HookSettings(PreToolUse: [new("Write|Edit", [new(Command: "rewrite")])]);
+        var parent = new Handler(Agent(new { description = "hook scope", prompt = "task", writeScope = new[] { "**/shared/**" } }));
+        var child = new Handler(Call(tool, Args(allowed)), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
+        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(1, hookCalls);
+        Assert.Equal(allowed, hookPath);
+        Assert.Contains("outside the write scope", Result(child.Requests[^1]));
+        Assert.Equal(original, File.ReadAllBytes(allowed));
+        Assert.Equal(original, File.ReadAllBytes(denied));
     }
 
     [Theory]
@@ -864,6 +1090,112 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
+    public async Task CtrlCCancelsEveryFreshAndForkSiblingIncludingExecutingBashAndQueuedWrites()
+    {
+        Directory.CreateDirectory(Path.Combine(Project, "docs"));
+        var providerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken providerToken = default;
+        int queuedWritesEntered = 0;
+        Handler RunningChild(string name) => new(Batch(
+            ("Bash", new { command = "printf '%s' \"$$\" > docs/" + name + ".pid; exec sleep 30" }, "exec-" + name),
+            ("Write", new { file_path = Path.Combine(Project, "docs", name + ".md"), content = "MUST NOT WRITE" }, "queued-" + name)),
+            Text("MUST NOT LEAK"));
+        var first = RunningChild("a");
+        var second = RunningChild("b");
+        var waiting = new Handler(Text("MUST NOT LEAK"))
+        {
+            OnRequestAsync = async (_, token) =>
+            {
+                providerToken = token;
+                providerEntered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+        };
+        var parent = new Handler(Batch(
+            ("Agent", new { description = "a", prompt = "task-a", writeScope = new[] { "docs/**" } }, "spawn-a"),
+            ("Agent", new { description = "b", prompt = "task-b", context = "fork", writeScope = new[] { "docs/**" } }, "spawn-b"),
+            ("Agent", new { description = "c", prompt = "task-c" }, "spawn-c")));
+        var executor = new CallbackExecutor((_, _, _) =>
+        {
+            Interlocked.Increment(ref queuedWritesEntered);
+            return Task.CompletedTask;
+        });
+        var hooks = new HookSettings(PreToolUse: [new("Write", [new(Command: "pre")])]);
+        using var terminal = new OneShotTerminal(_stdout, _stderr);
+        using var repl = Create(parent, [first, second, waiting], AgentMode.Edit, Settings(hooks: hooks), executor,
+            terminalOverride: terminal);
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cleanup = new CancellationTokenSource();
+        var running = repl.RunOneShotAsync("go", cleanup.Token);
+        var pids = new List<int>();
+        try
+        {
+            await providerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), watchdog.Token);
+            foreach (string name in new[] { "a", "b" })
+            {
+                string pidPath = Path.Combine(Project, "docs", name + ".pid");
+                // The shell publishes its pid before exec; a bounded poll proves both real Bash calls started.
+                using var ready = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token);
+                ready.CancelAfter(TimeSpan.FromSeconds(5));
+                int pid;
+                while (!File.Exists(pidPath) || !int.TryParse(File.ReadAllText(pidPath), out pid))
+                    await Task.Delay(10, ready.Token);
+                pids.Add(pid);
+            }
+            terminal.HandleCancelKey();
+            Assert.Equal(1, await running.WaitAsync(TimeSpan.FromSeconds(5), watchdog.Token));
+        }
+        finally
+        {
+            cleanup.Cancel();
+            await running.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.True(providerToken.IsCancellationRequested);
+        Assert.Equal(0, queuedWritesEntered);
+        Assert.False(File.Exists(Path.Combine(Project, "docs", "a.md")));
+        Assert.False(File.Exists(Path.Combine(Project, "docs", "b.md")));
+        var results = repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToArray();
+        Assert.Equal(new[] { "spawn-a", "spawn-b", "spawn-c" }, results.Select(r => r.CallId).OrderBy(id => id));
+        Assert.All(results, result => Assert.Equal("error: cancelled", result.Result?.ToString()));
+        int toolChildren = 0;
+        foreach (int suffix in new[] { 1, 2, 3 })
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + "." + suffix + ".jsonl"));
+            using (store)
+            {
+                Assert.Equal(repl.Session.SessionId, loaded.Header.ParentId);
+                var childResults = loaded.Units.SelectMany(u => u.Messages).SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToArray();
+                if (childResults.Length > 0)
+                {
+                    ++toolChildren;
+                    Assert.Equal(2, childResults.Length);
+                    Assert.All(childResults, result => Assert.Equal("error: cancelled", result.Result?.ToString()));
+                }
+                Assert.DoesNotContain(loaded.Units.SelectMany(u => u.Messages), m => m.Text?.Contains("MUST NOT LEAK") == true);
+            }
+        }
+        Assert.Equal(2, toolChildren);
+        Assert.All(new[] { first, second, waiting }, handler => Assert.True(handler.Disposed));
+        Assert.False(parent.Disposed);
+        foreach (int pid in pids)
+        {
+            try { using var process = Process.GetProcessById(pid); Assert.True(process.HasExited); }
+            catch (ArgumentException) { } // The killed child has already been reaped.
+        }
+        Assert.DoesNotContain("MUST NOT LEAK", _stdout.ToString() + _stderr.ToString());
+        Assert.Empty(_stdout.ToString());
+        repl.Dispose();
+        Assert.True(parent.Disposed);
+        var (parentStore, saved) = SessionStore.Open(repl.SessionFilePath);
+        using (parentStore)
+        {
+            var savedResults = saved.Units.SelectMany(u => u.Messages).SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToArray();
+            Assert.Equal(3, savedResults.Length);
+            Assert.All(savedResults, result => Assert.Equal("error: cancelled", result.Result?.ToString()));
+        }
+    }
+
+    [Fact]
     public async Task ResumeNumbersAfterExistingChildrenAndPreservesTheirBytes()
     {
         string id;
@@ -886,6 +1218,155 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.True(File.Exists(Path.Combine(Sessions, id + ".8.jsonl")));
         resumed.Dispose();
         Assert.Equal(2, Lines(resumed.SessionFilePath).Count(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned"));
+    }
+
+    [Fact]
+    public async Task ResumedParallelAllocationIgnoresMalformedSuffixesAndPreservesPriorMetadata()
+    {
+        string id;
+        using (var initial = Create(new Handler(Agent()), [new Handler(Text("old child"))]))
+        {
+            Assert.Equal(0, await initial.RunOneShotAsync("initial"));
+            id = initial.Session.SessionId;
+        }
+        var oldFiles = new Dictionary<string, byte[]>();
+        string firstPath = Path.Combine(Sessions, id + ".1.jsonl");
+        oldFiles[firstPath] = File.ReadAllBytes(firstPath);
+        foreach (string suffix in new[] { "7", "20", "21.extra", "-99", "9999999999999999999999999", "other" })
+        {
+            string path = Path.Combine(Sessions, id + "." + suffix + ".jsonl");
+            oldFiles[path] = Encoding.UTF8.GetBytes("reserved " + suffix);
+            File.WriteAllBytes(path, oldFiles[path]);
+        }
+        string unrelated = Path.Combine(Sessions, Guid.NewGuid() + ".100.jsonl");
+        oldFiles[unrelated] = Encoding.UTF8.GetBytes("unrelated");
+        File.WriteAllBytes(unrelated, oldFiles[unrelated]);
+        var metadata = oldFiles.Keys.ToDictionary(path => path, File.GetLastWriteTimeUtc);
+        int arrived = 0;
+        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Handler Child(string name) => new(Text(name))
+        {
+            OnRequestAsync = (_, token) =>
+            {
+                if (Interlocked.Increment(ref arrived) == 3) allStarted.TrySetResult();
+                return allStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
+        };
+        var parent = new Handler(Batch(new[] { "a", "b", "c" }.Select(name =>
+            ("Agent", (object)new { description = name, prompt = "task-" + name }, "spawn-" + name)).ToArray()));
+        using var resumed = Create(new Handler(), [parent, Child("a"), Child("b"), Child("c")], defer: true);
+        Assert.True(await resumed.ResumeAsync(id, null));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Assert.Equal(0, await resumed.RunOneShotAsync("next", deadline.Token));
+        Assert.Equal(3, arrived);
+        var results = Messages(parent.Requests[^1], "tool").TakeLast(3).ToDictionary(
+            m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString());
+        var spawnIds = new List<string>();
+        foreach (int suffix in new[] { 21, 22, 23 })
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, id + "." + suffix + ".jsonl"));
+            using (store)
+            {
+                Assert.Equal(id + "." + suffix, loaded.Header.SessionId);
+                Assert.Equal(id, loaded.Header.ParentId);
+                spawnIds.Add(loaded.Header.SpawnCallId!);
+                Assert.Equal(results[loaded.Header.SpawnCallId!], loaded.Units[^1].Messages[0].Text);
+            }
+        }
+        Assert.Equal(new[] { "spawn-a", "spawn-b", "spawn-c" }, spawnIds.OrderBy(s => s));
+        foreach (var (path, bytes) in oldFiles)
+        {
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.Equal(metadata[path], File.GetLastWriteTimeUtc(path));
+        }
+    }
+
+    [Fact]
+    public async Task CachedCounterAdvancesAfterDeletedReservationsAndRetriesExternalCollision()
+    {
+        var parent = new Handler(Agent(), Text("first root"), Agent(), Text("second root"), Agent(), Text("third root"));
+        using var repl = Create(parent, [new Handler(Text("one")), new Handler(Text("two")), new Handler(Text("three"))]);
+        Assert.Equal(0, await repl.RunOneShotAsync("first"));
+        string id = repl.Session.SessionId;
+        File.Delete(Path.Combine(Sessions, id + ".1.jsonl"));
+        Assert.Equal(0, await repl.RunOneShotAsync("second"));
+        Assert.True(File.Exists(Path.Combine(Sessions, id + ".2.jsonl")));
+        string collision = Path.Combine(Sessions, id + ".3.jsonl");
+        File.WriteAllText(collision, "another process reserved this suffix");
+        DateTime modified = File.GetLastWriteTimeUtc(collision);
+        Assert.Equal(0, await repl.RunOneShotAsync("third"));
+        Assert.Equal("another process reserved this suffix", File.ReadAllText(collision));
+        Assert.Equal(modified, File.GetLastWriteTimeUtc(collision));
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, id + ".4.jsonl"));
+        using (store) Assert.Equal("three", loaded.Units[^1].Messages[0].Text);
+    }
+
+    [Fact]
+    public async Task ChangingParentAndReturningByResumeReinitializesCounterFromDisk()
+    {
+        string otherId;
+        using (var other = Create(new Handler(Text("other root")), []))
+        {
+            Assert.Equal(0, await other.RunOneShotAsync("other"));
+            otherId = other.Session.SessionId;
+        }
+        var firstParent = new Handler(Agent());
+        var otherParent = new Handler(Agent());
+        var returnedParent = new Handler(Agent());
+        using var repl = Create(firstParent, [new Handler(Text("first child")), otherParent,
+            new Handler(Text("other child")), returnedParent, new Handler(Text("returned child"))]);
+        Assert.Equal(0, await repl.RunOneShotAsync("first"));
+        string firstId = repl.Session.SessionId;
+        Assert.True(await repl.ResumeAsync(otherId, null));
+        Assert.Equal(0, await repl.RunOneShotAsync("second"));
+        Assert.True(File.Exists(Path.Combine(Sessions, otherId + ".1.jsonl")));
+        string external = Path.Combine(Sessions, firstId + ".17.jsonl");
+        File.WriteAllText(external, "external reservation while parent was inactive");
+        Assert.True(await repl.ResumeAsync(firstId, null));
+        Assert.Equal(0, await repl.RunOneShotAsync("return"));
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, firstId + ".18.jsonl"));
+        using (store) Assert.Equal("returned child", loaded.Units[^1].Messages[0].Text);
+        Assert.Equal("external reservation while parent was inactive", File.ReadAllText(external));
+    }
+
+    [Fact]
+    public async Task DeletedChildIdIsNotReusedAfterSwitchingParentsAndResuming()
+    {
+        string otherId;
+        using (var other = Create(new Handler(Text("other root")), []))
+        {
+            Assert.Equal(0, await other.RunOneShotAsync("other"));
+            otherId = other.Session.SessionId;
+        }
+        var firstParent = new Handler(Agent());
+        var returnedParent = new Handler(Agent());
+        using var repl = Create(firstParent, [new Handler(Text("deleted child")), new Handler(Text("other root")),
+            returnedParent, new Handler(Text("returned child"))]);
+        Assert.Equal(0, await repl.RunOneShotAsync("first"));
+        string firstId = repl.Session.SessionId;
+        string deletedPath = Path.Combine(Sessions, firstId + ".1.jsonl");
+        File.Delete(deletedPath);
+        Assert.True(await repl.ResumeAsync(otherId, null));
+        Assert.Equal(0, await repl.RunOneShotAsync("other"));
+        Assert.True(await repl.ResumeAsync(firstId, null));
+        Assert.Equal(0, await repl.RunOneShotAsync("return"));
+        Assert.False(File.Exists(deletedPath));
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, firstId + ".2.jsonl"));
+        using (store) Assert.Equal("returned child", loaded.Units[^1].Messages[0].Text);
+        repl.Dispose();
+        var childIds = Lines(repl.SessionFilePath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned")
+            .Select(line => line.GetProperty("childId").GetString()).ToArray();
+        Assert.Equal(new[] { firstId + ".1", firstId + ".2" }, childIds);
+    }
+
+    private sealed class CallbackExecutor(Func<string, JsonElement, CancellationToken, Task> callback, string output = "{}") : IHookProcessExecutor
+    {
+        public async Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            await callback(command, JsonDocument.Parse(stdinPayload).RootElement.Clone(), cancellationToken);
+            return new HookProcessOutput(0, output, "", false, TimeSpan.Zero);
+        }
     }
 
     private sealed class Executor : IHookProcessExecutor
