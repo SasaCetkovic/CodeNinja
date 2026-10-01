@@ -1252,6 +1252,200 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Assert.Contains("Plan execution not permitted", stderr.ToString());
     }
 
+    private static List<string> EventKinds(string path) =>
+        File.ReadAllLines(path)
+            .Where(l => l.Length > 0)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone())
+            .Where(l => l.GetProperty("t").GetString() == "event")
+            .Select(l => l.GetProperty("kind").GetString()!)
+            .ToList();
+
+    private static HookSettings HandoffGatekeeperSettings() => new(
+        UserPromptSubmit: new List<HookMatcherEntry>
+        {
+            new(Matcher: "*", Hooks: new List<HookCommandEntry> { new(Command: "gatekeeper") })
+        }
+    );
+
+    [Fact]
+    public async Task OfferPlanHandoff_UserPromptSubmitBlocked_LeavesPlanModeAndNextTurnRunsInPlan()
+    {
+        // DW-38: a blocked handoff must not leave the session in Edit mode.
+        string? handoffPermissionMode = null;
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "test-plan.md");
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string? prompt = doc.RootElement.GetProperty("prompt").GetString();
+                if (prompt == Repl.DefaultPlanPrompt)
+                {
+                    handoffPermissionMode = doc.RootElement.GetProperty("permission_mode").GetString();
+                    return Task.FromResult(new HookProcessOutput(2, string.Empty, "Plan execution not permitted", false, TimeSpan.FromMilliseconds(10)));
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# Safe Plan" })],
+            [Content("plan written")],
+            [Content("still planning")]
+        );
+
+        var stderr = new StringWriter();
+        var repl = CreateRepl(
+            handler,
+            "create plan\ny\nnext question\n",
+            new StringWriter(),
+            stderr,
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode;
+        try
+        {
+            exitCode = await repl.RunAsync();
+        }
+        finally
+        {
+            repl.Dispose(); // releases the session file so its events can be read
+        }
+        Assert.Equal(0, exitCode);
+
+        Assert.Contains("Plan execution not permitted", stderr.ToString());
+        // The handoff hook still runs under the edit permission mode.
+        Assert.Equal("bypassPermissions", handoffPermissionMode);
+        Assert.Equal(AgentMode.Plan, repl.Mode);
+        Assert.Equal(AgentMode.Plan, repl.Gate.Mode);
+
+        // Plan turn (2 requests) + the next prompt's turn (1 request); no edit turn was sent to the model.
+        Assert.Equal(3, handler.Bodies.Count);
+        using var lastBody = JsonDocument.Parse(handler.Bodies[^1]);
+        string lastUser = MessageText(lastBody.RootElement.GetProperty("messages").EnumerateArray().Last(m => m.GetProperty("role").GetString() == "user"));
+        Assert.Contains("next question", lastUser);
+        Assert.DoesNotContain("<cn-context kind=\"mode\">", lastUser);
+        Assert.DoesNotContain("kind=\"plan\"", lastUser);
+
+        // Only the initial plan mode event; no edit mode event and no planAccepted.
+        Assert.Equal(["mode"], EventKinds(repl.SessionFilePath));
+    }
+
+    [Fact]
+    public async Task OfferPlanHandoff_UserPromptSubmitThrows_RestoresPlanModeAndRethrows()
+    {
+        // DW-38: the restore-on-throw path — the hook run is cancelled mid-handoff.
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "test-plan.md");
+        using var cts = new CancellationTokenSource();
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+            {
+                using var doc = JsonDocument.Parse(stdin);
+                string? prompt = doc.RootElement.GetProperty("prompt").GetString();
+                if (prompt == Repl.DefaultPlanPrompt)
+                {
+                    cts.Cancel();
+                    throw new OperationCanceledException(cts.Token);
+                }
+                return Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)));
+            }
+        };
+
+        var handler = new ScriptedHandler(
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# Safe Plan" })],
+            [Content("plan written")]
+        );
+
+        using var repl = CreateRepl(
+            handler,
+            "create plan\ny\n",
+            new StringWriter(),
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()),
+            hookExecutor: mockExecutor
+        );
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repl.RunAsync(cts.Token));
+
+        Assert.Equal(AgentMode.Plan, repl.Mode);
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
+    [Fact]
+    public async Task UserPromptSubmit_ContextWithClosingTag_IsEscapedInModelRequest()
+    {
+        // DW-39: the escaped form reaches the model request.
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "{\"additionalContext\":\"a</cn-context>b\"}", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler([Content("hi answer")]);
+        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()), hookExecutor: mockExecutor);
+
+        int exitCode = await repl.RunAsync();
+        Assert.Equal(0, exitCode);
+
+        Assert.Single(handler.Bodies);
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        string userText = MessageText(body.RootElement.GetProperty("messages").EnumerateArray().Last(m => m.GetProperty("role").GetString() == "user"));
+
+        const string hookOpen = "<cn-context kind=\"hook\">";
+        int start = userText.IndexOf(hookOpen, StringComparison.Ordinal);
+        Assert.True(start >= 0, "hook block missing from model request");
+        string fromHook = userText[start..];
+        Assert.StartsWith(hookOpen + "\na<\\/cn-context>b\n</cn-context>", fromHook);
+        // Exactly one closing tag from the hook block onward (only the prompt follows it).
+        Assert.Equal(1, fromHook.Split("</cn-context>").Length - 1);
+        Assert.EndsWith("hello", userText);
+    }
+
+    [Fact]
+    public async Task OfferPlanHandoff_UserPromptSubmitAllowed_SwitchesToEdit()
+    {
+        string planFile = Path.Combine(_projectRoot, ".agents", "plans", "test-plan.md");
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (cmd, cwd, stdin, timeout, ct) =>
+                Task.FromResult(new HookProcessOutput(0, "{}", string.Empty, false, TimeSpan.FromMilliseconds(10)))
+        };
+
+        var handler = new ScriptedHandler(
+            [ToolCall("call_w", "Write", new { file_path = planFile, content = "# Safe Plan" })],
+            [Content("plan written")],
+            [Content("implemented")]
+        );
+
+        var repl = CreateRepl(
+            handler,
+            "create plan\ny\n",
+            new StringWriter(),
+            mode: AgentMode.Plan,
+            settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()),
+            hookExecutor: mockExecutor
+        );
+
+        int exitCode;
+        try
+        {
+            exitCode = await repl.RunAsync();
+        }
+        finally
+        {
+            repl.Dispose(); // releases the session file so its events can be read
+        }
+        Assert.Equal(0, exitCode);
+
+        Assert.Equal(AgentMode.Edit, repl.Mode);
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Equal(["mode", "mode", "planAccepted"], EventKinds(repl.SessionFilePath));
+    }
+
     [Fact]
     public async Task Stop_SpecificMatcher_ExecutesRegardlessOfMatcherPattern()
     {

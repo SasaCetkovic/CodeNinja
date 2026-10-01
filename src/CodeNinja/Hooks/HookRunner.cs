@@ -456,7 +456,18 @@ public class HookRunner
                             reason = hsoReason.GetString();
                         }
 
-                        if ((TryGetPropertyCaseInsensitive(hsoProp, "additionalContext", out var hsoCtx) ||
+                        // DW-40: a hookSpecificOutput addressed to a different event must not leak its
+                        // additionalContext into this one; its decision/reason/updatedInput still apply.
+                        bool hsoEventMatches = true;
+                        if (TryGetPropertyCaseInsensitive(hsoProp, "hookEventName", out var hsoEvent) ||
+                            TryGetPropertyCaseInsensitive(hsoProp, "hook_event_name", out hsoEvent))
+                        {
+                            hsoEventMatches = hsoEvent.ValueKind == JsonValueKind.String &&
+                                string.Equals(hsoEvent.GetString()?.Trim(), eventName, StringComparison.OrdinalIgnoreCase);
+                        }
+
+                        if (hsoEventMatches &&
+                            (TryGetPropertyCaseInsensitive(hsoProp, "additionalContext", out var hsoCtx) ||
                              TryGetPropertyCaseInsensitive(hsoProp, "additional_context", out hsoCtx)) &&
                             hsoCtx.ValueKind == JsonValueKind.String)
                         {

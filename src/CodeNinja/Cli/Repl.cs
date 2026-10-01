@@ -484,6 +484,7 @@ public class Repl : IDisposable
     /// records <c>planAccepted</c> after the <c>mode</c> event and runs an edit turn whose user message carries the plan
     /// in a <c>&lt;cn-context kind="plan"&gt;</c> block, returning that turn's result. A decline (or EOF) leaves the mode
     /// unchanged and runs nothing; a <c>/</c>-prefixed answer declines too and is returned as the slash command to handle.
+    /// A UserPromptSubmit hook that blocks the handoff prompt (or throws) also leaves the mode unchanged and runs nothing.
     /// </summary>
     private async Task<(TurnResult? Result, string? Command)> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
     {
@@ -512,11 +513,25 @@ public class Repl : IDisposable
             return (null, null);
         }
 
+        // DW-38: the UserPromptSubmit hook runs under the edit permission mode, but if it blocks (or throws) no edit turn
+        // starts, so the mode requested before the handoff is restored; no mode event has been recorded at that point.
+        AgentMode previousMode = _requestedMode;
         RequestMode(AgentMode.Edit);
 
-        var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
+        MergedHookResult promptHookResult;
+        try
+        {
+            promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            RequestMode(previousMode);
+            throw;
+        }
+
         if (promptHookResult.IsBlocked)
         {
+            RequestMode(previousMode);
             return (null, null);
         }
 

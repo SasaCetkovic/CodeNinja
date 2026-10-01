@@ -53,6 +53,8 @@ public static class HookModels
     /// <summary>
     /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
     /// One trailing newline of the content is dropped so no blank line precedes the closing tag.
+    /// Any closing <c>&lt;/cn-context</c> sequence inside the content (matched case-insensitively) is rewritten to
+    /// <c>&lt;\/cn-context</c>, keeping its original casing, so the content cannot close the block early.
     /// </summary>
     public static string FormatHookContextBlock(string content)
     {
@@ -65,8 +67,13 @@ public static class HookModels
         {
             content = content[..^1];
         }
+        content = ClosingTagPattern.Replace(content, m => "<\\/" + m.Groups[1].Value);
         return "<cn-context kind=\"hook\">\n" + content + "\n</cn-context>";
     }
+
+    private static readonly System.Text.RegularExpressions.Regex ClosingTagPattern = new(
+        "</(cn-context)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 }
 
 /// <summary>
