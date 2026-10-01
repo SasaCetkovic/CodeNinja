@@ -9,6 +9,21 @@ namespace CodeNinja.Tests.Session;
 public class PromptAssemblerTests
 {
     [Fact]
+    public void RepoMapIsTheFinalOptionalPartAndHasItsOwnHash()
+    {
+        var parts = new PrefixParts("variant", "instructions", "Repository map\nsource.py:1:5: function Target\n");
+        var prefix = PromptAssembler.BuildStablePrefix(parts);
+        Assert.Equal(ChatRole.System, prefix.Role);
+        Assert.Equal("variant\n\ninstructions\n\n" + parts.RepoMap, prefix.Text);
+        var before = PrefixHashes.Compute([], parts.Variant, parts.Instructions);
+        var after = PrefixHashes.Compute([], parts.Variant, parts.Instructions, parts.RepoMap);
+        Assert.Equal(PrefixHashes.Hash(parts.RepoMap), after.RepoMap);
+        Assert.Equal(["repoMap"], before.ChangedParts(after));
+        Assert.Equal("variant\n\ninstructions", PromptAssembler.BuildStablePrefix(parts with { RepoMap = "" }).Text);
+        Assert.Equal(parts.RepoMap, PromptAssembler.BuildStablePrefix(new PrefixParts("", "", parts.RepoMap)).Text);
+    }
+
+    [Fact]
     public void BuildStablePrefix_ContainsPromptVariant_StrictToolRules_AndLanguageDirective()
     {
         string tempProject = Path.Combine(Path.GetTempPath(), "prompt_test_" + Guid.NewGuid().ToString("N"));

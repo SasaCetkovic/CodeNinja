@@ -5,6 +5,71 @@ namespace CodeNinja.Tests.Config;
 
 public class SettingsPrecedenceAndMergeTests
 {
+    [Theory]
+    [InlineData("{\"codeIntel\":{},\"CODEINTEL\":{\"repoMapTokens\":0}}", 0)]
+    [InlineData("{\"codeIntel\":{\"repoMapTokens\":0},\"CODEINTEL\":{}}", 4096)]
+    public void DuplicateCodeIntelKeysUseTheLastEffectiveObject(string json, int expectedBudget)
+    {
+        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, json);
+            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
+            var merged = SettingsLoader.MergeSettings(new Settings(CodeIntel: new(4096)), higher);
+            Assert.Equal(expectedBudget, merged.CodeIntel!.RepoMapTokens);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    [InlineData(4096)]
+    public void EmptyCodeIntelObjectDoesNotReplaceAnExplicitLowerBudget(int budget)
+    {
+        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
+        var project = Path.Combine(root, "project");
+        var xdg = Path.Combine(root, "xdg");
+        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
+        try
+        {
+            File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"),
+                $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
+            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), "{\"CODEINTEL\":{}}");
+            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.local.json"), "{\"codeIntel\":{}}");
+            Assert.Equal(budget, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-10)]
+    public void RepoMapNonpositiveBudgetSurvivesEveryPrecedenceLayer(int budget)
+    {
+        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
+        var project = Path.Combine(root, "project");
+        var xdg = Path.Combine(root, "xdg");
+        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
+        try
+        {
+            Assert.Equal(1024, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+            var layers = new[] { Path.Combine(xdg, "codeninja", "settings.json"),
+                Path.Combine(project, ".codeninja", "settings.json"), Path.Combine(project, ".codeninja", "settings.local.json") };
+            foreach (var layer in layers)
+            {
+                File.WriteAllText(layer, $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
+                Assert.Equal(budget, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+                File.WriteAllText(layer, "{\"codeIntel\":{\"repoMapTokens\":4096}}");
+            }
+            Assert.Equal(budget, SettingsLoader.Load(project, new Settings(CodeIntel: new CodeIntelSettings(budget)), xdg).CodeIntel!.RepoMapTokens);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public void MergeSettings_AppliesPrecedence_FlagsOverLocalOverProjectOverUserOverDefaults()
     {

@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.CodeIntel;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -17,15 +18,19 @@ public class Session
     public string SessionId { get; }
     public Profile CurrentProfile { get; set; }
     public string ProjectRoot { get; }
+    /// <summary>Frozen root map; child sessions can inject this same object without discovering or parsing files.</summary>
+    public RepoMapSnapshot RepoMap { get; }
 
     /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
-    public Session(string projectRoot, Profile profile, string? sessionId = null, SessionStore? store = null)
+    public Session(string projectRoot, Profile profile, string? sessionId = null, SessionStore? store = null,
+        RepoMapSnapshot? repoMap = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         CurrentProfile = profile ?? throw new ArgumentNullException(nameof(profile));
         ProjectRoot = projectRoot;
         SessionId = sessionId ?? store?.SessionId ?? Guid.CreateVersion7().ToString();
         _store = store;
+        RepoMap = repoMap ?? RepoMapSnapshot.Empty;
     }
 
     /// <summary>

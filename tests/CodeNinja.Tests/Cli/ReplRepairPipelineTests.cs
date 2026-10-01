@@ -11,10 +11,12 @@ namespace CodeNinja.Tests.Cli;
 
 public sealed class ReplRepairPipelineTests : IDisposable
 {
+    private readonly string _projectRoot = Directory.CreateTempSubdirectory("cn-repair-project-").FullName;
     private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-repair-" + Guid.NewGuid().ToString("N"));
 
     public void Dispose()
     {
+        Directory.Delete(_projectRoot, recursive: true);
         if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
     }
 
@@ -53,8 +55,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Providers: maxRepairs == null ? null : new ProvidersSettings(maxRepairs),
         Tools: new ToolSettings(MaxIterations: 5));
 
-    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string projectRoot = "/tmp/repo", AgentMode mode = AgentMode.Ask) =>
-        new(projectRoot, settings, settings.Profiles!["p"],
+    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
+        new(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
             p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, initialMode: mode);
 

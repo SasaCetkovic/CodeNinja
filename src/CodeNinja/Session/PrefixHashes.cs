@@ -8,7 +8,7 @@ namespace CodeNinja.Session;
 
 /// <summary>
 /// Hashes of the stable-prefix parts recorded in the session file (AD-14). Each hash is the lowercase hex
-/// SHA-256 of the part's UTF-8 text; parts not built yet (type prompt, skill catalog, repo map) hash as <c>""</c>.
+/// SHA-256 of the part's UTF-8 text; absent parts (type prompt, skill catalog, optional repo map) hash the empty text.
 /// </summary>
 public sealed record PrefixHashes(
     string Tools,
@@ -20,7 +20,7 @@ public sealed record PrefixHashes(
 {
     public static readonly string EmptyHash = Hash(string.Empty);
 
-    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText)
+    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "")
     {
         ArgumentNullException.ThrowIfNull(tools);
         return new PrefixHashes(
@@ -29,7 +29,7 @@ public sealed record PrefixHashes(
             TypePrompt: EmptyHash,
             Instructions: Hash(instructionsText ?? string.Empty),
             Catalog: EmptyHash,
-            RepoMap: EmptyHash);
+            RepoMap: Hash(repoMapText ?? string.Empty));
     }
 
     /// <summary>

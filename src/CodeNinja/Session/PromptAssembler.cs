@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.CodeIntel;
 using CodeNinja.Prompts;
 using Microsoft.Extensions.AI;
 
@@ -6,11 +7,12 @@ namespace CodeNinja.Session;
 
 /// <summary>
 /// Assembles the byte-stable prefix held outside the transcript (AD-5, AD-13).
-/// In v1 (Story 1.5), the prefix is one system message consisting of:
+/// The prefix is one system message consisting of:
 /// 1. The profile's prompt variant
 /// 2. AGENTS.md from the project root (if present)
 /// 3. CLAUDE.md from the project root (if present)
 /// 4. ~/.claude/CLAUDE.md from the user profile (if present)
+/// 5. The frozen, budgeted repository map (if supplied and nonempty)
 /// Nested instruction files in subdirectories are explicitly not loaded in v1.
 /// </summary>
 public static class PromptAssembler
@@ -28,13 +30,14 @@ public static class PromptAssembler
     public static ChatMessage BuildStablePrefix(
         string projectRoot,
         Profile profile,
-        string? userHomeDir = null)
+        string? userHomeDir = null,
+        RepoMapSnapshot? repoMap = null)
     {
-        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir));
+        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap));
     }
 
     /// <summary>
-    /// Joins the prefix parts into the one system message: variant, then instruction files, separated by a blank line.
+    /// Joins the prefix parts into one system message: variant, instruction files, then map, separated by a blank line.
     /// </summary>
     public static ChatMessage BuildStablePrefix(PrefixParts parts)
     {
@@ -42,17 +45,19 @@ public static class PromptAssembler
         var sections = new List<string>(2);
         if (parts.Variant.Length > 0) sections.Add(parts.Variant);
         if (parts.Instructions.Length > 0) sections.Add(parts.Instructions);
+        if (parts.RepoMap.Length > 0) sections.Add(parts.RepoMap);
         return new ChatMessage(ChatRole.System, string.Join("\n\n", sections));
     }
 
     /// <summary>
     /// Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
-    /// the trimmed prompt variant, and the joined AGENTS.md / CLAUDE.md / ~/.claude/CLAUDE.md text.
+    /// the trimmed prompt variant, joined AGENTS.md / CLAUDE.md / ~/.claude/CLAUDE.md text, and supplied map.
     /// </summary>
     public static PrefixParts BuildPrefixParts(
         string projectRoot,
         Profile profile,
-        string? userHomeDir = null)
+        string? userHomeDir = null,
+        RepoMapSnapshot? repoMap = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
@@ -77,7 +82,7 @@ public static class PromptAssembler
             AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
         }
 
-        return new PrefixParts(variant, string.Join("\n\n", sections));
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty);
     }
 
     private static void AddFile(List<string> sections, string path)
@@ -94,6 +99,6 @@ public static class PromptAssembler
 }
 
 /// <summary>
-/// The stable-prefix part texts built in Epic 1: the prompt variant and the joined instruction files.
+/// Stable-prefix part texts: prompt variant, joined instruction files, and optional frozen repository map.
 /// </summary>
-public sealed record PrefixParts(string Variant, string Instructions);
+public sealed record PrefixParts(string Variant, string Instructions, string RepoMap = "");

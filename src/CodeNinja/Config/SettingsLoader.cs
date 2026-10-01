@@ -185,6 +185,16 @@ public static class SettingsLoader
         settings = WithUnsetHookKeysNormalized(settings, root);
         settings = WithUnsetClaudeKeysNormalized(settings, root);
         settings = WithUnsetJevKeysNormalized(settings, root);
+        // CodeIntel currently has one setting. An empty object supplies no override; unlike
+        // the record default, an explicitly supplied zero must replace the lower budget.
+        if (settings.CodeIntel != null)
+        {
+            var codeIntel = root.EnumerateObject().Last(property =>
+                string.Equals(property.Name, "codeIntel", StringComparison.OrdinalIgnoreCase)).Value;
+            if (!codeIntel.EnumerateObject().Any(property =>
+                string.Equals(property.Name, "repoMapTokens", StringComparison.OrdinalIgnoreCase)))
+                settings = settings with { CodeIntel = null };
+        }
         return settings;
     }
 
@@ -991,7 +1001,7 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return new CodeIntelSettings(higher.RepoMapTokens != 0 ? higher.RepoMapTokens : lower.RepoMapTokens);
+        return higher;
     }
 
     private static JevSettings? MergeJev(JevSettings? lower, JevSettings? higher)

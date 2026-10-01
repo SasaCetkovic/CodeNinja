@@ -121,7 +121,7 @@ public class Program
                     ?? settings.Profiles?.GetValueOrDefault(profileName)
                     ?? new Profile();
                 using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode);
+                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true);
 
                 if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode))
                 {
@@ -165,7 +165,7 @@ public class Program
             ?? new Profile();
         ITerminal resumeTerminal = CreateInteractiveTerminal();
         using var resumeTerminalScope = resumeTerminal as IDisposable;
-        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName))
+        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true))
         {
             // An explicit --mode wins; otherwise the latest recorded mode is restored.
             if (!repl.Resume(request.ResumeId, request.ProfileName, request.Mode))

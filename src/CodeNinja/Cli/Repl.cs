@@ -1,7 +1,9 @@
 using CodeNinja.Config;
+using CodeNinja.CodeIntel;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Search;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -30,6 +32,7 @@ public class Repl : IDisposable
     private ISet<string> _sessionCallIds;
     private bool _disposed;
     private PrefixParts _prefixParts;
+    private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
     private readonly IReadOnlyList<AITool> _tools;
@@ -123,6 +126,10 @@ public class Repl : IDisposable
     /// call-id set (<see cref="SessionCallIds"/>). The REPL owns and disposes the clients it returns, as for
     /// <paramref name="clientFactory"/>. When neither factory is given, <see cref="CreateDefaultClient"/> is used, which
     /// also receives the session call-id set.</param>
+    /// <param name="repoMap">An existing immutable root snapshot to share without discovery or parsing.</param>
+    /// <param name="deferRepoMap">For CLI resume placeholders only: ResumeAsync builds the map for the adopted session.</param>
+    /// <param name="repoMapFactory">Optional map-builder seam; invoked once at root startup and once per resume.</param>
+    /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -134,7 +141,11 @@ public class Repl : IDisposable
         AgentMode initialMode = AgentMode.Ask,
         IHookProcessExecutor? hookExecutor = null,
         HookRunner? hookRunner = null,
-        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null)
+        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null,
+        RepoMapSnapshot? repoMap = null,
+        bool deferRepoMap = false,
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
+        CancellationToken cancellationToken = default)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -161,7 +172,10 @@ public class Repl : IDisposable
         _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
         _requestedMode = initialMode;
 
-        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile);
+        _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
+        var snapshot = repoMap ?? (deferRepoMap ? RepoMapSnapshot.Empty
+            : _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken).GetAwaiter().GetResult());
+        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, repoMap: snapshot);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
         // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
@@ -172,7 +186,7 @@ public class Repl : IDisposable
             _recordedPrefix = hashes;
             return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
         });
-        _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store);
+        _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store, snapshot);
         _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
         var bound = BindSession(_session, _currentProfile, _sessionCallIds);
         _diagnostics = bound.Diagnostics;
@@ -620,7 +634,7 @@ public class Repl : IDisposable
         {
             resolved = ProfileResolver.ResolveProfile(_settings, profileName);
             canonicalName = CanonicalProfileName(profileName);
-            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved);
+            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, repoMap: _session.RepoMap);
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
         }
@@ -643,7 +657,7 @@ public class Repl : IDisposable
         PrefixHashes? recordedPrefix = _recordedPrefix;
         if (_store.IsCreated)
         {
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions);
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap);
             PrefixHashes? prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
             try
             {
@@ -848,9 +862,10 @@ public class Repl : IDisposable
                 return false;
             }
 
-            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile);
+            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken).ConfigureAwait(false);
+            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, repoMap: snapshot);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions);
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap);
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
@@ -863,7 +878,7 @@ public class Repl : IDisposable
             // DW-2: the resumed session's call ids are unique against everything it already contains.
             var callIds = SeedCallIds(loaded.Units);
 
-            session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store);
+            session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store, snapshot);
             session.Restore(units);
 
             var bound = BindSession(session, profile, callIds);
@@ -995,7 +1010,24 @@ public class Repl : IDisposable
     }
 
     private PrefixHashes CurrentPrefixHashes() =>
-        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions);
+        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap);
+
+    /// <summary>CLI composition keeps the ignore-respecting walker outside CodeIntel and Session.</summary>
+    public static async Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
+        var root = Path.GetFullPath(projectRoot);
+        var arguments = RipgrepRunner.BuildBaseArguments(respectIgnore: true);
+        arguments.AddRange(["--files", "--null", "--", root]);
+        var listing = await RipgrepRunner.RunAsync(arguments, root, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (listing.ExitCode is not (0 or 1))
+            throw new IOException($"Repository map discovery failed: {listing.FirstErrorLine}");
+        return await new RepoMapBuilder().BuildAsync(root,
+            listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries), tokenBudget, cancellationToken).ConfigureAwait(false);
+    }
 
     private string CanonicalProfileName(string name) =>
         _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;
