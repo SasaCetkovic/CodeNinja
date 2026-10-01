@@ -628,7 +628,7 @@ public class ChatCompletionsClientTests
     }
 
     [Fact]
-    public async Task Streaming_MalformedChunksIgnored_ContinuesProcessing()
+    public async Task Streaming_MalformedChunks_ThrowsTurnFailureException()
     {
         var chunk1 = """{"choices":[{"delta":{"content":"Valid before"}}]}""";
         var chunk2 = """{malformed_json_without_quotes}""";
@@ -640,12 +640,17 @@ public class ChatCompletionsClientTests
         var client = new ChatCompletionsClient(httpClient, profile, provider: "custom");
 
         var texts = new List<string>();
-        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
         {
-            texts.AddRange(update.Contents.OfType<TextContent>().Select(t => t.Text!));
-        }
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                texts.AddRange(update.Contents.OfType<TextContent>().Select(t => t.Text!));
+            }
+        });
 
-        Assert.Equal(["Valid before", " Valid after"], texts);
+        Assert.Equal(["Valid before"], texts);
+        Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+        Assert.Contains("malformed JSON chunk", ex.Message);
     }
 
     [Fact]
@@ -1228,7 +1233,6 @@ public class ChatCompletionsClientTests
     [Theory]
     [InlineData("data: {\"choices\":[]}\n\n")]
     [InlineData("data: {\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"\"}]}\n\n")]
-    [InlineData("data: {not json\n\n")]
     [InlineData(": ping\n\n")]
     [InlineData("data: \n\n")]
     public async Task DW17_NoTerminalSignalBeforeEof_ThrowsTurnFailure_WithoutRetry(string body)
@@ -1294,4 +1298,249 @@ public class ChatCompletionsClientTests
         var calls = accumulator.GetFunctionCalls();
         Assert.Equal(new[] { "A", "B" }, calls.Select(c => c.Name));
     }
+
+    // DW-30 & DW-31: SSE stream error resilience against malformed chunks and post-terminal transport failures
+
+    [Theory]
+    [InlineData("data: {not json\n\n")]
+    [InlineData("data: {\"choices\": [broken json\n\n")]
+    [InlineData("data: {\"choices\":[{\"delta\":{not valid\n\n")]
+    public async Task DW30_MalformedJsonChunk_BeforeTerminalSignal_ThrowsTurnFailureException_WithoutRetry(string body)
+    {
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Empty(updates);
+        Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+        Assert.Contains("malformed JSON chunk", ex.Message);
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW30_MalformedJsonChunk_MidStream_YieldsEarlierContent_ThenThrowsTurnFailureException()
+    {
+        int requestCount = 0;
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Hello"}}]}""",
+            """{corrupted_json_midstream}""",
+            """[DONE]""");
+
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Equal(new[] { "Hello" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+        Assert.Contains("malformed JSON chunk", ex.Message);
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW30_MalformedJsonChunk_WithToolDeltas_DoesNotEmitToolCalls()
+    {
+        int requestCount = 0;
+        var body = SseEvents(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"ReadFile","arguments":"{\"path\":\"a.txt\"}"}}]}}]}""",
+            """{bad json}""",
+            """[DONE]""");
+
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+        Assert.Contains("malformed JSON chunk", ex.Message);
+        Assert.Empty(updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>());
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW31_TransportException_AfterChoiceFinishReason_SucceedsGracefully()
+    {
+        string sseChunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Final answer\"},\"finish_reason\":\"stop\"}]}\n\n";
+        byte[] sseBytes = Encoding.UTF8.GetBytes(sseChunk);
+
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            var faultingStream = new FaultingStream(sseBytes, sseBytes.Length, new IOException("Connection terminated after finish_reason"));
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(faultingStream)
+            };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(response);
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal(1, requestCount);
+        Assert.Equal(new[] { "Final answer" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
+    }
+
+    [Fact]
+    public async Task DW31_TransportException_AfterDeltaFinishReason_SucceedsGracefully()
+    {
+        string sseChunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Completed text\",\"finish_reason\":\"stop\"}}]}\n\n";
+        byte[] sseBytes = Encoding.UTF8.GetBytes(sseChunk);
+
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            var faultingStream = new FaultingStream(sseBytes, sseBytes.Length, new IOException("Connection terminated after delta finish_reason"));
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(faultingStream)
+            };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(response);
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal(1, requestCount);
+        Assert.Equal(new[] { "Completed text" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
+    }
+
+    [Fact]
+    public async Task DW31_TransportException_AfterToolCallsFinishReason_EmitsToolCallsAndCompletesGracefully()
+    {
+        string chunk1 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"ExecuteTool\",\"arguments\":\"{\\\"key\\\":\\\"val\\\"}\"}}]}}]}\n\n";
+        string chunk2 = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n";
+        byte[] sseBytes = Encoding.UTF8.GetBytes(chunk1 + chunk2);
+
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            var faultingStream = new FaultingStream(sseBytes, sseBytes.Length, new IOException("Connection terminated after tool_calls finish_reason"));
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(faultingStream)
+            };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(response);
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal(1, requestCount);
+        var toolCalls = updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().ToList();
+        Assert.Single(toolCalls);
+        Assert.Equal("ExecuteTool", toolCalls[0].Name);
+        Assert.Equal("call_abc", toolCalls[0].CallId);
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.ToolCalls);
+    }
+
+    [Fact]
+    public async Task DW31_TransportException_BeforeFinishReason_ThrowsTurnFailureException()
+    {
+        string sseChunk = "data: {\"choices\":[{\"delta\":{\"content\":\"Interrupted content\"}}]}\n\n";
+        byte[] sseBytes = Encoding.UTF8.GetBytes(sseChunk);
+
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            var faultingStream = new FaultingStream(sseBytes, sseBytes.Length, new IOException("Socket dropped prematurely"));
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(faultingStream)
+            };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(response);
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        var ex = await Assert.ThrowsAsync<TurnFailureException>(async () =>
+        {
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+            {
+                updates.Add(update);
+            }
+        });
+
+        Assert.Equal(new[] { "Interrupted content" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.IsType<IOException>(ex.InnerException);
+        Assert.Contains("interrupted after first event", ex.Message);
+        Assert.Equal(1, requestCount);
+    }
+
+    [Fact]
+    public async Task DW30_31_MalformedChunk_AfterFinishReason_IsIgnored()
+    {
+        var body = SseEvents(
+            """{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}""",
+            """{malformed_json_after_finish}""",
+            """[DONE]""");
+
+        int requestCount = 0;
+        var client = CreateClient(new DelegatingTestHandler((req, ct) =>
+        {
+            requestCount++;
+            return Task.FromResult(CreateRawSseResponse(body));
+        }));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "Hi")]))
+        {
+            updates.Add(update);
+        }
+
+        Assert.Equal(new[] { "Done" }, updates.SelectMany(u => u.Contents).OfType<TextContent>().Select(t => t.Text));
+        Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
+        Assert.Equal(1, requestCount);
+    }
 }
+

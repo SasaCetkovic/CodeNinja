@@ -146,6 +146,11 @@ public class ChatCompletionsClient : IChatClient
                     }
                     catch (Exception ex) when (sseEventReceived && ex is not OperationCanceledException)
                     {
+                        if (terminalSignalReceived)
+                        {
+                            break;
+                        }
+
                         throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
                     }
 
@@ -179,10 +184,14 @@ public class ChatCompletionsClient : IChatClient
                     {
                         doc = JsonDocument.Parse(data);
                     }
-                    catch (JsonException)
+                    catch (JsonException ex)
                     {
-                        // Malformed chunks ignored or logged
-                        continue;
+                        if (terminalSignalReceived)
+                        {
+                            continue;
+                        }
+
+                        throw new TurnFailureException($"SSE stream carried a malformed JSON chunk: {ex.Message}", ex);
                     }
 
                     using (doc)
