@@ -190,6 +190,43 @@ public sealed class ToolInvokerTests : IDisposable
         Context(function, callId, args);
 
     [Fact]
+    public async Task ManagedToolCancellationWaitsForCleanupBeforeReturning()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cleanedUp = false;
+        var managed = new ToolFunction("Managed", "d", EmptyObjectSchema, "read", async (_, token) =>
+        {
+            try
+            {
+                started.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return "unused";
+            }
+            finally
+            {
+                cleanupStarted.SetResult();
+                await releaseCleanup.Task;
+                cleanedUp = true;
+            }
+        }, managesOwnTimeout: true);
+        using var cancel = new CancellationTokenSource();
+        var call = CreateInvoker().InvokeAsync(Context(managed, "managed"), cancel.Token).AsTask();
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancel.Cancel();
+            await cleanupStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(call.IsCompleted);
+            Assert.False(cleanedUp);
+        }
+        finally { releaseCleanup.TrySetResult(); }
+        Assert.Equal("error: cancelled", await call.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(cleanedUp);
+    }
+
+    [Fact]
     public async Task Invoker_BashTimeoutLongerThanGenericTimeout_IsNotPreempted()
     {
         var args = new Dictionary<string, object?> { ["command"] = "sleep 1.5; echo done", ["timeout"] = 10000 };

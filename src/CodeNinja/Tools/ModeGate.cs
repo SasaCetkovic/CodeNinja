@@ -7,8 +7,8 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The mode gate (AD-7): decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
-/// <c>read</c> is allowed in every mode; <c>write</c> needs every path argument inside the mode's write scope (ask has
-/// none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless an <c>editScope</c> is passed to the constructor); <c>exec</c> (including a
+/// <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c>; <c>write</c> needs every path argument inside the mode's write scope (ask has
+/// none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless a scope is passed to the constructor). Supplied and inherited scopes also restrict plan writes; <c>exec</c> (including a
 /// tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
 /// ask/plan allow a read-only <c>Bash</c> command. Not a security boundary: writes made through <c>Bash</c> are not enforced.
 /// </summary>
@@ -21,15 +21,24 @@ public sealed class ModeGate
     private readonly IReadOnlyList<string> _readOnlyPrefixes;
     private readonly IReadOnlyList<Regex> _planScope;
     private readonly IReadOnlyList<Regex> _editScope;
+    private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
+    public int DelegationDepth { get; }
+    public IReadOnlyList<IReadOnlyList<string>> WriteScopes { get; }
     private volatile AgentMode _mode = AgentMode.Ask;
 
-    public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null)
+    public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null,
+        int delegationDepth = 0, IEnumerable<IEnumerable<string>>? inheritedScopes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         _readOnlyPrefixes = (readOnlyPrefixes ?? BashToolSettings.DefaultReadOnlyPrefixes).ToList();
         _planScope = PlanScope.Select(GlobToRegex).ToList();
-        _editScope = (editScope ?? DefaultEditScope).Select(GlobToRegex).ToList();
+        var ownScope = (editScope ?? DefaultEditScope).ToArray();
+        _editScope = ownScope.Select(GlobToRegex).ToList();
+        WriteScopes = new[] { (IReadOnlyList<string>)ownScope }
+            .Concat((inheritedScopes ?? []).Select(s => (IReadOnlyList<string>)s.ToArray())).ToArray();
+        _inheritedScopes = WriteScopes.Select(s => (IReadOnlyList<Regex>)s.Select(GlobToRegex).ToArray()).ToArray();
+        DelegationDepth = delegationDepth;
     }
 
     /// <summary>
@@ -56,6 +65,11 @@ public sealed class ModeGate
     {
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
+
+        if (function.Name == "Agent" && DelegationDepth >= 1)
+        {
+            return "tool call blocked: sub-agents cannot delegate below depth one";
+        }
 
         AgentMode mode = _mode;
         string access = ToolFunction.ToolAccess(function);
@@ -92,7 +106,8 @@ public sealed class ModeGate
         foreach (string argName in pathArgs)
         {
             string? relative = RelativeToRoot(ToolArgs.GetString(arguments, argName));
-            if (relative == null || !_planScope.Any(glob => glob.IsMatch(relative)))
+            if (relative == null || !_planScope.Any(glob => glob.IsMatch(relative)) ||
+                !_inheritedScopes.All(scope => scope.Any(glob => glob.IsMatch(relative))))
             {
                 return null;
             }
@@ -131,7 +146,7 @@ public sealed class ModeGate
         foreach (string argName in pathArgs)
         {
             string? value = ToolArgs.GetString(arguments, argName);
-            if (!InScope(value, scope))
+            if (!InScope(value, scope) || !_inheritedScopes.All(inherited => InScope(value, inherited)))
             {
                 return mode == AgentMode.Plan
                     ? "tool call blocked: not available in plan mode"

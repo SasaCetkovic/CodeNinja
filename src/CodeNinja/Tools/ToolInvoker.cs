@@ -303,11 +303,12 @@ public sealed class ToolInvoker
 
     private async Task<string> InvokeWithTimeoutAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
+        // Managed tools own their cancellation cleanup; wait for it before releasing session resources.
+        if (function is ToolFunction { ManagesOwnTimeout: true })
+            return ResultToString(await function.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false));
+
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        if (function is not ToolFunction { ManagesOwnTimeout: true })
-        {
-            callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
-        }
+        callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
 
         Task<object?> invocation = function.InvokeAsync(arguments, callCts.Token).AsTask();
         try

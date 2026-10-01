@@ -10,7 +10,8 @@ namespace CodeNinja.Session;
 /// <summary>
 /// Header line of a session file (AD-14).
 /// </summary>
-public sealed record SessionHeader(string SessionId, string Cwd, string Profile, PrefixHashes Prefix);
+public sealed record SessionHeader(string SessionId, string Cwd, string Profile, PrefixHashes Prefix,
+    string? ParentId = null, string? SpawnCallId = null);
 
 /// <summary>
 /// A session file as loaded for resume: its header, its committed units, and the latest profile name and
@@ -168,6 +169,24 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
+    /// <summary>Reserve a new child file immediately, refusing to overwrite existing transcripts.</summary>
+    public void Initialize() => EnsureCreated();
+
+    public void AppendChildSpawnedEvent(string childId, string spawnCallId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(childId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(spawnCallId);
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "childSpawned");
+            w.WriteString("childId", childId);
+            w.WriteString("spawnCallId", spawnCallId);
+        });
+        Append(buffer);
+    }
+
     public void AppendProfileEvent(string profileName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
@@ -310,6 +329,8 @@ public sealed class SessionStore : IDisposable
                 w.WriteString("sessionId", header.SessionId);
                 w.WriteString("cwd", header.Cwd);
                 w.WriteString("profile", header.Profile);
+                if (header.ParentId is not null) w.WriteString("parentId", header.ParentId);
+                if (header.SpawnCallId is not null) w.WriteString("spawnCallId", header.SpawnCallId);
                 w.WritePropertyName("prefix");
                 header.Prefix.ToJson().WriteTo(w);
             });
@@ -564,7 +585,9 @@ public sealed class SessionStore : IDisposable
                 SessionId: root.GetProperty("sessionId").GetString() ?? throw new FormatException("sessionId is null"),
                 Cwd: root.GetProperty("cwd").GetString() ?? string.Empty,
                 Profile: root.GetProperty("profile").GetString() ?? throw new FormatException("profile is null"),
-                Prefix: PrefixHashes.FromJson(root.GetProperty("prefix")));
+                Prefix: PrefixHashes.FromJson(root.GetProperty("prefix")),
+                ParentId: root.TryGetProperty("parentId", out var parent) ? parent.GetString() : null,
+                SpawnCallId: root.TryGetProperty("spawnCallId", out var spawn) ? spawn.GetString() : null);
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
         {

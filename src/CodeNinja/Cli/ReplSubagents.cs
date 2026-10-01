@@ -1,0 +1,249 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Config;
+using CodeNinja.Hooks;
+using CodeNinja.Prompts;
+using CodeNinja.Session;
+using CodeNinja.Skills;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+
+namespace CodeNinja.Cli;
+
+public partial class Repl
+{
+    internal const string DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
+        "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
+        "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
+
+    private readonly object _childAllocationLock = new();
+    private readonly object _childStatusLock = new();
+
+    private ToolFunction CreateAgentTool() => new("Agent",
+        "Delegate an independent task to a fresh sub-agent and return its final answer. Children have no parent history; delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs.",
+        """
+        {"type":"object","properties":{
+          "description":{"type":"string","minLength":1},
+          "prompt":{"type":"string","minLength":1},
+          "subagent_type":{"type":"string"},
+          "context":{"type":"string"},
+          "model":{"type":"string"},
+          "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
+        },"required":["description","prompt"],"additionalProperties":false}
+        """, "read", RunFreshChildAsync, managesOwnTimeout: true);
+
+    private async Task<string> RunFreshChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    {
+        string? context = ToolArgs.GetString(arguments, "context");
+        if (context is not null && context != "fresh")
+            return $"error: Agent context '{context}' is unsupported; only fresh context is available";
+        if (!string.IsNullOrEmpty(ToolArgs.GetString(arguments, "subagent_type")))
+            return "error: Agent subagent_type is unsupported; reusable agent types are not available";
+        string description = ToolArgs.GetString(arguments, "description")!;
+        string prompt = ToolArgs.GetString(arguments, "prompt")!;
+        if (string.IsNullOrWhiteSpace(description) || string.IsNullOrWhiteSpace(prompt))
+            return "error: Agent description and prompt must be nonempty";
+
+        var parent = _session;
+        var parentStore = _store;
+        var catalog = _skillCatalog;
+        string? requestedProfile = ToolArgs.GetString(arguments, "model");
+        string profileName = requestedProfile is null ? _profileName : CanonicalProfileName(requestedProfile);
+        Profile profile;
+        try
+        {
+            profile = requestedProfile is null
+                ? _currentProfile : ProfileResolver.ResolveProfile(_settings, profileName);
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or UnsetEnvironmentVariableException)
+        {
+            return "error: " + ex.Message;
+        }
+
+        string[]? scope = null;
+        if (arguments.TryGetValue("writeScope", out var value))
+        {
+            scope = JsonSerializer.SerializeToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
+            if (scope.Any(string.IsNullOrWhiteSpace)) return "error: Agent writeScope globs must be nonempty";
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        // The default child's mode is edit; taking the minimum preserves every parent restriction.
+        var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)AgentMode.Edit);
+        var childGate = new ModeGate(_projectRoot, _gate.ReadOnlyPrefixes, scope,
+            delegationDepth: 1, inheritedScopes: _gate.WriteScopes) { Mode = mode };
+        var parts = _prefixParts with
+        {
+            Variant = PromptVariants.GetVariant(profile.PromptVariant).Trim(),
+            TypePrompt = DefaultSubagentPrompt
+        };
+        string spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
+            ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
+        using var childStore = AllocateChild(parent.SessionId, profileName, parts, spawnCallId);
+        parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
+        var child = new Session.Session(_projectRoot, profile, childStore.SessionId, childStore, parent.RepoMap);
+        childStore.AppendModeEvent(mode.ToWire());
+        var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
+        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
+        var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks);
+        var activation = new SkillActivation(() => catalog, () => _toolSettings.MaxResultChars,
+            message => diagnostics.Write("skill-warning", new { message }));
+        var skillTool = new ToolFunction(SkillActivation.Name,
+            _tools.Single(t => t.Name == SkillActivation.Name).Description,
+            SkillActivation.Schema, "read", (args, ct) =>
+            {
+                var callContext = FunctionInvokingChatClient.CurrentContext;
+                return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, callContext,
+                    (IEnumerable<ChatMessage>?)callContext?.Messages ?? child.Transcript, ct);
+            }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+        // The same schemas and shared MCP handles are retained; only the stateful Skill delegate is replaced.
+        var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
+        int toolCount = 0;
+        string outcome = "failed";
+        var bound = CreateClient(profile, new HashSet<string>(StringComparer.Ordinal), invoker, diagnostics);
+        try
+        {
+            var ficc = (FunctionInvokingChatClient)bound.Pipeline;
+            ficc.FunctionInvoker = async (call, ct) =>
+            {
+                int count = Interlocked.Increment(ref toolCount);
+                ChildStatus(child.SessionId, $"{count} tool call(s)");
+                return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
+            };
+            ChildStatus(child.SessionId, $"started: {OneLineStatus(description)} (profile '{OneLineStatus(profileName)}')");
+            var blocks = new List<string> { mode.ContextBlock(), await GitContextAsync(cancellationToken).ConfigureAwait(false) };
+            if (scope is not null)
+                blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
+            var loop = new TurnLoop(child, bound.Pipeline, SilentChildTerminal.Instance, tools, invoker);
+            var result = await loop.RunTurnAsync(prompt, PromptAssembler.BuildStablePrefix(parts), cancellationToken, blocks).ConfigureAwait(false);
+            if (result.IsCancelled)
+            {
+                outcome = "cancelled";
+                return "error: cancelled";
+            }
+            if (!result.IsSuccess) return "error: child failed: " + OneLineStatus(result.Error?.Message ?? "unknown failure");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
+                return "error: child reached the tool iteration limit without a final answer";
+            outcome = "completed";
+            return result.AssistantMessage?.Text ?? string.Empty;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            outcome = "cancelled";
+            throw;
+        }
+        finally
+        {
+            try { ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))"); }
+            finally { DisposeIfNotCurrent(bound.Provider); }
+        }
+    }
+
+    private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId)
+    {
+        lock (_childAllocationLock)
+        {
+            Directory.CreateDirectory(_sessionFolder);
+            long highest = Directory.EnumerateFiles(_sessionFolder, parentId + ".*.jsonl")
+                .Select(Path.GetFileNameWithoutExtension)
+                .Select(name => long.TryParse(name![(parentId.Length + 1)..], NumberStyles.None,
+                    CultureInfo.InvariantCulture, out var number) ? number : 0).DefaultIfEmpty().Max();
+            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt);
+            while (true)
+            {
+                string id = parentId + "." + checked(++highest).ToString(CultureInfo.InvariantCulture);
+                var store = SessionStore.Create(_sessionFolder, id,
+                    () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId));
+                try
+                {
+                    store.Initialize();
+                    return store;
+                }
+                catch (SessionInUseException)
+                {
+                    store.Dispose();
+                    // Another process reserved this suffix; CreateNew keeps its bytes intact.
+                }
+                catch { store.Dispose(); throw; }
+            }
+        }
+    }
+
+    private void ChildStatus(string id, string message)
+    {
+        lock (_childStatusLock) _terminal.WriteError($"Agent {id}: {message}");
+    }
+
+    private static string OneLineStatus(string text) => string.Join(' ',
+        text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private async Task<string> GitContextAsync(CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        using var process = new Process
+        {
+            StartInfo = new ProcessStartInfo("git")
+            {
+                WorkingDirectory = _projectRoot, UseShellExecute = false,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
+            }
+        };
+        string snapshot;
+        try
+        {
+            process.Start();
+            var output = ReadBoundedAsync(process.StandardOutput, deadline.Token);
+            var errors = ReadBoundedAsync(process.StandardError, deadline.Token);
+            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+            snapshot = process.ExitCode == 0 ? await output.ConfigureAwait(false)
+                : "Git status unavailable: " + OneLineStatus(await errors.ConfigureAwait(false));
+            await Task.WhenAll(output, errors).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            snapshot = ex is OperationCanceledException ? "Git status unavailable: timed out"
+                : "Git status unavailable: " + OneLineStatus(ex.Message);
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+        }
+        return "<cn-context kind=\"git\">\n" + snapshot.TrimEnd() + "\n</cn-context>";
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        const int limit = 16_384;
+        var text = new StringBuilder();
+        var buffer = new char[4096];
+        bool truncated = false;
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            int keep = Math.Min(read, limit - text.Length);
+            text.Append(buffer, 0, keep);
+            truncated |= keep < read;
+        }
+        if (truncated) text.Append("\n[git status truncated]");
+        return text.ToString();
+    }
+
+    private sealed class SilentChildTerminal : ITurnTerminal, IDisposable
+    {
+        internal static readonly SilentChildTerminal Instance = new();
+        public void Write(string text) { }
+        public void WriteLine(string? line = null) { }
+        public void WriteReasoningDelta(string delta) { }
+        public void CollapseReasoning(TimeSpan duration) { }
+        public void WriteRetry(string reason) { }
+        public void WriteError(string error) { }
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => this;
+        public void Dispose() { }
+    }
+}

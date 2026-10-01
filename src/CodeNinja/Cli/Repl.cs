@@ -17,7 +17,7 @@ namespace CodeNinja.Cli;
 /// help, and session exit. Each session is persisted to its JSONL file (AD-14); disposing the REPL
 /// releases the file lock.
 /// </summary>
-public class Repl : IDisposable
+public partial class Repl : IDisposable
 {
     private readonly string _projectRoot;
     private readonly Settings _settings;
@@ -201,7 +201,7 @@ public class Repl : IDisposable
                         (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
                 }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat)
-                .Append(skillTool).Concat(McpTools.Create(_mcpConnections)));
+                .Append(skillTool).Append(CreateAgentTool()).Concat(McpTools.Create(_mcpConnections)));
             _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
             _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };

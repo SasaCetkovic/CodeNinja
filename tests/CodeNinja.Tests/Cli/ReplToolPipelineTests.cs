@@ -70,21 +70,21 @@ public sealed class ReplToolPipelineTests : IDisposable
 
         using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var tools = doc.RootElement.GetProperty("tools").EnumerateArray().ToList();
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
+        Assert.Equal(["Agent", "Bash", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
 
         foreach (var tool in tools)
         {
             AssertKeysSorted(tool.GetProperty("function").GetProperty("parameters"));
         }
 
-        var readParams = tools[4].GetProperty("function").GetProperty("parameters");
+        var readParams = tools[5].GetProperty("function").GetProperty("parameters");
         Assert.Equal(["file_path"], readParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
 
         Assert.All(repl.Tools, t => Assert.Equal(
             t.Name switch { "Write" or "Edit" => "write", "Bash" => "exec", _ => "read" },
             t.AdditionalProperties["cn.access"]));
 
-        var bashParams = tools[0].GetProperty("function").GetProperty("parameters");
+        var bashParams = tools[1].GetProperty("function").GetProperty("parameters");
         Assert.Equal(["command"], bashParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
     }
 

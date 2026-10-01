@@ -20,13 +20,13 @@ public sealed record PrefixHashes(
 {
     public static readonly string EmptyHash = Hash(string.Empty);
 
-    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "")
+    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "")
     {
         ArgumentNullException.ThrowIfNull(tools);
         return new PrefixHashes(
             Tools: Hash(CanonicalToolsJson(tools)),
             Variant: Hash(variantText ?? string.Empty),
-            TypePrompt: EmptyHash,
+            TypePrompt: Hash(typePromptText ?? string.Empty),
             Instructions: Hash(instructionsText ?? string.Empty),
             Catalog: Hash(catalogText ?? string.Empty),
             RepoMap: Hash(repoMapText ?? string.Empty));

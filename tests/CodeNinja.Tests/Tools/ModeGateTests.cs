@@ -48,6 +48,26 @@ public sealed class ModeGateTests : IDisposable
     }
 
     [Theory]
+    [InlineData(AgentMode.Plan, ".agents/plans/")]
+    [InlineData(AgentMode.Edit, "src/")]
+    public void ChildWriteScopeMustAlsoSatisfyParentScopeAndPlanReporting(AgentMode mode, string folder)
+    {
+        var parent = new ModeGate(_root, editScope: [folder + "parent-*.md"]) { Mode = mode };
+        var child = new ModeGate(_root, editScope: [folder + "*-child.md"],
+            delegationDepth: 1, inheritedScopes: parent.WriteScopes) { Mode = mode };
+        var allowed = WriteArgs(folder + "parent-child.md");
+        Assert.Null(child.Check(WriteTool.Create(), allowed));
+        Assert.NotNull(child.Check(WriteTool.Create(), WriteArgs(folder + "parent-other.md")));
+        var outsideParent = WriteArgs(folder + "other-child.md");
+        Assert.NotNull(child.Check(WriteTool.Create(), outsideParent));
+        if (mode == AgentMode.Plan)
+        {
+            Assert.Equal(folder + "parent-child.md", child.PlanWritePath(WriteTool.Create(), allowed));
+            Assert.Null(child.PlanWritePath(WriteTool.Create(), outsideParent));
+        }
+    }
+
+    [Theory]
     [InlineData(AgentMode.Ask)]
     [InlineData(AgentMode.Plan)]
     [InlineData(AgentMode.Edit)]
