@@ -50,13 +50,7 @@ public sealed class RepoMapBuilder
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        var definitions = parsed.SelectMany(file => file.Result.Captures
-            .Where(c => c.CaptureName.StartsWith("definition.", StringComparison.Ordinal))
-            .GroupBy(c => (c.Name, c.NodeRange))
-            .Select(group => group.OrderBy(c => c.CaptureName == "definition.method" ? 0 : 1)
-                .ThenBy(c => c.CaptureName, StringComparer.Ordinal).First())
-            .Select(c => new SymbolDefinition(file.Path, c.CaptureName["definition.".Length..],
-                c.Name, c.NameRange, c.NodeRange)))
+        var definitions = parsed.SelectMany(file => SymbolIndex.ProjectDefinitions(file.Path, file.Result.Captures))
             .OrderBy(d => Path.GetRelativePath(root, d.FilePath), StringComparer.Ordinal)
             .ThenBy(d => d.DeclarationRange.Start.Offset).ThenBy(d => d.NameRange.Start.Offset)
             .ThenBy(d => d.Kind, StringComparer.Ordinal).ThenBy(d => d.Name, StringComparer.Ordinal).ToArray();

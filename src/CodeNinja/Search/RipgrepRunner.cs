@@ -30,6 +30,16 @@ public static class RipgrepRunner
     public const string Executable = "rg";
 
     /// <summary>
+    /// Maximum matched-line length shown by Search and Grep (content mode); longer lines become a
+    /// preview followed by <see cref="OmittedLineMarker"/>. Search counts UTF-16 units, while Grep
+    /// passes the value to rg, which measures line length in bytes (non-ASCII lines are cut sooner).
+    /// </summary>
+    public const int MaxLineColumns = 500;
+
+    /// <summary>The omission marker rg's <c>--max-columns-preview</c> appends; Search mirrors it.</summary>
+    public const string OmittedLineMarker = " [... omitted end of long line]";
+
+    /// <summary>
     /// <c>--no-config --sort=path --hidden --glob !.git/</c> then <c>--no-ignore</c> (default) or <c>--no-ignore-global</c>.
     /// </summary>
     public static List<string> BuildBaseArguments(bool respectIgnore) =>

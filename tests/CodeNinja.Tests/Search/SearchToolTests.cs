@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Search;
 using CodeNinja.Tools;
@@ -767,6 +768,82 @@ public sealed class SearchToolTests : IDisposable
         Write("healthy.txt", "binaryTarget healthy\n");
         Assert.Equal(P("healthy.txt") + ":1:binaryTarget healthy",
             await SearchAsync("binaryTarget", respectIgnore: respectIgnore));
+    }
+
+    [Fact]
+    public async Task Search_LongLine_IsTruncatedWithMarker_ShortLinesUnchanged()
+    {
+        const string marker = " [... omitted end of long line]";
+        string longLine = "longTarget " + new string('x', 3000);
+        // A surrogate pair straddling the cap is never split.
+        string pairLine = "longTarget" + new string('y', 489) + "\U0001F600" + new string('z', 1000);
+        Write("long.txt", longLine + "\n");
+        Write("pair.txt", pairLine + "\n");
+        Write("short.txt", "longTarget short\n");
+
+        string result = await SearchAsync("longTarget");
+
+        Assert.Equal(string.Join('\n',
+            P("long.txt") + ":1:" + longLine[..RipgrepRunner.MaxLineColumns] + marker,
+            P("pair.txt") + ":1:" + pairLine[..499] + marker,
+            P("short.txt") + ":1:longTarget short"), result);
+        Assert.Equal(500, RipgrepRunner.MaxLineColumns);
+    }
+
+    [Fact]
+    public async Task Grep_ContentMode_LongLine_IsShownAsPreview()
+    {
+        Write("long.txt", "longTarget " + new string('x', 3000) + "\n");
+        var grep = new GrepTool(_root, respectIgnoreDefault: false);
+        var args = Args(("pattern", "longTarget"), ("output_mode", "content"), ("path", "long.txt"));
+
+        string[] argv = [.. grep.BuildArguments(args)];
+        int index = Array.IndexOf(argv, "--max-columns");
+        Assert.True(index >= 0);
+        Assert.Equal("500", argv[index + 1]);
+        Assert.Contains("--max-columns-preview", argv);
+        Assert.DoesNotContain("--max-columns", grep.BuildArguments(Args(("pattern", "longTarget"))));
+        Assert.DoesNotContain("--max-columns", grep.BuildArguments(Args(("pattern", "x"), ("output_mode", "count"))));
+
+        string result = await grep.ExecuteAsync(args, CancellationToken.None);
+        string prefix = P("long.txt") + ":1:";
+        Assert.StartsWith(prefix + "longTarget x", result);
+        Assert.EndsWith("[... omitted end of long line]", result);
+        Assert.True(result.Length <= prefix.Length + 500 + " [... omitted end of long line]".Length, result);
+    }
+
+    [Fact]
+    public async Task BuiltInSearchAndSymbols_ShareOneDefinitionCache()
+    {
+        var tools = BuiltInTools.Create(_root, new Settings()).OfType<AIFunction>().ToList();
+        var search = tools.Single(t => t.Name == SearchTool.Name);
+        var symbols = tools.Single(t => t.Name == SymbolsTool.Name);
+        var settled = DateTime.UtcNow.AddHours(-1);
+        Write("shared.py", "def OldName():\n    pass\n");
+        File.SetLastWriteTimeUtc(P("shared.py"), settled);
+        Assert.Equal(P("shared.py") + ":1: function OldName",
+            (string)(await symbols.InvokeAsync(Args(("name", "OldName"))))!);
+
+        // Same length and mtime: only a cache shared with Symbols can still report the old definition.
+        Write("shared.py", "def NewName():\n    pass\n");
+        File.SetLastWriteTimeUtc(P("shared.py"), settled);
+        Assert.Equal(P("shared.py") + ":1:function OldName",
+            (string)(await search.InvokeAsync(Args(("query", "^OldName$"))))!);
+    }
+
+    [Fact]
+    public async Task Search_ParserFaultInOneFile_KeepsOtherTextAndSymbolHits()
+    {
+        var registry = new LanguageRegistry([.. LanguageRegistry.Default.Definitions,
+            new LanguageDefinition("broken", "python", [".brk"], "missing-query.scm")]);
+        Write("good.py", "def needle():\n    pass\nneedle\n");
+        Write("bad.brk", "needle\n");
+        var tool = new SearchTool(_root, symbolIndex: new SymbolIndex(registry)).Create();
+
+        string result = (string)(await tool.InvokeAsync(Args(("query", "^needle$"))))!;
+
+        Assert.Equal(string.Join('\n', P("bad.brk") + ":1:needle", P("good.py") + ":1:function needle",
+            P("good.py") + ":3:needle"), result);
     }
 
     [Fact]

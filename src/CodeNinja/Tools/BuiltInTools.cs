@@ -1,3 +1,4 @@
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
@@ -15,14 +16,16 @@ public static class BuiltInTools
         ArgumentNullException.ThrowIfNull(settings);
 
         bool respectIgnore = settings.Search?.RespectIgnore ?? false;
+        // One index so Search and Symbols share the stamp-keyed definition cache.
+        var symbolIndex = new SymbolIndex();
         return
         [
             new BashTool(projectRoot, settings.Tools?.Bash?.Timeout).Create(),
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
             new GlobTool(projectRoot, respectIgnore).Create(),
-            new SearchTool(projectRoot, respectIgnore).Create(),
-            new SymbolsTool(projectRoot).Create(),
+            new SearchTool(projectRoot, respectIgnore, symbolIndex: symbolIndex).Create(),
+            new SymbolsTool(projectRoot, symbolIndex).Create(),
             WriteTool.Create(),
             EditingTool(editFormat)
         ];

@@ -1,3 +1,4 @@
+using CodeNinja.CodeIntel;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
@@ -30,11 +31,12 @@ public sealed class SearchTool
     private readonly SearchEngine _engine;
     private readonly bool _respectIgnoreDefault;
 
-    public SearchTool(string projectRoot, bool respectIgnoreDefault = false, SearchEngine? engine = null, ISearchRanker? ranker = null)
+    public SearchTool(string projectRoot, bool respectIgnoreDefault = false, SearchEngine? engine = null,
+        ISearchRanker? ranker = null, SymbolIndex? symbolIndex = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _respectIgnoreDefault = respectIgnoreDefault;
-        _engine = engine ?? new SearchEngine(projectRoot, ranker, respectIgnoreDefault: respectIgnoreDefault);
+        _engine = engine ?? new SearchEngine(projectRoot, ranker, symbolIndex, respectIgnoreDefault);
     }
 
     public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);

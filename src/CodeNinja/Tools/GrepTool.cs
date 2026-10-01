@@ -69,6 +69,9 @@ public sealed class GrepTool
             case "content":
                 argv.Add("--no-heading");
                 argv.Add("--with-filename");
+                argv.Add("--max-columns");
+                argv.Add(RipgrepRunner.MaxLineColumns.ToString(CultureInfo.InvariantCulture));
+                argv.Add("--max-columns-preview");
                 if (ToolArgs.GetBool(args, "-n") ?? true)
                 {
                     argv.Add("--line-number");

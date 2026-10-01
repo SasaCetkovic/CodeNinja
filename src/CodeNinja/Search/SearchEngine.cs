@@ -184,9 +184,9 @@ public sealed class SearchEngine
             {
                 definitions.AddRange(await _symbolIndex.ReadFileAsync(file, cancellationToken).ConfigureAwait(false));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CodeParserException)
             {
-                // A disappearing or unreadable file must not discard healthy definitions.
+                // A disappearing, unreadable or unparseable file must not discard healthy definitions or text hits.
             }
         }
         if (definitions.Count == 0) return [];
@@ -241,9 +241,21 @@ public sealed class SearchEngine
             string content = Decode(data.GetProperty("lines"));
             if (content.EndsWith('\n')) content = content[..^1];
             if (content.EndsWith('\r')) content = content[..^1];
+            content = TruncateLine(content);
             matches.Add(new MatchRecord(Decode(data.GetProperty("path")), number, content));
         }
         return matches.Where(match => !binaryPaths.Contains(match.Path)).ToList();
+    }
+
+    /// <summary>
+    /// <c>rg --json</c> ignores <c>--max-columns</c>, so long lines are capped here, mirroring rg's preview.
+    /// </summary>
+    private static string TruncateLine(string content)
+    {
+        if (content.Length <= RipgrepRunner.MaxLineColumns) return content;
+        int length = RipgrepRunner.MaxLineColumns;
+        if (char.IsHighSurrogate(content[length - 1]) && char.IsLowSurrogate(content[length])) length--;
+        return string.Concat(content.AsSpan(0, length), RipgrepRunner.OmittedLineMarker);
     }
 
     private static string Decode(JsonElement value) => value.TryGetProperty("text", out var text)
