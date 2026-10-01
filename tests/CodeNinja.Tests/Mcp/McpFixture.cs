@@ -15,12 +15,13 @@ internal sealed class StdioMcpFixture : IDisposable
     public string Script => Path.Combine(Root, "server.py");
     public string Signal => Path.Combine(Root, "signal");
     public StdioMcpFixture(string[]? tools = null, double delay = 0, bool failList = false, bool unsupported = false,
-        bool currentDiscovery = false, string[][]? pages = null, double laterPageDelay = 0, bool malformedSchema = false)
+        bool currentDiscovery = false, string[][]? pages = null, double laterPageDelay = 0, bool malformedSchema = false,
+        Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, double callDelay = 0)
     {
         File.WriteAllText(ToolFile, JsonSerializer.Serialize(tools ?? ["echo"]));
         string options = Path.Combine(Root, "options.json");
         File.WriteAllText(options, JsonSerializer.Serialize(new { currentDiscovery, pages, laterPageDelay, malformedSchema,
-            signal = Signal }));
+            signal = Signal, annotations, results, callDelay }));
         File.WriteAllText(Script, """
 import sys, json, os, time, threading
 log, toolfile, pidfile, delay, fail, unsupported, optionsfile = sys.argv[1:]
@@ -67,6 +68,9 @@ for line in sys.stdin:
         with open(toolfile) as f: names=json.load(f)
         if options['pages']: names=options['pages'][page]
         tools=[dict(name=n,description='fixture tool',inputSchema=dict(required=['value'],properties=dict(value=dict(type='string')),type='object')) for n in names]
+        for tool in tools:
+            if tool['name'] in (options['annotations'] or {}):
+                tool['annotations']=dict(readOnlyHint=options['annotations'][tool['name']])
         result=dict(tools=tools)
         if options['pages'] and page+1<len(options['pages']): result['nextCursor']=str(page+1)
         if options['malformedSchema']:
@@ -75,7 +79,13 @@ for line in sys.stdin:
             with write_lock: print(text, flush=True)
         else: send(dict(id=rid,result=result))
     elif method=='tools/call':
-        send(dict(id=rid,result=dict(content=[dict(type='text',text=message['params']['name']+':'+message['params']['arguments']['value'])])))
+        value=message['params']['arguments']['value']
+        if value=='die': os._exit(1)
+        if value=='protocol-error':
+            send(dict(id=rid,error=dict(code=-32602,message='SECRET_REMOTE_ERROR'))); continue
+        if value=='slow': time.sleep(options['callDelay'])
+        result=(options['results'] or {}).get(value,dict(content=[dict(type='text',text=message['params']['name']+':'+value)]))
+        send(dict(id=rid,result=result))
     elif method=='ping': send(dict(id=rid,result={}))
     else: send(dict(id=rid,error=dict(code=-32601,message='unknown')))
 """);
@@ -100,6 +110,11 @@ for line in sys.stdin:
             catch (ArgumentException) { return false; }
         }
     }
+    public async Task StopAsync()
+    {
+        if (Running) System.Diagnostics.Process.GetProcessById(int.Parse(File.ReadAllText(Pid))).Kill();
+        await McpConnectionsTests.WaitForAsync(() => !Running);
+    }
     public void Dispose() => Directory.Delete(Root, true);
 }
 
@@ -113,6 +128,11 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
     public double Delay { get; set; }
     public double ListDelay { get; set; }
     public double DeleteDelay { get; set; }
+    public double CallDelay { get; set; }
+    public Dictionary<string, bool> Annotations { get; set; } = [];
+    public Dictionary<string, object> Results { get; set; } = [];
+    public Dictionary<string, int> CallStatuses { get; set; } = [];
+    private int _disposed;
     public bool Deleted { get; private set; }
     public List<(JsonElement Message, string? Header)> Requests { get; } = [];
     public HttpMcpFixture()
@@ -159,11 +179,34 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
             if (method is "initialize" or "tools/list")
                 await Task.Delay(TimeSpan.FromSeconds(Delay), _stop.Token);
             if (method == "tools/list") await Task.Delay(TimeSpan.FromSeconds(ListDelay), _stop.Token);
+            object? callResult = null;
+            if (method == "tools/call")
+            {
+                string value = message.GetProperty("params").GetProperty("arguments").GetProperty("value").GetString()!;
+                if (CallStatuses.TryGetValue(value, out int status))
+                {
+                    response.StatusCode = status;
+                    return;
+                }
+                if (value == "no-reply")
+                {
+                    response.ContentType = "application/json";
+                    return;
+                }
+                if (value == "die")
+                {
+                    _stop.Cancel(); _listener.Close(); return;
+                }
+                if (value == "slow") await Task.Delay(TimeSpan.FromSeconds(CallDelay), _stop.Token);
+                callResult = value == "protocol-error" ? null : Results.GetValueOrDefault(value) ??
+                    new { content = new[] { new { type = "text", text = message.GetProperty("params").GetProperty("name").GetString() + ":" + value } } };
+            }
             object envelope = method switch
             {
                 "initialize" => new { jsonrpc = "2.0", id, result = (object)new { protocolVersion = "2025-11-25", capabilities = new { tools = new { } }, serverInfo = new { name = "http-fixture", version = "1" } } },
-                "tools/call" => new { jsonrpc = "2.0", id, result = (object)new { content = new[] { new { type = "text", text = message.GetProperty("params").GetProperty("name").GetString() + ":" + message.GetProperty("params").GetProperty("arguments").GetProperty("value").GetString() } } } },
-                "tools/list" => new { jsonrpc = "2.0", id, result = (object)new { tools = Tools.Select(n => new { name = n, inputSchema = new { type = "object", properties = new { value = new { type = "string" } }, required = new[] { "value" } } }) } },
+                "tools/call" when callResult is null => new { jsonrpc = "2.0", id, error = new { code = -32602, message = "SECRET_REMOTE_ERROR" } },
+                "tools/call" => new { jsonrpc = "2.0", id, result = callResult },
+                "tools/list" => new { jsonrpc = "2.0", id, result = (object)new { tools = Tools.Select(n => new { name = n, annotations = Annotations.TryGetValue(n, out bool hint) ? new { readOnlyHint = hint } : null, inputSchema = new { type = "object", properties = new { value = new { type = "string" } }, required = new[] { "value" } } }) } },
                 _ => new { jsonrpc = "2.0", id, error = new { code = -32601, message = "unsupported" } }
             };
             if (method == "initialize") response.Headers["Mcp-Session-Id"] = "fixture-session";
@@ -172,10 +215,21 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
             await response.OutputStream.WriteAsync(bytes, _stop.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException) { }
-        finally { response.Close(); }
+        finally
+        {
+            try { response.Close(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+    public async Task StopAsync()
+    {
+        _stop.Cancel();
+        _listener.Close();
+        await _loop;
     }
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _stop.Cancel();
         _listener.Close();
         await _loop;

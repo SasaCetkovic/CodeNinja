@@ -269,6 +269,46 @@ public sealed class McpConnectionsTests
         Assert.Equal("mcp__ok__plain", forward[("ok", "plain")]);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task CallerCancellationAndSharedToolTimeoutDoNotPoisonConnectedServer(bool remote, bool timeout)
+    {
+        using var stdio = new StdioMcpFixture(callDelay: 1.3);
+        await using var http = new HttpMcpFixture { Tools = ["echo"], CallDelay = 1.3 };
+        var server = remote ? new McpServerSettings(Type: "http", Url: http.Url.ToString()) : stdio.Settings;
+        await using var catalog = await McpConnections.ConnectAsync(stdio.Root, Settings(("server", server)));
+        var tool = Assert.Single(McpTools.Create(catalog));
+        Assert.False(tool.ManagesOwnTimeout);
+        Assert.False(tool.PreserveSuccessfulResult);
+        string folder = Path.Combine(stdio.Root, "session");
+        var invoker = new ToolInvoker(folder, "test", new ToolSettings(TimeoutSeconds: timeout ? 1 : 10),
+            new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
+        Microsoft.Extensions.AI.FunctionInvocationContext Context(string value, string id) => new()
+        {
+            Function = tool,
+            Arguments = new Microsoft.Extensions.AI.AIFunctionArguments(new Dictionary<string, object?> { ["value"] = value }),
+            CallContent = new Microsoft.Extensions.AI.FunctionCallContent(id, tool.Name)
+        };
+        using var cancellation = new CancellationTokenSource();
+        var invocation = invoker.InvokeAsync(Context("slow", "slow"), cancellation.Token).AsTask();
+        if (!timeout)
+        {
+            await WaitForAsync(() =>
+            {
+                if (!remote) return stdio.Messages.Any(m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
+                lock (http.Requests) return http.Requests.Any(r => r.Message.GetProperty("method").GetString() == "tools/call");
+            });
+            cancellation.Cancel();
+        }
+        Assert.Equal(timeout ? "error: timed out after 1s" : "error: cancelled",
+            await invocation);
+        Assert.Equal("echo:healthy", await invoker.InvokeAsync(Context("healthy", "healthy"), default));
+        Assert.Single(catalog.Tools);
+    }
+
     internal static async Task WaitForAsync(Func<bool> predicate)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));

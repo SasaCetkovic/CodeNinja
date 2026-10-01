@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
+using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.Mcp;
@@ -26,7 +27,7 @@ public sealed class ReplMcpTests : IDisposable
         }, Mcp: new(servers, ConnectTimeout: 1));
     private Repl Create(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null,
-        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null)
+        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null)
     {
         Directory.CreateDirectory(Project);
         return new Repl(Project, settings, settings.Profiles!["first"],
@@ -34,22 +35,24 @@ public sealed class ReplMcpTests : IDisposable
             clientFactory: factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
             sessionFolder: Sessions, profileName: "first", repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
             repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
-            initialMode: mode, diagnosticsBuffer: buffer);
+            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor);
     }
     private sealed class Handler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
         public Action<int>? OnRequest { get; init; }
         public (string Name, object Arguments)[] Calls { get; init; } = [];
+        public (string Name, object Arguments)[][]? Rounds { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
             OnRequest?.Invoke(Bodies.Count);
-            object delta = Bodies.Count == 1 && Calls.Length > 0 ? new
+            var calls = Rounds is not null && Bodies.Count <= Rounds.Length ? Rounds[Bodies.Count - 1] : Bodies.Count == 1 ? Calls : [];
+            object delta = calls.Length > 0 ? new
             {
-                tool_calls = Calls.Select((call, index) => new
+                tool_calls = calls.Select((call, index) => new
                 {
-                    index, id = $"mcp-call-{index}", type = "function",
+                    index, id = $"mcp-call-{Bodies.Count}-{index}", type = "function",
                     function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
                 }).ToArray()
             } : new { content = "done" };
@@ -62,6 +65,275 @@ public sealed class ReplMcpTests : IDisposable
     }
     private static JsonElement Tools(string body) => JsonDocument.Parse(body).RootElement.GetProperty("tools").Clone();
     private static JsonElement[] Lines(string path) => File.ReadLines(path).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToArray();
+
+    private static string[] Results(string body) => JsonDocument.Parse(body).RootElement.GetProperty("messages").EnumerateArray()
+        .Where(m => m.GetProperty("role").GetString() == "tool").Select(m => m.GetProperty("content").GetString()!).ToArray();
+    private static JsonElement[] Calls(StdioMcpFixture stdio, HttpMcpFixture http) =>
+        stdio.Messages.Concat(http.Requests.Select(r => r.Message))
+            .Where(m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call").ToArray();
+    public static IEnumerable<object?[]> ModeCases()
+    {
+        foreach (bool http in new[] { false, true })
+        foreach (AgentMode mode in new[] { AgentMode.Ask, AgentMode.Plan, AgentMode.Edit })
+        foreach (string? access in new string?[] { null, "read", "write", "exec", "unknown" })
+            yield return [http, mode, access];
+    }
+
+    [Theory]
+    [MemberData(nameof(ModeCases))]
+    public async Task DiscoveredAnnotationsOverridesAndLegacyHintUseSharedGateWithFrozenCatalog(bool remote, AgentMode mode, string? access)
+    {
+        var annotations = new Dictionary<string, bool> { ["read"] = true, ["exec"] = false };
+        using var stdio = new StdioMcpFixture(["read", "exec", "absent"], annotations: annotations);
+        await using var http = new HttpMcpFixture { Tools = ["read", "exec", "absent"], Annotations = annotations };
+        var server = (remote ? new McpServerSettings(Type: "http", Url: http.Url.ToString()) : stdio.Settings)
+            with { Access = access, ReadOnlyHint = true };
+        var handler = new Handler { Calls = [ ("mcp__server__read", new { value = "one" }),
+            ("mcp__server__exec", new { value = "two" }), ("mcp__server__absent", new { value = "three" }) ] };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = server }) with
+        {
+            Hooks = new(PreToolUse: [new("mcp__server__.*", [new(Command: "pre")])],
+                PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
+        };
+        using var repl = Create(settings, handler, mode: mode, executor: executor);
+        var catalog = repl.Tools.Where(t => t.Name.StartsWith("mcp__")).Cast<ToolFunction>().ToArray();
+        foreach (var tool in catalog)
+        {
+            string expected = access is "read" or "write" or "exec" ? access : access is null && tool.Name.EndsWith("__read") ? "read" : "exec";
+            Assert.Equal(expected, ToolFunction.ToolAccess(tool));
+        }
+        string hash = PrefixHashes.Compute(repl.Tools, "", "").Tools;
+        Assert.Equal(0, await repl.RunOneShotAsync("call"));
+        var results = Results(handler.Bodies[1]);
+        for (int i = 0; i < handler.Calls.Length; i++)
+        {
+            var tool = catalog.Single(t => t.Name == handler.Calls[i].Name);
+            bool allowed = mode == AgentMode.Edit || ToolFunction.ToolAccess(tool) == "read";
+            if (allowed) Assert.Contains(Calls(stdio, http), c => c.GetProperty("params").GetProperty("name").GetString() == tool.Name.Split("__")[^1]);
+            else Assert.Equal($"tool call blocked: not available in {mode.ToString().ToLowerInvariant()} mode", results[i]);
+        }
+        int allowedCount = catalog.Count(t => mode == AgentMode.Edit || ToolFunction.ToolAccess(t) == "read");
+        Assert.Equal(allowedCount, Calls(stdio, http).Length);
+        Assert.Equal(allowedCount, executor.Invocations.Count(i => i.Command == "pre"));
+        Assert.Equal(allowedCount, executor.Invocations.Count(i => i.Command == "post"));
+        Assert.Equal(Tools(handler.Bodies[0]).GetRawText(), Tools(handler.Bodies[1]).GetRawText());
+        Assert.Equal(hash, PrefixHashes.Compute(repl.Tools, "", "").Tools);
+    }
+
+    internal static Dictionary<string, object> ResultCases() => new()
+    {
+        ["mixed"] = JsonSerializer.Deserialize<JsonElement>("""
+        {"content":[{"type":"text","text":"first"},{"type":"text","text":"second"},
+          {"type":"image","data":"SECRET_IMAGE","mimeType":"image/png"},
+          {"type":"audio","data":"SECRET_AUDIO","mimeType":"audio/wav"},
+          {"type":"resource","resource":{"uri":"fixture://text","text":"resource text"}},
+          {"type":"resource","resource":{"uri":"fixture://blob","blob":"SECRET_BLOB"}},
+          {"type":"resource_link","name":"link name","title":"link title","uri":"fixture://link","description":"link description"}],
+          "structuredContent":{"answer":42}}
+        """),
+        ["structured"] = new { content = Array.Empty<object>(), structuredContent = new { answer = 42 } },
+        ["empty"] = new { content = Array.Empty<object>() },
+        ["empty-error"] = new { content = Array.Empty<object>(), isError = true },
+        ["tool-error"] = new { content = new[] { new { type = "text", text = "failure" } }, isError = true },
+        ["empty-link-title"] = new { content = new[] { new { type = "resource_link", title = "", name = "link name", uri = "fixture://link" } } },
+        ["unknown-content"] = JsonSerializer.Deserialize<JsonElement>("""{"content":[{"type":"SECRET_DISCRIMINATOR"}]}"""),
+        ["null-content"] = new { content = (object?)null },
+        ["null-content-structured"] = new { content = (object?)null, structuredContent = new { answer = 42 } },
+        ["non-ascii-structured"] = new { content = Array.Empty<object>(), structuredContent = new { name = "Šaša <b>" } }
+    };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConvertedMixedStructuredEmptyAndErrorResultsReachModelWithoutProtocolEnvelope(bool remote)
+    {
+        using var stdio = new StdioMcpFixture(["raw.tool"], results: ResultCases());
+        await using var http = new HttpMcpFixture { Tools = ["raw.tool"], Results = ResultCases() };
+        var handler = new Handler { Calls = ResultCases().Keys.Append("healthy").Select(value => ("mcp__server__raw_tool", (object)new { value })).ToArray() };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString()) : stdio.Settings }) with
+        {
+            Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
+        };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("results"));
+        Assert.Equal(new[] { "first\nsecond\n[image omitted]\n[audio omitted]\nfixture://text\nresource text\n[binary resource omitted]\nlink title\nfixture://link\nlink description\n{\"answer\":42}",
+            "{\"answer\":42}", "", "error:", "error: failure", "link name\nfixture://link",
+            "error: invalid MCP result", "error: invalid MCP result", "{\"answer\":42}", "{\"name\":\"Šaša <b>\"}", "raw.tool:healthy" }, Results(handler.Bodies[1]));
+        Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i =>
+        {
+            var response = i.Payload.GetProperty("tool_response");
+            // Hook stdin escapes non-ASCII object text; compare the same JSON value unescaped.
+            return response.ValueKind == JsonValueKind.String ? response.GetString()
+                : JsonSerializer.Serialize(response, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        }));
+        Assert.DoesNotContain("SECRET_DISCRIMINATOR", handler.Bodies[1]);
+        Assert.All(Calls(stdio, http), c => Assert.Equal("raw.tool", c.GetProperty("params").GetProperty("name").GetString()));
+    }
+
+    private sealed class Executor(Func<string, JsonElement, HookProcessOutput> response) : IHookProcessExecutor
+    {
+        public List<(string Command, JsonElement Payload)> Invocations { get; } = [];
+        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds, CancellationToken cancellationToken = default)
+        {
+            var payload = JsonDocument.Parse(stdinPayload).RootElement.Clone();
+            lock (Invocations) Invocations.Add((command, payload));
+            return Task.FromResult(response(command, payload));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidationMatchingBlockedRewrittenAndPostHooksUseActualSessionPipeline(bool remote)
+    {
+        using var stdio = new StdioMcpFixture(["raw.tool"], results: ResultCases());
+        await using var http = new HttpMcpFixture { Tools = ["raw.tool"], Results = ResultCases() };
+        var executor = new Executor((command, payload) =>
+        {
+            string input = payload.GetProperty("tool_input").GetProperty("value").GetString()!;
+            if (command == "pre" && input == "blocked") return new(2, "", "fixture block", false, TimeSpan.Zero);
+            string output = command == "pre" && input == "rewrite" ? "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"value\":\"mixed\"}}}" :
+                command == "pre" && input == "bad-rewrite" ? "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{\"value\":123}}}" : "{}";
+            return new(0, output, "", false, TimeSpan.Zero);
+        });
+        var hooks = new HookSettings(PreToolUse: [new("^mcp__server__raw_tool$", [new(Command: "pre")]), new("mcp__other__.*", [new(Command: "unmatched")])],
+            PostToolUse: [new("^mcp__server__raw_tool$", [new(Command: "post")])]);
+        var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString()) : stdio.Settings }) with { Hooks = hooks };
+        var handler = new Handler { Calls = [("mcp__server__raw_tool", new { value = 123 }), ("mcp__server__raw_tool", new { value = "blocked" }),
+            ("mcp__server__raw_tool", new { value = "bad-rewrite" }), ("mcp__server__raw_tool", new { value = "rewrite" })] };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("hooks"));
+        var results = Results(handler.Bodies[1]);
+        Assert.StartsWith("error: invalid arguments", results[0]);
+        Assert.Equal("tool call blocked: fixture block", results[1]);
+        Assert.StartsWith("error: invalid arguments", results[2]);
+        Assert.StartsWith("first\nsecond\n[image omitted]", results[3]);
+        var call = Assert.Single(Calls(stdio, http));
+        Assert.Equal("raw.tool", call.GetProperty("params").GetProperty("name").GetString());
+        Assert.Equal("mixed", call.GetProperty("params").GetProperty("arguments").GetProperty("value").GetString());
+        Assert.Equal(3, executor.Invocations.Count(i => i.Command == "pre"));
+        var post = Assert.Single(executor.Invocations, i => i.Command == "post");
+        Assert.Equal("mixed", post.Payload.GetProperty("tool_input").GetProperty("value").GetString());
+        Assert.Equal(results[3], post.Payload.GetProperty("tool_response").GetString());
+        Assert.DoesNotContain(executor.Invocations, i => i.Command == "unmatched");
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task LostServerBeforeOrDuringCallKeepsFrozenToolsAndContinuesSession(bool remote, bool during)
+    {
+        using var stdio = new StdioMcpFixture(["raw.tool"]);
+        using var healthy = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture { Tools = ["raw.tool"] };
+        var handler = new Handler { Rounds = [[("mcp__server__raw_tool", new { value = during ? "die" : "first" })],
+            [("mcp__server__raw_tool", new { value = "later" }), ("mcp__healthy__echo", new { value = "peer" })]], OnRequest = count =>
+            {
+                if (count != 1 || during) return;
+                if (remote) http.StopAsync().GetAwaiter().GetResult(); else stdio.StopAsync().GetAwaiter().GetResult();
+            } };
+        var errors = new StringWriter();
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString(), Headers: new() { ["X-Fixture"] = "SECRET_HEADER" }) : stdio.Settings,
+            ["healthy"] = healthy.Settings }) with { Hooks = new(PostToolUse: [new("mcp__.*", [new(Command: "post")])]) };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, errors: errors, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("lost server"));
+        Assert.Equal(new[] { "error: server unavailable", "error: server unavailable", "echo:peer" }, Results(handler.Bodies[^1]));
+        Assert.Equal(Results(handler.Bodies[^1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
+        Assert.Single(healthy.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
+        Assert.All(handler.Bodies, body => Assert.Equal(Tools(handler.Bodies[0]).GetRawText(), Tools(body).GetRawText()));
+        Assert.DoesNotContain("SECRET_HEADER", errors.ToString());
+        Assert.Equal(0, await repl.RunOneShotAsync("still usable"));
+        Assert.Equal(4, handler.Bodies.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConvertedOutputUsesSharedLimitsSpillAndPostHooks(bool remote)
+    {
+        string full = new string('x', 200);
+        var responses = new Dictionary<string, object> { ["large"] = new { content = new[] { new { type = "text", text = full } } } };
+        using var stdio = new StdioMcpFixture(results: responses);
+        await using var http = new HttpMcpFixture { Tools = ["echo"], Results = responses };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString()) : stdio.Settings }) with
+        {
+            Tools = new(MaxResultChars: 40), Hooks = new(PostToolUse: [new("^mcp__server__echo$", [new(Command: "post")])])
+        };
+        var handler = new Handler { Calls = [("mcp__server__echo", new { value = "large" })] };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("limits"));
+        string result = Assert.Single(Results(handler.Bodies[1]));
+        Assert.Contains("[output truncated:", result);
+        Assert.Equal(result, Assert.Single(executor.Invocations).Payload.GetProperty("tool_response").GetString());
+        Assert.Equal(full, File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(Sessions, repl.Session.SessionId + ".spill")))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemoteProtocolFailureDoesNotPoisonConnection(bool remote)
+    {
+        using var stdio = new StdioMcpFixture(["raw.tool"]);
+        await using var http = new HttpMcpFixture { Tools = ["raw.tool"] };
+        var handler = new Handler { Calls = [("mcp__server__raw_tool", new { value = "protocol-error" }), ("mcp__server__raw_tool", new { value = "healthy" })] };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString()) : stdio.Settings }) with
+        {
+            Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
+        };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("remote rejection"));
+        Assert.Equal(new[] { "error: remote protocol error (-32602)", "raw.tool:healthy" }, Results(handler.Bodies[1]));
+        Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
+    }
+
+    [Theory]
+    [InlineData(429)]
+    [InlineData(403)]
+    [InlineData(503)]
+    public async Task HttpStatusFailureRemainsSanitizedAndAllowsHealthyCall(int status)
+    {
+        await using var http = new HttpMcpFixture { CallStatuses = new() { ["status"] = status } };
+        var handler = new Handler { Calls = [("mcp__server__remote", new { value = "status" }), ("mcp__server__remote", new { value = "healthy" })] };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = new(Type: "http", Url: http.Url.ToString(), Headers: new() { ["X-Fixture"] = "SECRET_HEADER" }) }) with
+        {
+            Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
+        };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("HTTP failure"));
+        Assert.Equal(new[] { $"error: HTTP status {status}", "remote:healthy" }, Results(handler.Bodies[1]));
+        Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
+        Assert.Equal(2, http.Requests.Count(r => r.Message.GetProperty("method").GetString() == "tools/call"));
+    }
+
+    [Fact]
+    public async Task MissingHttpReplyLatchesUnavailableWithoutSendingLaterCallToLiveListener()
+    {
+        await using var http = new HttpMcpFixture();
+        var handler = new Handler { Calls = [("mcp__server__remote", new { value = "no-reply" }), ("mcp__server__remote", new { value = "later" })] };
+        var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
+        var settings = Settings(new() { ["server"] = new(Type: "http", Url: http.Url.ToString()) }) with
+        {
+            Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
+        };
+        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("no reply"));
+        Assert.Equal(new[] { "error: server unavailable", "error: server unavailable" }, Results(handler.Bodies[1]));
+        Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
+        Assert.Single(http.Requests, r => r.Message.GetProperty("method").GetString() == "tools/call");
+        // The listener still handles requests: the latch, rather than an unreachable endpoint,
+        // prevents the second tool call from going onto the wire.
+        using var client = new HttpClient();
+        using var probe = await client.GetAsync(http.Url);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, probe.StatusCode);
+    }
 
     [Fact]
     public async Task ActualModelRequestsContainSortedCanonicalStdioAndHttpToolsFrozenAcrossTurnsProfilesAndListChanged()

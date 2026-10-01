@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -8,14 +9,18 @@ namespace CodeNinja.Mcp;
 
 /// <summary>A frozen, raw MCP tool identity and invocation route. CLI/Tools owns schema composition.</summary>
 public sealed record McpToolDescriptor(string Server, string RawName, string Name, string Description,
-    JsonElement InputSchema, Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
+    JsonElement InputSchema, string Access,
+    Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
 /// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
 public sealed class McpConnections : IAsyncDisposable
 {
     private static readonly TimeSpan ShutdownGrace = TimeSpan.FromMilliseconds(250);
     private sealed record Connected(string Server, McpClient Client, IAsyncDisposable? Transport,
-        IReadOnlyList<McpClientTool> Tools);
+        IReadOnlyList<McpClientTool> Tools, string? Access)
+    {
+        public int Unavailable;
+    }
     private readonly Connected[] _connections;
     private int _disposed;
     public IReadOnlyList<McpToolDescriptor> Tools { get; }
@@ -26,13 +31,52 @@ public sealed class McpConnections : IAsyncDisposable
         var names = McpToolNames.Create(connections.SelectMany(c => c.Tools.Select(t => (c.Server, t.Name))));
         Tools = Array.AsReadOnly(connections.SelectMany(c => c.Tools.Select(t =>
             new McpToolDescriptor(c.Server, t.Name, names[(c.Server, t.Name)], t.Description ?? "",
-                t.ProtocolTool.InputSchema.Clone(), async (arguments, ct) =>
+                t.ProtocolTool.InputSchema.Clone(), EffectiveAccess(c.Access, t.ProtocolTool), async (arguments, ct) =>
                 {
                     ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-                    var result = await c.Client.CallToolAsync(t.Name, arguments, cancellationToken: ct).ConfigureAwait(false);
-                    return JsonSerializer.Serialize(result);
+                    ct.ThrowIfCancellationRequested();
+                    if (Volatile.Read(ref c.Unavailable) != 0 || c.Client.Completion.IsCompleted)
+                        return "error: server unavailable";
+                    try
+                    {
+                        var result = await c.Client.CallToolAsync(t.Name, arguments, cancellationToken: ct).ConfigureAwait(false);
+                        return McpResultFormatter.Format(result);
+                    }
+                    catch (Exception) when (ct.IsCancellationRequested)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        throw;
+                    }
+                    catch (McpProtocolException ex)
+                    {
+                        // A remote JSON-RPC rejection does not close the connection. Never include
+                        // SDK exception messages, which can carry endpoint/header/transport secrets.
+                        return $"error: remote protocol error ({(int)ex.ErrorCode})";
+                    }
+                    catch (HttpRequestException ex) when (ex.StatusCode is not null && !c.Client.Completion.IsCompleted)
+                    {
+                        return $"error: HTTP status {(int)ex.StatusCode}";
+                    }
+                    catch (JsonException)
+                    {
+                        // Deserialization errors may contain untrusted result payloads.
+                        return "error: invalid MCP result";
+                    }
+                    catch (Exception ex) when (ex is ClientTransportClosedException or IOException or HttpRequestException or McpException ||
+                        c.Client.Completion.IsCompleted)
+                    {
+                        Interlocked.Exchange(ref c.Unavailable, 1);
+                        return "error: server unavailable";
+                    }
                 }))).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray());
     }
+
+    private static string EffectiveAccess(string? access, Tool tool) => access switch
+    {
+        "read" or "write" or "exec" => access,
+        null => tool.Annotations?.ReadOnlyHint == true ? "read" : "exec",
+        _ => "exec"
+    };
 
     public static async Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
         Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default)
@@ -128,7 +172,7 @@ public sealed class McpConnections : IAsyncDisposable
             foreach (var tool in filtered) ValidateSchemaKeys(tool.ProtocolTool.InputSchema);
             budget.CancelAfter(Timeout.InfiniteTimeSpan);
             budget.Token.ThrowIfCancellationRequested();
-            return new Connected(server, client, ownedTransport, filtered);
+            return new Connected(server, client, ownedTransport, filtered, settings.Access);
         }
         catch (Exception ex)
         {
