@@ -1,6 +1,7 @@
 using CodeNinja.Config;
 using CodeNinja.CodeIntel;
 using CodeNinja.Hooks;
+using CodeNinja.Mcp;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Search;
@@ -40,10 +41,12 @@ public class Repl : IDisposable
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
     private readonly IReadOnlyList<AITool> _tools;
+    private readonly McpConnections _mcpConnections;
     private readonly ToolSettings _toolSettings;
     private ToolInvoker _toolInvoker;
     private DiagnosticsLog _diagnostics;
     private readonly BufferedHookDiagnostics? _earlyDiagnostics;
+    private readonly McpDiagnosticRouter _mcpDiagnostics;
     private HookRunner _hookRunner = null!;
     private readonly IHookProcessExecutor? _hookExecutor;
     private readonly HookRunner? _customHookRunner;
@@ -169,7 +172,8 @@ public class Repl : IDisposable
         _profileName = profileName ?? FindProfileName(initialProfile);
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
-        _earlyDiagnostics = diagnosticsBuffer;
+        _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
+        _mcpDiagnostics = new McpDiagnosticRouter(_earlyDiagnostics);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
@@ -177,60 +181,80 @@ public class Repl : IDisposable
             ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
         _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
 
-        // Tools and the choke point are built once per session (AD-5, AD-7).
-        _toolSettings = _settings.Tools ?? new ToolSettings();
-        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, message =>
+        _mcpConnections = McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
+            _terminal.WriteError, _mcpDiagnostics, cancellationToken).GetAwaiter().GetResult();
+        try
         {
-            _terminal.WriteError(message);
-            _diagnostics!.Write("skill-warning", new { message });
-        });
-        var skillTool = new ToolFunction(SkillActivation.Name,
-            "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.",
-            SkillActivation.Schema, "read", (args, ct) =>
+            // Tools and the choke point are built once per session (AD-5, AD-7).
+            _toolSettings = _settings.Tools ?? new ToolSettings();
+            var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, message =>
             {
-                var context = FunctionInvokingChatClient.CurrentContext;
-                return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, context,
-                    (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
-            }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
-        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat).Append(skillTool));
-        _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
-        _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
-        _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
-        _requestedMode = initialMode;
+                _terminal.WriteError(message);
+                _diagnostics!.Write("skill-warning", new { message });
+            });
+            var skillTool = new ToolFunction(SkillActivation.Name,
+                "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.",
+                SkillActivation.Schema, "read", (args, ct) =>
+                {
+                    var context = FunctionInvokingChatClient.CurrentContext;
+                    return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, context,
+                        (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
+                }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+            _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat)
+                .Append(skillTool).Concat(McpTools.Create(_mcpConnections)));
+            _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
+            _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
+            _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
+            _requestedMode = initialMode;
 
-        _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
-        // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
-        var (snapshot, repoMapFailure) = repoMap is not null ? (repoMap, null)
-            : deferRepoMap ? (RepoMapSnapshot.Empty, null)
-            : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
-        _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills();
-        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
-        _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
+            _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
+            // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
+            var (snapshot, repoMapFailure) = repoMap is not null ? (repoMap, null)
+                : deferRepoMap ? (RepoMapSnapshot.Empty, null)
+                : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
+            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills();
+            _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
+            _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
-        // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
-        string sessionId = Guid.CreateVersion7().ToString();
-        _store = SessionStore.Create(_sessionFolder, sessionId, () =>
-        {
-            var hashes = CurrentPrefixHashes();
-            _recordedPrefix = hashes;
-            return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
-        });
-        _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store, snapshot);
-        _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
-        var bound = BindSession(_session, _currentProfile, _sessionCallIds);
-        _diagnostics = bound.Diagnostics;
-        _hookRunner = bound.HookRunner;
-        _toolInvoker = bound.ToolInvoker;
-        _currentClient = bound.Client;
-        _provider = bound.Provider;
-        if (repoMapFailure is not null)
-        {
-            WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
+            string sessionId = Guid.CreateVersion7().ToString();
+            _store = SessionStore.Create(_sessionFolder, sessionId, () =>
+            {
+                var hashes = CurrentPrefixHashes();
+                _recordedPrefix = hashes;
+                return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
+            });
+            _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store, snapshot);
+            _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
+            var bound = BindSession(_session, _currentProfile, _sessionCallIds);
+            _diagnostics = bound.Diagnostics;
+            _hookRunner = bound.HookRunner;
+            _toolInvoker = bound.ToolInvoker;
+            _currentClient = bound.Client;
+            _provider = bound.Provider;
+            if (repoMapFailure is not null)
+            {
+                WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            }
+
+            if (!deferRepoMap)
+            {
+                _mcpDiagnostics.Bind(_diagnostics);
+            }
         }
-
-        if (!deferRepoMap)
+        catch
         {
-            _earlyDiagnostics?.DrainTo(_diagnostics);
+            try { _provider?.Dispose(); }
+            finally
+            {
+                try { _store?.Dispose(); }
+                finally
+                {
+                    (cancellationToken.IsCancellationRequested ? _mcpConnections.AbortAsync() : _mcpConnections.DisposeAsync())
+                        .AsTask().GetAwaiter().GetResult();
+                }
+            }
+            throw;
         }
     }
 
@@ -971,7 +995,7 @@ public class Repl : IDisposable
                 WriteRepoMapFailure(_diagnostics, repoMapFailure);
             }
 
-            _earlyDiagnostics?.DrainTo(_diagnostics);
+            _mcpDiagnostics.Bind(_diagnostics);
 
             previousStore.Dispose();
             if (!ReferenceEquals(previousProvider, _provider))
@@ -1027,7 +1051,8 @@ public class Repl : IDisposable
         }
         finally
         {
-            _store.Dispose();
+            try { _store.Dispose(); }
+            finally { _mcpConnections.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
         GC.SuppressFinalize(this);
     }
@@ -1072,6 +1097,26 @@ public class Repl : IDisposable
 
     private PrefixHashes CurrentPrefixHashes() =>
         PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap, _prefixParts.Catalog);
+
+    private sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
+    {
+        private readonly object _lock = new();
+        private IHookDiagnostics? _target;
+
+        public void Write(string kind, object fields)
+        {
+            lock (_lock) (_target ?? buffer).Write(kind, fields);
+        }
+
+        internal void Bind(IHookDiagnostics target)
+        {
+            lock (_lock)
+            {
+                buffer.DrainTo(target);
+                _target = target;
+            }
+        }
+    }
 
     private SkillCatalog DiscoverSkills() =>
         SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, _terminal.WriteError);

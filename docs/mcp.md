@@ -1,0 +1,53 @@
+# MCP servers
+
+CodeNinja connects to configured MCP servers when a REPL starts and exposes their discovered tools to the model. Both local stdio processes and remote Streamable HTTP endpoints are supported.
+
+Configure user servers in `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~/.config/codeninja/settings.json`), or in the project's `.codeninja/settings.json` and `.codeninja/settings.local.json`:
+
+```json
+{
+  "mcp": {
+    "connectTimeout": 10,
+    "servers": {
+      "local": {
+        "type": "stdio",
+        "command": "node",
+        "args": ["server.js", "${SERVER_ARGUMENT}"],
+        "env": { "SERVER_TOKEN": "${SERVER_TOKEN}" }
+      },
+      "remote": {
+        "type": "http",
+        "url": "https://example.com/mcp",
+        "headers": { "Authorization": "Bearer ${MCP_TOKEN}" },
+        "tools": { "allow": ["search", "fetch"], "deny": ["fetch"] }
+      }
+    }
+  }
+}
+```
+
+Native project `.mcp.json` files use `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "local": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["server.py"]
+    }
+  }
+}
+```
+
+Ordinary settings layers merge from user to project to project local to CLI. Servers replace as complete definitions by name; fields from a replaced definition are not retained. Project `.mcp.json` is applied last and wins for matching names, while other layered servers remain. Set the timeout in ordinary settings; omitting it in a higher layer retains the lower-layer value.
+
+`type` is `stdio` or `http`. When omitted, a definition with `url` uses HTTP; otherwise it uses stdio. Stdio requires `command` and runs in the project root, so relative arguments such as `server.py` resolve there. HTTP requires an absolute `http` or `https` URL. `${VAR}` references expand from the CodeNinja process environment in command, arguments, environment values, URL and header values. A missing variable skips that server and reports the server and variable names. Transport errors and untrusted server stderr payloads are omitted from diagnostics to avoid exposing secrets.
+
+`mcp.connectTimeout` is a positive integer in seconds, default **10**. Each server has one startup budget covering connection, initialization and all tool discovery pages. Servers start concurrently. Failed, invalid, missing-variable and timed-out servers warn on stderr and contribute no tools; healthy peers remain usable. Malformed configuration JSON, unknown keys and incorrect document value types follow the strict settings error behavior, with one exception: a `.mcp.json` server entry with a key CodeNinja does not recognize (for example one written for another tool) is skipped with a warning naming the server and key, and the other servers still load. Cancellation aborts startup and releases connected clients.
+
+Filters match **raw server tool names with literal, case-sensitive ordinal membership**. Missing `allow` permits all tools, `allow: []` permits none, and `deny` always wins. Patterns and wildcards are not expanded. Names exposed to the model follow `mcp__<server>__<tool>`, replace characters outside ASCII letters, digits, underscores and hyphens, and are at most 64 characters. Colliding or truncated aliases receive deterministic hash suffixes while invocations retain the original server tool identity.
+
+The complete tool list is canonicalized, sorted and frozen for the lifetime of one REPL instance. Turns, profile switches, interactive `/resume` and server `tools/list_changed` notifications keep that snapshot. A fresh CLI `--resume` starts a new REPL and discovers tools again. Connections remain owned until the REPL is disposed, including cleanup after startup cancellation or constructor failure. There is no hot reload or reconnect.
+
+CodeNinja uses ModelContextProtocol **2.2.0** with its default version negotiation: discovery prefers `2026-07-28` and falls back to initialization at `2025-11-25` for older servers. It advertises no sampling, elicitation or roots capabilities; requests for those methods receive JSON-RPC method-not-found (`-32601`). MCP tools currently use conservative `exec` access metadata and run through the existing argument validation, mode gates, hooks and tool invoker. OAuth setup and richer MCP access/result mapping belong to later work.

@@ -115,8 +115,65 @@ public static class SettingsLoader
             current = MergeSettings(current, cliOverrides);
         }
 
+        // Native project MCP definitions replace complete same-name servers after ordinary layers.
+        string mcpPath = Path.Combine(projectRoot, ".mcp.json");
+        if (File.Exists(mcpPath))
+        {
+            current = current with { Mcp = MergeMcp(current.Mcp, LoadProjectMcpFile(mcpPath, stderr, diagnostics)) };
+        }
+
         return current;
     }
+
+    private static readonly HashSet<string> McpServerKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "command", "url", "type", "access", "args", "env", "headers", "readOnlyHint", "tools"
+    };
+
+    /// <summary>
+    /// Loads native <c>.mcp.json</c>. Syntax and type errors are strict; a server definition with a key
+    /// CodeNinja does not understand (e.g. written for another tool) is skipped with a warning.
+    /// </summary>
+    public static McpSettings LoadProjectMcpFile(string filePath, TextWriter? stderr = null,
+        IHookDiagnostics? diagnostics = null)
+    {
+        JsonDocument document;
+        try { document = JsonDocument.Parse(File.ReadAllText(filePath)); }
+        catch (JsonException ex) { throw new SettingsValidationException(filePath, "syntax", ex.Message); }
+        using (document)
+        {
+            CheckValueKind(filePath, "root", document.RootElement, JsonValueKind.Object);
+            Dictionary<string, McpServerSettings>? servers = null;
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (property.Name != "mcpServers")
+                    throw new SettingsValidationException(filePath, property.Name, $"Unknown key '{property.Name}'");
+                CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
+                servers = new Dictionary<string, McpServerSettings>();
+                foreach (var server in property.Value.EnumerateObject())
+                {
+                    string key = $"mcpServers.{server.Name}";
+                    CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
+                    string? unknown = server.Value.EnumerateObject().Select(p => p.Name)
+                        .FirstOrDefault(name => !McpServerKeys.Contains(name));
+                    if (unknown is not null)
+                    {
+                        string name = SafeMcpLabel(server.Name), field = SafeMcpLabel(unknown);
+                        (stderr ?? Console.Error).WriteLine(
+                            $"warning: MCP server '{name}' in '{filePath}' has unknown key '{field}'; continuing without it");
+                        diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file = filePath });
+                        servers.Remove(server.Name);
+                        continue;
+                    }
+                    ValidateMcpServerObject(filePath, key, server.Value);
+                    servers[server.Name] = server.Value.Deserialize<McpServerSettings>(JsonOptions)!;
+                }
+            }
+            return new McpSettings(Servers: servers);
+        }
+    }
+
+    private static string SafeMcpLabel(string label) => label.ReplaceLineEndings(" ").Replace('\u001b', '_');
 
     /// <summary>
     /// Resolves the user XDG configuration path.
@@ -636,6 +693,11 @@ public static class SettingsLoader
             string key = $"mcp.{property.Name}";
             switch (property.Name.ToLowerInvariant())
             {
+                case "connecttimeout":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    if (!property.Value.TryGetInt32(out int timeout) || timeout <= 0)
+                        throw new SettingsValidationException(filePath, key, "Must be a positive integer number of seconds");
+                    break;
                 case "servers":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
                     foreach (var server in property.Value.EnumerateObject())
@@ -660,6 +722,7 @@ public static class SettingsLoader
             {
                 case "command":
                 case "url":
+                case "type":
                 case "access":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
                     break;
@@ -667,6 +730,7 @@ public static class SettingsLoader
                     CheckStringArray(filePath, key, property.Value);
                     break;
                 case "env":
+                case "headers":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
                     foreach (var envVar in property.Value.EnumerateObject())
                     {
@@ -1107,7 +1171,7 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         var servers = MergeDictionary(lower.Servers, higher.Servers);
-        return new McpSettings(Servers: servers);
+        return new McpSettings(Servers: servers, ConnectTimeout: higher.ConnectTimeout ?? lower.ConnectTimeout);
     }
 
     private static HookSettings? MergeHooksInternal(HookSettings? lower, HookSettings? higher)

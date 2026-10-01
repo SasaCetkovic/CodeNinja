@@ -1,0 +1,283 @@
+using System.Diagnostics;
+using System.Text.Json;
+using CodeNinja.Config;
+using CodeNinja.Mcp;
+using CodeNinja.Tools;
+
+namespace CodeNinja.Tests.Mcp;
+
+public sealed class McpConnectionsTests
+{
+    private static McpSettings Settings(params (string Name, McpServerSettings Settings)[] servers) =>
+        new(servers.ToDictionary(x => x.Name, x => x.Settings));
+
+    [Fact]
+    public async Task SuccessfulCurrentDiscoveryUses20260728WithoutInitialize()
+    {
+        using var fixture = new StdioMcpFixture(currentDiscovery: true);
+        await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("current", fixture.Settings)));
+        Assert.Single(catalog.Tools);
+        Assert.DoesNotContain(fixture.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "initialize");
+        var list = Assert.Single(fixture.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/list");
+        Assert.Equal("2026-07-28", list.GetProperty("params").GetProperty("_meta").GetProperty("io.modelcontextprotocol/protocolVersion").GetString());
+    }
+
+    [Theory]
+    [InlineData(4294968)]
+    [InlineData(int.MaxValue)]
+    public async Task LargePositiveTimeoutStillConnectsHealthyServers(int seconds)
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var catalog = await McpConnections.ConnectAsync(fixture.Root,
+            Settings(("large", fixture.Settings)) with { ConnectTimeout = seconds });
+        Assert.Single(catalog.Tools);
+    }
+
+    [Fact]
+    public async Task NormalStdioDisposalAndCallerCancellationStayBounded()
+    {
+        using var fixture = new StdioMcpFixture();
+        var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("normal", fixture.Settings)));
+        await catalog.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        await WaitForAsync(() => !fixture.Running);
+
+        using var slow = new StdioMcpFixture(delay: 5);
+        using var cancellation = new CancellationTokenSource(200);
+        var clock = Stopwatch.StartNew();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => McpConnections.ConnectAsync(slow.Root,
+            Settings(("slow", slow.Settings)), cancellationToken: cancellation.Token));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+        await WaitForAsync(() => !slow.Running);
+    }
+
+    [Fact]
+    public async Task NormalHttpDisposalAbortsBlockedDeleteAfterShortGrace()
+    {
+        await using var fixture = new HttpMcpFixture { DeleteDelay = 30 };
+        var catalog = await McpConnections.ConnectAsync(".", Settings(("http", new(Type: "http", Url: fixture.Url.ToString()))));
+        var clock = Stopwatch.StartNew();
+        await catalog.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(fixture.Deleted);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+        await catalog.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task MultiPageToolsAreAggregatedBeforeLiteralFiltering()
+    {
+        using var fixture = new StdioMcpFixture(pages: [["first", "deny"], ["second", "hidden"], ["third"]]);
+        var settings = fixture.Settings with { Tools = new(Allow: ["first", "deny", "second", "third"], Deny: ["deny"]) };
+        await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("paged", settings)));
+        Assert.Equal(new[] { "first", "second", "third" }, catalog.Tools.Select(t => t.RawName));
+        var pages = fixture.Messages.Where(m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/list").ToArray();
+        Assert.Equal(3, pages.Length);
+        Assert.Equal("1", pages[1].GetProperty("params").GetProperty("cursor").GetString());
+        Assert.Equal("2", pages[2].GetProperty("params").GetProperty("cursor").GetString());
+    }
+
+    [Fact]
+    public async Task LaterPageUsesRemainingStartupBudgetAndReleasesServer()
+    {
+        using var slow = new StdioMcpFixture(delay: .3, pages: [["first"], ["second"]], laterPageDelay: .7);
+        using var healthy = new StdioMcpFixture();
+        var warnings = new List<string>();
+        await using var catalog = await McpConnections.ConnectAsync(slow.Root,
+            Settings(("slow", slow.Settings), ("healthy", healthy.Settings)) with { ConnectTimeout = 1 }, warnings.Add);
+        Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
+        Assert.Contains("timed out", Assert.Single(warnings));
+        Assert.Equal(2, slow.Messages.Count(m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/list"));
+        await WaitForAsync(() => !slow.Running);
+    }
+
+    [Fact]
+    public async Task InitializeAndDiscoveryShareOneBudgetEvenWhenEachPhaseFitsAlone()
+    {
+        using var slow = new StdioMcpFixture(delay: .6);
+        using var healthy = new StdioMcpFixture();
+        var warnings = new List<string>();
+        await using var catalog = await McpConnections.ConnectAsync(slow.Root,
+            Settings(("slow", slow.Settings), ("healthy", healthy.Settings)) with { ConnectTimeout = 1 }, warnings.Add);
+        Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
+        Assert.Contains("timed out", Assert.Single(warnings));
+        Assert.Contains(slow.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/list");
+        await WaitForAsync(() => !slow.Running);
+    }
+
+    [Fact]
+    public async Task RealStdioFallbackOmitsCapabilitiesRejectsUnsupportedRequestsAndRoutesRawIdentity()
+    {
+        using var fixture = new StdioMcpFixture(["raw.name"], unsupported: true);
+        await using (var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("server", fixture.Settings))))
+        {
+            var tool = Assert.Single(catalog.Tools);
+            Assert.Equal("mcp__server__raw_name", tool.Name);
+            Assert.Contains("raw.name:hello", await tool.Invoke(new Dictionary<string, object?> { ["value"] = "hello" }, default));
+            await WaitForAsync(() => fixture.Messages.Count(m => m.TryGetProperty("error", out _)) == 3);
+            var initialize = Assert.Single(fixture.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "initialize");
+            Assert.Equal("2025-11-25", initialize.GetProperty("params").GetProperty("protocolVersion").GetString());
+            Assert.Empty(initialize.GetProperty("params").GetProperty("capabilities").EnumerateObject());
+            Assert.Contains(fixture.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "server/discover");
+            Assert.All(fixture.Messages.Where(m => m.TryGetProperty("error", out _)), m => Assert.Equal(-32601, m.GetProperty("error").GetProperty("code").GetInt32()));
+        }
+        await WaitForAsync(() => !fixture.Running);
+    }
+
+    [Fact]
+    public async Task StdioAndHttpConnectAndDiscoverInParallelAndReleaseOwnedResources()
+    {
+        using var stdio = new StdioMcpFixture(delay: .35);
+        await using var http = new HttpMcpFixture { Delay = .35 };
+        var clock = Stopwatch.StartNew();
+        await using (var catalog = await McpConnections.ConnectAsync(stdio.Root,
+            Settings(("stdio", stdio.Settings), ("http", new(Type: "http", Url: http.Url.ToString())))))
+        {
+            Assert.Equal(2, catalog.Tools.Count);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1.3), $"Elapsed {clock.Elapsed}");
+            Assert.Equal("2025-11-25", Assert.Single(http.Requests, r => r.Message.GetProperty("method").GetString() == "initialize")
+                .Message.GetProperty("params").GetProperty("protocolVersion").GetString());
+        }
+        await WaitForAsync(() => !stdio.Running);
+        Assert.True(http.Deleted);
+    }
+
+    [Fact]
+    public async Task UrlWithoutTypeUsesHttpAndMixedDefinitionsWarn()
+    {
+        await using var http = new HttpMcpFixture();
+        var warnings = new List<string>();
+        await using var catalog = await McpConnections.ConnectAsync(Path.GetTempPath(), Settings(
+            ("implicit", new(Url: http.Url.ToString())),
+            ("mixed-stdio", new(Type: "stdio", Command: "python3", Url: http.Url.ToString())),
+            ("mixed-http", new(Type: "http", Command: "python3", Url: http.Url.ToString()))), warnings.Add);
+        Assert.Contains(catalog.Tools, t => t.Server == "implicit");
+        Assert.DoesNotContain(catalog.Tools, t => t.Server.StartsWith("mixed", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Contains("'mixed-stdio'", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.Contains("'mixed-http'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExpandsTransportValuesAndUsesProjectWorkingDirectoryWithoutLeakingStderr()
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture();
+        string suffix = Guid.NewGuid().ToString("N");
+        string command = "CN_MCP_CMD_" + suffix, script = "CN_MCP_SCRIPT_" + suffix,
+            secret = "CN_MCP_SECRET_" + suffix, url = "CN_MCP_URL_" + suffix;
+        Environment.SetEnvironmentVariable(command, "python3");
+        Environment.SetEnvironmentVariable(script, fixture.Script);
+        Environment.SetEnvironmentVariable(secret, "private-transport-value");
+        Environment.SetEnvironmentVariable(url, http.Url.ToString());
+        try
+        {
+            var config = fixture.Settings with { Command = "${" + command + "}",
+                Args = ["${" + script + "}", .. fixture.Settings.Args!.Skip(1)],
+                Env = new() { ["CN_MCP_TEST_VALUE"] = "${" + secret + "}" } };
+            var warnings = new List<string>();
+            var diagnostics = new BufferedHookDiagnostics();
+            await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("stdio", config),
+                ("http", new(Type: "http", Url: "${" + url + "}", Headers: new() { ["X-Fixture"] = "${" + secret + "}" }))), warnings.Add, diagnostics);
+            Assert.Equal(2, catalog.Tools.Count);
+            Assert.Equal(fixture.Root, fixture.Messages[0].GetProperty("cwd").GetString());
+            Assert.Equal("private-transport-value", fixture.Messages[0].GetProperty("testEnv").GetString());
+            Assert.All(http.Requests, r => Assert.Equal("private-transport-value", r.Header));
+            Assert.Empty(warnings);
+            var sink = new Sink(); diagnostics.DrainTo(sink);
+            Assert.Contains("server-stderr", sink.Text);
+            Assert.DoesNotContain("SECRET_STDERR", sink.Text);
+            Assert.DoesNotContain("private-transport-value", sink.Text);
+        }
+        finally { foreach (var name in new[] { command, script, secret, url }) Environment.SetEnvironmentVariable(name, null); }
+    }
+
+    [Fact]
+    public async Task FailedSlowMalformedAndMissingVariableServersAreOmittedWhileHealthyPeerSurvives()
+    {
+        using var healthy = new StdioMcpFixture();
+        using var slow = new StdioMcpFixture(delay: 3);
+        using var failed = new StdioMcpFixture(failList: true);
+        var warnings = new List<string>();
+        var sink = new Sink();
+        await using var catalog = await McpConnections.ConnectAsync(healthy.Root,
+            Settings(("healthy", healthy.Settings), ("slow", slow.Settings), ("failed", failed.Settings),
+                ("missing", new(Command: "${CN_MCP_NONEXISTENT_" + Guid.NewGuid().ToString("N") + "}")),
+                ("invalid", new(Type: "secret-invalid-transport")), ("empty", new())) with { ConnectTimeout = 1 },
+            message => { lock (warnings) warnings.Add(message); }, sink);
+        Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
+        Assert.Equal(5, warnings.Count);
+        foreach (var name in new[] { "slow", "failed", "missing", "invalid", "empty" })
+            Assert.Contains(warnings, w => w.Contains($"'{name}'"));
+        Assert.Contains(warnings, w => w.Contains("missing environment variable"));
+        Assert.DoesNotContain("SECRET_ERROR", sink.Text);
+        Assert.DoesNotContain("secret-invalid-transport", string.Join("", warnings));
+        await WaitForAsync(() => !slow.Running && !failed.Running);
+    }
+
+    [Fact]
+    public async Task CallerCancellationPropagatesAndReleasesHealthyAndStartingClients()
+    {
+        using var healthy = new StdioMcpFixture();
+        using var slow = new StdioMcpFixture(delay: 3);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => McpConnections.ConnectAsync(healthy.Root,
+            Settings(("healthy", healthy.Settings), ("slow", slow.Settings)), cancellationToken: cancellation.Token));
+        await WaitForAsync(() => !healthy.Running && !slow.Running);
+    }
+
+    [Fact]
+    public async Task HttpDiscoveryTimeoutAndCallerCancellationDoNotWaitForUnresponsiveSessionCleanup()
+    {
+        await using var slow = new HttpMcpFixture { ListDelay = 5 };
+        var clock = Stopwatch.StartNew();
+        var warnings = new List<string>();
+        await using var omitted = await McpConnections.ConnectAsync(".",
+            Settings(("slow-http", new(Type: "http", Url: slow.Url.ToString()))) with { ConnectTimeout = 1 }, warnings.Add);
+        Assert.Empty(omitted.Tools);
+        Assert.Contains("timed out", Assert.Single(warnings));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+
+        using var stdio = new StdioMcpFixture(delay: 5);
+        await using var healthy = new HttpMcpFixture { DeleteDelay = 5 };
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        clock.Restart();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => McpConnections.ConnectAsync(stdio.Root,
+            Settings(("healthy-http", new(Type: "http", Url: healthy.Url.ToString())), ("slow-stdio", stdio.Settings)),
+            cancellationToken: cancellation.Token));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+        await WaitForAsync(() => !stdio.Running);
+    }
+
+    [Fact]
+    public async Task LiteralOrdinalAllowDenyFiltersPrecedeAliasingAndEmptyAllowExposesNothing()
+    {
+        using var fixture = new StdioMcpFixture(["One", "one", "a.b", "deny"]);
+        var rules = fixture.Settings with { Tools = new(Allow: ["One", "a.b", "deny"], Deny: ["deny"]) };
+        await using (var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("filter", rules))))
+            Assert.Equal(new[] { "One", "a.b" }, catalog.Tools.Select(t => t.RawName).ToArray());
+        await using var empty = await McpConnections.ConnectAsync(fixture.Root,
+            Settings(("empty", fixture.Settings with { Tools = new(Allow: []) })));
+        Assert.Empty(empty.Tools);
+    }
+
+    [Fact]
+    public void AliasesAreUniqueValidBoundedAndIndependentOfOrderIncludingSeparatorAndTruncationCollisions()
+    {
+        (string, string)[] names = [("a.b", "x"), ("a_b", "x"), ("a__b", "c"), ("a", "b__c"),
+            ("server", new string('x', 100) + "a"), ("server", new string('x', 100) + "b"), ("字", "💡"), ("ok", "plain")];
+        var forward = McpToolNames.Create(names); var reverse = McpToolNames.Create(names.Reverse());
+        Assert.Equal(names.Length, forward.Values.Distinct().Count());
+        Assert.All(forward, pair => { Assert.Equal(pair.Value, reverse[pair.Key]); Assert.Matches("^[A-Za-z0-9_-]{1,64}$", pair.Value); });
+        Assert.Equal("mcp__ok__plain", forward[("ok", "plain")]);
+    }
+
+    internal static async Task WaitForAsync(Func<bool> predicate)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (!predicate()) await Task.Delay(20, timeout.Token);
+    }
+    private sealed class Sink : IHookDiagnostics
+    {
+        private readonly List<string> _events = [];
+        public string Text { get { lock (_events) return string.Join("\n", _events); } }
+        public void Write(string kind, object fields) { lock (_events) _events.Add(kind + JsonSerializer.Serialize(fields)); }
+    }
+}
