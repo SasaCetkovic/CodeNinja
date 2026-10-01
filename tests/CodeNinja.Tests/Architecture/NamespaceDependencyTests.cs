@@ -14,13 +14,15 @@ public class NamespaceDependencyTests
 {
     private const string Root = "(root)";
 
-    // Every component of the spine; only Root (Program, composition root) and Cli may reference all of them.
+    // Every component of the spine. Per the spine, Root (Program) and Cli form the composition root and may reference all of them.
     private static readonly string[] AllComponents =
         [Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Config", "Prompts"];
 
     /// <summary>
-    /// The spine diagram as data. Arrows are non-transitive. Config is a leaf every component except Prompts may
-    /// reference. Prompts (embedded prompt variants) belongs to Session's prompt assembly and references nothing.
+    /// The spine diagram and its rule bullets as data (ARCHITECTURE-SPINE.md is the source of truth). Arrows are
+    /// non-transitive. Per the spine, Config is a leaf every component except Prompts may reference, and Prompts
+    /// (embedded prompt variants) is owned by Session, may be referenced only by Session and the composition root,
+    /// and references nothing.
     /// </summary>
     private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
     {
