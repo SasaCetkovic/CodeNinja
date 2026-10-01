@@ -221,4 +221,148 @@ public sealed class RepoMapTests : IDisposable
         var mutable = Assert.IsAssignableFrom<IList<RepoMapEntry>>(map.Entries);
         Assert.Throws<NotSupportedException>(() => mutable.Clear());
     }
+
+    [Theory]
+    [InlineData("test/a.py", true)]
+    [InlineData("TEST/a.py", true)]
+    [InlineData("tests/a.py", true)]
+    [InlineData("Tests/a.py", true)]
+    [InlineData("__tests__/a.py", true)]
+    [InlineData("spec/a.py", true)]
+    [InlineData("specs/a.py", true)]
+    [InlineData("src/tests/a.py", true)]
+    [InlineData("tests/sub/a.py", true)]
+    [InlineData("tests\\sub\\a.py", true)]
+    [InlineData("src/testing/a.py", false)]
+    [InlineData("src/specs_extra/a.py", false)]
+    [InlineData("FooTests.cs", true)]
+    [InlineData("FooTest.cs", true)]
+    [InlineData("src/Latest.cs", false)]
+    [InlineData("src/Contests.cs", false)]
+    [InlineData("src/latesttest.cs", false)]
+    [InlineData("foo_test.go", true)]
+    [InlineData("test_foo.py", true)]
+    [InlineData("foo_test.py", true)]
+    [InlineData("foo_test.rs", true)]
+    [InlineData("tests.rs", true)]
+    [InlineData("foo.test.ts", true)]
+    [InlineData("foo.test.js", true)]
+    [InlineData("foo.test.tsx", true)]
+    [InlineData("foo.test.jsx", true)]
+    [InlineData("foo.spec.ts", true)]
+    [InlineData("foo.spec.js", true)]
+    [InlineData("foo.spec.tsx", true)]
+    [InlineData("foo.spec.jsx", true)]
+    [InlineData("src/OrderService.cs", false)]
+    [InlineData("src/main.py", false)]
+    [InlineData("test.py", false)]
+    public void IsTestPathDetectsDirectorySegmentsAndFileConventions(string path, bool expected)
+    {
+        Assert.Equal(expected, RepoMapBuilder.IsTestPath(path));
+    }
+
+    [Fact]
+    public async Task UbiquitousDefinitionsAreDownWeightedComparedToUniqueDomainDefinitions()
+    {
+        var domain = Write("domain.py", "def UniqueDomain(): pass\n");
+        var u1 = Write("u1.py", "def Format(): pass\n");
+        var u2 = Write("u2.py", "def Format(): pass\n");
+        var u3 = Write("u3.py", "def Format(): pass\n");
+        var u4 = Write("u4.py", "def Format(): pass\n");
+        var u5 = Write("u5.py", "def Format(): pass\n");
+        var caller = Write("caller.py", "def Run():\n    UniqueDomain()\n    Format()\n");
+
+        var builder = new RepoMapBuilder();
+        var map = await builder.BuildAsync(_root, [domain, u1, u2, u3, u4, u5, caller], 10000);
+
+        var domainEntry = map.Entries.Single(e => e.Definition.Name == "UniqueDomain");
+        var ubiquitousEntries = map.Entries.Where(e => e.Definition.Name == "Format").ToArray();
+
+        Assert.Equal(5, ubiquitousEntries.Length);
+        Assert.All(ubiquitousEntries, u => Assert.True(domainEntry.Rank > u.Rank));
+        Assert.Equal("UniqueDomain", map.Entries[0].Definition.Name);
+    }
+
+    [Fact]
+    public async Task TestPathDePrioritization_ProductionDefinitionsOutrankTestDefinitions()
+    {
+        var prod = Write("src/service.py", "def ProductionService(): pass\n");
+        var test = Write("tests/test_service.py", "def TestHelper(): pass\n");
+        var caller = Write("src/app.py", "def App():\n    ProductionService()\n    TestHelper()\n");
+
+        var builder = new RepoMapBuilder();
+        var map = await builder.BuildAsync(_root, [prod, test, caller], 10000);
+
+        var prodEntry = map.Entries.Single(e => e.Definition.Name == "ProductionService");
+        var testEntry = map.Entries.Single(e => e.Definition.Name == "TestHelper");
+
+        Assert.True(prodEntry.Rank > testEntry.Rank);
+        Assert.Equal("ProductionService", map.Entries[0].Definition.Name);
+    }
+
+    [Fact]
+    public async Task TestPathDePrioritization_OutgoingReferencesFromTestFilesAreDownWeighted()
+    {
+        var targetA = Write("src/target_a.py", "def TargetA(): pass\n");
+        var targetB = Write("src/target_b.py", "def TargetB(): pass\n");
+        var prodCaller = Write("src/caller.py", "def ProdCaller(): TargetA()\n");
+        var testCaller = Write("tests/caller_test.py", "def TestCaller(): TargetB()\n");
+
+        var builder = new RepoMapBuilder();
+        var map = await builder.BuildAsync(_root, [targetA, targetB, prodCaller, testCaller], 10000);
+
+        var entryA = map.Entries.Single(e => e.Definition.Name == "TargetA");
+        var entryB = map.Entries.Single(e => e.Definition.Name == "TargetB");
+
+        Assert.True(entryA.Rank > entryB.Rank);
+    }
+
+    [Fact]
+    public async Task AllTestFilesInputProducesFiniteStablyNormalizedPageRankScores()
+    {
+        var testA = Write("tests/test_a.py", "def Alpha(): Beta()\n");
+        var testB = Write("tests/test_b.py", "def Beta(): Alpha()\n");
+
+        var builder = new RepoMapBuilder();
+        var map = await builder.BuildAsync(_root, [testA, testB], 10000);
+
+        Assert.Equal(2, map.Entries.Count);
+        Assert.All(map.Entries, e => Assert.True(double.IsFinite(e.Rank) && e.Rank > 0));
+        Assert.Contains("Alpha", map.Text);
+        Assert.Contains("Beta", map.Text);
+    }
+
+    [Fact]
+    public async Task ReferencesFromTestFilesTransferOnlyAFractionOfTheirRank()
+    {
+        var referenced = Write("src/b.py", "def TargetB(): pass\n");
+        var unreferenced = Write("src/c.py", "def TargetC(): pass\n");
+        var testCaller = Write("tests/caller.py", "def TestCaller(): TargetB()\n");
+
+        var map = await new RepoMapBuilder().BuildAsync(_root, [referenced, unreferenced, testCaller], 10000);
+
+        var b = map.Entries.Single(e => e.Definition.Name == "TargetB").Rank;
+        var c = map.Entries.Single(e => e.Definition.Name == "TargetC").Rank;
+        // Without the 0.1 source multiplier the test caller would lift TargetB by ~8.5% over TargetC.
+        Assert.InRange(b / c, 1.0, 1.02);
+    }
+
+    [Fact]
+    public async Task UnreferencedTestDefinitionsOrderAfterProductionDefinitions()
+    {
+        // "spec/" sorts before "src/" by path, so only test de-prioritization puts production first.
+        var spec = Write("spec/a.py", "def SpecHelper(): pass\n");
+        var prod = Write("src/z.py", "def Production(): pass\n");
+
+        var map = await new RepoMapBuilder().BuildAsync(_root, [spec, prod], 10000);
+
+        Assert.Equal(["Production", "SpecHelper"], map.Entries.Select(e => e.Definition.Name));
+    }
+
+    [Fact]
+    public void CodeIntelSettingsDefaultRepoMapTokensIs4096()
+    {
+        var settings = new CodeNinja.Config.CodeIntelSettings();
+        Assert.Equal(4096, settings.RepoMapTokens);
+    }
 }

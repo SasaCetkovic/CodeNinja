@@ -6,8 +6,10 @@ namespace CodeNinja.CodeIntel;
 /// <summary>
 /// Builds a definition/reference graph from supplied files using the shared registry and captures.
 /// Discovery belongs to the caller. Each reference transfers weight from its innermost declaration
-/// (or a file node for top-level references) equally to all definitions of that exact name.
-/// PageRank uses damping 0.85, uniform teleportation and uniform redistribution of dangling weight.
+/// (or a file node for top-level references) to definitions of that name, down-weighted for ubiquitous names and test paths.
+/// Each node's outgoing weight is normalized by its resolved reference count, so mass removed by down-weighting
+/// returns to teleportation instead of being re-concentrated on the remaining edges (DW-48).
+/// PageRank uses damping 0.85, personalized teleportation and dangling redistribution de-prioritizing test files.
 /// </summary>
 public sealed class RepoMapBuilder
 {
@@ -62,12 +64,35 @@ public sealed class RepoMapBuilder
         var byFile = definitions.Select((d, i) => (Definition: d, Index: i))
             .GroupBy(d => d.Definition.FilePath, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-        var edges = Enumerable.Range(0, definitions.Length + parsed.Count)
+        var distinctFileCounts = definitions
+            .GroupBy(d => d.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Select(d => d.FilePath).Distinct(StringComparer.Ordinal).Count(), StringComparer.Ordinal);
+        var fileIsTest = parsed
+            .Select(p => IsTestPath(Path.GetRelativePath(root, p.Path)))
+            .ToArray();
+        var defIsTest = definitions
+            .Select(d => IsTestPath(Path.GetRelativePath(root, d.FilePath)))
+            .ToArray();
+
+        var totalNodes = definitions.Length + parsed.Count;
+        var v = new double[totalNodes];
+        for (var i = 0; i < definitions.Length; i++)
+            v[i] = defIsTest[i] ? 0.1 : 1.0;
+        for (var i = 0; i < parsed.Count; i++)
+            v[definitions.Length + i] = fileIsTest[i] ? 0.1 : 1.0;
+
+        var sumV = v.Sum();
+        for (var i = 0; i < totalNodes; i++)
+            v[i] /= sumV;
+
+        var edges = Enumerable.Range(0, totalNodes)
             .Select(_ => new SortedDictionary<int, double>()).ToArray();
+        var resolvedReferences = new double[totalNodes];
         for (var fileIndex = 0; fileIndex < parsed.Count; fileIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var file = parsed[fileIndex];
+            var sourceMultiplier = fileIsTest[fileIndex] ? 0.1 : 1.0;
             var local = byFile.GetValueOrDefault(file.Path) ?? [];
             var declarationNames = local.Select(d => (d.Definition.Name, d.Definition.NameRange)).ToHashSet();
             foreach (var reference in file.Result.Captures
@@ -79,21 +104,29 @@ public sealed class RepoMapBuilder
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!byName.TryGetValue(reference.Name, out var targets)) continue;
+                var distinctFileCount = distinctFileCounts[reference.Name];
                 var owner = local.Where(d => d.Definition.DeclarationRange.Start.Offset <= reference.NameRange.Start.Offset
                         && d.Definition.DeclarationRange.End.Offset >= reference.NameRange.End.Offset)
                     .OrderBy(d => d.Definition.DeclarationRange.End.Offset - d.Definition.DeclarationRange.Start.Offset)
                     .ThenBy(d => d.Index).Select(d => (int?)d.Index).FirstOrDefault();
-                var outgoing = edges[owner ?? definitions.Length + fileIndex];
+                var source = owner ?? definitions.Length + fileIndex;
+                resolvedReferences[source] += 1.0;
+                var outgoing = edges[source];
                 foreach (var target in targets)
-                    outgoing[target] = outgoing.GetValueOrDefault(target) + 1.0 / targets.Length;
+                {
+                    var targetMultiplier = defIsTest[target] ? 0.1 : 1.0;
+                    var weight = (1.0 / (targets.Length * distinctFileCount)) * sourceMultiplier * targetMultiplier;
+                    outgoing[target] = outgoing.GetValueOrDefault(target) + weight;
+                }
             }
         }
 
-        var ranks = Rank(edges, cancellationToken);
+        var ranks = Rank(edges, resolvedReferences, v, cancellationToken);
         var entries = definitions.Select((definition, index) => new RepoMapEntry(definition,
                 Path.GetRelativePath(root, definition.FilePath).Replace(Path.DirectorySeparatorChar, '/'), ranks[index]))
             // Equal ranks have a stable path/location/name order even in symmetric cycles.
             .OrderByDescending(e => Math.Round(e.Rank, 12))
+            .ThenBy(e => IsTestPath(e.RelativePath) ? 1 : 0)
             .ThenBy(e => e.RelativePath, StringComparer.Ordinal)
             .ThenBy(e => e.Definition.NameRange.Start.Offset)
             .ThenBy(e => e.Definition.Kind, StringComparer.Ordinal)
@@ -119,23 +152,67 @@ public sealed class RepoMapBuilder
         return included.Count == 0 ? RepoMapSnapshot.Empty : new RepoMapSnapshot(text.ToString(), included);
     }
 
-    private static double[] Rank(SortedDictionary<int, double>[] edges, CancellationToken cancellationToken)
+    private static readonly HashSet<string> TestDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "test", "tests", "__tests__", "spec", "specs"
+    };
+
+    public static bool IsTestPath(string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return false;
+        var normalized = relativePath.Replace('\\', '/');
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return false;
+
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            if (TestDirectoryNames.Contains(segments[i]))
+                return true;
+        }
+
+        var fileName = segments[^1];
+        // C# suffixes are case-sensitive so names like Latest.cs or Contests.cs stay production files.
+        return fileName.EndsWith("Tests.cs", StringComparison.Ordinal)
+            || fileName.EndsWith("Test.cs", StringComparison.Ordinal)
+            || fileName.EndsWith("_test.go", StringComparison.OrdinalIgnoreCase)
+            || (fileName.StartsWith("test_", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".py", StringComparison.OrdinalIgnoreCase))
+            || fileName.EndsWith("_test.py", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith("_test.rs", StringComparison.OrdinalIgnoreCase)
+            || fileName.Equals("tests.rs", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".test.ts", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".test.js", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".test.tsx", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".test.jsx", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".spec.ts", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".spec.js", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".spec.tsx", StringComparison.OrdinalIgnoreCase)
+            || fileName.EndsWith(".spec.jsx", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double[] Rank(SortedDictionary<int, double>[] edges, double[] resolvedReferences, double[] v,
+        CancellationToken cancellationToken)
     {
         const double damping = 0.85;
         var count = edges.Length;
-        var ranks = Enumerable.Repeat(1.0 / count, count).ToArray();
+        var ranks = (double[])v.Clone();
         var totals = edges.Select(e => e.Values.Sum()).ToArray();
         for (var iteration = 0; iteration < 100; iteration++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var dangling = Enumerable.Range(0, count).Where(i => totals[i] == 0).Sum(i => ranks[i]);
-            var next = Enumerable.Repeat((1 - damping + damping * dangling) / count, count).ToArray();
+            // Down-weighted edges carry less than a full reference; the remainder teleports like dangling mass.
+            var leaked = Enumerable.Range(0, count).Where(i => totals[i] > 0)
+                .Sum(i => ranks[i] * Math.Max(0, 1 - totals[i] / resolvedReferences[i]));
+            var next = new double[count];
+            var teleportDangling = 1 - damping + damping * (dangling + leaked);
+            for (var i = 0; i < count; i++)
+                next[i] = teleportDangling * v[i];
             for (var source = 0; source < count; source++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (totals[source] == 0) continue;
                 foreach (var (target, weight) in edges[source])
-                    next[target] += damping * ranks[source] * weight / totals[source];
+                    next[target] += damping * ranks[source] * weight / resolvedReferences[source];
             }
             var difference = Enumerable.Range(0, count).Sum(i => Math.Abs(next[i] - ranks[i]));
             ranks = next;

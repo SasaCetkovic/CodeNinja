@@ -207,5 +207,5 @@ public record McpToolAllowDenySettings(
 /// Tree-sitter code intelligence configuration (AD-12).
 /// </summary>
 public record CodeIntelSettings(
-    [property: JsonPropertyName("repoMapTokens")] int? RepoMapTokens = 1024
+    [property: JsonPropertyName("repoMapTokens")] int? RepoMapTokens = 4096
 );

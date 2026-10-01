@@ -56,7 +56,7 @@ public class SettingsPrecedenceAndMergeTests
         Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
         try
         {
-            Assert.Equal(1024, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+            Assert.Equal(4096, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
             var layers = new[] { Path.Combine(xdg, "codeninja", "settings.json"),
                 Path.Combine(project, ".codeninja", "settings.json"), Path.Combine(project, ".codeninja", "settings.local.json") };
             foreach (var layer in layers)
@@ -196,7 +196,7 @@ public class SettingsPrecedenceAndMergeTests
         Assert.True(claude.Hooks);
         Assert.True(claude.Skills);
         Assert.True(claude.Agents);
-        Assert.Equal(1024, codeIntel.RepoMapTokens);
+        Assert.Equal(4096, codeIntel.RepoMapTokens);
     }
 
     [Fact]

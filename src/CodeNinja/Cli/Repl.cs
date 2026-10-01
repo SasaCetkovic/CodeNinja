@@ -1145,7 +1145,7 @@ public class Repl : IDisposable
     {
         try
         {
-            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken)
+            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, cancellationToken)
                 .ConfigureAwait(false);
             return (snapshot ?? RepoMapSnapshot.Empty, null);
         }
