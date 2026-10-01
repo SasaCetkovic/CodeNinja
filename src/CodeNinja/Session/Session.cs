@@ -126,7 +126,8 @@ public class Session
                 var clone = new ChatMessage(msg.Role, msg.Contents.ToList())
                 {
                     MessageId = msg.MessageId,
-                    AuthorName = msg.AuthorName
+                    AuthorName = msg.AuthorName,
+                    CreatedAt = msg.CreatedAt
                 };
                 if (msg.AdditionalProperties != null)
                 {

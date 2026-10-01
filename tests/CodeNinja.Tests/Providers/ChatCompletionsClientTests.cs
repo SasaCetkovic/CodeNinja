@@ -11,6 +11,30 @@ namespace CodeNinja.Tests.Providers;
 
 public class ChatCompletionsClientTests
 {
+    [Theory]
+    [InlineData("https://custom-one.example/v1", "custom")]
+    [InlineData("https://api.deepseek.com/v1", "deepseek")]
+    public async Task OriginForMatchesStreamingAndAggregatedStampsWithoutChangingProviderClassification(string endpoint, string provider)
+    {
+        var profile = new Profile(ModelId: "model", Provider: new(endpoint));
+        using var http = new HttpClient(new DelegatingTestHandler((_, _) => Task.FromResult(
+            CreateSseResponse("""{"choices":[{"delta":{"content":"answer"}}]}"""))));
+        using var client = new ChatCompletionsClient(http, profile);
+        Assert.Equal(provider, client.Provider);
+        Assert.Equal(provider, client.Metadata.ProviderName);
+        string expected = ChatCompletionsClient.OriginFor(profile);
+        if (provider == "deepseek") Assert.Equal("deepseek|model|chat-completions", expected);
+        else
+        {
+            Assert.NotEqual(expected, ChatCompletionsClient.OriginFor(profile with { Provider = new("https://custom-two.example/v1") }));
+            Assert.Equal(expected, ChatCompletionsClient.OriginFor(profile with { Provider = new(endpoint + "/") }));
+        }
+        await foreach (var update in client.GetStreamingResponseAsync([new(ChatRole.User, "go")]))
+            Assert.Equal(expected, update.AdditionalProperties!["cn.origin"]);
+        var response = await client.GetResponseAsync([new(ChatRole.User, "go")]);
+        Assert.Equal(expected, response.Messages[0].AdditionalProperties!["cn.origin"]);
+    }
+
     private sealed class DelegatingTestHandler : HttpMessageHandler
     {
         public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Handler { get; set; }
@@ -1543,4 +1567,3 @@ public class ChatCompletionsClientTests
         Assert.Equal(1, requestCount);
     }
 }
-

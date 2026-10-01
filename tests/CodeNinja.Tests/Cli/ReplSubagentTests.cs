@@ -1,5 +1,6 @@
 using System.Net;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -9,6 +10,7 @@ using CodeNinja.Hooks;
 using CodeNinja.Prompts;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Skills;
 using CodeNinja.Tools;
 using CodeNinja.Tests.Mcp;
 using Microsoft.Extensions.AI;
@@ -94,6 +96,13 @@ public sealed class ReplSubagentTests : IDisposable
         .Where(m => m.GetProperty("role").GetString() == role).ToArray();
     private static string Prefix(JsonElement request) => Assert.Single(Messages(request, "system")).GetProperty("content").GetString()!;
     private static string Result(JsonElement request) => Messages(request, "tool")[^1].GetProperty("content").GetString()!;
+    private static string ModeContext(string task)
+    {
+        int start = task.IndexOf("<cn-context kind=\"mode\">", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        const string closing = "</cn-context>";
+        return task[start..(task.IndexOf(closing, start, StringComparison.Ordinal) + closing.Length)];
+    }
     private static JsonElement[] Lines(string path) => File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
 
     [Theory]
@@ -437,7 +446,6 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fork")]
     [InlineData("type")]
     [InlineData("profile")]
     [InlineData("unknown context")]
@@ -451,6 +459,310 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
         Assert.Single(_clients);
         Assert.Empty(Directory.EnumerateFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+    }
+
+    [Fact]
+    public async Task ForkCopiesCompleteCommittedHistoryAndSkillsPersistsUnitsAndSeedsPrivateCallIds()
+    {
+        string skillDir = Directory.CreateDirectory(Path.Combine(Project, ".agents", "skills", "test")).FullName;
+        File.WriteAllText(Path.Combine(skillDir, "SKILL.md"), "---\nname: test\ndescription: Fork skill\n---\nACTIVATED PARENT SKILL BODY");
+        string file = Path.Combine(Project, "read.txt");
+        File.WriteAllText(file, "PARENT TOOL CONTENT");
+        var parent = new Handler(Call("Skill", new { name = "test" }, "parent-skill"),
+            Call("Read", new { file_path = file }, "parent-read", "COMMITTED INTERMEDIATE", "COMMITTED REASONING"),
+            Call("Agent", new { description = "fork", prompt = "fork task", context = "fork" }, "spawn", "SPAWNING INTERMEDIATE", "SPAWNING REASONING"), Text("root answer"));
+        var child = new Handler(Call("Skill", new { name = "test" }, "child-skill"),
+            Call("Read", new { file_path = file }, "parent-read"), Text("fork final"));
+        using var repl = Create(parent, [child]);
+        var inheritedUser = new ChatMessage(ChatRole.User, "EARLIER USER")
+        {
+            MessageId = "earlier-user-id", AuthorName = "earlier-author", CreatedAt = DateTimeOffset.Parse("2026-10-01T12:34:56Z"),
+            AdditionalProperties = new() { ["metadata"] = "inherited" }
+        };
+        repl.Session.CommitUserMessage(inheritedUser);
+        repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, [new TextContent("EARLIER ANSWER"),
+            new FunctionCallContent("earlier-a", "Glob", new Dictionary<string, object?> { ["pattern"] = "*" }),
+            new FunctionCallContent("earlier-b", "Glob", new Dictionary<string, object?> { ["pattern"] = "*" })]),
+            [new(ChatRole.Tool, [new FunctionResultContent("earlier-a", "EARLIER RESULT A")]),
+                new(ChatRole.Tool, [new FunctionResultContent("earlier-b", "EARLIER RESULT B")])]);
+        Assert.Equal(0, await repl.RunOneShotAsync("CURRENT PARENT USER"));
+
+        var inheritedWire = parent.Requests[2].GetProperty("messages").EnumerateArray().Select(m => m.GetRawText()).ToArray();
+        var childWire = child.Requests[0].GetProperty("messages").EnumerateArray().ToArray();
+        Assert.Equal(inheritedWire, childWire[..^1].Select(m => m.GetRawText()));
+        Assert.Equal(parent.Requests[2].GetProperty("tools").GetRawText(), child.Requests[0].GetProperty("tools").GetRawText());
+        Assert.Contains("ACTIVATED PARENT SKILL BODY", child.Requests[0].GetRawText());
+        Assert.DoesNotContain("SPAWNING", child.Requests[0].GetRawText());
+        Assert.DoesNotContain("spawn", child.Requests[0].GetProperty("messages").GetRawText());
+        Assert.DoesNotContain(ChildPrompt, Prefix(child.Requests[0]));
+        string task = childWire[^1].GetProperty("content").GetString()!;
+        Assert.StartsWith(AgentMode.Ask.ContextBlock()[..^"</cn-context>".Length], ModeContext(task));
+        Assert.Contains("Effective writeScope:", ModeContext(task));
+        Assert.Contains("intersection", task);
+        Assert.DoesNotContain("kind=\"git\"", task);
+        Assert.EndsWith("fork task", task);
+        Assert.Equal("fork final", Result(parent.Requests[^1]));
+        Assert.Equal("Skill already loaded: \"test\"", Result(child.Requests[1]));
+        Assert.Single(child.Requests.Select(Prefix).Distinct());
+        Assert.Equal(1, _mapBuilds);
+        Assert.NotSame(_clients[0].Ids, _clients[1].Ids);
+        Assert.Contains("parent-read", _clients[1].Ids);
+        string repaired = Messages(child.Requests[^1], "assistant")[^1].GetProperty("tool_calls")[0].GetProperty("id").GetString()!;
+        Assert.NotEqual("parent-read", repaired);
+        Assert.Contains(repaired, _clients[1].Ids);
+        Assert.DoesNotContain(repaired, _clients[0].Ids);
+        Assert.Equal(repaired, Messages(child.Requests[^1], "tool")[^1].GetProperty("tool_call_id").GetString());
+
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store)
+        {
+            Assert.Equal(9, loaded.Units.Count);
+            Assert.Equal("EARLIER USER", loaded.Units[0].Messages[0].Text);
+            var copiedUser = loaded.Units[0].Messages[0];
+            Assert.Equal(inheritedUser.MessageId, copiedUser.MessageId);
+            Assert.Equal(inheritedUser.AuthorName, copiedUser.AuthorName);
+            Assert.Equal(inheritedUser.CreatedAt, copiedUser.CreatedAt);
+            Assert.Equal("inherited", copiedUser.AdditionalProperties!["metadata"]!.ToString());
+            Assert.Equal("EARLIER ANSWER", loaded.Units[1].Messages[0].Text);
+            Assert.Equal(2, Assert.IsType<AssistantExchangeUnit>(loaded.Units[1]).FunctionResults.Count);
+            Assert.Contains("CURRENT PARENT USER", loaded.Units[2].Messages[0].Text);
+            Assert.Contains("ACTIVATED PARENT SKILL BODY", Assert.IsType<AssistantExchangeUnit>(loaded.Units[3]).FunctionResults[0].Contents.OfType<FunctionResultContent>().Single().Result!.ToString());
+            Assert.Equal("parent-read", Assert.IsType<AssistantExchangeUnit>(loaded.Units[4]).FunctionResults[0].Contents.OfType<FunctionResultContent>().Single().CallId);
+            Assert.EndsWith("fork task", loaded.Units[5].Messages[0].Text);
+            Assert.Equal(PrefixHashes.Hash(""), loaded.Header.Prefix.TypePrompt);
+        }
+        Assert.True(child.Disposed);
+        Assert.False(parent.Disposed);
+        Assert.DoesNotContain("fork final", _stdout.ToString() + _stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData("same", true, true)]
+    [InlineData("provider", true, false)]
+    [InlineData("custom-provider", true, false)]
+    [InlineData("model", false, false)]
+    [InlineData("protocol", false, false)]
+    public async Task ForkFiltersReasoningForResolvedOriginWithoutChangingParentAndKeepsParentPrefix(string difference, bool readable, bool protectedData)
+    {
+        var settings = Settings();
+        var source = settings.Profiles!["parent"];
+        settings.Profiles["child"] = source with
+        {
+            ModelId = difference == "model" ? "other-model" : source.ModelId,
+            Provider = difference switch
+            {
+                "provider" => new("https://api.deepseek.com/v1", "key"),
+                "custom-provider" => new("https://other-custom.example/v1", "key"),
+                _ => source.Provider
+            },
+            Protocol = difference == "protocol" ? "other-protocol" : source.Protocol,
+            PromptVariant = "qwen",
+            EditFormat = "unsupported-child-format"
+        };
+        var parent = new Handler(Agent(new { description = "fork", prompt = "task", context = "fork", model = "CHILD" }));
+        var child = new Handler(Text("done"));
+        using var repl = Create(parent, [child], settings: settings);
+        var reasoning = new TextReasoningContent("READABLE PARENT REASONING") { ProtectedData = "OPAQUE PARENT REASONING" };
+        var assistant = new ChatMessage(ChatRole.Assistant, [reasoning, new TextContent("ORDINARY PARENT TEXT"),
+            new FunctionCallContent("committed", "Glob", new Dictionary<string, object?> { ["pattern"] = "*" })])
+        {
+            AdditionalProperties = new() { [ReasoningStripper.OriginKey] = ChatCompletionsClient.OriginFor(source) }
+        };
+        repl.Session.CommitUserMessage(new(ChatRole.User, "history"));
+        repl.Session.CommitAssistantExchange(assistant, [new(ChatRole.Tool, [new FunctionResultContent("committed", "COMMITTED RESULT")])]);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(Prefix(parent.Requests[0]), Prefix(child.Requests[0]));
+        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim(), Prefix(child.Requests[0]));
+        Assert.Equal(parent.Requests[0].GetProperty("tools").GetRawText(), child.Requests[0].GetProperty("tools").GetRawText());
+        Assert.Equal(readable, child.Requests[0].GetRawText().Contains("READABLE PARENT REASONING", StringComparison.Ordinal));
+        Assert.Contains("ORDINARY PARENT TEXT", child.Requests[0].GetRawText());
+        Assert.Contains("COMMITTED RESULT", child.Requests[0].GetRawText());
+        Assert.Equal("parent", repl.CurrentProfileName);
+        Assert.Same(assistant, repl.Session.ExchangeUnits[1].Messages[0]);
+        Assert.Equal("READABLE PARENT REASONING", reasoning.Text);
+        Assert.Equal("OPAQUE PARENT REASONING", reasoning.ProtectedData);
+        Assert.Contains("READABLE PARENT REASONING", parent.Requests[^1].GetRawText());
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store)
+        {
+            var copied = loaded.Units[1].Messages[0].Contents.OfType<TextReasoningContent>().SingleOrDefault();
+            Assert.Equal(readable ? reasoning.Text : null, copied?.Text);
+            Assert.Equal(protectedData ? reasoning.ProtectedData : null, copied?.ProtectedData);
+            Assert.Equal("child", loaded.Header.Profile);
+            Assert.Equal(PrefixHashes.Hash(PromptVariants.GetVariant("glm").Trim()), loaded.Header.Prefix.Variant);
+        }
+    }
+
+    [Fact]
+    public async Task SiblingForksHaveIdenticalCommittedHistoryAndIsolatedTasksAndResults()
+    {
+        string batch = JsonSerializer.Serialize(new { choices = new[] { new { delta = new
+        {
+            content = "SPAWNING TEXT", reasoning_content = "SPAWNING REASONING",
+            tool_calls = new[] { "pending-glob", "a", "b" }.Select((name, index) => new
+            {
+                index, id = name == "pending-glob" ? "in-progress-glob" : "spawn-" + name, type = "function",
+                function = new { name = name == "pending-glob" ? "Glob" : "Agent", arguments = name == "pending-glob"
+                    ? JsonSerializer.Serialize(new { pattern = "*" })
+                    : JsonSerializer.Serialize(new { description = name, prompt = "task-" + name, context = "fork" }) }
+            }).ToArray()
+        } } } });
+        int arrived = 0;
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Rendezvous(int _, CancellationToken token)
+        {
+            if (Interlocked.Increment(ref arrived) == 2) bothStarted.TrySetResult();
+            return bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        var first = new Handler(Text("FIRST FINAL")) { OnRequestAsync = Rendezvous };
+        var second = new Handler(Text("SECOND FINAL")) { OnRequestAsync = Rendezvous };
+        var parent = new Handler(batch);
+        using var repl = Create(parent, [first, second]);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "COMMITTED HISTORY"));
+        repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, "COMMITTED ANSWER"));
+        Assert.Equal(0, await repl.RunOneShotAsync("CURRENT USER"));
+        Assert.Equal(2, arrived);
+        var expected = parent.Requests[0].GetProperty("messages").EnumerateArray().Select(m => m.GetRawText()).ToArray();
+        foreach (var handler in new[] { first, second })
+        {
+            var request = Assert.Single(handler.Requests);
+            Assert.Equal(expected, request.GetProperty("messages").EnumerateArray().SkipLast(1).Select(m => m.GetRawText()));
+            Assert.DoesNotContain("SPAWNING", request.GetRawText());
+            Assert.DoesNotContain("spawn-", request.GetProperty("messages").GetRawText());
+            Assert.DoesNotContain("in-progress-glob", request.GetProperty("messages").GetRawText());
+            Assert.True(handler.Disposed);
+        }
+        Assert.NotSame(_clients[1].Ids, _clients[2].Ids);
+        var results = Messages(parent.Requests[^1], "tool").Where(m => m.GetProperty("tool_call_id").GetString()!.StartsWith("spawn-", StringComparison.Ordinal))
+            .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString());
+        Assert.Equal(new[] { "FIRST FINAL", "SECOND FINAL" }, results.Values.OrderBy(v => v));
+        foreach (int suffix in new[] { 1, 2 })
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + "." + suffix + ".jsonl"));
+            using (store)
+            {
+                Assert.Equal(5, loaded.Units.Count);
+                Assert.Equal("COMMITTED HISTORY", loaded.Units[0].Messages[0].Text);
+                Assert.Equal("COMMITTED ANSWER", loaded.Units[1].Messages[0].Text);
+                Assert.Contains("CURRENT USER", loaded.Units[2].Messages[0].Text);
+                Assert.EndsWith("task-" + loaded.Header.SpawnCallId![^1], loaded.Units[3].Messages[0].Text);
+                Assert.Equal(results[loaded.Header.SpawnCallId!], loaded.Units[4].Messages[0].Text);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Ask, false, false)]
+    [InlineData(AgentMode.Plan, false, true)]
+    [InlineData(AgentMode.Plan, true, false)]
+    [InlineData(AgentMode.Edit, false, true)]
+    [InlineData(AgentMode.Edit, true, false)]
+    public async Task ForkTaskAnnouncesModeAndEffectiveIntersectingScopesAndGateEnforcesThem(AgentMode mode, bool emptyScope, bool allowed)
+    {
+        string relative = ".agents/plans/fork.md";
+        string[] scope = emptyScope ? [] : [relative];
+        var parent = new Handler(Agent(new { description = "scope", prompt = "task", context = "fork", writeScope = scope }));
+        var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("done"));
+        using var repl = Create(parent, [child], mode);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string task = Messages(child.Requests[0], "user")[^1].GetProperty("content").GetString()!;
+        var expected = new List<IReadOnlyList<string>> { scope, ModeGate.DefaultEditScope };
+        if (mode == AgentMode.Ask) expected.Add(Array.Empty<string>());
+        else if (mode == AgentMode.Plan) expected.Add(ModeGate.PlanScope);
+        Assert.Equal(mode.ContextBlock()[..^"</cn-context>".Length] +
+            " Effective writeScope: writes must satisfy every scope array (intersection): " + JsonSerializer.Serialize(expected) +
+            ". The mode gate remains authoritative.</cn-context>", ModeContext(task));
+        Assert.DoesNotContain("kind=\"writeScope\"", task);
+        Assert.Equal(allowed, File.Exists(Path.Combine(Project, relative)));
+        Assert.Equal(!allowed, Result(child.Requests[^1]).StartsWith("error:") || Result(child.Requests[^1]).StartsWith("tool call blocked:"));
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store) Assert.Equal(task, loaded.Units[1].Messages[0].Text);
+    }
+
+    [Fact]
+    public async Task CancellationAfterChildAllocationStopsInheritedHistoryBeforeAnyChildRequest()
+    {
+        using var cancel = new CancellationTokenSource();
+        var parent = new Handler(Agent(new { description = "fork", prompt = "task", context = "fork" }));
+        using var repl = Create(parent, []);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "FIRST INHERITED UNIT"));
+        repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, "SECOND INHERITED UNIT"));
+        bool cancelledAfterAllocation = false;
+        SessionStoreFaults.FailWrites(repl.Session.Store!, text =>
+        {
+            if (text.Contains("\"kind\":\"childSpawned\"", StringComparison.Ordinal))
+            {
+                cancelledAfterAllocation = true;
+                cancel.Cancel();
+            }
+            return false;
+        }, () => new IOException("No write should fail"));
+        Assert.Equal(1, await repl.RunOneShotAsync("go", cancel.Token));
+        Assert.True(cancelledAfterAllocation);
+        Assert.Single(_clients);
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store) Assert.Empty(loaded.Units);
+        Assert.Contains(repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
+            result => result.Result?.ToString() == "error: cancelled");
+    }
+
+    [Fact]
+    public async Task NewlyActivatedForkSkillStaysUnloadedInParentAndSibling()
+    {
+        string skillDir = Directory.CreateDirectory(Path.Combine(Project, ".agents", "skills", "child-only")).FullName;
+        File.WriteAllText(Path.Combine(skillDir, "SKILL.md"), "---\nname: child-only\ndescription: Isolated activation\n---\nISOLATED CHILD SKILL BODY");
+        string batch = JsonSerializer.Serialize(new { choices = new[] { new { delta = new
+        {
+            tool_calls = new[] { "a", "b" }.Select((name, index) => new
+            {
+                index, id = "spawn-" + name, type = "function",
+                function = new { name = "Agent", arguments = JsonSerializer.Serialize(new { description = name, prompt = "task-" + name, context = "fork" }) }
+            }).ToArray()
+        } } } });
+        var firstActivated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = new Handler(Call("Skill", new { name = "child-only" }, "activate-child"), Text("FIRST FINAL"))
+        {
+            OnRequest = (count, _) => { if (count == 2) firstActivated.TrySetResult(); }
+        };
+        var second = new Handler(Call("Glob", new { pattern = "*" }, "sibling-read"), Text("SECOND FINAL"))
+        {
+            OnRequestAsync = (_, token) => firstActivated.Task.WaitAsync(TimeSpan.FromSeconds(5), token)
+        };
+        var parent = new Handler(batch, Call("Skill", new { name = "child-only" }, "activate-parent"), Text("root answer"));
+        using var repl = Create(parent, [first, second]);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.StartsWith("Skill activated: \"child-only\"", Result(first.Requests[1]));
+        Assert.StartsWith("Skill activated: \"child-only\"", Result(parent.Requests[2]));
+        Assert.DoesNotContain("ISOLATED CHILD SKILL BODY", parent.Requests[1].GetRawText());
+        Assert.DoesNotContain("ISOLATED CHILD SKILL BODY", second.Requests[^1].GetRawText());
+        var loadedStates = new Dictionary<string, HashSet<string>>();
+        foreach (int suffix in new[] { 1, 2 })
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + "." + suffix + ".jsonl"));
+            using (store) loadedStates[loaded.Header.SpawnCallId!] = SkillActivation.LoadedIdentities(loaded.Units.SelectMany(u => u.Messages));
+        }
+        string activatedTask = Messages(first.Requests[0], "user")[^1].GetProperty("content").GetString()!;
+        string siblingTask = Messages(second.Requests[0], "user")[^1].GetProperty("content").GetString()!;
+        Assert.Contains("child-only", loadedStates["spawn-" + activatedTask[^1]]);
+        Assert.DoesNotContain("child-only", loadedStates["spawn-" + siblingTask[^1]]);
+    }
+
+    [Theory]
+    [InlineData("src/allowed.cs", true)]
+    [InlineData("src/outside.cs", false)]
+    public async Task ForkCannotBroadenRestrictiveInheritedParentScope(string relative, bool allowed)
+    {
+        var parent = new Handler(Agent(new { description = "scope", prompt = "task", context = "fork", writeScope = new[] { "**" } }));
+        var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        // Root CLI currently has no write-scope option. Install the gate through a test-only reflection seam.
+        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            new ModeGate(Project, editScope: ["src/allowed.cs"]) { Mode = AgentMode.Edit });
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string block = ModeContext(Messages(child.Requests[0], "user")[^1].GetProperty("content").GetString()!);
+        Assert.Contains("Effective writeScope: writes must satisfy every scope array (intersection): [[\"**\"],[\"src/allowed.cs\"]]", block);
+        Assert.Equal(allowed, File.Exists(Path.Combine(Project, relative)));
+        Assert.Equal(!allowed, Result(child.Requests[^1]).StartsWith("error:"));
     }
 
     [Fact]

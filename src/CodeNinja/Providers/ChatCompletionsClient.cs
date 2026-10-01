@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
@@ -24,6 +25,7 @@ public class ChatCompletionsClient : IChatClient
     private readonly HttpClient _httpClient;
     private readonly Profile _profile;
     private readonly string _provider;
+    private readonly string _originProvider;
     private readonly string _modelId;
     private readonly string _protocol;
     private readonly int _maxRetries;
@@ -49,6 +51,7 @@ public class ChatCompletionsClient : IChatClient
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _profile = profile ?? throw new ArgumentNullException(nameof(profile));
         _provider = ResolveProvider(profile, provider);
+        _originProvider = ResolveOriginProvider(profile, _provider);
         _modelId = profile.ModelId ?? "default";
         _protocol = string.IsNullOrWhiteSpace(profile.Protocol) ? "chat-completions" : profile.Protocol;
         _maxRetries = maxRetries >= 0 ? maxRetries : 3;
@@ -73,7 +76,7 @@ public class ChatCompletionsClient : IChatClient
         ArgumentNullException.ThrowIfNull(chatMessages);
 
         string effectiveModelId = options?.ModelId ?? _modelId;
-        string origin = $"{_provider}|{effectiveModelId}|{_protocol}";
+        string origin = $"{_originProvider}|{effectiveModelId}|{_protocol}";
 
         HttpResponseMessage? response = null;
         int attempt = 0;
@@ -362,7 +365,7 @@ public class ChatCompletionsClient : IChatClient
 
         string? messageId = null;
         string effectiveModelId = options?.ModelId ?? _modelId;
-        string origin = $"{_provider}|{effectiveModelId}|{_protocol}";
+        string origin = $"{_originProvider}|{effectiveModelId}|{_protocol}";
         ChatFinishReason? finishReason = null;
 
         foreach (var update in updates)
@@ -873,7 +876,7 @@ public class ChatCompletionsClient : IChatClient
             return false;
         }
 
-        string currentOrigin = $"{_provider}|{targetModelId}|{_protocol}";
+        string currentOrigin = $"{_originProvider}|{targetModelId}|{_protocol}";
         return !string.Equals(originStr, currentOrigin, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -921,10 +924,20 @@ public class ChatCompletionsClient : IChatClient
     public static string OriginFor(Profile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        string provider = ResolveProvider(profile, null);
+        string provider = ResolveOriginProvider(profile, ResolveProvider(profile, null));
         string modelId = profile.ModelId ?? "default";
         string protocol = string.IsNullOrWhiteSpace(profile.Protocol) ? "chat-completions" : profile.Protocol;
         return $"{provider}|{modelId}|{protocol}";
+    }
+
+    private static string ResolveOriginProvider(Profile profile, string provider)
+    {
+        if (provider != "custom" || string.IsNullOrWhiteSpace(profile.Provider?.Endpoint)) return provider;
+        // Classification remains "custom"; reasoning provenance must distinguish its actual endpoint.
+        string endpoint = profile.Provider.Endpoint.TrimEnd('/');
+        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+            endpoint = uri.AbsoluteUri.TrimEnd('/');
+        return "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint)));
     }
 
     private static string ResolveProvider(Profile profile, string? explicitProvider)

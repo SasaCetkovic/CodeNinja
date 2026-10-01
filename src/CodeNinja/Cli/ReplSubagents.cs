@@ -5,6 +5,7 @@ using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Prompts;
+using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
@@ -22,7 +23,7 @@ public partial class Repl
     private readonly object _childStatusLock = new();
 
     private ToolFunction CreateAgentTool() => new("Agent",
-        "Delegate an independent task to a fresh sub-agent and return its final answer. Children have no parent history; delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs.",
+        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs.",
         """
         {"type":"object","properties":{
           "description":{"type":"string","minLength":1},
@@ -32,13 +33,14 @@ public partial class Repl
           "model":{"type":"string"},
           "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
         },"required":["description","prompt"],"additionalProperties":false}
-        """, "read", RunFreshChildAsync, managesOwnTimeout: true);
+        """, "read", RunChildAsync, managesOwnTimeout: true);
 
-    private async Task<string> RunFreshChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
+    private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         string? context = ToolArgs.GetString(arguments, "context");
-        if (context is not null && context != "fresh")
-            return $"error: Agent context '{context}' is unsupported; only fresh context is available";
+        if (context is not null && context is not ("fresh" or "fork"))
+            return $"error: Agent context '{context}' is unsupported; supported contexts are fresh and fork";
+        bool fork = context == "fork";
         if (!string.IsNullOrEmpty(ToolArgs.GetString(arguments, "subagent_type")))
             return "error: Agent subagent_type is unsupported; reusable agent types are not available";
         string description = ToolArgs.GetString(arguments, "description")!;
@@ -49,6 +51,11 @@ public partial class Repl
         var parent = _session;
         var parentStore = _store;
         var catalog = _skillCatalog;
+        // Capture only committed history, before yielding. The entire active spawn unit is absent,
+        // so sibling forks receive the same history even while their calls run concurrently.
+        var snapshot = fork ? parent.ForkSnapshot() : [];
+        var parentParts = _prefixParts;
+        var parentPrefix = _currentPrefix;
         string? requestedProfile = ToolArgs.GetString(arguments, "model");
         string profileName = requestedProfile is null ? _profileName : CanonicalProfileName(requestedProfile);
         Profile profile;
@@ -73,7 +80,7 @@ public partial class Repl
         var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)AgentMode.Edit);
         var childGate = new ModeGate(_projectRoot, _gate.ReadOnlyPrefixes, scope,
             delegationDepth: 1, inheritedScopes: _gate.WriteScopes) { Mode = mode };
-        var parts = _prefixParts with
+        var parts = fork ? parentParts : parentParts with
         {
             Variant = PromptVariants.GetVariant(profile.PromptVariant).Trim(),
             TypePrompt = DefaultSubagentPrompt
@@ -83,6 +90,11 @@ public partial class Repl
         using var childStore = AllocateChild(parent.SessionId, profileName, parts, spawnCallId);
         parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
         var child = new Session.Session(_projectRoot, profile, childStore.SessionId, childStore, parent.RepoMap);
+        foreach (var unit in ForkExchangeUnits(ReasoningStripper.Strip(snapshot, ChatCompletionsClient.OriginFor(profile))))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            child.CommitUnit(unit);
+        }
         childStore.AppendModeEvent(mode.ToWire());
         var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
         var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
@@ -101,7 +113,7 @@ public partial class Repl
         var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
         int toolCount = 0;
         string outcome = "failed";
-        var bound = CreateClient(profile, new HashSet<string>(StringComparer.Ordinal), invoker, diagnostics);
+        var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics);
         try
         {
             var ficc = (FunctionInvokingChatClient)bound.Pipeline;
@@ -112,11 +124,15 @@ public partial class Repl
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
             ChildStatus(child.SessionId, $"started: {OneLineStatus(description)} (profile '{OneLineStatus(profileName)}')");
-            var blocks = new List<string> { mode.ContextBlock(), await GitContextAsync(cancellationToken).ConfigureAwait(false) };
-            if (scope is not null)
-                blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
+            var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock() };
+            if (!fork)
+            {
+                blocks.Add(await GitContextAsync(cancellationToken).ConfigureAwait(false));
+                if (scope is not null)
+                    blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
+            }
             var loop = new TurnLoop(child, bound.Pipeline, SilentChildTerminal.Instance, tools, invoker);
-            var result = await loop.RunTurnAsync(prompt, PromptAssembler.BuildStablePrefix(parts), cancellationToken, blocks).ConfigureAwait(false);
+            var result = await loop.RunTurnAsync(prompt, fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts), cancellationToken, blocks).ConfigureAwait(false);
             if (result.IsCancelled)
             {
                 outcome = "cancelled";
@@ -139,6 +155,36 @@ public partial class Repl
             try { ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))"); }
             finally { DisposeIfNotCurrent(bound.Provider); }
         }
+    }
+
+    private static IEnumerable<ExchangeUnit> ForkExchangeUnits(IReadOnlyList<ChatMessage> snapshot)
+    {
+        for (int i = 0; i < snapshot.Count; i++)
+        {
+            var message = snapshot[i];
+            if (message.Role == ChatRole.User)
+                yield return new UserExchangeUnit(message);
+            else if (message.Role == ChatRole.Assistant)
+            {
+                var results = new List<ChatMessage>();
+                while (i + 1 < snapshot.Count && snapshot[i + 1].Role == ChatRole.Tool)
+                    results.Add(snapshot[++i]);
+                yield return new AssistantExchangeUnit(message, results);
+            }
+            else
+                throw new InvalidOperationException($"Unexpected committed fork message role '{message.Role}'.");
+        }
+    }
+
+    private static string ForkModeContext(ModeGate gate)
+    {
+        var scopes = gate.WriteScopes.ToList();
+        if (gate.Mode == AgentMode.Ask) scopes.Add(Array.Empty<string>());
+        else if (gate.Mode == AgentMode.Plan) scopes.Add(ModeGate.PlanScope);
+        const string closingTag = "</cn-context>";
+        return gate.Mode.ContextBlock()[..^closingTag.Length] +
+            " Effective writeScope: writes must satisfy every scope array (intersection): " +
+            JsonSerializer.Serialize(scopes) + ". The mode gate remains authoritative." + closingTag;
     }
 
     private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId)
