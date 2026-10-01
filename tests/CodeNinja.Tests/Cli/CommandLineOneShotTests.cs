@@ -729,4 +729,116 @@ public sealed class CommandLineOneShotTests : IDisposable
         };
         await Task.Yield();
     }
+
+    [Fact]
+    public void OneShot_MalformedClaudeSettings_LogsWarningToStderr_AndBuffersDiagnosticEventIntoSessionLog()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
+
+        // Create a malformed .claude/settings.json
+        string claudeDir = Path.Combine(_projectRoot, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        string claudeSettingsFile = Path.Combine(claudeDir, "settings.json");
+        File.WriteAllText(claudeSettingsFile, "{ invalid json content");
+
+        try
+        {
+            var (exitCode, stdout, stderr) = RunMain("-p", "hello with malformed claude settings");
+
+            Assert.Equal(0, exitCode);
+            Assert.Contains("Mock answer", stdout);
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderr);
+
+            // Find the latest session
+            string? latestSession = SessionStore.FindLatest(SessionFolder, null);
+            Assert.NotNull(latestSession);
+
+            string sessionId = Path.GetFileNameWithoutExtension(latestSession!);
+            string logFilePath = Path.Combine(SessionFolder, sessionId + ".log.jsonl");
+
+            Assert.True(File.Exists(logFilePath), $"Diagnostics log file should exist at {logFilePath}");
+
+            string[] logLines = File.ReadAllLines(logFilePath);
+            Assert.NotEmpty(logLines);
+
+            // Verify at least one line is of kind "hook" containing the claude settings error
+            bool foundHookDiagnostic = false;
+            foreach (var line in logLines)
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.TryGetProperty("kind", out var kindProp) && kindProp.GetString() == "hook")
+                {
+                    foundHookDiagnostic = true;
+                    Assert.True(doc.RootElement.TryGetProperty("file", out var fileProp));
+                    Assert.Contains("settings.json", fileProp.GetString());
+                    Assert.True(doc.RootElement.TryGetProperty("error", out _));
+                }
+            }
+
+            Assert.True(foundHookDiagnostic, "Expected to find a diagnostic event with kind='hook' in session log file.");
+        }
+        finally
+        {
+            if (File.Exists(claudeSettingsFile))
+            {
+                File.Delete(claudeSettingsFile);
+            }
+        }
+    }
+
+    [Fact]
+    public void OneShot_Resume_WithMalformedClaudeSettings_DrainsToResumedSessionLog_NoPlaceholderLogLeaked()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
+
+        // Turn 1: Initial one-shot run without malformed settings
+        var (exitCode1, stdout1, _) = RunMain("-p", "First prompt");
+        Assert.Equal(0, exitCode1);
+
+        string? initialSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(initialSession);
+        string sessionId = Path.GetFileNameWithoutExtension(initialSession!);
+        string resumedLogFilePath = Path.Combine(SessionFolder, sessionId + ".log.jsonl");
+
+        // Now create a malformed .claude/settings.json
+        string claudeDir = Path.Combine(_projectRoot, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        string claudeSettingsFile = Path.Combine(claudeDir, "settings.json");
+        File.WriteAllText(claudeSettingsFile, "{ invalid json for resume");
+
+        try
+        {
+            // Turn 2: Resume session
+            var (exitCode2, stdout2, stderr2) = RunMain("--resume", sessionId, "-p", "Second prompt");
+            Assert.Equal(0, exitCode2);
+            Assert.Contains("Warning: Failed to parse Claude settings file", stderr2);
+
+            // Ensure no other log files were created in SessionFolder (no leaked placeholder logs)
+            var logFiles = Directory.GetFiles(SessionFolder, "*.log.jsonl");
+            Assert.Single(logFiles);
+            Assert.Equal(resumedLogFilePath, logFiles[0]);
+
+            // Resumed log file contains the drained hook diagnostic
+            string[] logLines = File.ReadAllLines(resumedLogFilePath);
+            bool foundHookDiagnostic = false;
+            foreach (var line in logLines)
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (doc.RootElement.TryGetProperty("kind", out var kindProp) && kindProp.GetString() == "hook")
+                {
+                    foundHookDiagnostic = true;
+                    Assert.Equal(sessionId, doc.RootElement.GetProperty("session").GetString());
+                }
+            }
+
+            Assert.True(foundHookDiagnostic, "Expected early diagnostics to be drained into the resumed session log.");
+        }
+        finally
+        {
+            if (File.Exists(claudeSettingsFile))
+            {
+                File.Delete(claudeSettingsFile);
+            }
+        }
+    }
 }

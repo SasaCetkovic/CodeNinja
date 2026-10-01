@@ -176,6 +176,8 @@ public class EnvironmentCheckerTests
     [InlineData("ripgrep")]
     [InlineData("ripgrep version unknown")]
     [InlineData("garbage")]
+    [InlineData("garbage 1.2")]
+    [InlineData("ripgrep\n\nPCRE2 10.42")]
     [InlineData("ripgrep 99999999999.0.0")]
     public void CheckEnvironment_WhenRipgrepSucceedsWithUnparseableVersion_ReturnsExitCode2WithRawOutput(string rgOutput)
     {
@@ -216,6 +218,37 @@ public class EnvironmentCheckerTests
             isMacOS: () => false);
 
         var result = checker.CheckEnvironment();
+
+        Assert.True(result.Success);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("garbage 1.2")]
+    [InlineData("ripgrep\n\nPCRE2 10.42")]
+    public void CheckRipgrep_WhenVersionNotAtStartOfOutput_ReturnsExitCode2(string rgOutput)
+    {
+        var runner = new FakeProcessRunner();
+        runner.Responses["rg --version"] = new ProcessResult(0, rgOutput, "");
+
+        var checker = new EnvironmentChecker(processRunner: runner);
+        var result = checker.CheckRipgrep();
+
+        Assert.False(result.Success);
+        Assert.Equal(2, result.ExitCode);
+        Assert.NotNull(result.ErrorMessage);
+        Assert.Contains("rg version could not be parsed", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void CheckRipgrep_WhenValidVersionAtStart_ReturnsSuccess()
+    {
+        var runner = new FakeProcessRunner();
+        runner.Responses["rg --version"] = new ProcessResult(0, "ripgrep 15.1.0", "");
+
+        var checker = new EnvironmentChecker(processRunner: runner);
+        var result = checker.CheckRipgrep();
 
         Assert.True(result.Success);
         Assert.Equal(0, result.ExitCode);

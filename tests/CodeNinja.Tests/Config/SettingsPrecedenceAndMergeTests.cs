@@ -198,4 +198,68 @@ public class SettingsPrecedenceAndMergeTests
         Assert.True(claude.Agents);
         Assert.Equal(1024, codeIntel.RepoMapTokens);
     }
+
+    [Fact]
+    public void SearchSettings_GranularMerge_EmptySearchObjectPreservesLowerLayer()
+    {
+        var lower = new Settings(Search: new SearchSettings(RespectIgnore: true));
+        var root = Directory.CreateTempSubdirectory("cn-search-settings-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{\"search\":{}}");
+            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
+            var merged = SettingsLoader.MergeSettings(lower, higher);
+            Assert.True(merged.Search?.RespectIgnore);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void SearchSettings_GranularMerge_ExplicitFalseOverridesLowerLayerTrue()
+    {
+        var lower = new Settings(Search: new SearchSettings(RespectIgnore: true));
+        var root = Directory.CreateTempSubdirectory("cn-search-settings-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{\"search\":{\"respectIgnore\":false}}");
+            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
+            var merged = SettingsLoader.MergeSettings(lower, higher);
+            Assert.False(merged.Search?.RespectIgnore);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void CodeIntelSettings_GranularMerge_EmptyObjectPreservesLowerLayer()
+    {
+        var lower = new Settings(CodeIntel: new CodeIntelSettings(RepoMapTokens: 2048));
+        var root = Directory.CreateTempSubdirectory("cn-codeintel-settings-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{\"codeIntel\":{}}");
+            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
+            var merged = SettingsLoader.MergeSettings(lower, higher);
+            Assert.Equal(2048, merged.CodeIntel?.RepoMapTokens);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void CodeIntelSettings_GranularMerge_ExplicitZeroOverridesLowerLayer()
+    {
+        var lower = new Settings(CodeIntel: new CodeIntelSettings(RepoMapTokens: 2048));
+        var root = Directory.CreateTempSubdirectory("cn-codeintel-settings-").FullName;
+        try
+        {
+            var path = Path.Combine(root, "settings.json");
+            File.WriteAllText(path, "{\"codeIntel\":{\"repoMapTokens\":0}}");
+            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
+            var merged = SettingsLoader.MergeSettings(lower, higher);
+            Assert.Equal(0, merged.CodeIntel?.RepoMapTokens);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 }

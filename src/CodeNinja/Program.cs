@@ -121,7 +121,7 @@ public class Program
                     ?? settings.Profiles?.GetValueOrDefault(profileName)
                     ?? new Profile();
                 using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true);
+                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, diagnosticsBuffer: request.DiagnosticsBuffer);
 
                 if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode))
                 {
@@ -134,7 +134,7 @@ public class Program
             {
                 Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
                 using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode);
+                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, diagnosticsBuffer: request.DiagnosticsBuffer);
 
                 return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
             }
@@ -154,7 +154,7 @@ public class Program
             Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
             ITerminal terminal = CreateInteractiveTerminal();
             using var terminalScope = terminal as IDisposable;
-            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask);
+            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, diagnosticsBuffer: request.DiagnosticsBuffer);
             return repl.RunAsync().GetAwaiter().GetResult();
         }
 
@@ -165,7 +165,7 @@ public class Program
             ?? new Profile();
         ITerminal resumeTerminal = CreateInteractiveTerminal();
         using var resumeTerminalScope = resumeTerminal as IDisposable;
-        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true))
+        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, diagnosticsBuffer: request.DiagnosticsBuffer))
         {
             // An explicit --mode wins; otherwise the latest recorded mode is restored.
             if (!repl.Resume(request.ResumeId, request.ProfileName, request.Mode))

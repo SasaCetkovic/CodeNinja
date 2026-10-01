@@ -185,17 +185,89 @@ public static class SettingsLoader
         settings = WithUnsetHookKeysNormalized(settings, root);
         settings = WithUnsetClaudeKeysNormalized(settings, root);
         settings = WithUnsetJevKeysNormalized(settings, root);
-        // CodeIntel currently has one setting. An empty object supplies no override; unlike
-        // the record default, an explicitly supplied zero must replace the lower budget.
-        if (settings.CodeIntel != null)
-        {
-            var codeIntel = root.EnumerateObject().Last(property =>
-                string.Equals(property.Name, "codeIntel", StringComparison.OrdinalIgnoreCase)).Value;
-            if (!codeIntel.EnumerateObject().Any(property =>
-                string.Equals(property.Name, "repoMapTokens", StringComparison.OrdinalIgnoreCase)))
-                settings = settings with { CodeIntel = null };
-        }
+        settings = WithUnsetSearchKeysNormalized(settings, root);
+        settings = WithUnsetCodeIntelKeysNormalized(settings, root);
         return settings;
+    }
+
+    private static Settings WithUnsetSearchKeysNormalized(Settings settings, JsonElement root)
+    {
+        if (settings.Search == null)
+        {
+            return settings;
+        }
+
+        JsonElement? searchElement = null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "search", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                searchElement = property.Value;
+            }
+        }
+
+        if (searchElement == null)
+        {
+            return settings;
+        }
+
+        bool hasRespectIgnore = false;
+        foreach (var property in searchElement.Value.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "respectIgnore", StringComparison.OrdinalIgnoreCase))
+            {
+                hasRespectIgnore = true;
+                break;
+            }
+        }
+
+        return settings with
+        {
+            Search = new SearchSettings(
+                RespectIgnore: hasRespectIgnore ? settings.Search.RespectIgnore : null
+            )
+        };
+    }
+
+    private static Settings WithUnsetCodeIntelKeysNormalized(Settings settings, JsonElement root)
+    {
+        if (settings.CodeIntel == null)
+        {
+            return settings;
+        }
+
+        JsonElement? codeIntelElement = null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "codeIntel", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object)
+            {
+                codeIntelElement = property.Value;
+            }
+        }
+
+        if (codeIntelElement == null)
+        {
+            return settings;
+        }
+
+        bool hasRepoMapTokens = false;
+        foreach (var property in codeIntelElement.Value.EnumerateObject())
+        {
+            if (string.Equals(property.Name, "repoMapTokens", StringComparison.OrdinalIgnoreCase))
+            {
+                hasRepoMapTokens = true;
+                break;
+            }
+        }
+
+        return settings with
+        {
+            CodeIntel = new CodeIntelSettings(
+                RepoMapTokens: hasRepoMapTokens ? settings.CodeIntel.RepoMapTokens : null
+            )
+        };
     }
 
     /// <summary>
@@ -983,7 +1055,9 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return higher; // Simple object with one property
+        return new SearchSettings(
+            RespectIgnore: higher.RespectIgnore ?? lower.RespectIgnore
+        );
     }
 
     private static ClaudeSettings? MergeClaude(ClaudeSettings? lower, ClaudeSettings? higher)
@@ -1001,7 +1075,9 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return higher;
+        return new CodeIntelSettings(
+            RepoMapTokens: higher.RepoMapTokens ?? lower.RepoMapTokens
+        );
     }
 
     private static JevSettings? MergeJev(JevSettings? lower, JevSettings? higher)

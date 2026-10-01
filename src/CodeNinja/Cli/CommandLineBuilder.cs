@@ -21,7 +21,8 @@ public sealed record CliRequest(
     bool Resume,
     string? ResumeId,
     string? Prompt = null,
-    AgentMode? Mode = null);
+    AgentMode? Mode = null,
+    BufferedHookDiagnostics? DiagnosticsBuffer = null);
 
 public static class CommandLineBuilder
 {
@@ -135,7 +136,8 @@ public static class CommandLineBuilder
                     cliOverrides = new Settings(DefaultProfile: profileName);
                 }
 
-                var settings = SettingsLoader.Load(projectRoot, cliOverrides);
+                var diagnosticsBuffer = new BufferedHookDiagnostics();
+                var settings = SettingsLoader.Load(projectRoot, cliOverrides, diagnostics: diagnosticsBuffer);
 
                 Profile? resolvedProfile = null;
                 if (!string.IsNullOrEmpty(profileName))
@@ -174,7 +176,8 @@ public static class CommandLineBuilder
                     resume,
                     string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
                     prompt,
-                    mode));
+                    mode,
+                    diagnosticsBuffer));
             }
             catch (SettingsValidationException ex)
             {

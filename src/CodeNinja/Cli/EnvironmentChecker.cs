@@ -91,7 +91,7 @@ public class EnvironmentChecker
                 2);
         }
 
-        var match = Regex.Match(result.StandardOutput, @"(?:ripgrep\s+)?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?");
+        var match = Regex.Match(result.StandardOutput, @"^\s*(?:ripgrep\s+)?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?");
         if (!match.Success || !int.TryParse(match.Groups["major"].Value, out int majorVersion))
         {
             return new CheckResult(

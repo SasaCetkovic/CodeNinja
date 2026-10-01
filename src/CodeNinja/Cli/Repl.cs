@@ -39,6 +39,7 @@ public class Repl : IDisposable
     private readonly ToolSettings _toolSettings;
     private ToolInvoker _toolInvoker;
     private DiagnosticsLog _diagnostics;
+    private readonly BufferedHookDiagnostics? _earlyDiagnostics;
     private HookRunner _hookRunner = null!;
     private readonly IHookProcessExecutor? _hookExecutor;
     private readonly HookRunner? _customHookRunner;
@@ -145,7 +146,8 @@ public class Repl : IDisposable
         RepoMapSnapshot? repoMap = null,
         bool deferRepoMap = false,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        BufferedHookDiagnostics? diagnosticsBuffer = null)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -159,6 +161,7 @@ public class Repl : IDisposable
         _profileName = profileName ?? FindProfileName(initialProfile);
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
+        _earlyDiagnostics = diagnosticsBuffer;
 
         _clientFactory = sessionClientFactory
             ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
@@ -194,6 +197,11 @@ public class Repl : IDisposable
         _toolInvoker = bound.ToolInvoker;
         _currentClient = bound.Client;
         _provider = bound.Provider;
+
+        if (!deferRepoMap)
+        {
+            _earlyDiagnostics?.DrainTo(_diagnostics);
+        }
     }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
@@ -911,6 +919,8 @@ public class Repl : IDisposable
             _currentClient = bound.Client;
             _provider = bound.Provider;
             committed = true;
+
+            _earlyDiagnostics?.DrainTo(_diagnostics);
 
             previousStore.Dispose();
             if (!ReferenceEquals(previousProvider, _provider))

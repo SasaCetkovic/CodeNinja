@@ -106,7 +106,7 @@ public record BashToolSettings(
 /// Search configuration (AD-11).
 /// </summary>
 public record SearchSettings(
-    [property: JsonPropertyName("respectIgnore")] bool RespectIgnore = false
+    [property: JsonPropertyName("respectIgnore")] bool? RespectIgnore = false
 );
 
 /// <summary>
@@ -201,5 +201,5 @@ public record McpToolAllowDenySettings(
 /// Tree-sitter code intelligence configuration (AD-12).
 /// </summary>
 public record CodeIntelSettings(
-    [property: JsonPropertyName("repoMapTokens")] int RepoMapTokens = 1024
+    [property: JsonPropertyName("repoMapTokens")] int? RepoMapTokens = 1024
 );
