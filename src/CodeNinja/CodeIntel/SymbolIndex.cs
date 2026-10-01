@@ -54,13 +54,21 @@ public sealed class SymbolIndex
         return definitions;
     }
 
+    /// <summary>Extracts definitions from every supplied file, skipping files that cannot be read.</summary>
     public async Task<IReadOnlyList<SymbolDefinition>> BuildAsync(IEnumerable<string> files, CancellationToken cancellationToken)
     {
         var definitions = new List<SymbolDefinition>();
         foreach (var path in files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            definitions.AddRange(await ReadFileAsync(path, cancellationToken).ConfigureAwait(false));
+            try
+            {
+                definitions.AddRange(await ReadFileAsync(path, cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A disappearing or unreadable file must not discard healthy definitions; parser faults still throw.
+            }
         }
         return definitions;
     }

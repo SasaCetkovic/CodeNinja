@@ -259,17 +259,45 @@ public sealed class SymbolsToolTests : IDisposable
     public async Task DiscoveryFailureCannotClaimCompleteLookup()
     {
         var tool = BuiltInTools.Create(P("missing-root"), new Settings()).OfType<AIFunction>().Single(t => t.Name == "Symbols");
-        Assert.StartsWith("error:", await Invoke(Args("name", "Target"), tool: tool));
+        var result = await Invoke(Args("name", "Target"), tool: tool);
+        Assert.StartsWith("error: repository discovery failed: ", result);
+        Assert.Contains(P("missing-root"), result);
+        Assert.DoesNotContain("rg:", result);
     }
 
     [Fact]
-    public async Task UnreadableSourceCannotProducePartialSuccessfulLookup()
+    public async Task UnreadableSourceFailsOutlineButNameLookupKeepsHealthyDefinitions()
     {
-        Write("a.py", "def Target(): pass\n");
+        var healthy = Write("a.py", "def Target(): pass\n");
         var path = Write("z.py", "def Target(): pass\n");
         using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Assert.StartsWith("error:", await Invoke(Args("file_path", path)));
-        Assert.StartsWith("error:", await Invoke(Args("name", "Target")));
+        Assert.Equal($"{healthy}:1: function Target", await Invoke(Args("name", "Target")));
+    }
+
+    [Fact]
+    public async Task UnreadableDirectoryAndFileKeepHealthyNameLookupAndSearchHits()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var healthy = Write("a.py", "def Target(): pass\n");
+        var lockedFile = Write("z.py", "def Target(): pass\n");
+        Write("locked/other.py", "def Target(): pass\n");
+        var lockedDirectory = P("locked");
+        UnixFileMode fileMode = File.GetUnixFileMode(lockedFile);
+        UnixFileMode directoryMode = File.GetUnixFileMode(lockedDirectory);
+        try
+        {
+            File.SetUnixFileMode(lockedFile, UnixFileMode.None);
+            File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
+            Assert.Equal($"{healthy}:1: function Target", await Invoke(Args("name", "Target")));
+            var search = await new CodeNinja.Search.SearchEngine(_root).SearchAsync("Target", respectIgnore: true);
+            Assert.Contains(search.Hits, hit => hit.FilePath == healthy);
+        }
+        finally
+        {
+            File.SetUnixFileMode(lockedDirectory, directoryMode);
+            File.SetUnixFileMode(lockedFile, fileMode);
+        }
     }
 
     [Fact]

@@ -225,14 +225,11 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Theory]
-    [InlineData("read")]
-    [InlineData("discovery")]
-    [InlineData("native")]
     [InlineData("provider")]
     [InlineData("cancel")]
     public async Task FailedResumeRetainsCurrentSessionSnapshotPrefixAndPersistedTarget(string fault)
     {
-        var source = Write("source.py", "def Original(): pass\n");
+        Write("source.py", "def Original(): pass\n");
         string id;
         string path;
         using (var persisted = Create(new Handler()))
@@ -245,14 +242,7 @@ public sealed class ReplRepoMapTests : IDisposable
         var builds = 0;
         Task<RepoMapSnapshot> Build(string root, int budget, CancellationToken token)
         {
-            if (++builds == 1) return Repl.BuildRepoMapAsync(root, budget, token);
-            if (fault == "discovery") return Repl.BuildRepoMapAsync(Path.Combine(root, "missing-root"), budget, token);
-            if (fault == "native")
-            {
-                var language = new LanguageDefinition("broken", "missing-native", [".py"],
-                    LanguageRegistry.Default.FindByExtension(".py")!.QueryResourceName);
-                return new RepoMapBuilder(new LanguageRegistry([language])).BuildAsync(root, [source], budget, token);
-            }
+            ++builds;
             return Repl.BuildRepoMapAsync(root, budget, token);
         }
         var clients = 0;
@@ -267,9 +257,8 @@ public sealed class ReplRepoMapTests : IDisposable
         var previousClient = current.Client;
         var snapshot = current.Session.RepoMap;
         Write("source.py", "def Fresh(): pass\n");
-        using (var exclusive = fault == "read" ? new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+        using (var cancel = new CancellationTokenSource())
         {
-            using var cancel = new CancellationTokenSource();
             if (fault == "cancel") cancel.Cancel();
             if (fault == "cancel")
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => current.ResumeAsync(id, null, cancellationToken: cancel.Token));
@@ -300,10 +289,130 @@ public sealed class ReplRepoMapTests : IDisposable
         Assert.DoesNotContain("Repository map", Prefix(Assert.Single(handler.Bodies)));
     }
 
+    [Theory]
+    [InlineData("read")]
+    [InlineData("discovery")]
+    [InlineData("native")]
+    public async Task ResumeMapFaultsDoNotFailResume(string fault)
+    {
+        var source = Write("source.py", "def Original(): pass\n");
+        string id;
+        using (var persisted = Create(new Handler()))
+        {
+            await persisted.RunOneShotAsync("save");
+            id = persisted.Session.SessionId;
+            Assert.Contains("Original", persisted.Session.RepoMap.Text);
+        }
+        Task<RepoMapSnapshot> Build(string root, int budget, CancellationToken token)
+        {
+            if (fault == "discovery") return Repl.BuildRepoMapAsync(Path.Combine(root, "missing-root"), budget, token);
+            if (fault == "native")
+            {
+                var language = new LanguageDefinition("broken", "missing-native", [".py"],
+                    LanguageRegistry.Default.FindByExtension(".py")!.QueryResourceName);
+                return new RepoMapBuilder(new LanguageRegistry([language])).BuildAsync(root, [source], budget, token);
+            }
+            return Repl.BuildRepoMapAsync(root, budget, token);
+        }
+        var errors = new StringWriter();
+        var handler = new Handler();
+        using var resumed = Create(handler, errors: errors, defer: true, factory: Build);
+        using (var exclusive = fault == "read" ? new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+            Assert.True(await resumed.ResumeAsync(id, null));
+        Assert.Equal(id, resumed.Session.SessionId);
+        Assert.Same(RepoMapSnapshot.Empty, resumed.Session.RepoMap);
+        var stderr = errors.ToString();
+        Assert.Single(stderr.Split('\n'), line => line.Contains("prefix changed: repoMap"));
+        var expected = fault == "read" ? 0 : 1;
+        Assert.Equal(expected, stderr.Split('\n').Count(line => line.StartsWith("warning: repository map unavailable (")
+            && line.EndsWith("); continuing without it")));
+        Assert.Equal(expected, RepoMapFailures(id).Length);
+        await resumed.RunOneShotAsync("next");
+        Assert.DoesNotContain("Repository map", Prefix(Assert.Single(handler.Bodies)));
+    }
+
+    private JsonElement[] RepoMapFailures(string sessionId)
+    {
+        var log = Path.Combine(_sessions, sessionId + ".log.jsonl");
+        return File.Exists(log)
+            ? Lines(log).Where(line => line.GetProperty("kind").GetString() == "repoMapFailed").ToArray()
+            : [];
+    }
+
+    [Fact]
+    public async Task ThrowingFactoryAtStartupFallsBackToEmptyMapWithOneWarningAndDiagnostic()
+    {
+        Write("source.py", "def Target(): pass\n");
+        var errors = new StringWriter();
+        var handler = new Handler();
+        var calls = 0;
+        using var repl = Create(handler, errors: errors, factory: (_, _, _) =>
+        {
+            ++calls;
+            throw new InvalidOperationException("grammar exploded");
+        });
+        Assert.Equal(1, calls);
+        Assert.Same(RepoMapSnapshot.Empty, repl.Session.RepoMap);
+        await repl.RunOneShotAsync("describe");
+        Assert.DoesNotContain("Repository map", Prefix(Assert.Single(handler.Bodies)));
+        var warning = Assert.Single(errors.ToString().Split('\n'), line => line.StartsWith("warning: repository map unavailable"));
+        Assert.Equal("warning: repository map unavailable (InvalidOperationException: grammar exploded); continuing without it",
+            warning.TrimEnd('\r'));
+        var failure = Assert.Single(RepoMapFailures(repl.Session.SessionId));
+        Assert.Equal(typeof(InvalidOperationException).FullName, failure.GetProperty("exception").GetString());
+        Assert.Equal("grammar exploded", failure.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void CancellationDuringStartupMapBuildPropagates()
+    {
+        Write("source.py", "def Target(): pass\n");
+        var errors = new StringWriter();
+        Assert.ThrowsAny<OperationCanceledException>(() => Create(new Handler(), errors: errors,
+            factory: (_, _, _) => throw new OperationCanceledException()));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var settings = Settings();
+        Assert.ThrowsAny<OperationCanceledException>(() => new Repl(_project, settings, settings.Profiles!["first"],
+            new ConsoleTerminal(new StringReader(""), new StringWriter(), errors),
+            clientFactory: p => new ChatCompletionsClient(new HttpClient(new Handler()), p),
+            sessionFolder: _sessions, profileName: "first", cancellationToken: cancelled.Token));
+        Assert.DoesNotContain("warning:", errors.ToString());
+    }
+
+    [Theory]
+    [InlineData("file")]
+    [InlineData("directory")]
+    public async Task UnreadableFileOrDirectoryIsSkippedWithoutWarning(string kind)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Write("healthy.py", "def Healthy(): pass\n");
+        var locked = kind == "file" ? Write("locked.py", "def Locked(): pass\n")
+            : Path.GetDirectoryName(Write("locked/inner.py", "def Locked(): pass\n"))!;
+        UnixFileMode mode = File.GetUnixFileMode(locked);
+        var errors = new StringWriter();
+        try
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.None);
+            var handler = new Handler();
+            using var repl = Create(handler, errors: errors);
+            Assert.Contains("Healthy", repl.Session.RepoMap.Text);
+            Assert.DoesNotContain("Locked", repl.Session.RepoMap.Text);
+            await repl.RunOneShotAsync("describe");
+            Assert.Contains("Healthy", Prefix(Assert.Single(handler.Bodies)));
+            Assert.Empty(RepoMapFailures(repl.Session.SessionId));
+        }
+        finally { File.SetUnixFileMode(locked, mode); }
+        Assert.DoesNotContain("warning:", errors.ToString());
+    }
+
     [Fact]
     public async Task DiscoveryFaultAndCancellationAreExplicit()
     {
-        await Assert.ThrowsAnyAsync<Exception>(() => Repl.BuildRepoMapAsync(Path.Combine(_project, "missing"), 1024));
+        var missing = await Assert.ThrowsAsync<CodeNinja.Search.SearchException>(
+            () => Repl.BuildRepoMapAsync(Path.Combine(_project, "missing"), 1024));
+        Assert.Contains(Path.Combine(_project, "missing"), missing.Message);
+        Assert.DoesNotContain("rg:", missing.Message);
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Repl.BuildRepoMapAsync(_project, 1024, cancelled.Token));

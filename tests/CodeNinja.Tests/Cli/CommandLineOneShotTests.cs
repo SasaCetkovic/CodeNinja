@@ -165,6 +165,51 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.DoesNotContain("CodeNinja initialized for repository", stdout);
     }
 
+    private static async IAsyncEnumerable<ChatResponseUpdate> Answer(string text)
+    {
+        await Task.Yield();
+        yield return new ChatResponseUpdate { Contents = [new TextContent(text)], Role = ChatRole.Assistant };
+    }
+
+    [Fact]
+    public void OneShot_RepoWithUnreadableFileAndDirectory_StartsAndExits0()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        File.WriteAllText(Path.Combine(_projectRoot, "healthy.py"), "def Healthy(): pass\n");
+        string lockedFile = Path.Combine(_projectRoot, "locked.py");
+        File.WriteAllText(lockedFile, "def LockedFile(): pass\n");
+        string lockedDirectory = Path.Combine(_projectRoot, "locked");
+        Directory.CreateDirectory(lockedDirectory);
+        File.WriteAllText(Path.Combine(lockedDirectory, "inner.py"), "def LockedInner(): pass\n");
+        UnixFileMode fileMode = File.GetUnixFileMode(lockedFile);
+        UnixFileMode directoryMode = File.GetUnixFileMode(lockedDirectory);
+        string? systemPrompt = null;
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(messages =>
+        {
+            systemPrompt = messages.FirstOrDefault(m => m.Role == ChatRole.System)?.Text;
+            return Answer("hi");
+        });
+        try
+        {
+            File.SetUnixFileMode(lockedFile, UnixFileMode.None);
+            File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
+
+            var (exitCode, stdout, stderr) = RunMain("-p", "hello");
+
+            Assert.True(exitCode == 0, stderr);
+            Assert.Equal("hi\n", stdout);
+            Assert.DoesNotContain("Unhandled exception", stderr);
+            Assert.DoesNotContain("warning: repository map unavailable", stderr);
+            Assert.NotNull(systemPrompt);
+            Assert.Contains("Healthy", systemPrompt);
+        }
+        finally
+        {
+            File.SetUnixFileMode(lockedDirectory, directoryMode);
+            File.SetUnixFileMode(lockedFile, fileMode);
+        }
+    }
+
     [Fact]
     public void OneShot_PromptViaLongFlag_OutputsOnlyFinalAnswerToStdout()
     {

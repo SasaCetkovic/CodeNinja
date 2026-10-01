@@ -42,8 +42,7 @@ public sealed class SymbolsTool
 
     public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);
 
-    public List<string> BuildArguments() =>
-        [.. RipgrepRunner.BuildBaseArguments(respectIgnore: true), "--files", "--null", "--", _projectRoot];
+    public List<string> BuildArguments() => RepositoryFiles.BuildArguments(_projectRoot);
 
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
@@ -70,10 +69,16 @@ public sealed class SymbolsTool
             var name = ToolArgs.GetString(args, "name");
             if (string.IsNullOrWhiteSpace(name)) return "error: name must not be blank";
 
-            var listing = await RipgrepRunner.RunAsync(BuildArguments(), _projectRoot, cancellationToken).ConfigureAwait(false);
-            if (listing.ExitCode is not (0 or 1)) return $"error: repository discovery failed: {listing.FirstErrorLine}";
-            var definitions = await _index.BuildAsync(listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries),
-                cancellationToken).ConfigureAwait(false);
+            List<string> files;
+            try
+            {
+                files = await RepositoryFiles.DiscoverAsync(_projectRoot, null, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SearchException ex)
+            {
+                return $"error: repository discovery failed: {ex.Message}";
+            }
+            var definitions = await _index.BuildAsync(files, cancellationToken).ConfigureAwait(false);
             var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
             return matches.Length == 0 ? $"No definitions found for name '{name}'"
                 : string.Join('\n', matches.Select(d => $"{d.FilePath}:{d.NameLine}: {d.Kind} {d.Name}"));

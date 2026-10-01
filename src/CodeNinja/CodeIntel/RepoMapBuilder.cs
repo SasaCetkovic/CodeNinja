@@ -35,7 +35,16 @@ public sealed class RepoMapBuilder
             cancellationToken.ThrowIfCancellationRequested();
             var language = _registry.FindByPath(path);
             if (language is null) continue;
-            var source = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            string source;
+            try
+            {
+                source = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Unreadable or vanished files are skipped; parser and native faults still fail the build (DW-43).
+                continue;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             parsed.Add((path, _parser.Parse(language, source)));
             cancellationToken.ThrowIfCancellationRequested();

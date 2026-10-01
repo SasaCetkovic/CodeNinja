@@ -55,7 +55,7 @@ public sealed class SearchEngine
             throw new SearchException($"cannot access path: {searchPath}");
         }
         bool effectiveRespectIgnore = respectIgnore ?? _respectIgnoreDefault;
-        var eligibleFiles = await DiscoverEligibleFilesAsync(searchPath, cancellationToken).ConfigureAwait(false);
+        var eligibleFiles = await RepositoryFiles.DiscoverAsync(_projectRoot, searchPath, cancellationToken).ConfigureAwait(false);
         var textHits = await SearchTextAsync(query, searchPath, effectiveRespectIgnore, eligibleFiles,
             cancellationToken).ConfigureAwait(false);
         var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken).ConfigureAwait(false);
@@ -83,83 +83,6 @@ public sealed class SearchEngine
 
     private string ResolvePath(string? path) => string.IsNullOrWhiteSpace(path) ? _projectRoot
         : Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(_projectRoot, path));
-
-    private async Task<List<string>> DiscoverEligibleFilesAsync(string scope, CancellationToken cancellationToken)
-    {
-        bool fileScope = !Directory.Exists(scope);
-        string discoveryRoot = FindDiscoveryRoot(scope, fileScope);
-        var argv = RipgrepRunner.BuildBaseArguments(respectIgnore: true);
-        argv.AddRange(["--files", "--null"]);
-        // Ordinary discovery never follows links. Explicit link scopes need their lexical alias paths listed.
-        if (HasLinkAncestor(scope, discoveryRoot, includeRoot: false)) argv.Add("--follow");
-        argv.AddRange(["--", discoveryRoot]);
-        var listing = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken).ConfigureAwait(false);
-        if (listing.ExitCode >= 2)
-        {
-            for (string? current = scope; current is not null && IsWithin(current, discoveryRoot);
-                 current = Path.GetDirectoryName(current))
-            {
-                string? scopeError = listing.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                    .FirstOrDefault(error => error.StartsWith("rg: " + current + ": ", StringComparison.Ordinal) ||
-                        error.StartsWith(current + ": ", StringComparison.Ordinal));
-                if (scopeError is not null)
-                    throw new SearchException(new RipgrepResult(2, string.Empty, scopeError).FirstErrorLine);
-            }
-        }
-
-        // Traversal may fail in an unrelated directory after producing useful records. Keep those records;
-        // process launch failures and cancellation still propagate from the runner.
-        var files = new HashSet<string>(PathComparer);
-        foreach (var file in listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            string absolute = Path.GetFullPath(file, _projectRoot);
-            if ((fileScope ? PathComparer.Equals(absolute, scope) : IsWithin(absolute, scope)) &&
-                !HasLinkAncestor(absolute, scope, includeRoot: false)) files.Add(absolute);
-        }
-        return files.Order(StringComparer.Ordinal).ToList();
-    }
-
-    private string FindDiscoveryRoot(string scope, bool fileScope)
-    {
-        string directory = fileScope ? Path.GetDirectoryName(scope)! : scope;
-        string root = IsWithin(scope, _projectRoot) ? _projectRoot : directory;
-        // An explicit ignored directory overrides walker filtering at the starting point. Start outside
-        // every enclosing ignore/repository context so exclusions of ancestor directories still apply.
-        for (string? ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
-        {
-            if (IsWithin(root, ancestor) &&
-                (Directory.Exists(Path.Combine(ancestor, ".git")) || File.Exists(Path.Combine(ancestor, ".git")) ||
-                 File.Exists(Path.Combine(ancestor, ".gitignore")) || File.Exists(Path.Combine(ancestor, ".ignore")) ||
-                 File.Exists(Path.Combine(ancestor, ".rgignore")))) root = ancestor;
-        }
-        return root;
-    }
-
-    private static bool IsWithin(string path, string directory)
-    {
-        string relative = Path.GetRelativePath(directory, path);
-        return relative == "." || (!Path.IsPathRooted(relative) && relative != ".." &&
-            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal));
-    }
-
-    private static bool HasLinkAncestor(string scope, string root, bool includeRoot = true)
-    {
-        for (string? current = scope; current is not null && IsWithin(current, root);
-             current = Path.GetDirectoryName(current))
-        {
-            if (!includeRoot && PathComparer.Equals(current, root)) break;
-            try
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Missing or unreadable scopes are handled by retrieval, without suppressing cancellation.
-            }
-        }
-        return false;
-    }
 
     private async Task<List<SearchHit>> SearchTextAsync(string query, string scope, bool respectIgnore,
         IReadOnlyList<string> eligibleFiles, CancellationToken cancellationToken)

@@ -176,8 +176,10 @@ public class Repl : IDisposable
         _requestedMode = initialMode;
 
         _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
-        var snapshot = repoMap ?? (deferRepoMap ? RepoMapSnapshot.Empty
-            : _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken).GetAwaiter().GetResult());
+        // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
+        var (snapshot, repoMapFailure) = repoMap is not null ? (repoMap, null)
+            : deferRepoMap ? (RepoMapSnapshot.Empty, null)
+            : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
         _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, repoMap: snapshot);
         _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
@@ -197,6 +199,10 @@ public class Repl : IDisposable
         _toolInvoker = bound.ToolInvoker;
         _currentClient = bound.Client;
         _provider = bound.Provider;
+        if (repoMapFailure is not null)
+        {
+            WriteRepoMapFailure(_diagnostics, repoMapFailure);
+        }
 
         if (!deferRepoMap)
         {
@@ -885,7 +891,7 @@ public class Repl : IDisposable
                 return false;
             }
 
-            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken).ConfigureAwait(false);
+            var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, repoMap: snapshot);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
             var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap);
@@ -934,6 +940,10 @@ public class Repl : IDisposable
             _currentClient = bound.Client;
             _provider = bound.Provider;
             committed = true;
+            if (repoMapFailure is not null)
+            {
+                WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            }
 
             _earlyDiagnostics?.DrainTo(_diagnostics);
 
@@ -1037,22 +1047,47 @@ public class Repl : IDisposable
     private PrefixHashes CurrentPrefixHashes() =>
         PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap);
 
-    /// <summary>CLI composition keeps the ignore-respecting walker outside CodeIntel and Session.</summary>
+    /// <summary>
+    /// CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal
+    /// errors and unreadable files are skipped; a hard failure (e.g. a missing root) throws.
+    /// </summary>
     public static async Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
         var root = Path.GetFullPath(projectRoot);
-        var arguments = RipgrepRunner.BuildBaseArguments(respectIgnore: true);
-        arguments.AddRange(["--files", "--null", "--", root]);
-        var listing = await RipgrepRunner.RunAsync(arguments, root, cancellationToken).ConfigureAwait(false);
+        var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        if (listing.ExitCode is not (0 or 1))
-            throw new IOException($"Repository map discovery failed: {listing.FirstErrorLine}");
-        return await new RepoMapBuilder().BuildAsync(root,
-            listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries), tokenBudget, cancellationToken).ConfigureAwait(false);
+        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Runs the map factory; any non-cancellation failure prints one warning and yields an empty map (DW-43).
+    /// The failure is returned so the caller can log it once a diagnostics log exists.
+    /// </summary>
+    private async Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildRepoMapOrFallbackAsync(
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 1024, cancellationToken)
+                .ConfigureAwait(false);
+            return (snapshot ?? RepoMapSnapshot.Empty, null);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _terminal.WriteError($"warning: repository map unavailable ({ex.GetType().Name}: {ex.Message.ReplaceLineEndings(" ")}); continuing without it");
+            return (RepoMapSnapshot.Empty, ex);
+        }
+    }
+
+    private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure) =>
+        diagnostics.Write("repoMapFailed", new { exception = failure.GetType().FullName, message = failure.Message });
 
     private string CanonicalProfileName(string name) =>
         _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;

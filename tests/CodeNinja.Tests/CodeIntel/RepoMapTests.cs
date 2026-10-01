@@ -178,13 +178,30 @@ public sealed class RepoMapTests : IDisposable
     }
 
     [Fact]
-    public async Task ReadAndNativeFaultsCannotReturnPartialSuccess()
+    public async Task ReadFaultsSkipTheFileButNativeFaultsCannotReturnPartialSuccess()
     {
         var valid = Write("a.py", "def Valid(): pass\n");
         var blocked = Write("z.py", "def Blocked(): pass\n");
         using (var exclusive = new FileStream(blocked, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            await Assert.ThrowsAsync<IOException>(() => new RepoMapBuilder().BuildAsync(_root, [valid, blocked], 1024));
-        await Assert.ThrowsAsync<FileNotFoundException>(() => new RepoMapBuilder().BuildAsync(_root, [Path.Combine(_root, "missing.py")], 1024));
+        {
+            var map = await new RepoMapBuilder().BuildAsync(_root, [valid, blocked], 1024);
+            Assert.Contains("Valid", map.Text);
+            Assert.DoesNotContain("Blocked", map.Text);
+        }
+        Assert.Same(RepoMapSnapshot.Empty,
+            await new RepoMapBuilder().BuildAsync(_root, [Path.Combine(_root, "missing.py")], 1024));
+        if (!OperatingSystem.IsWindows())
+        {
+            UnixFileMode mode = File.GetUnixFileMode(blocked);
+            try
+            {
+                File.SetUnixFileMode(blocked, UnixFileMode.None);
+                var map = await new RepoMapBuilder().BuildAsync(_root, [valid, blocked], 1024);
+                Assert.Contains("Valid", map.Text);
+                Assert.DoesNotContain("Blocked", map.Text);
+            }
+            finally { File.SetUnixFileMode(blocked, mode); }
+        }
         var language = new LanguageDefinition("broken", "missing-native", [".py"],
             LanguageRegistry.Default.FindByExtension(".py")!.QueryResourceName);
         var failure = await Assert.ThrowsAsync<CodeParserException>(() =>
