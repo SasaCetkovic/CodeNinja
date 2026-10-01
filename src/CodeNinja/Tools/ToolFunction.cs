@@ -25,7 +25,9 @@ public sealed class ToolFunction : AIFunction
         string access,
         Func<AIFunctionArguments, CancellationToken, Task<string>> handler,
         IReadOnlyList<string>? pathArgs = null,
-        bool managesOwnTimeout = false)
+        bool managesOwnTimeout = false,
+        bool preserveSuccessfulResult = false,
+        Action<FunctionInvocationContext, object?>? invocationCompleted = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
@@ -35,6 +37,8 @@ public sealed class ToolFunction : AIFunction
         JsonSchema = Canonicalize(schemaJson);
         _handler = handler ?? throw new ArgumentNullException(nameof(handler));
         ManagesOwnTimeout = managesOwnTimeout;
+        PreserveSuccessfulResult = preserveSuccessfulResult;
+        InvocationCompleted = invocationCompleted;
         var properties = new Dictionary<string, object?> { [AccessKey] = access };
         if (pathArgs is { Count: > 0 })
         {
@@ -61,6 +65,12 @@ public sealed class ToolFunction : AIFunction
     /// Deliberately not in <see cref="AdditionalProperties"/>.
     /// </summary>
     public bool ManagesOwnTimeout { get; }
+
+    /// <summary>Keep successful output intact, including trailing whitespace, when composing hook context.</summary>
+    public bool PreserveSuccessfulResult { get; }
+
+    /// <summary>Optional transient coordination notified after the entire invocation pipeline completes.</summary>
+    public Action<FunctionInvocationContext, object?>? InvocationCompleted { get; }
 
     public override string Description { get; }
 

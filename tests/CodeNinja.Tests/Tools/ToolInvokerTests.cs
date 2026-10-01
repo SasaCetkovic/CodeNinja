@@ -4,6 +4,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Session;
+using CodeNinja.Skills;
 using CodeNinja.Tests.Contracts;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -26,6 +27,156 @@ public sealed class ToolInvokerTests : IDisposable
 
     private ToolInvoker CreateInvoker(int maxResultChars = 10000, int timeoutSeconds = 120) =>
         new(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: maxResultChars, TimeoutSeconds: timeoutSeconds));
+
+    [Fact]
+    public async Task ThrowingCompletionCallbackReturnsAnOrdinaryErrorResult()
+    {
+        var function = new ToolFunction("Observed", "d", EmptyObjectSchema, "read", (_, _) => Task.FromResult("ok"),
+            invocationCompleted: (_, _) => throw new InvalidOperationException("completion\nfailed"));
+        Assert.Equal("error: completion failed", await CreateInvoker().InvokeAsync(Context(function, "observed"), CancellationToken.None));
+    }
+
+    private (SkillActivation Activation, FunctionInvocationContext[] Contexts) SkillBatch(string[] names,
+        Func<int, CancellationToken, Task>? afterActivation = null)
+    {
+        foreach (string name in names.Distinct())
+        {
+            string folder = Directory.CreateDirectory(Path.Combine(_bashRoot, ".agents", "skills", name)).FullName;
+            File.WriteAllText(Path.Combine(folder, "SKILL.md"), $"---\nname: {name}\ndescription: Test\n---\n{name} body");
+        }
+        var catalog = SkillCatalog.Discover(_bashRoot, userHomeOverride: Path.Combine(_bashRoot, "home"));
+        var activation = new SkillActivation(() => catalog);
+        var calls = names.Select((name, index) => new FunctionCallContent($"skill-{index}", "Skill",
+            new Dictionary<string, object?> { ["name"] = name })).ToArray();
+        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [.. calls]) };
+        var contexts = calls.Select(call => new FunctionInvocationContext
+        {
+            CallContent = call, Messages = messages, Arguments = new AIFunctionArguments(call.Arguments)
+        }).ToArray();
+        var function = new ToolFunction("Skill", "d", SkillActivation.Schema, "read", async (args, ct) =>
+        {
+            int index = Array.FindIndex(contexts, context => ReferenceEquals(context.Arguments, args));
+            string result = await activation.ActivateAsync(ToolArgs.GetString(args, "name")!, contexts[index], messages, ct);
+            if (afterActivation != null) await afterActivation(index, ct);
+            return result;
+        }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+        foreach (var context in contexts) context.Function = function;
+        return (activation, contexts);
+    }
+
+    [Fact]
+    public async Task DifferentSkillIdentitiesRunWhileAnotherSkillsPostHookIsSlow()
+    {
+        var alphaInHook = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAlpha = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = async (_, _, payload, _, ct) =>
+            {
+                using var json = JsonDocument.Parse(payload);
+                if (json.RootElement.GetProperty("tool_input").GetProperty("name").GetString() == "alpha")
+                {
+                    alphaInHook.SetResult();
+                    await releaseAlpha.Task.WaitAsync(ct);
+                }
+                return new HookProcessOutput(0, "{}", "", false, TimeSpan.Zero);
+            }
+        };
+        var hooks = new HookRunner(new HookSettings(PostToolUse: [new("Skill", [new(Command: "slow")])]), mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 1), hookRunner: hooks);
+        var (_, contexts) = SkillBatch(["alpha", "beta"]);
+        var alpha = invoker.InvokeAsync(contexts[0], CancellationToken.None).AsTask();
+        try
+        {
+            await alphaInHook.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            string beta = Assert.IsType<string>(await invoker.InvokeAsync(contexts[1], CancellationToken.None).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.StartsWith("Skill activated: \"beta\"", beta);
+            Assert.False(alpha.IsCompleted);
+        }
+        finally { releaseAlpha.TrySetResult(); }
+        Assert.StartsWith("Skill activated: \"alpha\"", Assert.IsType<string>(await alpha.WaitAsync(TimeSpan.FromSeconds(5))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokerTimeoutOrCancellationReleasesOwnedSkillIdentityForSameBatchRetry(bool cancel)
+    {
+        var owned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (activation, contexts) = SkillBatch(["alpha", "alpha"], async (index, _) =>
+        {
+            if (index != 0) return;
+            owned.SetResult();
+            // Deliberately ignore cancellation: the invoker must release ownership before this task finishes.
+            await release.Task;
+        });
+        var invoker = CreateInvoker(timeoutSeconds: 1);
+        using var cts = new CancellationTokenSource();
+        var first = invoker.InvokeAsync(contexts[0], cts.Token).AsTask();
+        try
+        {
+            await owned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (cancel) cts.Cancel();
+            object? failure = await first.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(cancel ? "error: cancelled" : "error: timed out after 1s", failure);
+            var history = new List<ChatMessage>
+            {
+                new(ChatRole.Assistant, [contexts[0].CallContent]),
+                new(ChatRole.Tool, [new FunctionResultContent(contexts[0].CallContent.CallId, failure)])
+            };
+            Assert.Empty(SkillActivation.LoadedIdentities(history));
+            string retried = Assert.IsType<string>(await invoker.InvokeAsync(contexts[1], CancellationToken.None).AsTask()
+                .WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.StartsWith("Skill activated: \"alpha\"", retried);
+            Assert.EndsWith("alpha body", retried);
+            // No transcript success was added to the batch; the retry could only be suppressed by a stale loaded flag.
+            Assert.StartsWith("Skill activated:", await activation.ActivateAsync("alpha", null, history));
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PreservedSuccessfulResultReachesHooksIntactAndCompletionSeesFinalResult(bool block)
+    {
+        string body = new string('x', 80) + "\r\n\r\n";
+        object? completed = null;
+        var function = new ToolFunction("Preserved", "d", EmptyObjectSchema, "read", (_, _) => Task.FromResult(body),
+            preserveSuccessfulResult: true, invocationCompleted: (_, result) => completed = result);
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(0,
+                block ? "{\"decision\":\"block\",\"reason\":\"blocked\"}" : "{\"additionalContext\":\"context\"}", "", false, TimeSpan.Zero))
+        };
+        var hooks = new HookRunner(new HookSettings(PostToolUse: [new("Preserved", [new(Command: "post")])]), mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: 1), hookRunner: hooks);
+        var result = await invoker.InvokeAsync(Context(function, "preserved"), CancellationToken.None);
+        Assert.Equal(block ? "tool call blocked: " + body + "\nblocked" : body + "\ncontext", result);
+        Assert.Equal(result, completed);
+        Assert.False(Directory.Exists(invoker.SpillFolder));
+        using var payload = JsonDocument.Parse(Assert.Single(mock.Invocations).StdinPayload);
+        Assert.Equal(body, payload.RootElement.GetProperty("tool_response").GetString());
+        // Ordinary tools keep the truncation and spill behavior.
+        var ordinary = Tool("Ordinary", (_, _) => Task.FromResult(body));
+        Assert.Contains("output truncated", Assert.IsType<string>(await invoker.InvokeAsync(Context(ordinary, "ordinary"), CancellationToken.None)));
+        Assert.Equal(body, File.ReadAllText(Path.Combine(invoker.SpillFolder, "ordinary.txt")));
+    }
+
+    [Fact]
+    public async Task PreservationDoesNotExemptErrorsAndCompletionRunsForSchemaFailures()
+    {
+        object? completed = null;
+        var function = new ToolFunction("Preserved", "d", EmptyObjectSchema, "read", (_, _) => Task.FromResult("error: " + new string('x', 100)),
+            preserveSuccessfulResult: true, invocationCompleted: (_, result) => completed = result);
+        var invoker = CreateInvoker(maxResultChars: 10);
+        Assert.Contains("output truncated", Assert.IsType<string>(await invoker.InvokeAsync(Context(function, "error"), CancellationToken.None)));
+        var result = await invoker.InvokeAsync(Context(function, "invalid", new Dictionary<string, object?> { ["extra"] = true }), CancellationToken.None);
+        Assert.StartsWith("error: invalid arguments", Assert.IsType<string>(result));
+        Assert.Equal(result, completed);
+    }
 
     private static FunctionInvocationContext Context(AIFunction function, string callId, IDictionary<string, object?>? args = null) =>
         new()

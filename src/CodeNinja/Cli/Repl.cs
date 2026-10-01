@@ -33,7 +33,7 @@ public class Repl : IDisposable
     private ISet<string> _sessionCallIds;
     private bool _disposed;
     private PrefixParts _prefixParts;
-    private SkillCatalog _skillCatalog;
+    private SkillCatalog _skillCatalog = SkillCatalog.Empty;
     private readonly string? _userHomeOverride;
     private readonly string? _xdgConfigHomeOverride;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
@@ -179,7 +179,20 @@ public class Repl : IDisposable
 
         // Tools and the choke point are built once per session (AD-5, AD-7).
         _toolSettings = _settings.Tools ?? new ToolSettings();
-        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat));
+        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, message =>
+        {
+            _terminal.WriteError(message);
+            _diagnostics!.Write("skill-warning", new { message });
+        });
+        var skillTool = new ToolFunction(SkillActivation.Name,
+            "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.",
+            SkillActivation.Schema, "read", (args, ct) =>
+            {
+                var context = FunctionInvokingChatClient.CurrentContext;
+                return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, context,
+                    (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
+            }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+        _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat).Append(skillTool));
         _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
         _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
         _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };

@@ -78,6 +78,22 @@ public sealed class ToolInvoker
 
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
+        try
+        {
+            object? result = await InvokeCoreAsync(context, cancellationToken).ConfigureAwait(false);
+            if (context.Function is ToolFunction { InvocationCompleted: { } completed })
+            {
+                completed(context, result);
+            }
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return "error: cancelled"; }
+        catch (TimeoutException) { return $"error: timed out after {TimeoutSeconds}s"; }
+        catch (Exception ex) { return $"error: {OneLine(ex.Message)}"; }
+    }
+
+    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
+    {
         IDisposable? turn = null;
         try
         {
@@ -159,7 +175,8 @@ public sealed class ToolInvoker
                 : string.Empty;
 
             // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
-            output = Truncate(output, context.CallContent?.CallId);
+            bool preserve = succeeded && function is ToolFunction { PreserveSuccessfulResult: true };
+            if (!preserve) output = Truncate(output, context.CallContent?.CallId);
             if (syntaxFeedback.Length > 0) output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
 
             // 6. PostToolUse hook execution (AD-6).
@@ -209,7 +226,7 @@ public sealed class ToolInvoker
             }
 
             var parts = new List<string>();
-            string trimmed = output.TrimEnd('\r', '\n');
+            string trimmed = preserve ? output : output.TrimEnd('\r', '\n');
             if (!string.IsNullOrEmpty(trimmed))
             {
                 parts.Add(trimmed);
@@ -230,7 +247,9 @@ public sealed class ToolInvoker
                 parts.Add(postResult.AdditionalContext);
             }
 
-            return string.Join('\n', parts);
+            string composed = string.Join('\n', parts);
+            // A rejected preserved result must not be mistaken for a successful transcript marker.
+            return preserve && postResult?.IsBlocked == true ? "tool call blocked: " + composed : composed;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
