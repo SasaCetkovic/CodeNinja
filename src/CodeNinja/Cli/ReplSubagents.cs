@@ -325,7 +325,7 @@ public partial class Repl
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
         }
-        return "<cn-context kind=\"git\">\n" + snapshot.TrimEnd() + "\n</cn-context>";
+        return "<cn-context kind=\"git\">\n" + HookModels.EscapeContextClosingTags(snapshot.TrimEnd()) + "\n</cn-context>";
     }
 
     private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
