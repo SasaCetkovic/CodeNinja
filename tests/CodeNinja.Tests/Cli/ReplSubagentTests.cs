@@ -40,7 +40,9 @@ public sealed class ReplSubagentTests : IDisposable
         {
             ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
             ["child"] = new(ModelId: "child-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "qwen")
-        }, Tools: new(MaxResultChars: max), Hooks: hooks);
+        }, Tools: new(MaxResultChars: max), Hooks: hooks,
+        // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
+        Jev: new JevSettings(ApiKey: ""));
 
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
@@ -114,6 +116,9 @@ public sealed class ReplSubagentTests : IDisposable
         const string closing = "</cn-context>";
         return task[start..(task.IndexOf(closing, start, StringComparison.Ordinal) + closing.Length)];
     }
+    // Child session and log files only; the parent's own log (e.g. a subagent.route jev event) is not a child file.
+    private string[] ChildFiles(Repl repl) => Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl")
+        .Where(f => Path.GetFileName(f) != repl.Session.SessionId + ".log.jsonl").ToArray();
     private static JsonElement[] Lines(string path) => File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
 
     private sealed class Router(ChildRouteOpinion opinion) : IChildRouter
@@ -253,7 +258,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(1, await run.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(router.Observed.IsCancellationRequested);
         Assert.Single(_clients);
-        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Empty(ChildFiles(repl));
         Assert.Contains(repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
             r => r.Result?.ToString() == "error: cancelled");
     }
@@ -271,7 +276,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("error:", Result(parent.Requests[^1]));
         Assert.Single(_clients);
-        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Empty(ChildFiles(repl));
     }
 
     [Fact]
@@ -284,7 +289,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("CODENINJA_TEST_ABSENT_6_5_KEY", Result(parent.Requests[^1]));
         Assert.Single(_clients);
-        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Empty(ChildFiles(repl));
     }
 
     [Theory]
@@ -831,7 +836,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.StartsWith("error: Agent", Result(parent.Requests[^1]));
         Assert.Contains("nonempty", Result(parent.Requests[^1]));
         Assert.Single(_clients);
-        Assert.Empty(Directory.EnumerateFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Empty(ChildFiles(repl));
     }
 
     [Fact]
@@ -860,7 +865,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
         Assert.Single(_clients);
-        Assert.Empty(Directory.EnumerateFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Empty(ChildFiles(repl));
     }
 
     [Fact]

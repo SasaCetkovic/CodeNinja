@@ -27,6 +27,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly Func<Profile, ISet<string>, IChatClient> _clientFactory;
     private readonly string _sessionFolder;
     private readonly IChildRouter _childRouter;
+    private readonly JevDecisions _jevDecisions;
 
     private Profile _currentProfile;
     private string _profileName;
@@ -227,7 +228,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _childRouter = childRouter ?? NoOpChildRouter.Instance;
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
         _profileName = profileName ?? FindProfileName(initialProfile);
@@ -235,6 +235,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = mcpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
+        // Jev decisions (search.rerank FR10, subagent.route FR11) log through the router, which buffers until a session log binds.
+        _jevDecisions = JevDecisions.Create(_settings, _mcpDiagnostics);
+        _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
@@ -259,8 +262,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 },
                 () => _session?.Transcript ?? []);
             _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
-            // search.rerank (FR10): Jev decisions log through the router, which buffers until a session log binds.
-            var searchRanker = new JevSearchRanker(JevDecisions.Create(_settings, _mcpDiagnostics), _projectRoot);
+            var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat,
                     searchRanker)
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));

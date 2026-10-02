@@ -1,0 +1,221 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using CodeNinja.Config;
+using CodeNinja.Jev;
+
+namespace CodeNinja.Agents;
+
+/// <summary>One profile Jev may route a child to: its configured name, its model id and its default effort.</summary>
+public sealed record SubagentRouteCandidate(string Name, string? ModelId, string? DefaultEffort);
+
+/// <summary>The <c>subagent.route</c> input: the routing request and the candidate profiles, in settings order.</summary>
+public sealed record SubagentRouteInput(ChildRouteRequest Request, IReadOnlyList<SubagentRouteCandidate> Candidates);
+
+/// <summary>
+/// The <c>subagent.route</c> decision point (FR11): one request holding a <c>profile</c> choice over the candidate
+/// profile names and an <c>effort</c> score over <c>low/medium/high</c>. A confident answer is a
+/// <see cref="ChildRouteOpinion"/> naming both; every other outcome is an empty opinion, so the resolver falls through
+/// to the parent's profile and the profile's default effort.
+/// </summary>
+public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, ChildRouteOpinion>
+{
+    public const string ProfileQuestionId = "profile";
+    public const string EffortQuestionId = "effort";
+    public const string Ellipsis = "…";
+
+    public static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high"];
+
+    private const string ProfileInstructions =
+        "Pick the model profile best suited to the delegated task in the state: the cheapest, fastest one that can still do it well.";
+
+    private const string EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
+
+    private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
+    {
+    }
+
+    /// <summary>
+    /// The candidate profiles, deterministically from <see cref="Settings.Profiles"/> in enumeration order: aliases of an
+    /// earlier entry and profiles that do not resolve (e.g. an unset API-key variable) are skipped, and the list is
+    /// capped at <see cref="JevLimits.MaxChoiceOptions"/>.
+    /// </summary>
+    public static IReadOnlyList<SubagentRouteCandidate> Candidates(Settings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var candidates = new List<SubagentRouteCandidate>();
+        if (settings.Profiles == null)
+        {
+            return candidates;
+        }
+
+        var earlier = new List<Profile>();
+        foreach (var (name, profile) in settings.Profiles)
+        {
+            if (candidates.Count >= JevLimits.MaxChoiceOptions)
+            {
+                break;
+            }
+
+            bool alias = profile == null || earlier.Any(e => ReferenceEquals(e, profile) || e.Equals(profile));
+            if (profile != null)
+            {
+                earlier.Add(profile);
+            }
+
+            if (alias || string.IsNullOrEmpty(name))
+            {
+                continue;
+            }
+
+            Profile resolved;
+            try
+            {
+                resolved = ProfileResolver.ResolveProfile(settings, name);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            candidates.Add(new SubagentRouteCandidate(name, resolved.ModelId, resolved.ReasoningEffort));
+        }
+
+        return candidates;
+    }
+
+    public override JevRequest BuildRequest(SubagentRouteInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var candidate in input.Candidates)
+        {
+            options[candidate.Name] = "model " + (candidate.ModelId ?? "unspecified") +
+                ", default reasoning effort " + (candidate.DefaultEffort ?? "none");
+        }
+
+        JevQuestion[] questions =
+        [
+            new ChoiceQuestion(ProfileQuestionId, ProfileInstructions, options),
+            new ScoreQuestion(EffortQuestionId, EffortInstructions, EffortLevels)
+        ];
+        int budget = JevLimits.MaxStateAndQuestionBytes - questions.Max(JevLimits.QuestionBytes);
+        return new JevRequest(BuildState(input.Request, budget), questions);
+    }
+
+    public override ChildRouteOpinion Fallback(SubagentRouteInput input) => new();
+
+    public override JevInterpretation<ChildRouteOpinion>? Interpret(SubagentRouteInput input, JevResult result)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.Answers == null
+            || !result.Answers.TryGetValue(ProfileQuestionId, out var profile) || profile == null
+            || !result.Answers.TryGetValue(EffortQuestionId, out var effort) || effort == null
+            || profile.Confidence is not { } profileConfidence || double.IsNaN(profileConfidence)
+            || effort.Confidence is not { } effortConfidence || double.IsNaN(effortConfidence)
+            || effort.Score is not { } score || double.IsNaN(score)
+            || profile.Choice is not { } choice
+            || !input.Candidates.Any(c => string.Equals(c.Name, choice, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        // A profile with no default effort (e.g. a non-reasoning model) gets no effort opinion, so no reasoning_effort is sent.
+        var chosen = input.Candidates.First(c => string.Equals(c.Name, choice, StringComparison.Ordinal));
+        string? effortOpinion = chosen.DefaultEffort is null ? null : EffortFor(score);
+        return new JevInterpretation<ChildRouteOpinion>(
+            new ChildRouteOpinion(choice, effortOpinion), Math.Min(profileConfidence, effortConfidence));
+    }
+
+    /// <summary>Maps Jev's 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
+    public static string EffortFor(double score)
+    {
+        return EffortLevels[(int)Math.Floor(Math.Clamp(score, 0, EffortLevels.Count - 1) + 0.5)];
+    }
+
+    /// <summary>
+    /// The state JSON, with the task collapsed and cut (rune-safe, with an ellipsis) so the state fits
+    /// <paramref name="budgetBytes"/> UTF-8 bytes.
+    /// </summary>
+    private static string BuildState(ChildRouteRequest request, int budgetBytes)
+    {
+        string task = WhitespaceRun.Replace(request.Prompt ?? string.Empty, " ").Trim();
+        string Serialize(string t) => JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile), JevWire.Options);
+        bool Fits(string state) => Encoding.UTF8.GetByteCount(state) <= budgetBytes;
+
+        string full = Serialize(task);
+        if (Fits(full))
+        {
+            return full;
+        }
+
+        // Rune boundaries, so a cut never splits a surrogate pair. Binary search the longest prefix that fits.
+        var boundaries = new List<int>();
+        int offset = 0;
+        foreach (var rune in task.EnumerateRunes())
+        {
+            boundaries.Add(offset);
+            offset += rune.Utf16SequenceLength;
+        }
+
+        int lo = 0, hi = boundaries.Count - 1;
+        string best = Serialize(Ellipsis);
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            string candidate = Serialize(string.Concat(task.AsSpan(0, boundaries[mid]).TrimEnd(), Ellipsis));
+            if (Fits(candidate))
+            {
+                best = candidate;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+
+        return best;
+    }
+
+    private sealed record State(
+        [property: JsonPropertyName("task")] string Task,
+        [property: JsonPropertyName("agentType")] string? AgentType,
+        [property: JsonPropertyName("parentProfile")] string ParentProfile);
+}
+
+/// <summary>
+/// <see cref="IChildRouter"/> backed by the <c>subagent.route</c> Jev decision. With no candidate profiles it returns
+/// an empty opinion without asking Jev; otherwise it makes exactly one fail-open decision.
+/// </summary>
+public sealed class JevChildRouter : IChildRouter
+{
+    private readonly JevDecisions _decisions;
+    private readonly Settings _settings;
+    private readonly SubagentRoutePoint _point = new();
+
+    public JevChildRouter(JevDecisions decisions, Settings settings)
+    {
+        _decisions = decisions ?? throw new ArgumentNullException(nameof(decisions));
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+    }
+
+    public async ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var candidates = SubagentRoutePoint.Candidates(_settings);
+        if (candidates.Count == 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ChildRouteOpinion();
+        }
+
+        var decision = await _decisions.RunAsync(_point, new SubagentRouteInput(request, candidates), cancellationToken)
+            .ConfigureAwait(false);
+        return decision.Value ?? new ChildRouteOpinion();
+    }
+}

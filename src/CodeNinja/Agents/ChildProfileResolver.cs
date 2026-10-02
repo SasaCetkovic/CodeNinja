@@ -7,7 +7,10 @@ public sealed record ChildRouteOpinion(string? Model = null, string? Effort = nu
 
 public sealed record ChildRouteRequest(string Prompt, string? AgentType, string ParentProfile);
 
-/// <summary>The routing seam for delegated tasks. Production routing is deliberately deterministic today.</summary>
+/// <summary>
+/// The routing seam for delegated tasks. Production uses the Jev-backed <see cref="JevChildRouter"/>
+/// (<c>subagent.route</c>); <see cref="NoOpChildRouter"/> is the no-opinion router.
+/// </summary>
 public interface IChildRouter
 {
     ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken);

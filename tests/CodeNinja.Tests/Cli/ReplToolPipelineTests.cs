@@ -41,7 +41,8 @@ public sealed class ReplToolPipelineTests : IDisposable
             ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm"),
             ["q"] = new Profile(ModelId: "m2", Provider: new ProviderSettings("https://q.example.com", "k"), PromptVariant: "qwen")
         },
-        Tools: new ToolSettings(MaxIterations: maxIterations));
+        Tools: new ToolSettings(MaxIterations: maxIterations),
+        Jev: new JevSettings(ApiKey: ""));
 
     private static void AssertKeysSorted(JsonElement element)
     {

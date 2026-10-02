@@ -53,7 +53,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
             ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
         },
         Providers: maxRepairs == null ? null : new ProvidersSettings(maxRepairs),
-        Tools: new ToolSettings(MaxIterations: 5));
+        Tools: new ToolSettings(MaxIterations: 5),
+        Jev: new JevSettings(ApiKey: ""));
 
     private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
         new(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
