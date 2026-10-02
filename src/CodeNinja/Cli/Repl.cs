@@ -28,6 +28,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly string _sessionFolder;
     private readonly IChildRouter _childRouter;
     private readonly JevDecisions _jevDecisions;
+    private readonly JevSkillHinter _skillHinter;
 
     private Profile _currentProfile;
     private string _profileName;
@@ -148,6 +149,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <param name="xdgConfigHomeOverride">Optional XDG configuration directory for native user skills.</param>
     /// <param name="childRouter">Optional child router for subagent profile/effort routing.</param>
     /// <param name="mcpConnections">Optional pre-connected MCP connections (DW-65).</param>
+    /// <param name="jevClient">Optional Jev client (test seam): when set, every Jev decision point uses it instead of the
+    /// client built from <c>jev.apiKey</c>.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -168,7 +171,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? userHomeOverride = null,
         string? xdgConfigHomeOverride = null,
         IChildRouter? childRouter = null,
-        McpConnections? mcpConnections = null)
+        McpConnections? mcpConnections = null,
+        IJevClient? jevClient = null)
         : this(
             projectRoot,
             settings,
@@ -192,7 +196,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             mcpConnections,
             mcpDiagnostics: null,
             repoMapFailure: null,
-            ownsMcpConnections: mcpConnections == null)
+            ownsMcpConnections: mcpConnections == null,
+            jevClient: jevClient)
     {
     }
 
@@ -219,7 +224,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         McpConnections? mcpConnections,
         McpDiagnosticRouter? mcpDiagnostics,
         Exception? repoMapFailure,
-        bool ownsMcpConnections)
+        bool ownsMcpConnections,
+        IJevClient? jevClient)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -235,9 +241,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = mcpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
-        // Jev decisions (search.rerank FR10, subagent.route FR11) log through the router, which buffers until a session log binds.
-        _jevDecisions = JevDecisions.Create(_settings, _mcpDiagnostics);
+        // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12) log through the router, which buffers
+        // until a session log binds.
+        _jevDecisions = jevClient != null
+            ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
+            : JevDecisions.Create(_settings, _mcpDiagnostics);
         _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings);
+        _skillHinter = new JevSkillHinter(_jevDecisions);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
@@ -353,7 +363,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? userHomeOverride = null,
         string? xdgConfigHomeOverride = null,
         IChildRouter? childRouter = null,
-        McpConnections? mcpConnections = null)
+        McpConnections? mcpConnections = null,
+        IJevClient? jevClient = null)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -426,7 +437,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 mcpConnections: connections,
                 mcpDiagnostics: mcpDiagnostics,
                 repoMapFailure: repoMapFailure,
-                ownsMcpConnections: ownsConnections);
+                ownsMcpConnections: ownsConnections,
+                jevClient: jevClient);
         }
         catch (Exception ex)
         {
@@ -489,7 +501,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var contextBlocks = PrepareTurnContextBlocks(promptHookResult);
+            string? skillHint = await SkillHintAsync(trimmed, cancellationToken).ConfigureAwait(false);
+            var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
             var result = await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
@@ -538,7 +551,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             return 1;
         }
 
-        var contextBlocks = PrepareTurnContextBlocks(promptHookResult);
+        string? skillHint = await SkillHintAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
+        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
         var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
         var result = await turnLoop.RunTurnAsync(trimmedPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
@@ -625,7 +639,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return promptHookResult;
     }
 
-    private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null)
+    /// <summary>
+    /// The <c>skill.hint</c> block (FR12) for a user prompt that starts a turn, or null. Runs after an unblocked
+    /// UserPromptSubmit hook against the current catalog; never for Stop-hook continuations or child turns.
+    /// </summary>
+    private Task<string?> SkillHintAsync(string prompt, CancellationToken cancellationToken) =>
+        _skillHinter.HintBlockAsync(prompt, _skillCatalog, cancellationToken);
+
+    /// <param name="skillHint">The turn's <c>skill-hint</c> block, appended after every other block.</param>
+    private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null,
+        string? skillHint = null)
     {
         var contextBlocks = BeginTurn().ToList();
         if (!string.IsNullOrEmpty(_pendingSessionStartContext))
@@ -640,6 +663,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(promptHookResult?.AdditionalContext))
         {
             contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+        }
+        if (!string.IsNullOrWhiteSpace(skillHint))
+        {
+            contextBlocks.Add(skillHint);
         }
 
         return contextBlocks;
@@ -778,7 +805,19 @@ public partial class Repl : IDisposable, IAsyncDisposable
             return (null, null);
         }
 
-        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, AgentModes.PlanContextBlock(content));
+        string? skillHint;
+        try
+        {
+            skillHint = await SkillHintAsync(prompt, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Only cancellation escapes the hint; no edit turn starts, so the previous mode is restored as for the hook.
+            RequestMode(previousMode);
+            throw;
+        }
+
+        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, AgentModes.PlanContextBlock(content), skillHint);
         try
         {
             _store.AppendPlanAcceptedEvent(relative);
