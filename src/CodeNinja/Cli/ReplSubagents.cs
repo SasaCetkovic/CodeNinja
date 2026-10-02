@@ -39,6 +39,32 @@ public partial class Repl
         },"required":["description","prompt"],"additionalProperties":false}
         """, "read", RunChildAsync, managesOwnTimeout: true);
 
+    /// <summary>
+    /// Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
+    /// model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
+    /// </summary>
+    private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, DiagnosticsLog? diagnostics,
+        CancellationToken cancellationToken)
+    {
+        ChildRouteOpinion route;
+        try
+        {
+            route = await _childRouter.RouteAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            diagnostics?.Write("agent-route", new { outcome = "router-fault", error = $"{ex.GetType().Name}: {ex.Message}" });
+            return new ChildRouteOpinion();
+        }
+        if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
+                string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
+        {
+            diagnostics?.Write("agent-route", new { outcome = "unknown-model", model = route.Model });
+            return new ChildRouteOpinion();
+        }
+        return route;
+    }
+
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         string? typeName = ToolArgs.GetString(arguments, "subagent_type");
@@ -72,12 +98,15 @@ public partial class Repl
         var parentPrefix = _currentPrefix;
         string parentProfileName = _profileName;
         Profile parentProfile = _currentProfile;
+        var parentDiagnostics = _diagnostics;
         string? callModel = ToolArgs.GetString(arguments, "model");
         ChildProfileResolution resolution;
         try
         {
-            var route = (callModel ?? type?.Model) is null || (callEffort ?? type?.Effort) is null
-                ? await _childRouter.RouteAsync(new(prompt, type?.Name, parentProfileName), cancellationToken).ConfigureAwait(false)
+            // A call- or type-fixed model makes the resolver ignore both route fields, so routing would be wasted.
+            var route = (callModel ?? type?.Model) is null
+                ? await RouteChildAsync(new(prompt, type?.Name, parentProfileName), parentDiagnostics, cancellationToken)
+                    .ConfigureAwait(false)
                 : new ChildRouteOpinion();
             resolution = ChildProfileResolver.Resolve(_settings, parentProfileName, parentProfile,
                 callModel, callEffort, type, route);

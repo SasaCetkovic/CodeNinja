@@ -171,9 +171,87 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(sources[profileSource], entry.GetProperty("profileSource").GetString());
         Assert.Equal(profileDefault ? "profile" : sources[effortSource], entry.GetProperty("effortSource").GetString());
         Assert.DoesNotContain("apiKey", File.ReadAllText(logPath));
-        Assert.Equal(profileSource >= 2 || effortSource >= 2 ? 1 : 0, router.Requests.Count);
+        // Routing is consulted only while the model is open; effort alone never justifies a route request.
+        Assert.Equal(profileSource >= 2 ? 1 : 0, router.Requests.Count);
         if (router.Requests.Count > 0)
             Assert.Equal(new ChildRouteRequest("task", "special", "parent"), router.Requests[0]);
+    }
+
+    private sealed class ThrowingRouter(Exception fault) : IChildRouter
+    {
+        public int Calls;
+        public ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            throw fault;
+        }
+    }
+
+    private async Task AssertRouteFallsBackToParent(IChildRouter router, string outcome, Action<JsonElement> assertEntry)
+    {
+        var settings = Settings();
+        settings.Profiles!["parent"] = settings.Profiles["parent"] with { ReasoningEffort = "parent-default" };
+        var parent = new Handler(Agent(new { description = "route", prompt = "task" }));
+        var child = new Handler(Text("fallback final"));
+        using var repl = Create(parent, [child], settings: settings, router: router);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        var request = Assert.Single(child.Requests);
+        Assert.Equal("parent-model", request.GetProperty("model").GetString());
+        Assert.Equal("parent-default", request.GetProperty("reasoning_effort").GetString());
+        Assert.Equal("fallback final", Result(parent.Requests[^1]));
+        var resolution = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
+            line => line.GetProperty("kind").GetString() == "agent-resolution");
+        Assert.Equal("parent", resolution.GetProperty("profile").GetString());
+        Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());
+        Assert.Equal("profile", resolution.GetProperty("effortSource").GetString());
+        string parentLog = Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl");
+        var entry = Assert.Single(Lines(parentLog), line => line.GetProperty("kind").GetString() == "agent-route");
+        Assert.Equal(outcome, entry.GetProperty("outcome").GetString());
+        assertEntry(entry);
+        Assert.DoesNotContain("apiKey", File.ReadAllText(parentLog));
+    }
+
+    [Fact]
+    public async Task RoutedUnknownModelIsLoggedAndTreatedAsNoOpinion()
+    {
+        var router = new Router(new("ghost", "high"));
+        await AssertRouteFallsBackToParent(router, "unknown-model",
+            entry => Assert.Equal("ghost", entry.GetProperty("model").GetString()));
+        Assert.Single(router.Requests);
+    }
+
+    public static IEnumerable<object[]> RouterFaults() =>
+    [
+        [new InvalidOperationException("router broke"), "InvalidOperationException: router broke"],
+        [new OperationCanceledException("router timed out"), "OperationCanceledException: router timed out"]
+    ];
+
+    [Theory]
+    [MemberData(nameof(RouterFaults))]
+    public async Task RouterFaultOtherThanCallCancellationIsLoggedAndTreatedAsNoOpinion(Exception fault, string error)
+    {
+        var router = new ThrowingRouter(fault);
+        await AssertRouteFallsBackToParent(router, "router-fault",
+            entry => Assert.Equal(error, entry.GetProperty("error").GetString()));
+        Assert.Equal(1, router.Calls);
+    }
+
+    [Fact]
+    public async Task CallOrTypeFixedModelWithOpenEffortDoesNotConsultRouter()
+    {
+        WriteAgentType("fixed", "model: child\n");
+        var router = new Router(new("ghost", "high"));
+        var parent = new Handler(Batch(
+            ("Agent", new { description = "call", prompt = "task", model = "child" }, "spawn-call"),
+            ("Agent", new { description = "type", prompt = "task", subagent_type = "fixed" }, "spawn-type")));
+        using var repl = Create(parent, [new Handler(Text("call final")), new Handler(Text("type final"))], router: router);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Empty(router.Requests);
+        Assert.Equal(3, _clients.Count);
+        Assert.All(_clients.Skip(1), client => Assert.Equal("child-model", client.Profile.ModelId));
+        string parentLog = Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl");
+        if (File.Exists(parentLog))
+            Assert.DoesNotContain(Lines(parentLog), line => line.GetProperty("kind").GetString() == "agent-route");
     }
 
     [Fact]
@@ -263,6 +341,10 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Empty(ChildFiles(repl));
         Assert.Contains(repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
             r => r.Result?.ToString() == "error: cancelled");
+        // Cancellation of the call itself propagates; it is never logged as a router fault.
+        string parentLog = Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl");
+        if (File.Exists(parentLog))
+            Assert.DoesNotContain(Lines(parentLog), line => line.GetProperty("kind").GetString() == "agent-route");
     }
 
     [Theory]

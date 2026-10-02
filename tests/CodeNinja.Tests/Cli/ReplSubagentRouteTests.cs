@@ -145,7 +145,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
     }
 
     [Fact]
-    public async Task JevRouter_CallFixedModel_DropsRouteEffortComputedForAnotherProfile()
+    public async Task JevRouter_CallFixedModel_DoesNotConsultJev()
     {
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
         {
@@ -172,8 +172,9 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
-        Assert.Single(client.Requests);
-        Assert.Equal(new ChildRouteOpinion("reasoner", "high"), diagnostics.Single().Chosen);
+        // The call fixes the model, so both route fields would be ignored: no Jev round-trip happens.
+        Assert.Empty(client.Requests);
+        Assert.Empty(diagnostics.Events);
 
         var request = Assert.Single(child.Requests);
         Assert.Equal("plain-model", request.GetProperty("model").GetString());
