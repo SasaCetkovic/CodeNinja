@@ -25,6 +25,7 @@ public partial class Repl : IDisposable
     private readonly ITerminal _terminal;
     private readonly Func<Profile, ISet<string>, IChatClient> _clientFactory;
     private readonly string _sessionFolder;
+    private readonly IChildRouter _childRouter;
 
     private Profile _currentProfile;
     private string _profileName;
@@ -160,7 +161,8 @@ public partial class Repl : IDisposable
         CancellationToken cancellationToken = default,
         BufferedHookDiagnostics? diagnosticsBuffer = null,
         string? userHomeOverride = null,
-        string? xdgConfigHomeOverride = null)
+        string? xdgConfigHomeOverride = null,
+        IChildRouter? childRouter = null)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -169,6 +171,7 @@ public partial class Repl : IDisposable
 
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _childRouter = childRouter ?? NoOpChildRouter.Instance;
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
         _profileName = profileName ?? FindProfileName(initialProfile);

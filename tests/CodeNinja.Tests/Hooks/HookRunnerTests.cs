@@ -86,7 +86,8 @@ public class HookRunnerTests
             Source: "startup",
             StopHookActive: true,
             AgentId: "agent-99",
-            AgentTranscriptPath: "/agent/transcript.jsonl"
+            AgentTranscriptPath: "/agent/transcript.jsonl",
+            AgentType: "reviewer"
         );
 
         string json = HookRunner.FormatStdin("PostToolUse", context);
@@ -103,6 +104,7 @@ public class HookRunnerTests
         Assert.True(root.GetProperty("stop_hook_active").GetBoolean());
         Assert.Equal("agent-99", root.GetProperty("agent_id").GetString());
         Assert.Equal("/agent/transcript.jsonl", root.GetProperty("agent_transcript_path").GetString());
+        Assert.Equal("reviewer", root.GetProperty("agent_type").GetString());
     }
 
     [Fact]
@@ -1296,22 +1298,46 @@ public class HookRunnerTests
     }
 
     [Fact]
-    public void ResolveMatchingHooks_SubagentStop_EnforcesMatcher()
+    public void ResolveMatchingHooks_SubagentStop_MatchesType()
     {
         var settings = new HookSettings(
             SubagentStop: new List<HookMatcherEntry>
             {
-                new(Matcher: "agent-alpha", Hooks: new List<HookCommandEntry> { new(Command: "subagent-hook") })
+                new(Matcher: "reviewer", Hooks: new List<HookCommandEntry> { new(Command: "subagent-hook") })
             }
         );
         var runner = new HookRunner(settings);
 
-        var matchingAlpha = runner.ResolveMatchingHooks("SubagentStop", "agent-alpha");
+        var matchingAlpha = runner.ResolveMatchingHooks("SubagentStop", "reviewer");
         Assert.Single(matchingAlpha);
         Assert.Equal("subagent-hook", matchingAlpha[0].Command);
 
-        var matchingBeta = runner.ResolveMatchingHooks("SubagentStop", "agent-beta");
+        var matchingBeta = runner.ResolveMatchingHooks("SubagentStop", "worker");
         Assert.Empty(matchingBeta);
+    }
+
+    [Theory]
+    [InlineData("reviewer", "parent.1", "reviewer", true)]
+    [InlineData("parent.1", "parent.1", "reviewer", false)]
+    [InlineData("^$", "parent.1", "", true)]
+    [InlineData(".*", "parent.1", "", true)]
+    [InlineData("reviewer", "reviewer", "", false)]
+    [InlineData("^$", "parent.1", null, false)]
+    [InlineData("*", "parent.1", null, true)]
+    public async Task RunHooksAsync_SubagentStop_UsesAgentTypeIncludingUnnamedRegex(string matcher,
+        string id, string? type, bool matches)
+    {
+        var executor = new MockHookProcessExecutor();
+        var runner = new HookRunner(new HookSettings(SubagentStop: [new(matcher, [new(Command: "check")])]), executor);
+        await runner.RunHooksAsync("SubagentStop", new("parent", "/parent.jsonl", "/workspace",
+            AgentId: id, AgentTranscriptPath: "/child.jsonl", AgentType: type));
+        Assert.Equal(matches ? 1 : 0, executor.Invocations.Count);
+        if (matches && type is not null)
+        {
+            using var payload = JsonDocument.Parse(executor.Invocations[0].StdinPayload);
+            Assert.Equal(type, payload.RootElement.GetProperty("agent_type").GetString());
+            Assert.Equal(id, payload.RootElement.GetProperty("agent_id").GetString());
+        }
     }
 
     [Fact]

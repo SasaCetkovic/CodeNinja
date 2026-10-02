@@ -98,7 +98,7 @@ public class HookRunner
             return true;
         }
 
-        if (string.IsNullOrEmpty(target))
+        if (target is null)
         {
             return false;
         }
@@ -131,7 +131,8 @@ public class HookRunner
             Source: context.Source,
             StopHookActive: context.StopHookActive,
             AgentId: context.AgentId,
-            AgentTranscriptPath: context.AgentTranscriptPath
+            AgentTranscriptPath: context.AgentTranscriptPath,
+            AgentType: context.AgentType
         );
 
         try
@@ -164,7 +165,8 @@ public class HookRunner
                 Source: context.Source,
                 StopHookActive: context.StopHookActive,
                 AgentId: context.AgentId,
-                AgentTranscriptPath: context.AgentTranscriptPath
+                AgentTranscriptPath: context.AgentTranscriptPath,
+                AgentType: context.AgentType
             );
             return JsonSerializer.Serialize(safePayload);
         }
@@ -235,7 +237,7 @@ public class HookRunner
             "userpromptsubmit" => null,
             "stop" => null,
             "pretooluse" or "posttooluse" => context.ToolName,
-            "subagentstop" => context.AgentId,
+            "subagentstop" => context.AgentType,
             _ => context.Source ?? context.ToolName ?? context.Prompt
         };
         var matchingHooks = ResolveMatchingHooks(eventName, target);

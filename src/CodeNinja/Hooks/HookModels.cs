@@ -30,7 +30,8 @@ public record HookContext(
     bool? StopHookActive = null,
     string? AgentId = null,
     string? AgentTranscriptPath = null,
-    IReadOnlyDictionary<string, object?>? ExtraFields = null
+    IReadOnlyDictionary<string, object?>? ExtraFields = null,
+    string? AgentType = null
 )
 {
     /// <summary>
@@ -92,7 +93,8 @@ public record HookStdinPayload(
     [property: JsonPropertyName("source")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null,
     [property: JsonPropertyName("stop_hook_active")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? StopHookActive = null,
     [property: JsonPropertyName("agent_id")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentId = null,
-    [property: JsonPropertyName("agent_transcript_path")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentTranscriptPath = null
+    [property: JsonPropertyName("agent_transcript_path")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentTranscriptPath = null,
+    [property: JsonPropertyName("agent_type")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentType = null
 );
 
 /// <summary>

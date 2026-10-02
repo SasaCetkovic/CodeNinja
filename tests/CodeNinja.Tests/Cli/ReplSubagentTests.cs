@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
+using CodeNinja.Agents;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
@@ -42,7 +43,8 @@ public sealed class ReplSubagentTests : IDisposable
         }, Tools: new(MaxResultChars: max), Hooks: hooks);
 
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
-        IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null)
+        IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
+        IChildRouter? router = null)
     {
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
@@ -61,7 +63,7 @@ public sealed class ReplSubagentTests : IDisposable
                     return new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids, disposeHttpClient: true);
                 }
             }, sessionFolder: Sessions, initialMode: mode, profileName: "parent", hookExecutor: executor,
-            userHomeOverride: Home, deferRepoMap: defer,
+            userHomeOverride: Home, deferRepoMap: defer, childRouter: router,
             repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
     }
 
@@ -113,6 +115,177 @@ public sealed class ReplSubagentTests : IDisposable
         return task[start..(task.IndexOf(closing, start, StringComparison.Ordinal) + closing.Length)];
     }
     private static JsonElement[] Lines(string path) => File.ReadLines(path).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+
+    private sealed class Router(ChildRouteOpinion opinion) : IChildRouter
+    {
+        public List<ChildRouteRequest> Requests { get; } = [];
+        public ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (Requests) Requests.Add(request);
+            return ValueTask.FromResult(opinion);
+        }
+    }
+
+    public static IEnumerable<object[]> ResolutionCases() => CodeNinja.Tests.Agents.ChildProfileResolverTests.PrecedenceCases();
+
+    [Theory]
+    [MemberData(nameof(ResolutionCases))]
+    public async Task AgentRequestsAndDiagnosticsUseIndependentProfileAndEffortChains(int profileSource, int effortSource)
+    {
+        string[] sources = ["call", "type", "route", "parent"];
+        WriteAgentType("special", (profileSource <= 1 ? "model: CHILD\n" : "") +
+            (effortSource <= 1 ? "effort: type-effort\n" : ""));
+        var settings = Settings();
+        settings.Profiles!["parent"] = settings.Profiles["parent"] with { ReasoningEffort = "parent-default" };
+        settings.Profiles["child"] = settings.Profiles["child"] with { ReasoningEffort = "child-default" };
+        var options = new Dictionary<string, object?> { ["description"] = "selection", ["prompt"] = "task", ["subagent_type"] = "special" };
+        if (profileSource == 0) options["model"] = "PARENT";
+        if (effortSource == 0) options["effort"] = "provider-specific-effort";
+        var router = new Router(new(profileSource <= 2 ? "CHILD" : null, effortSource <= 2 ? "route-effort" : null));
+        var parent = new Handler(Agent(options));
+        var child = new Handler(Text("selected final"));
+        using var repl = Create(parent, [child], settings: settings, router: router);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string profileName = profileSource is 0 or 3 ? "parent" : "child";
+        string expectedEffort = effortSource switch
+        {
+            0 => "provider-specific-effort", 1 => "type-effort", 2 => "route-effort", _ => profileName + "-default"
+        };
+        Assert.Equal(profileName + "-model", child.Requests[0].GetProperty("model").GetString());
+        Assert.Equal(expectedEffort, child.Requests[0].GetProperty("reasoning_effort").GetString());
+        Assert.Equal("parent-default", repl.CurrentProfile.ReasoningEffort);
+        Assert.Equal("child-default", settings.Profiles["child"].ReasoningEffort);
+        Assert.Equal("selected final", Result(parent.Requests[^1]));
+        string logPath = Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl");
+        var entry = Assert.Single(Lines(logPath), line => line.GetProperty("kind").GetString() == "agent-resolution");
+        Assert.Equal(profileName, entry.GetProperty("profile").GetString());
+        Assert.Equal(expectedEffort, entry.GetProperty("effort").GetString());
+        Assert.Equal(sources[profileSource], entry.GetProperty("profileSource").GetString());
+        Assert.Equal(effortSource == 3 ? "profile" : sources[effortSource], entry.GetProperty("effortSource").GetString());
+        Assert.DoesNotContain("apiKey", File.ReadAllText(logPath));
+        Assert.Equal(profileSource >= 2 || effortSource >= 2 ? 1 : 0, router.Requests.Count);
+        if (router.Requests.Count > 0)
+            Assert.Equal(new ChildRouteRequest("task", "special", "parent"), router.Requests[0]);
+    }
+
+    [Fact]
+    public async Task ProductionFallbackLogsNullEffortAndDoesNotSerializeIt()
+    {
+        var parent = new Handler(Agent()); var child = new Handler(Text("done"));
+        using var repl = Create(parent, [child]);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.False(child.Requests[0].TryGetProperty("reasoning_effort", out _));
+        var entry = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")));
+        Assert.Equal(JsonValueKind.Null, entry.GetProperty("effort").ValueKind);
+        Assert.Equal("parent", entry.GetProperty("profileSource").GetString());
+        Assert.Equal("profile", entry.GetProperty("effortSource").GetString());
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(false, "call-effort")]
+    [InlineData(true, null)]
+    [InlineData(true, "call-effort")]
+    public async Task ChildSelectionOwnsReservedWireExtrasWithoutMutatingParentOrConfiguration(bool explicitModel, string? effort)
+    {
+        Dictionary<string, object?> Extras() => new(StringComparer.Ordinal)
+        {
+            ["model"] = "extras-model", ["reasoning_effort"] = "extras-effort", ["max_tokens"] = 37,
+            ["MODEL"] = "preserved", ["Reasoning_Effort"] = "case-sensitive-extra"
+        };
+        var settings = Settings();
+        settings.Profiles!["parent"] = settings.Profiles["parent"] with { Extras = Extras() };
+        settings.Profiles["child"] = settings.Profiles["child"] with { Extras = Extras() };
+        var parentProfile = settings.Profiles["parent"];
+        var childProfile = settings.Profiles["child"];
+        string parentBefore = JsonSerializer.Serialize(parentProfile.Extras), childBefore = JsonSerializer.Serialize(childProfile.Extras);
+        var options = new Dictionary<string, object?> { ["description"] = "extras", ["prompt"] = "task" };
+        if (explicitModel) options["model"] = "child";
+        if (effort is not null) options["effort"] = effort;
+        var parent = new Handler(Agent(options)); var child = new Handler(Text("selected answer"));
+        using var repl = Create(parent, [child], settings: settings);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        var request = Assert.Single(child.Requests);
+        Assert.Equal(explicitModel ? "child-model" : "parent-model", request.GetProperty("model").GetString());
+        if (effort is null) Assert.False(request.TryGetProperty("reasoning_effort", out _));
+        else Assert.Equal(effort, request.GetProperty("reasoning_effort").GetString());
+        Assert.Equal(37, request.GetProperty("max_tokens").GetInt32());
+        Assert.Equal("preserved", request.GetProperty("MODEL").GetString());
+        Assert.Equal("case-sensitive-extra", request.GetProperty("Reasoning_Effort").GetString());
+        Assert.Equal("selected answer", Result(parent.Requests[^1]));
+        var resolution = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")));
+        Assert.Equal(explicitModel ? "child" : "parent", resolution.GetProperty("profile").GetString());
+        Assert.Equal(effort, resolution.GetProperty("effort").GetString());
+        Assert.Same(parentProfile, repl.CurrentProfile);
+        Assert.Same(parentProfile, settings.Profiles["parent"]); Assert.Same(childProfile, settings.Profiles["child"]);
+        Assert.Equal(parentBefore, JsonSerializer.Serialize(parentProfile.Extras));
+        Assert.Equal(childBefore, JsonSerializer.Serialize(childProfile.Extras));
+        Assert.NotSame((explicitModel ? childProfile : parentProfile).Extras, _clients[1].Profile.Extras);
+        Assert.Equal("extras-model", parent.Requests[0].GetProperty("model").GetString());
+        Assert.Equal("extras-effort", parent.Requests[0].GetProperty("reasoning_effort").GetString());
+    }
+
+    private sealed class SuspendedRouter : IChildRouter
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken Observed { get; private set; }
+        public async ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken)
+        {
+            Observed = cancellationToken;
+            Started.SetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new();
+        }
+    }
+
+    [Fact]
+    public async Task ParentCancellationWhileRoutingAwaitsDoesNotAllocateChildOrClient()
+    {
+        using var cancel = new CancellationTokenSource();
+        var router = new SuspendedRouter();
+        using var repl = Create(new Handler(Agent()), [], router: router);
+        var run = repl.RunOneShotAsync("go", cancel.Token);
+        await router.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(run.IsCompleted);
+        Assert.Single(_clients);
+        cancel.Cancel();
+        Assert.Equal(1, await run.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(router.Observed.IsCancellationRequested);
+        Assert.Single(_clients);
+        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+        Assert.Contains(repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
+            r => r.Result?.ToString() == "error: cancelled");
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"  \\t \"")]
+    [InlineData("12")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    public async Task InvalidExplicitEffortDoesNotAllocateAChild(string json)
+    {
+        var parent = new Handler(Agent(new { description = "invalid", prompt = "task", effort = JsonDocument.Parse(json).RootElement.Clone() }));
+        using var repl = Create(parent, []);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Contains("error:", Result(parent.Requests[^1]));
+        Assert.Single(_clients);
+        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+    }
+
+    [Fact]
+    public async Task MissingSelectedProfileEnvironmentDoesNotAllocateAChild()
+    {
+        var settings = Settings();
+        settings.Profiles!["child"] = settings.Profiles["child"] with { ApiKey = "${CODENINJA_TEST_ABSENT_6_5_KEY}" };
+        var parent = new Handler(Agent(new { description = "invalid", prompt = "task", model = "child", effort = "custom" }));
+        using var repl = Create(parent, [], settings: settings);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Contains("CODENINJA_TEST_ABSENT_6_5_KEY", Result(parent.Requests[^1]));
+        Assert.Single(_clients);
+        Assert.Empty(Directory.GetFiles(Sessions, repl.Session.SessionId + ".*.jsonl"));
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -185,17 +358,20 @@ public sealed class ReplSubagentTests : IDisposable
     [Fact]
     public async Task IterationExhaustionReturnsErrorInsteadOfIntermediateText()
     {
+        var executor = new Executor();
         var parent = new Handler(Agent(), Text("root answer"));
         var child = new Handler(Call("Glob", new { pattern = "*" }, content: "INTERMEDIATE FIRST"),
             Call("Glob", new { pattern = "*" }, id: "unanswered", content: "INTERMEDIATE LAST"));
-        var settings = Settings() with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
-        using var repl = Create(parent, [child], settings: settings);
+        var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]))
+            with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
+        using var repl = Create(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(parent.Requests[^1]);
         Assert.Equal("error: child reached the tool iteration limit without a final answer", result);
         Assert.DoesNotContain("INTERMEDIATE", result + _stdout + _stderr);
         Assert.DoesNotContain("completed", _stderr.ToString());
         Assert.True(child.Disposed);
+        Assert.Empty(executor.Calls);
         var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
         using (store)
         {
@@ -1391,7 +1567,8 @@ public sealed class ReplSubagentTests : IDisposable
         repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE HISTORY"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("child-model", _clients[1].Profile.ModelId);
-        Assert.Null(_clients[1].Profile.ReasoningEffort); // Parsed effort routing belongs to Story 6.5.
+        Assert.Equal("high", _clients[1].Profile.ReasoningEffort);
+        Assert.Equal("high", child.Requests[0].GetProperty("reasoning_effort").GetString());
         Assert.Equal("child-model", child.Requests[0].GetProperty("model").GetString());
         string prefix = Prefix(child.Requests[0]);
         Assert.StartsWith(PromptVariants.GetVariant("qwen").Trim(), prefix);
@@ -1614,6 +1791,329 @@ public sealed class ReplSubagentTests : IDisposable
             Calls.Add((command, JsonDocument.Parse(stdinPayload).RootElement.Clone()));
             return Task.FromResult(new HookProcessOutput(0, "{}", "", false, TimeSpan.Zero));
         }
+    }
+
+    private sealed class StopExecutor(Func<string, JsonElement, CancellationToken, HookProcessOutput> execute) : IHookProcessExecutor
+    {
+        public List<(string Command, JsonElement Payload)> Calls { get; } = [];
+        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            var payload = JsonDocument.Parse(stdinPayload).RootElement.Clone();
+            lock (Calls) Calls.Add((command, payload));
+            return Task.FromResult(execute(command, payload, cancellationToken));
+        }
+    }
+
+    private static HookProcessOutput HookOutput(string stdout = "{}") => new(0, stdout, "", false, TimeSpan.Zero);
+
+    public static IEnumerable<object[]> ChildStopCases()
+    {
+        foreach (bool fork in new[] { false, true })
+            foreach (bool named in new[] { false, true })
+                foreach (int? cap in new int?[] { 0, 2, null })
+                    yield return [fork, named, cap!];
+    }
+
+    [Theory]
+    [MemberData(nameof(ChildStopCases))]
+    public async Task ChildStopIsBoundedWithParentAndChildIdentityAndCommittedFinalTranscript(bool fork, bool named, int? cap)
+    {
+        if (named) WriteAgentType("special", "model: child\neffort: high\nmode: plan\n");
+        int limit = cap ?? 3;
+        var hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "submit")])],
+            Stop: [new("*", [new(Command: "root-stop")])],
+            SubagentStop: [new(named ? "special" : "^$", [new(Command: "child-stop")]),
+                new("never-matches", [new(Command: "wrong-type")])], MaxStopContinuations: cap);
+        int childStops = 0;
+        var executor = new StopExecutor((command, payload, _) =>
+        {
+            if (command != "child-stop") return HookOutput();
+            string childPath = payload.GetProperty("agent_transcript_path").GetString()!;
+            // Command hooks read externally; an in-process .NET reader respects the exclusive session lock.
+            using var reader = Process.Start(new ProcessStartInfo("cat")
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, ArgumentList = { childPath }
+            })!;
+            string transcript = reader.StandardOutput.ReadToEnd();
+            reader.WaitForExit();
+            Assert.Equal(0, reader.ExitCode);
+            Assert.Contains("CHILD FINAL " + childStops, transcript);
+            childStops++;
+            return HookOutput("{\"decision\":\"block\",\"reason\":\"finish delegated work\",\"additionalContext\":\"child hook details </cn-context>\"}");
+        });
+        var options = new Dictionary<string, object?> { ["description"] = "stop", ["prompt"] = "task",
+            ["context"] = fork ? "fork" : "fresh", ["writeScope"] = new[] { "allowed.txt" } };
+        if (named) options["subagent_type"] = "special";
+        var parent = new Handler(Agent(options));
+        var child = new Handler(Enumerable.Range(0, limit + 1).Select(i => Text("CHILD FINAL " + i)).ToArray());
+        using var repl = Create(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "COMMITTED HISTORY"));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(limit + 1, child.Requests.Count);
+        Assert.Equal("CHILD FINAL " + limit, Result(parent.Requests[^1]));
+        Assert.Single(executor.Calls, c => c.Command == "submit");
+        Assert.Single(executor.Calls, c => c.Command == "root-stop");
+        var stops = executor.Calls.Where(c => c.Command == "child-stop").Select(c => c.Payload).ToArray();
+        Assert.Equal(limit + 1, stops.Length);
+        Assert.False(stops[0].GetProperty("stop_hook_active").GetBoolean());
+        Assert.All(stops.Skip(1), p => Assert.True(p.GetProperty("stop_hook_active").GetBoolean()));
+        Assert.All(stops, p =>
+        {
+            Assert.Equal(repl.Session.SessionId, p.GetProperty("session_id").GetString());
+            Assert.Equal(repl.SessionFilePath, p.GetProperty("transcript_path").GetString());
+            Assert.Equal(repl.Session.SessionId + ".1", p.GetProperty("agent_id").GetString());
+            Assert.Equal(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"), p.GetProperty("agent_transcript_path").GetString());
+            Assert.Equal(Project, p.GetProperty("cwd").GetString());
+            Assert.Equal(named ? "plan" : "bypassPermissions", p.GetProperty("permission_mode").GetString());
+            Assert.Equal(named ? "special" : "", p.GetProperty("agent_type").GetString());
+        });
+        Assert.DoesNotContain(executor.Calls, c => c.Command == "wrong-type");
+        Assert.Single(child.Requests.Select(Prefix).Distinct());
+        if (fork) Assert.Equal(Prefix(parent.Requests[0]), Prefix(child.Requests[0]));
+        foreach (var request in child.Requests.Skip(1))
+        {
+            string continuation = Messages(request, "user")[^1].GetProperty("content").GetString()!;
+            Assert.EndsWith("finish delegated work", continuation);
+            Assert.Contains(named ? "plan" : "edit", ModeContext(continuation));
+            Assert.Contains("allowed.txt", ModeContext(continuation));
+            Assert.Contains("<cn-context kind=\"hook\">", continuation);
+            Assert.Contains("child hook details <\\/cn-context>", continuation);
+        }
+        Assert.DoesNotContain("CHILD FINAL", _stdout.ToString() + _stderr.ToString());
+        Assert.True(child.Disposed);
+        var capLog = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
+            line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "cap_reached");
+        Assert.Equal("SubagentStop", capLog.GetProperty("event").GetString());
+        Assert.Equal(limit, capLog.GetProperty("continuations").GetInt32());
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store)
+        {
+            Assert.Equal("CHILD FINAL " + limit, loaded.Units[^1].Messages[0].Text);
+            Assert.Equal(limit + 1 + (fork ? 2 : 0), loaded.Units.OfType<UserExchangeUnit>().Count());
+        }
+    }
+
+    [Fact]
+    public async Task BlockWithoutReasonUsesFallbackAndCanAllowLatestAnswer()
+    {
+        int stops = 0;
+        var executor = new StopExecutor((_, _, _) => HookOutput(++stops == 1 ? "{\"decision\":\"block\"}" : "{}"));
+        var parent = new Handler(Agent()); var child = new Handler(Text("first"), Text("last"));
+        using var repl = Create(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(2, stops);
+        Assert.EndsWith("SubagentStop hook continuation", Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString());
+        Assert.Equal("last", Result(parent.Requests[^1]));
+    }
+
+    [Fact]
+    public async Task ContinuationToolIterationExhaustionSkipsAnotherStopAndReturnsError()
+    {
+        var executor = new StopExecutor((_, _, _) => HookOutput("{\"decision\":\"block\",\"reason\":\"continue\"}"));
+        var parent = new Handler(Agent());
+        var child = new Handler(Text("first final"), Call("Glob", new { pattern = "*" }),
+            Call("Glob", new { pattern = "*" }, "unanswered", content: "unfinished"));
+        var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]))
+            with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
+        using var repl = Create(parent, [child], settings: settings, executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Single(executor.Calls);
+        Assert.Equal("error: child reached the tool iteration limit without a final answer", Result(parent.Requests[^1]));
+        Assert.True(child.Disposed);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FailureOrCancellationSkipsStopForIncompleteChildResponse(bool continuation, bool cancellation)
+    {
+        using var cancel = new CancellationTokenSource();
+        int stops = 0;
+        var executor = new StopExecutor((_, _, _) => { stops++; return HookOutput("{\"decision\":\"block\"}"); });
+        var child = new Handler(Text("first"), Text("MUST NOT COMPLETE"))
+        {
+            OnRequest = (count, token) =>
+            {
+                if (count != (continuation ? 2 : 1)) return;
+                if (cancellation) { cancel.Cancel(); token.ThrowIfCancellationRequested(); }
+                throw new IOException("scripted incomplete child");
+            }
+        };
+        var parent = new Handler(Agent());
+        using var repl = Create(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        Assert.Equal(cancellation ? 1 : 0, await repl.RunOneShotAsync("go", cancel.Token));
+        Assert.Equal(continuation ? 1 : 0, stops);
+        Assert.True(child.Disposed);
+        var result = repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single();
+        Assert.Contains(cancellation ? "error: cancelled" : "error: child failed: scripted incomplete child", result.Result!.ToString());
+        Assert.DoesNotContain("MUST NOT COMPLETE", _stdout.ToString() + _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task ParentCancellationReachesChildStopHookAndDisposesChild()
+    {
+        using var cancel = new CancellationTokenSource();
+        CancellationToken observed = default;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executor = new CallbackExecutor(async (_, _, token) =>
+        {
+            observed = token;
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        });
+        var child = new Handler(Text("first"));
+        using var repl = Create(new Handler(Agent()), [child],
+            settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        var run = repl.RunOneShotAsync("go", cancel.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(run.IsCompleted);
+        cancel.Cancel();
+        Assert.Equal(1, await run.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(observed.IsCancellationRequested);
+        Assert.True(child.Disposed);
+        Assert.Single(child.Requests);
+        Assert.Contains(repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
+            r => r.Result?.ToString() == "error: cancelled");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChildStopTimeoutOrExecutionFailureKeepsLatestAnswerAndDisposesProvider(bool timeout)
+    {
+        int stops = 0;
+        var executor = new StopExecutor((_, _, _) =>
+        {
+            if (++stops == 1) return HookOutput("{\"decision\":\"block\",\"reason\":\"continue child\"}");
+            if (!timeout) throw new IOException("scripted stop execution failure");
+            return new(null, "", "scripted stop timeout", true, TimeSpan.FromSeconds(1));
+        });
+        var parent = new Handler(Agent()); var child = new Handler(Text("first answer"), Text("latest answer"));
+        using var repl = Create(parent, [child],
+            settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal("latest answer", Result(parent.Requests[^1]));
+        Assert.Equal(2, stops); Assert.Equal(2, child.Requests.Count); Assert.True(child.Disposed);
+        var failure = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
+            line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == (timeout ? "timeout" : "error"));
+        Assert.Equal("SubagentStop", failure.GetProperty("event").GetString());
+        Assert.Contains(timeout ? "scripted stop timeout" : "scripted stop execution failure", failure.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData(false, AgentMode.Edit)]
+    [InlineData(true, AgentMode.Edit)]
+    [InlineData(false, AgentMode.Plan)]
+    [InlineData(true, AgentMode.Ask)]
+    public async Task ChildStopContinuationCarriesModeAndScopesAndKeepsWriteGates(bool fork, AgentMode mode)
+    {
+        string relative = mode == AgentMode.Plan ? ".agents/plans/allowed.md" : "allowed.txt";
+        string allowed = Path.Combine(Project, relative), denied = Path.Combine(Project, "denied.txt");
+        int stops = 0;
+        var executor = new StopExecutor((_, _, _) => HookOutput(++stops == 1
+            ? "{\"decision\":\"block\",\"reason\":\"write result\"}" : "{}"));
+        var parent = new Handler(Agent(new { description = "scope", prompt = "task", context = fork ? "fork" : "fresh", writeScope = new[] { "**" } }));
+        var child = new Handler(Text("initial"), Batch(
+            ("Write", new { file_path = allowed, content = "allowed" }, "allowed"),
+            ("Write", new { file_path = denied, content = "denied" }, "denied")), Text("latest"));
+        using var repl = Create(parent, [child], mode,
+            Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor);
+        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            new ModeGate(Project, editScope: [relative]) { Mode = mode });
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string continuation = Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString()!;
+        Assert.Contains(mode.ToWire(), ModeContext(continuation));
+        Assert.Contains(relative, ModeContext(continuation));
+        Assert.Contains("**", ModeContext(continuation));
+        if (mode == AgentMode.Plan) Assert.Contains(".agents/plans/**", ModeContext(continuation));
+        Assert.Equal(mode != AgentMode.Ask, File.Exists(allowed));
+        Assert.False(File.Exists(denied));
+        var results = Messages(child.Requests[2], "tool").Select(m => m.GetProperty("content").GetString()!).ToArray();
+        Assert.Contains(mode == AgentMode.Ask ? "ask mode" : mode == AgentMode.Plan ? "plan mode" : "outside the write scope", results[1]);
+        Assert.Equal("latest", Result(parent.Requests[^1]));
+        Assert.Single(child.Requests.Select(Prefix).Distinct());
+        Assert.Equal(2, stops);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ParallelChildrenKeepIndependentEffortStopCountsResultsAndTranscripts(bool fork)
+    {
+        WriteAgentType("short"); WriteAgentType("long");
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int arrivals = 0;
+        Task Rendezvous(int count, CancellationToken token)
+        {
+            if (count != 1) return Task.CompletedTask;
+            if (Interlocked.Increment(ref arrivals) == 2) arrived.TrySetResult();
+            return arrived.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+        var counts = new Dictionary<string, int>();
+        var executor = new StopExecutor((_, payload, _) =>
+        {
+            string id = payload.GetProperty("agent_id").GetString()!;
+            lock (counts)
+            {
+                counts.TryGetValue(id, out int count);
+                counts[id] = count + 1;
+                bool longRunning = payload.GetProperty("agent_type").GetString() == "long";
+                return HookOutput(longRunning || count == 0 ? "{\"decision\":\"block\",\"reason\":\"continue child\"}" : "{}");
+            }
+        });
+        var parent = new Handler(Batch(
+            ("Agent", new { description = "a", prompt = "task-a", subagent_type = "short", model = "child", effort = "effort-a", context = fork ? "fork" : "fresh" }, "spawn-a"),
+            ("Agent", new { description = "b", prompt = "task-b", subagent_type = "long", model = "parent", effort = "effort-b", context = fork ? "fork" : "fresh" }, "spawn-b")));
+        var first = new Handler(Text("initial"), Text("after one continuation"), Text("after two continuations")) { OnRequestAsync = Rendezvous };
+        var second = new Handler(Text("initial"), Text("after one continuation"), Text("after two continuations")) { OnRequestAsync = Rendezvous };
+        using var repl = Create(parent, [first, second],
+            settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 2)), executor: executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(2, arrivals); Assert.Equal(2, counts.Count);
+        Assert.Equal(new[] { 2, 3 }, counts.Values.Order());
+        foreach (var (profile, _, handler) in _clients.Skip(1))
+        {
+            Assert.Equal(profile.ReasoningEffort == "effort-a" ? 2 : 3, handler.Requests.Count);
+            Assert.All(handler.Requests, request =>
+            {
+                Assert.Equal(profile.ReasoningEffort, request.GetProperty("reasoning_effort").GetString());
+                Assert.Equal(profile.ModelId, request.GetProperty("model").GetString());
+            });
+            Assert.Single(handler.Requests.Select(Prefix).Distinct());
+        }
+        Assert.Equal(new[] { "effort-a", "effort-b" }, _clients.Skip(1).Select(c => c.Profile.ReasoningEffort).Order());
+        var results = Messages(parent.Requests[^1], "tool").ToDictionary(
+            m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString()!);
+        Assert.Equal("after one continuation", results["spawn-a"]);
+        Assert.Equal("after two continuations", results["spawn-b"]);
+        foreach (string id in counts.Keys)
+        {
+            var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, id + ".jsonl"));
+            using (store)
+            {
+                Assert.Equal(results[loaded.Header.SpawnCallId!], loaded.Units[^1].Messages[0].Text);
+                bool longRunning = loaded.Header.SpawnCallId == "spawn-b";
+                string effort = longRunning ? "effort-b" : "effort-a";
+                Assert.Equal(longRunning ? 3 : 2, counts[id]);
+                var log = Lines(Path.Combine(Sessions, id + ".log.jsonl"));
+                var resolution = Assert.Single(log,
+                    line => line.GetProperty("kind").GetString() == "agent-resolution");
+                Assert.Equal(effort, resolution.GetProperty("effort").GetString());
+                var stops = executor.Calls.Where(c => c.Payload.GetProperty("agent_id").GetString() == id).ToArray();
+                Assert.Equal(longRunning ? 3 : 2, stops.Length);
+                Assert.False(stops[0].Payload.GetProperty("stop_hook_active").GetBoolean());
+                Assert.All(stops.Skip(1), stop => Assert.True(stop.Payload.GetProperty("stop_hook_active").GetBoolean()));
+                Assert.All(stops, stop => Assert.Equal(longRunning ? "long" : "short", stop.Payload.GetProperty("agent_type").GetString()));
+                var caps = log.Where(line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "cap_reached").ToArray();
+                if (longRunning) Assert.Equal(2, Assert.Single(caps).GetProperty("continuations").GetInt32());
+                else Assert.Empty(caps);
+            }
+        }
+        Assert.True(first.Disposed); Assert.True(second.Disposed);
+        Assert.Null(repl.CurrentProfile.ReasoningEffort);
     }
 
     [Fact]

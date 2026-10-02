@@ -26,7 +26,7 @@ public partial class Repl
     private readonly object _childStatusLock = new();
 
     private ToolFunction CreateAgentTool(AgentTypeCatalog catalog) => new("Agent",
-        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
+        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
         """
         {"type":"object","properties":{
           "description":{"type":"string","minLength":1},
@@ -34,6 +34,7 @@ public partial class Repl
           "subagent_type":{"type":"string"},
           "context":{"type":"string"},
           "model":{"type":"string"},
+          "effort":{"type":"string","minLength":1},
           "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
         },"required":["description","prompt"],"additionalProperties":false}
         """, "read", RunChildAsync, managesOwnTimeout: true);
@@ -52,6 +53,14 @@ public partial class Repl
         string prompt = ToolArgs.GetString(arguments, "prompt")!;
         if (string.IsNullOrWhiteSpace(description) || string.IsNullOrWhiteSpace(prompt))
             return "error: Agent description and prompt must be nonempty";
+        string? callEffort = null;
+        if (arguments.TryGetValue("effort", out var effortValue))
+        {
+            var effortElement = JsonSerializer.SerializeToElement(effortValue);
+            if (effortElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effortElement.GetString()))
+                return "error: Agent effort must be a nonempty string";
+            callEffort = effortElement.GetString();
+        }
 
         var parent = _session;
         var parentStore = _store;
@@ -61,18 +70,24 @@ public partial class Repl
         var snapshot = fork ? parent.ForkSnapshot() : [];
         var parentParts = _prefixParts;
         var parentPrefix = _currentPrefix;
-        string? requestedProfile = ToolArgs.GetString(arguments, "model") ?? type?.Model;
-        string profileName = requestedProfile is null ? _profileName : CanonicalProfileName(requestedProfile);
-        Profile profile;
+        string parentProfileName = _profileName;
+        Profile parentProfile = _currentProfile;
+        string? callModel = ToolArgs.GetString(arguments, "model");
+        ChildProfileResolution resolution;
         try
         {
-            profile = requestedProfile is null
-                ? _currentProfile : ProfileResolver.ResolveProfile(_settings, profileName);
+            var route = (callModel ?? type?.Model) is null || (callEffort ?? type?.Effort) is null
+                ? await _childRouter.RouteAsync(new(prompt, type?.Name, parentProfileName), cancellationToken).ConfigureAwait(false)
+                : new ChildRouteOpinion();
+            resolution = ChildProfileResolver.Resolve(_settings, parentProfileName, parentProfile,
+                callModel, callEffort, type, route);
         }
         catch (Exception ex) when (ex is KeyNotFoundException or UnsetEnvironmentVariableException)
         {
             return "error: " + ex.Message;
         }
+        string profileName = resolution.ProfileName;
+        Profile profile = resolution.Profile;
 
         string[]? scope = type?.WriteScope?.ToArray();
         if (arguments.TryGetValue("writeScope", out var value))
@@ -104,6 +119,11 @@ public partial class Repl
         }
         childStore.AppendModeEvent(mode.ToWire());
         var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
+        diagnostics.Write("agent-resolution", new
+        {
+            profile = profileName, effort = profile.ReasoningEffort,
+            profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
+        });
         var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks);
         var activation = new SkillActivation(() => catalog, () => _toolSettings.MaxResultChars,
@@ -139,16 +159,46 @@ public partial class Repl
                     blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
             }
             var loop = new TurnLoop(child, bound.Pipeline, SilentChildTerminal.Instance, tools, invoker);
-            var result = await loop.RunTurnAsync(prompt, fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts), cancellationToken, blocks).ConfigureAwait(false);
-            if (result.IsCancelled)
+            var prefix = fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts);
+            var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks).ConfigureAwait(false);
+            int continuations = 0;
+            int maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
+            while (true)
             {
-                outcome = "cancelled";
-                return "error: cancelled";
+                if (result.IsCancelled)
+                {
+                    outcome = "cancelled";
+                    return "error: cancelled";
+                }
+                if (!result.IsSuccess) return "error: child failed: " + OneLineStatus(result.Error?.Message ?? "unknown failure");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
+                    return "error: child reached the tool iteration limit without a final answer";
+                var stopResult = await hooks.RunHooksAsync("SubagentStop", new HookContext(
+                    SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath, Cwd: _projectRoot,
+                    PermissionMode: mode.ToPermissionMode(), StopHookActive: continuations > 0,
+                    AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? ""),
+                    cancellationToken).ConfigureAwait(false);
+                if (!stopResult.IsBlocked) break;
+                if (continuations >= maxStopContinuations)
+                {
+                    diagnostics.Write("hook", new
+                    {
+                        @event = "SubagentStop", outcome = "cap_reached", reason = "Max stop continuations reached",
+                        continuations, maxStopContinuations
+                    });
+                    break;
+                }
+                continuations++;
+                // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
+                var continuationBlocks = new List<string> { ForkModeContext(childGate) };
+                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                    continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                string continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
+                    ? stopResult.Reason : "SubagentStop hook continuation";
+                result = await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
             }
-            if (!result.IsSuccess) return "error: child failed: " + OneLineStatus(result.Error?.Message ?? "unknown failure");
             cancellationToken.ThrowIfCancellationRequested();
-            if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
-                return "error: child reached the tool iteration limit without a final answer";
             outcome = "completed";
             return result.AssistantMessage?.Text ?? string.Empty;
         }
