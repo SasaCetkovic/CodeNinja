@@ -83,6 +83,65 @@ public class NamespaceDependencyTests
         Assert.Contains(violations, v => v.StartsWith("Providers -> Tools (", StringComparison.Ordinal));
     }
 
+    // DW-54: the Prompts rules of the spine (Prompts references no component, not even Config; only Session and the
+    // composition root may reference Prompts) are pinned with synthetic edges, so a widened Allowed entry fails even
+    // while the product code happens not to contain that edge.
+    [Fact]
+    public void Violations_FlagsPromptsToConfig()
+    {
+        var violations = Violations([new TypeReference(typeof(global::CodeNinja.Prompts.PromptVariants), typeof(global::CodeNinja.Config.Settings), "body")]);
+
+        var violation = Assert.Single(violations);
+        Assert.StartsWith("Prompts -> Config (", violation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Violations_FlagsPromptsToAnyComponent_AndNonOwnersToPrompts()
+    {
+        var prompts = typeof(global::CodeNinja.Prompts.PromptVariants);
+        var representatives = DependencyScanner.ProductTypes(Product)
+            .Where(t => t.DeclaringType is null)
+            .GroupBy(ComponentOf)
+            .ToDictionary(g => g.Key, g => g.OrderBy(t => t.FullName, StringComparer.Ordinal).First(), StringComparer.Ordinal);
+
+        var allOthers = AllComponents.Where(c => c != "Prompts").ToList();
+        var allNonOwners = AllComponents.Except([Root, "Cli", "Session", "Prompts"], StringComparer.Ordinal).ToList();
+
+        // A component with no product type yet (e.g. an empty Jev folder) cannot be an edge endpoint, so its rule is
+        // checked against the Allowed map directly; once it gains a type, the synthetic-edge path below covers it.
+        var empty = allOthers.Where(c => !representatives.ContainsKey(c)).ToList();
+        Assert.All(empty, c => Assert.False(IsAllowed("Prompts", c), $"Prompts -> {c} must be forbidden"));
+        Assert.All(empty.Intersect(allNonOwners), c => Assert.False(IsAllowed(c, "Prompts"), $"{c} -> Prompts must be forbidden"));
+
+        var others = allOthers.Except(empty).ToList();
+        var nonOwners = allNonOwners.Except(empty).ToList();
+        Assert.Contains(Root, others);
+        Assert.Contains("Config", others);
+        Assert.NotEmpty(nonOwners);
+
+        var outgoing = Violations(others.Select(c => new TypeReference(prompts, representatives[c], "body")));
+        var incoming = Violations(nonOwners.Select(c => new TypeReference(representatives[c], prompts, "body")));
+
+        Assert.All(others, c => Assert.Contains(outgoing, v => v.StartsWith($"Prompts -> {c} (", StringComparison.Ordinal)));
+        Assert.Equal(others.Count, outgoing.Count);
+        Assert.All(nonOwners, c => Assert.Contains(incoming, v => v.StartsWith($"{c} -> Prompts (", StringComparison.Ordinal)));
+        Assert.Equal(nonOwners.Count, incoming.Count);
+    }
+
+    [Fact]
+    public void Violations_AllowsSessionAndCompositionRootToReferencePrompts()
+    {
+        var prompts = typeof(global::CodeNinja.Prompts.PromptVariants);
+        var references = new[]
+        {
+            new TypeReference(typeof(TurnLoop), prompts, "body"),
+            new TypeReference(typeof(Program), prompts, "body"),
+            new TypeReference(typeof(global::CodeNinja.Cli.ITerminal), prompts, "body"),
+        };
+
+        Assert.Empty(Violations(references));
+    }
+
     private static List<string> Violations(IEnumerable<TypeReference> references) =>
         references
             .Select(r => (Source: ComponentOf(r.Source), Target: ComponentOf(r.Target), r))
