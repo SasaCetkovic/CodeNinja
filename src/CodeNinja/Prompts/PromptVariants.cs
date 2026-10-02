@@ -5,6 +5,8 @@ namespace CodeNinja.Prompts;
 /// <summary>
 /// Provides shipped prompt variants for model profiles (glm, deepseek, kimi, qwen).
 /// Each variant is short, states strict tool-use rules, and includes an explicit response-language directive.
+/// The embedded <c>Prompts/&lt;variant&gt;.md</c> files are the single source of the text; a <c>Prompts/&lt;name&gt;.md</c>
+/// file next to the application is the fallback for names without an embedded resource.
 /// </summary>
 public static class PromptVariants
 {
@@ -51,18 +53,6 @@ public static class PromptVariants
             return File.ReadAllText(fallbackPath);
         }
 
-        // Hardcoded fallback definitions matching the markdown files exactly
-        return name switch
-        {
-            "glm" or "deepseek" or "kimi" or "qwen" =>
-                "You are CodeNinja, a concise CLI coding assistant for software engineering tasks.\n\n" +
-                "Strict Tool Rules:\n" +
-                "- Only call tools when necessary to read, search, or inspect files in the repository.\n" +
-                "- Observe tool schemas and argument constraints strictly.\n" +
-                "- Never invent tool names or parameters.\n\n" +
-                "Response Language Directive:\n" +
-                "- language: Respond in English unless explicitly instructed otherwise in the prompt.\n",
-            _ => throw new ArgumentException($"Unknown prompt variant '{name}'. Expected one of: glm, deepseek, kimi, qwen.", nameof(name))
-        };
+        throw new ArgumentException($"Unknown prompt variant '{name}'. Expected one of: glm, deepseek, kimi, qwen.", nameof(name));
     }
 }

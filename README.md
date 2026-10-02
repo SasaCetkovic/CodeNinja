@@ -32,6 +32,15 @@ Check version:
 codeninja --version
 ```
 
+### Model profiles
+
+CodeNinja ships built-in profiles for GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API
+(`GLM-5.3`, the default, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`) and on Fireworks (`fireworks/glm-5.3`,
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`). Select one
+with `--profile <name>`; `codeninja profiles` lists them. Each model request is logged as a `provider` line in the
+session diagnostics log, with token and cached-token counts. See [docs/model-profiles.md](docs/model-profiles.md)
+for each profile's settings, the provider findings, the tuning runs and how to reproduce them.
+
 ## Jev decisions
 
 > **Data sent to TypeSafe.** By default, exporting a nonblank `TYPESAFE_API_KEY` turns Jev on with no other setting, unless settings override the key or disable the decision points. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. To opt out, unset `TYPESAFE_API_KEY`, set `"jev": { "apiKey": "" }` in settings, or turn off individual points with `jev.<point>.enabled: false`; a higher settings layer can undo a settings opt-out. Unsetting `TYPESAFE_API_KEY` works when `jev.apiKey` retains its default; a project can instead select another variable or a literal key. Set `"jev": { "apiKey": "" }` in `.codeninja/settings.local.json` to opt out regardless of lower-layer keys.

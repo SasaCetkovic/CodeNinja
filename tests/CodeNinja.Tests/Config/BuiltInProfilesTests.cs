@@ -51,7 +51,8 @@ public class BuiltInProfilesTests
         Assert.Equal("deepseek-flash", deepseek.ModelId);
         Assert.Equal("searchReplace", deepseek.EditFormat);
         Assert.Equal("deepseek", deepseek.PromptVariant);
-        Assert.Equal("medium", deepseek.ReasoningEffort);
+        // The model's template accepts only low/high/xhigh/max.
+        Assert.Equal("high", deepseek.ReasoningEffort);
 
         // 3. Kimi K3
         var kimi = profiles["Kimi K3"];
@@ -59,7 +60,8 @@ public class BuiltInProfilesTests
         Assert.Equal("searchReplace", kimi.EditFormat);
         Assert.Equal("kimi", kimi.PromptVariant);
         Assert.Equal(1.0, kimi.Sampling?.Temperature);
-        Assert.Equal(1.0, kimi.Sampling?.TopP);
+        // Moonshot allows only top_p 0.95 for kimi-k3.
+        Assert.Equal(0.95, kimi.Sampling?.TopP);
         Assert.Equal("high", kimi.ReasoningEffort);
 
         // 4. Qwen3.8
@@ -71,5 +73,76 @@ public class BuiltInProfilesTests
         Assert.Equal(0.95, qwen.Sampling?.TopP);
         Assert.Equal(20, qwen.Sampling?.TopK);
         Assert.Equal("high", qwen.ReasoningEffort);
+    }
+
+    public static TheoryData<string, string, string> FireworksProfiles => new()
+    {
+        { "fireworks/glm-5.3", "GLM-5.3", "accounts/fireworks/models/glm-5p3" },
+        { "fireworks/deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", "accounts/fireworks/models/deepseek-v4p1-flash" },
+        { "fireworks/kimi-k3", "Kimi K3", "accounts/fireworks/models/kimi-k3" },
+        { "fireworks/qwen3.8", "Qwen3.8", "accounts/fireworks/models/qwen3p8-2p4t-a95b" }
+    };
+
+    [Theory]
+    [MemberData(nameof(FireworksProfiles))]
+    public void FireworksProfiles_UseFireworks_AndShareTheVendorModelTuning(string name, string vendorName, string modelId)
+    {
+        var profiles = BuiltInProfiles.GetBuiltInProfiles();
+        var fireworks = profiles[name];
+        var vendor = profiles[vendorName];
+
+        Assert.Equal(modelId, fireworks.ModelId);
+        Assert.Equal("https://api.fireworks.ai/inference/v1", fireworks.Provider?.Endpoint);
+        Assert.Equal("${FIREWORKS_API_KEY}", fireworks.Provider?.ApiKey);
+        Assert.Equal("chat-completions", fireworks.Protocol);
+
+        // Model-level tuning is defined once per model and shared.
+        Assert.Equal(vendor.Sampling, fireworks.Sampling);
+        Assert.Equal(vendor.ReasoningEffort, fireworks.ReasoningEffort);
+        Assert.Equal(vendor.PromptVariant, fireworks.PromptVariant);
+        Assert.Equal(vendor.EditFormat, fireworks.EditFormat);
+
+        // Fireworks rejects preserve_thinking with HTTP 400; every other vendor extra is kept.
+        Assert.NotNull(fireworks.Extras);
+        Assert.DoesNotContain(fireworks.Extras, e => string.Equals(e.Key, "preserve_thinking", StringComparison.OrdinalIgnoreCase));
+        foreach (var (key, value) in vendor.Extras!.Where(e => e.Key != "preserve_thinking"))
+        {
+            Assert.Equal(value, fireworks.Extras[key]);
+        }
+
+        // The vendor profile keeps its own endpoint and extras.
+        Assert.NotEqual(fireworks.Provider?.Endpoint, vendor.Provider?.Endpoint);
+        Assert.True(vendor.Extras!.ContainsKey("preserve_thinking"));
+    }
+
+    [Fact]
+    public void FireworksProfileNames_AreConstants_AndQwenKeepsTopK()
+    {
+        var profiles = BuiltInProfiles.GetBuiltInProfiles();
+        Assert.Equal(
+            ["fireworks/glm-5.3", "fireworks/deepseek-v4.1-flash", "fireworks/kimi-k3", "fireworks/qwen3.8"],
+            new[] { BuiltInProfiles.FireworksGlm53, BuiltInProfiles.FireworksDeepSeekV41Flash, BuiltInProfiles.FireworksKimiK3, BuiltInProfiles.FireworksQwen38 });
+        Assert.Equal(20, profiles[BuiltInProfiles.FireworksQwen38].Extras!["top_k"]);
+        Assert.Equal("high", profiles[BuiltInProfiles.FireworksDeepSeekV41Flash].ReasoningEffort);
+        Assert.Equal("GLM-5.3", BuiltInProfiles.GetDefaultSettings().DefaultProfile);
+    }
+
+    [Fact]
+    public void BuiltInProfiles_ResolveThroughSettingsMergingUnchanged()
+    {
+        var defaults = BuiltInProfiles.GetDefaultSettings();
+        var higher = new Settings(Profiles: new Dictionary<string, Profile>
+        {
+            ["my-profile"] = new Profile(ModelId: "mine", Provider: new ProviderSettings("https://example.invalid/v1"))
+        });
+
+        var merged = SettingsLoader.MergeSettings(defaults, higher);
+
+        foreach (var (name, profile) in defaults.Profiles!)
+        {
+            Assert.Same(profile, merged.Profiles![name]);
+        }
+        Assert.True(merged.Profiles!.ContainsKey("my-profile"));
+        Assert.Equal("GLM-5.3", merged.DefaultProfile);
     }
 }

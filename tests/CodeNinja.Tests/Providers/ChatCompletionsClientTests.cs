@@ -1566,4 +1566,180 @@ public class ChatCompletionsClientTests
         Assert.Contains(updates, u => u.FinishReason == ChatFinishReason.Stop);
         Assert.Equal(1, requestCount);
     }
+
+    private const string UsageChunk =
+        """{"choices":[],"usage":{"prompt_tokens":300,"completion_tokens":40,"total_tokens":340,"prompt_tokens_details":{"cached_tokens":256},"completion_tokens_details":{"reasoning_tokens":12}}}""";
+
+    private static (ChatCompletionsClient Client, Func<string?> Body) UsageClient(Profile? profile, params string[] chunks)
+    {
+        string? body = null;
+        var handler = new DelegatingTestHandler(async (req, ct) =>
+        {
+            body = await req.Content!.ReadAsStringAsync(ct);
+            return CreateSseResponse(chunks);
+        });
+        var client = new ChatCompletionsClient(new HttpClient(handler),
+            profile ?? new Profile(ModelId: "m", Provider: new ProviderSettings("https://api.fireworks.ai/inference/v1")));
+        return (client, () => body);
+    }
+
+    [Fact]
+    public async Task UsageStreamed_YieldsOneFinalUsageContentAfterTextAndCalls()
+    {
+        var (client, _) = UsageClient(null,
+            """{"choices":[{"delta":{"content":"Reading"}}]}""",
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_u1","type":"function","function":{"name":"Read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""",
+            UsageChunk);
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")]))
+        {
+            updates.Add(update);
+        }
+
+        var last = updates[^1];
+        var usage = Assert.IsType<UsageContent>(Assert.Single(last.Contents)).Details;
+        Assert.Equal(300, usage.InputTokenCount);
+        Assert.Equal(40, usage.OutputTokenCount);
+        Assert.Equal(340, usage.TotalTokenCount);
+        Assert.Equal(256, usage.CachedInputTokenCount);
+        Assert.Equal(12, usage.ReasoningTokenCount);
+        Assert.Single(updates, u => u.Contents.OfType<UsageContent>().Any());
+        Assert.True(updates.FindIndex(u => u.Contents.OfType<FunctionCallContent>().Any()) < updates.Count - 1);
+        Assert.Equal(updates[0].MessageId, last.MessageId);
+        Assert.Equal(updates[0].AdditionalProperties!["cn.origin"], last.AdditionalProperties!["cn.origin"]);
+    }
+
+    [Fact]
+    public async Task UsageWithoutDetails_LeavesCachedAndReasoningNull()
+    {
+        var (client, _) = UsageClient(null,
+            """{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""",
+            """{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}""");
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) updates.Add(update);
+
+        var usage = updates.SelectMany(u => u.Contents).OfType<UsageContent>().Single().Details;
+        Assert.Equal(10, usage.InputTokenCount);
+        Assert.Null(usage.TotalTokenCount);
+        Assert.Null(usage.CachedInputTokenCount);
+        Assert.Null(usage.ReasoningTokenCount);
+    }
+
+    [Fact]
+    public async Task NoUsage_YieldsNoUsageContent()
+    {
+        var (client, _) = UsageClient(null, """{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""");
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) updates.Add(update);
+
+        Assert.DoesNotContain(updates, u => u.Contents.OfType<UsageContent>().Any());
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_PutsUsageInResponseUsage_NotInTheMessage()
+    {
+        var (client, _) = UsageClient(null,
+            """{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}""",
+            UsageChunk);
+
+        var response = await client.GetResponseAsync([new ChatMessage(ChatRole.User, "go")]);
+
+        Assert.Equal(256, response.Usage?.CachedInputTokenCount);
+        Assert.Equal(300, response.Usage?.InputTokenCount);
+        Assert.DoesNotContain(response.Messages.SelectMany(m => m.Contents), c => c is UsageContent);
+        Assert.Equal("answer", response.Text);
+    }
+
+    [Fact]
+    public async Task DefaultStreamingRequest_AsksForUsage()
+    {
+        var (client, body) = UsageClient(null, """{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""");
+
+        await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) { }
+
+        using var doc = JsonDocument.Parse(body()!);
+        Assert.True(doc.RootElement.GetProperty("stream_options").GetProperty("include_usage").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData("false")]
+    public async Task StreamUsageFalseExtra_OmitsStreamOptions_AndIsNeverForwarded(object flag)
+    {
+        var profile = new Profile(
+            ModelId: "m",
+            Provider: new ProviderSettings("https://api.fireworks.ai/inference/v1"),
+            Extras: new Dictionary<string, object?> { ["streamUsage"] = flag, ["top_k"] = 20 });
+        var (client, body) = UsageClient(profile, """{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""");
+
+        await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) { }
+
+        using var doc = JsonDocument.Parse(body()!);
+        Assert.False(doc.RootElement.TryGetProperty("stream_options", out _));
+        Assert.False(doc.RootElement.TryGetProperty("streamUsage", out _));
+        Assert.Equal(20, doc.RootElement.GetProperty("top_k").GetInt32());
+    }
+
+    [Fact]
+    public async Task StreamUsageTrueExtra_KeepsStreamOptions_AndIsNeverForwarded()
+    {
+        var profile = new Profile(ModelId: "m", Extras: new Dictionary<string, object?> { ["streamUsage"] = true });
+        var (client, body) = UsageClient(profile, """{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}""");
+
+        await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) { }
+
+        using var doc = JsonDocument.Parse(body()!);
+        Assert.True(doc.RootElement.TryGetProperty("stream_options", out _));
+        Assert.False(doc.RootElement.TryGetProperty("streamUsage", out _));
+    }
+
+    [Fact]
+    public async Task Http400_ThrowsWithStatusAndTruncatedBody_WithoutRetry()
+    {
+        int attempts = 0;
+        string errorBody = """{"error":{"message":"Extra inputs are not permitted, field: 'preserve_thinking'"}}""" + new string(' ', 10) + new string('z', 2000);
+        var handler = new DelegatingTestHandler((req, ct) =>
+        {
+            attempts++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent(errorBody, Encoding.UTF8, "application/json")
+            });
+        });
+        var client = new ChatCompletionsClient(new HttpClient(handler), new Profile(ModelId: "m"), maxRetries: 3);
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) { }
+        });
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Contains("400", ex.Message);
+        Assert.Contains("Extra inputs are not permitted", ex.Message);
+        Assert.Contains(errorBody[..1000].Trim(), ex.Message);
+        Assert.DoesNotContain(errorBody[..1001], ex.Message);
+    }
+
+    [Fact]
+    public async Task TransientStatusRetriesExhausted_ThrowsWithBody()
+    {
+        var handler = new DelegatingTestHandler((req, ct) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+        {
+            Content = new StringContent("""{"error":"rate limited"}""")
+        }));
+        var client = new ChatCompletionsClient(new HttpClient(handler), new Profile(ModelId: "m"), maxRetries: 1,
+            initialBackoff: TimeSpan.FromMilliseconds(1));
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "go")])) { }
+        });
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, ex.StatusCode);
+        Assert.Contains("rate limited", ex.Message);
+    }
 }

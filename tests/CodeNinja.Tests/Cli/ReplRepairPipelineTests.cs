@@ -85,8 +85,12 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Assert.Equal("done", transcript[1].Text);
 
         string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
-        // Filter by kind: without a hermetic home the real user skills may add a skill.hint jev event.
-        string line = Assert.Single(File.ReadAllLines(logPath), l => !l.Contains("\"kind\":\"jev\"", StringComparison.Ordinal));
+        // Filter by kind: without a hermetic home the real user skills may add a skill.hint jev event; each attempt
+        // also logs its own provider event.
+        var lines = File.ReadAllLines(logPath);
+        Assert.Equal(2, lines.Count(l => l.Contains("\"kind\":\"provider\"", StringComparison.Ordinal)));
+        string line = Assert.Single(lines, l => !l.Contains("\"kind\":\"jev\"", StringComparison.Ordinal)
+            && !l.Contains("\"kind\":\"provider\"", StringComparison.Ordinal));
         Assert.Contains("\"kind\":\"retry\"", line);
         Assert.Contains("partial", line);
         Assert.Contains("Foo", line);

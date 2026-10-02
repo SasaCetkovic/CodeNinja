@@ -890,7 +890,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a provider client for <paramref name="profile"/> over <paramref name="callIds"/> and wraps it in the
-    /// repair decorator and FICC. Returns the pipeline and the raw provider (which the REPL owns and disposes).
+    /// provider-diagnostics decorator (innermost: one <c>provider</c> event per request), the repair decorator and FICC. Returns the pipeline and the raw provider (which the REPL owns and disposes).
     /// No field is changed; if wrapping fails the new provider is disposed (unless it is the one in use).
     /// </summary>
     private (IChatClient Pipeline, IChatClient Provider) CreateClient(
@@ -901,7 +901,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
         try
         {
             IChatClient pipeline = FunctionInvocation.Wrap(
-                new RepairChatClient(provider, _maxRepairs, a => diagnostics.Write("retry", a)),
+                new RepairChatClient(
+                    new ProviderDiagnosticsChatClient(provider, r => diagnostics.Write("provider", r)),
+                    _maxRepairs,
+                    a => diagnostics.Write("retry", a)),
                 _toolSettings,
                 invoker,
                 additionalTools: [_invalidToolCall]);

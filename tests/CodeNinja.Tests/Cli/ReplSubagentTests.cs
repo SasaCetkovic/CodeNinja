@@ -261,10 +261,13 @@ public sealed class ReplSubagentTests : IDisposable
         using var repl = Create(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.False(child.Requests[0].TryGetProperty("reasoning_effort", out _));
-        var entry = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")));
+        var entry = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")), l => l.GetProperty("kind").GetString() == "agent-resolution");
         Assert.Equal(JsonValueKind.Null, entry.GetProperty("effort").ValueKind);
         Assert.Equal("parent", entry.GetProperty("profileSource").GetString());
         Assert.Equal("profile", entry.GetProperty("effortSource").GetString());
+        // The child's own requests are logged as provider events in the child's diagnostics log.
+        var provider = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")), l => l.GetProperty("kind").GetString() == "provider");
+        Assert.Equal("ok", provider.GetProperty("outcome").GetString());
     }
 
     [Theory]
@@ -299,7 +302,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal("preserved", request.GetProperty("MODEL").GetString());
         Assert.Equal("case-sensitive-extra", request.GetProperty("Reasoning_Effort").GetString());
         Assert.Equal("selected answer", Result(parent.Requests[^1]));
-        var resolution = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")));
+        var resolution = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")), l => l.GetProperty("kind").GetString() == "agent-resolution");
         Assert.Equal(explicitModel ? "child" : "parent", resolution.GetProperty("profile").GetString());
         Assert.Equal(effort, resolution.GetProperty("effort").GetString());
         Assert.Same(parentProfile, repl.CurrentProfile);

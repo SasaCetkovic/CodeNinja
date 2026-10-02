@@ -1024,7 +1024,7 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task SlashProfile_DifferentVariant_RecordsPrefixEvent_AndResumeReportsNoDrift()
     {
-        // The shipped variants share one text, so a test variant with different text is placed where
+        // A test variant with its own text is placed where
         // PromptVariants looks for variant files.
         string variantName = "cntest" + Guid.NewGuid().ToString("N");
         string variantDir = Path.Combine(AppContext.BaseDirectory, "Prompts");

@@ -14,6 +14,8 @@ namespace CodeNinja.Providers;
 /// Custom <see cref="IChatClient"/> implementation for OpenAI-compatible Chat Completions endpoints.
 /// Supports streaming text and reasoning updates, verbatim reasoning replay, tool-call deferral,
 /// CallId synthesis, retry before first SSE event, and mid-stream failure aborts (AD-3, AD-4).
+/// Streams request the final usage chunk and surface it as one trailing <see cref="UsageContent"/> (AD-5); the
+/// <c>streamUsage: false</c> extras flag turns that off. Non-success responses throw with the status and body excerpt.
 /// </summary>
 public class ChatCompletionsClient : IChatClient
 {
@@ -110,23 +112,17 @@ public class ChatCompletionsClient : IChatClient
                     continue;
                 }
 
-                using (res)
-                {
-                    res.EnsureSuccessStatusCode(); // Throws HttpRequestException when retries exhausted
-                }
+                // Retries exhausted.
+                await ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
             }
 
-            try
+            if (!res.IsSuccessStatusCode)
             {
-                res.EnsureSuccessStatusCode();
-                response = res;
-                break;
+                await ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
             }
-            catch
-            {
-                res.Dispose();
-                throw;
-            }
+
+            response = res;
+            break;
         }
 
         using (response)
@@ -136,6 +132,7 @@ public class ChatCompletionsClient : IChatClient
             bool sseEventReceived = false;
             bool terminalSignalReceived = false;
             var toolAccumulator = new ToolCallAccumulator();
+            UsageDetails? usage = null;
 
             var enumerator = parser.EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
             try
@@ -203,6 +200,12 @@ public class ChatCompletionsClient : IChatClient
                         if (root.TryGetProperty("error", out var errorProp))
                         {
                             throw new TurnFailureException($"SSE server returned error: {errorProp}");
+                        }
+
+                        // Token usage arrives on a chunk of its own (empty choices) with stream_options.include_usage.
+                        if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object)
+                        {
+                            usage = ParseUsage(usageProp);
                         }
 
                         if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
@@ -342,6 +345,22 @@ public class ChatCompletionsClient : IChatClient
                     };
                 }
             }
+
+            // Token usage last, as MEAI UsageContent; nothing above this client sees the wire field names.
+            if (usage != null)
+            {
+                yield return new ChatResponseUpdate
+                {
+                    Contents = [new UsageContent(usage)],
+                    Role = ChatRole.Assistant,
+                    MessageId = attemptMessageId,
+                    ModelId = effectiveModelId,
+                    AdditionalProperties = new AdditionalPropertiesDictionary
+                    {
+                        ["cn.origin"] = origin
+                    }
+                };
+            }
         }
     }
 
@@ -367,6 +386,7 @@ public class ChatCompletionsClient : IChatClient
         string effectiveModelId = options?.ModelId ?? _modelId;
         string origin = $"{_originProvider}|{effectiveModelId}|{_protocol}";
         ChatFinishReason? finishReason = null;
+        UsageDetails? usage = null;
 
         foreach (var update in updates)
         {
@@ -374,7 +394,12 @@ public class ChatCompletionsClient : IChatClient
             {
                 foreach (var content in update.Contents)
                 {
-                    if (content is TextReasoningContent rc && !string.IsNullOrEmpty(rc.Text))
+                    if (content is UsageContent uc)
+                    {
+                        // Usage belongs to the response, never to the assistant message (one per stream).
+                        usage = uc.Details;
+                    }
+                    else if (content is TextReasoningContent rc && !string.IsNullOrEmpty(rc.Text))
                     {
                         reasoningBuilder.Append(rc.Text);
                     }
@@ -420,6 +445,7 @@ public class ChatCompletionsClient : IChatClient
         {
             ModelId = effectiveModelId,
             FinishReason = finishReason,
+            Usage = usage,
             AdditionalProperties = new AdditionalPropertiesDictionary
             {
                 ["cn.origin"] = origin
@@ -555,6 +581,12 @@ public class ChatCompletionsClient : IChatClient
         if (isStreaming)
         {
             payload["stream"] = true;
+
+            // Ask for the final usage chunk (token and cached-token counts) unless the profile opts out.
+            if (!IsStreamUsageDisabled())
+            {
+                payload["stream_options"] = new Dictionary<string, object?> { ["include_usage"] = true };
+            }
         }
 
         // Sampling settings
@@ -600,7 +632,7 @@ public class ChatCompletionsClient : IChatClient
             {
                 if (value == null) continue;
 
-                if (IsHeaderExtra(key))
+                if (IsHeaderExtra(key) || IsClientFlagExtra(key))
                 {
                     continue;
                 }
@@ -1021,6 +1053,91 @@ public class ChatCompletionsClient : IChatClient
             || key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
             || string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>Extras the client interprets as its own flags; they are never forwarded into the request body.</summary>
+    private static bool IsClientFlagExtra(string key) =>
+        string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
+    public const string StreamUsageExtra = "streamUsage";
+
+    private bool IsStreamUsageDisabled()
+    {
+        if (_profile.Extras == null) return false;
+        foreach (var (key, value) in _profile.Extras)
+        {
+            if (string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase) &&
+                value != null && TryConvertBool(value, out bool enabled) && !enabled)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static UsageDetails ParseUsage(JsonElement usage)
+    {
+        static long? Count(JsonElement parent, string name) =>
+            parent.ValueKind == JsonValueKind.Object &&
+            parent.TryGetProperty(name, out var prop) &&
+            prop.ValueKind == JsonValueKind.Number &&
+            prop.TryGetInt64(out long value)
+                ? value
+                : null;
+
+        long? cached = usage.TryGetProperty("prompt_tokens_details", out var promptDetails)
+            ? Count(promptDetails, "cached_tokens")
+            : null;
+        long? reasoning = usage.TryGetProperty("completion_tokens_details", out var completionDetails)
+            ? Count(completionDetails, "reasoning_tokens")
+            : null;
+
+        return new UsageDetails
+        {
+            InputTokenCount = Count(usage, "prompt_tokens"),
+            OutputTokenCount = Count(usage, "completion_tokens"),
+            TotalTokenCount = Count(usage, "total_tokens"),
+            CachedInputTokenCount = cached,
+            ReasoningTokenCount = reasoning
+        };
+    }
+
+    /// <summary>
+    /// Disposes a non-success response and throws <see cref="HttpRequestException"/> carrying the status code and the
+    /// first 1000 characters of the body, so provider rejections (e.g. an unsupported request parameter) are diagnosable.
+    /// </summary>
+    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        using (response)
+        {
+            string body;
+            try
+            {
+                body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                body = string.Empty;
+            }
+
+            if (body.Length > MaxErrorBodyChars)
+            {
+                body = body[..MaxErrorBodyChars];
+            }
+
+            int code = (int)response.StatusCode;
+            string message = $"Provider returned HTTP {code} ({response.ReasonPhrase ?? response.StatusCode.ToString()})";
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                message += ": " + body.Trim();
+            }
+
+            throw new HttpRequestException(message, null, response.StatusCode);
+        }
+    }
+
+    private const int MaxErrorBodyChars = 1000;
 
     private static bool TryConvertBool(object value, out bool result)
     {

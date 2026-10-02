@@ -54,8 +54,8 @@ public class PromptAssemblerTests
             var systemMessage = PromptAssembler.BuildStablePrefix(tempProject, profile);
 
             Assert.Equal(ChatRole.System, systemMessage.Role);
-            Assert.Contains("Strict Tool Rules", systemMessage.Text);
-            Assert.Contains("language: Respond in English", systemMessage.Text);
+            Assert.Contains("Strict tool rules", systemMessage.Text);
+            Assert.Contains(LanguageDirective, systemMessage.Text);
         }
         finally
         {
@@ -96,7 +96,7 @@ public class PromptAssemblerTests
             Assert.Contains("User Global Preferences", text);
 
             // Verify order: Variant -> AGENTS.md -> CLAUDE.md -> user CLAUDE.md
-            int variantIdx = text.IndexOf("Strict Tool Rules");
+            int variantIdx = text.IndexOf("Strict tool rules");
             int agentsIdx = text.IndexOf("Project Agents Rules");
             int claudeIdx = text.IndexOf("Project Claude Guidelines");
             int userClaudeIdx = text.IndexOf("User Global Preferences");
@@ -145,20 +145,72 @@ public class PromptAssemblerTests
         }
     }
 
+    private const string LanguageDirective = "Respond, and write code comments, in the user's language; English by default.";
+
+    /// <summary>Tool names a variant may mention: the built-in set plus <c>Skill</c> and <c>Agent</c>.</summary>
+    private static readonly HashSet<string> KnownToolNames =
+        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Skill", "Agent"];
+
+    public static TheoryData<string> Variants => new() { "glm", "deepseek", "kimi", "qwen" };
+
     [Theory]
-    [InlineData("glm")]
-    [InlineData("deepseek")]
-    [InlineData("kimi")]
-    [InlineData("qwen")]
+    [MemberData(nameof(Variants))]
     public void ShippedPromptVariants_AreShort_StateStrictToolRules_AndResponseLanguageDirective(string variant)
     {
         string text = PromptVariants.GetVariant(variant);
 
         Assert.False(string.IsNullOrWhiteSpace(text));
-        // Verify short length (< 1000 characters)
-        Assert.True(text.Length < 1000, $"Prompt variant '{variant}' should be short (< 1000 chars), but was {text.Length}");
-        Assert.Contains("Strict Tool Rules", text, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("language", text, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("English", text, StringComparison.OrdinalIgnoreCase);
+        int lines = text.TrimEnd().Split('\n').Length;
+        Assert.True(lines <= 25, $"Prompt variant '{variant}' must be at most 25 lines, but has {lines}");
+        Assert.Contains("Strict tool rules", text);
+        Assert.Contains(LanguageDirective, text);
+        Assert.Contains("`Edit`", text);
+        Assert.Contains("`old_string`", text);
+    }
+
+    [Theory]
+    [MemberData(nameof(Variants))]
+    public void ShippedPromptVariants_NameOnlyRealTools(string variant)
+    {
+        string text = PromptVariants.GetVariant(variant);
+
+        // Every backticked tool-like name (PascalCase identifier, or an mcp__ name) must be a real tool.
+        var mentioned = System.Text.RegularExpressions.Regex.Matches(text, "`([^`]+)`")
+            .Select(m => m.Groups[1].Value)
+            .Where(v => System.Text.RegularExpressions.Regex.IsMatch(v, "^[A-Z][A-Za-z]+$") || v.StartsWith("mcp__", StringComparison.Ordinal))
+            .ToList();
+
+        Assert.NotEmpty(mentioned);
+        Assert.All(mentioned, name => Assert.True(
+            KnownToolNames.Contains(name) || name == "mcp__<server>__<tool>",
+            $"Prompt variant '{variant}' mentions unknown tool '{name}'"));
+
+        // The built-in set is the real one.
+        var builtIn = CodeNinja.Tools.BuiltInTools.Create(Path.GetTempPath(), CodeNinja.Config.BuiltInProfiles.GetDefaultSettings())
+            .Select(t => t.Name).ToHashSet();
+        Assert.Subset(KnownToolNames, builtIn);
+        Assert.Subset(builtIn.Concat(["Skill", "Agent"]).ToHashSet(), KnownToolNames);
+
+        // Names models commonly hallucinate never appear.
+        foreach (string foreign in new[] { "str_replace", "apply_patch", "ApplyPatch", "MultiEdit", "TodoWrite", "WebFetch", "LS" })
+        {
+            Assert.DoesNotContain("`" + foreign + "`", text);
+        }
+    }
+
+    [Fact]
+    public void UnknownPromptVariant_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => PromptVariants.GetVariant("no-such-variant-" + Guid.NewGuid().ToString("N")));
+    }
+
+    [Theory]
+    [InlineData("glm", "Keep reasoning and answers in English unless the user writes in another language; never drift into Chinese on your own.")]
+    [InlineData("kimi", "Tool calls go in the tool-call field, never inside reasoning or text.")]
+    [InlineData("qwen", "No XML or `<tool_call>` text in answers")]
+    [InlineData("deepseek", "Be brief between tool calls")]
+    public void ShippedPromptVariants_CarryTheirModelSpecificRule(string variant, string rule)
+    {
+        Assert.Contains(rule, PromptVariants.GetVariant(variant));
     }
 }
