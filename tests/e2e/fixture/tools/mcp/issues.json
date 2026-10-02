@@ -1,0 +1,12 @@
+{
+  "TS-1": {
+    "title": "Add LineCount to TextStatistics",
+    "status": "open",
+    "description": "Add a public static method LineCount(string? text) to TextStatistics that returns the number of lines in the text: 0 for null or empty text, otherwise the number of '\\n'-separated lines (a trailing newline does not start a new line). Cover it with xunit tests."
+  },
+  "TS-2": {
+    "title": "Document CharacterCount",
+    "status": "closed",
+    "description": "Add XML documentation to CharacterCount."
+  }
+}

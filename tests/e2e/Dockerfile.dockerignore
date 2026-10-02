@@ -1,0 +1,19 @@
+# Build context for tests/e2e/Dockerfile (context = repository root). Only what the image needs is sent:
+# the tool sources, README.md (packed into the tool), the fixture and the harness.
+*
+!README.md
+!src/
+!tests/e2e/fixture/
+!tests/e2e/harness/
+!tests/e2e/README.md
+
+# Never send build outputs, VCS data, caches or planning artifacts.
+**/bin/
+**/obj/
+**/.git
+**/__pycache__/
+**/*.pyc
+**/.DS_Store
+**/e2e-out/
+_bmad*
+.bmad-loop
