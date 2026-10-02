@@ -63,6 +63,17 @@ public sealed class AgentTypeCatalogTests : IDisposable
     }
 
     [Fact]
+    public void ModelFacingCatalogKeepsNonAsciiNamesAndDescriptionsReadable()
+    {
+        Write(Native, "pruefer", "---\nname: prüfer\ndescription: \"Prüft <Code> & 'Tests'\"\n---\nbody");
+        var warnings = new List<string>();
+        var catalog = Discover(warnings);
+        Assert.Contains("\n- \"prüfer\": \"Prüft <Code> & 'Tests'\"", catalog.Text);
+        Assert.DoesNotContain("\\u", catalog.Text);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
     public void AllFieldsRetainBodyCanonicalizeModelAndNativeModeWins()
     {
         string body = "## Instructions\r\nExact body\r\n";

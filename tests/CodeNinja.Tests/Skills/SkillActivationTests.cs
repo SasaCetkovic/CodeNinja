@@ -9,9 +9,13 @@ public sealed class SkillActivationTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("cn-activate-").FullName;
     public void Dispose() => Directory.Delete(_root, true);
 
-    private string Write(string name, string body, string newline = "\n")
+    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private string Write(string name, string body, string newline = "\n") => Write(_root, name, body, newline);
+
+    private static string Write(string project, string name, string body, string newline)
     {
-        string folder = Directory.CreateDirectory(Path.Combine(_root, ".agents", "skills", name)).FullName;
+        string folder = Directory.CreateDirectory(Path.Combine(project, ".agents", "skills", name)).FullName;
         string path = Path.Combine(folder, "SKILL.md");
         File.WriteAllText(path, $"---{newline}name: {name}{newline}description: Test{newline}---{newline}" + body);
         return path;
@@ -33,7 +37,7 @@ public sealed class SkillActivationTests : IDisposable
         var warnings = new List<string>();
         var activation = new SkillActivation(Catalog, () => 2, warnings.Add);
         string result = await activation.ActivateAsync("test", null, []);
-        Assert.StartsWith("Skill activated: \"test\"\nBase directory: " + JsonSerializer.Serialize(Path.GetDirectoryName(path)) + "\n\n", result);
+        Assert.StartsWith("Skill activated: \"test\"\nBase directory: " + JsonSerializer.Serialize(Path.GetDirectoryName(path), Relaxed) + "\n\n", result);
         Assert.EndsWith(body, result);
         Assert.Equal(body, result[(result.IndexOf("\n\n", StringComparison.Ordinal) + 2)..]);
         Assert.Contains("tools.maxResultChars", Assert.Single(warnings));
@@ -105,9 +109,26 @@ public sealed class SkillActivationTests : IDisposable
         Assert.Empty(SkillActivation.LoadedIdentities(History("error: " + success)));
         Assert.Empty(SkillActivation.LoadedIdentities([new ChatMessage(ChatRole.Tool, [new FunctionResultContent("unknown", success)])]));
         Assert.Empty(SkillActivation.LoadedIdentities(History("Skill activated: invalid\nBase directory: X")));
+        const string legacy = "Skill activated: \"\\u0161ka\"\nBase directory: \"/x\\u0027y\"\n\nBody";
+        Assert.Equal(["ška"], SkillActivation.LoadedIdentities(History(legacy)));
+        Assert.Equal(["actual"], SkillActivation.LoadedIdentities(History("Skill activated: \"actual\"\nBase directory: \"/x\\u0027y\"\n\nBody")));
         var jsonHistory = History(success);
         ((FunctionResultContent)jsonHistory[1].Contents[0]).Result = JsonSerializer.SerializeToElement(success);
         Assert.Equal(["actual"], SkillActivation.LoadedIdentities(jsonHistory));
+    }
+
+    [Fact]
+    public async Task NonAsciiAndQuotedPathsAndNamesStayReadableAndRecognised()
+    {
+        string project = Path.Combine(_root, "o'brien-Šaša");
+        string path = Write(project, "test", "body", "\n");
+        var activation = new SkillActivation(() => SkillCatalog.Discover(project, userHomeOverride: Path.Combine(_root, "home")));
+        string result = await activation.ActivateAsync("test", null, []);
+        Assert.StartsWith("Skill activated: \"test\"\nBase directory: " + JsonSerializer.Serialize(Path.GetDirectoryName(path), Relaxed) + "\n\n", result);
+        Assert.Contains("o'brien-Šaša", result);
+        Assert.DoesNotContain("\\u", result);
+        Assert.Equal(["test"], SkillActivation.LoadedIdentities(History(result, "test")));
+        Assert.Equal("error: unknown skill \"Šaša\"", await activation.ActivateAsync("Šaša", null, []));
     }
 
     [Fact]

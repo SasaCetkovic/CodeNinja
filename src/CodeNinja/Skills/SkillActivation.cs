@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 
@@ -13,6 +14,8 @@ public sealed class SkillActivation
     public const string Schema = """{"type":"object","properties":{"name":{"type":"string","description":"Name from the available skills catalog."}},"required":["name"],"additionalProperties":false}""";
     private const string SuccessPrefix = "Skill activated: ";
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
+    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly Func<SkillCatalog> _catalog;
     private readonly Func<int> _maxResultChars;
     private readonly Action<string>? _warning;
@@ -54,10 +57,10 @@ public sealed class SkillActivation
             }
 
             if (identityState?.Loaded == true || LoadedIdentities(history).Contains(name))
-                return $"Skill already loaded: {JsonSerializer.Serialize(name)}";
+                return $"Skill already loaded: {JsonSerializer.Serialize(name, Json)}";
 
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
-            if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name)}";
+            if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, Json)}";
             string text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken).ConfigureAwait(false);
             string body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
@@ -68,8 +71,8 @@ public sealed class SkillActivation
                 try { _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body"); }
                 catch { }
             }
-            return SuccessPrefix + JsonSerializer.Serialize(skill.Name) + "\nBase directory: " +
-                JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath)) + "\n\n" + body;
+            return SuccessPrefix + JsonSerializer.Serialize(skill.Name, Json) + "\nBase directory: " +
+                JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), Json) + "\n\n" + body;
         }
         catch (OperationCanceledException) { return "error: cancelled"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or DecoderFallbackException)
@@ -124,6 +127,7 @@ public sealed class SkillActivation
         if (text is null || !text.StartsWith(SuccessPrefix, StringComparison.Ordinal)) return null;
         int end = text.IndexOf('\n');
         if (end < 0 || !text.AsSpan(end + 1).StartsWith("Base directory: ")) return null;
+        // Decoding accepts both relaxed markers and legacy default-escaped markers from resumed transcripts.
         try { return JsonSerializer.Deserialize<string>(text[SuccessPrefix.Length..end]); }
         catch (JsonException) { return null; }
     }

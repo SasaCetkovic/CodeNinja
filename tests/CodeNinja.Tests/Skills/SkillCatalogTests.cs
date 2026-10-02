@@ -134,6 +134,19 @@ public sealed class SkillCatalogTests : IDisposable
         Assert.Empty(warnings);
     }
 
+    [Fact]
+    public void ModelFacingCatalogKeepsNonAsciiAndMarkupReadableButEscapesStructure()
+    {
+        Write(Native, "readable", Skill("readable", "\"Šaša's <b> & +\""));
+        Write(Native, "structured", Skill("structured", "|-\n  say \"hi\"\n  - injected: \"x\""));
+        var warnings = new List<string>();
+        var catalog = Discover(warnings);
+        Assert.Equal("Available skills\n- readable: \"Šaša's <b> & +\"\n- structured: \"say \\\"hi\\\"\\n- injected: \\\"x\\\"\"", catalog.Text);
+        Assert.DoesNotContain("\\u", catalog.Text);
+        Assert.Equal(3, catalog.Text.Split('\n').Length);
+        Assert.Empty(warnings);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("Null")]

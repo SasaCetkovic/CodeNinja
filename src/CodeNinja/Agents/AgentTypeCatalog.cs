@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
@@ -18,6 +19,8 @@ public sealed record AgentTypeDefinition(
 public sealed class AgentTypeCatalog
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
+    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly Regex Frontmatter = new("\\A\\uFEFF?---\\r?\\n(?<header>[\\s\\S]*?)^---(?:\\r?\\n|\\z)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
     private static readonly AgentTypeDefinition Reviewer = new("reviewer",
         "Independently review a change for correctness, risks and missing verification.",
@@ -31,7 +34,7 @@ public sealed class AgentTypeCatalog
     {
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
         Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
-            $"- {JsonSerializer.Serialize(e.Name)}: {JsonSerializer.Serialize(e.Description)}"));
+            $"- {JsonSerializer.Serialize(e.Name, Json)}: {JsonSerializer.Serialize(e.Description, Json)}"));
     }
 
     public AgentTypeDefinition? Find(string name) => Entries.FirstOrDefault(e => e.Name == name);

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
@@ -15,6 +16,8 @@ public sealed class SkillCatalog
 {
     private static readonly Regex NamePattern = new("\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant);
     private static readonly UTF8Encoding Utf8 = new(false, true);
+    // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
+    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public static SkillCatalog Empty { get; } = new([]);
 
     public IReadOnlyList<SkillMetadata> Entries { get; }
@@ -25,7 +28,7 @@ public sealed class SkillCatalog
         Entries = Array.AsReadOnly(entries.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray());
         // JSON quoting preserves multiline descriptions and prevents metadata from introducing sections.
         Text = Entries.Count == 0 ? string.Empty : "Available skills\n" + string.Join("\n",
-            Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description)}"));
+            Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description, Json)}"));
     }
 
     /// <summary>Restrict metadata and activation paths together; null keeps all, empty keeps none.</summary>
