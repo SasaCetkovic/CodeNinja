@@ -583,41 +583,54 @@ public sealed class ReplSubagentTests : IDisposable
         var parentOrder = new List<string>();
         string? parentId = null;
         var sessionIds = new List<string?>();
+        // HookRunner turns executor exceptions into non-blocking error results, so in-callback assertions
+        // and rendezvous timeouts are recorded here and asserted after the run.
+        var violations = new List<string>();
         var executor = new CallbackExecutor(async (command, payload, token) =>
         {
-            // Child tool hooks carry the parent session_id (AD-8); only the agent_id tells the children apart.
-            lock (sessionIds) sessionIds.Add(payload.GetProperty("session_id").GetString());
-            string? id = payload.TryGetProperty("agent_id", out var agentId) ? agentId.GetString() : null;
-            string tool = payload.GetProperty("tool_name").GetString()!;
-            if (id is null)
+            try
             {
-                lock (parentOrder) parentOrder.Add(command + ":" + tool);
-                if (command == "pre" && tool == "Bash")
+                // Child tool hooks carry the parent session_id (AD-8); only the agent_id tells the children apart.
+                lock (sessionIds) sessionIds.Add(payload.GetProperty("session_id").GetString());
+                string? id = payload.TryGetProperty("agent_id", out var agentId) ? agentId.GetString() : null;
+                string tool = payload.GetProperty("tool_name").GetString()!;
+                if (id is null)
                 {
-                    parentEntered.TrySetResult();
-                    // Both children must finish their write/exec batches while this parent slot is held.
-                    await childrenFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    lock (parentOrder) parentOrder.Add(command + ":" + tool);
+                    if (command == "pre" && tool == "Bash")
+                    {
+                        parentEntered.TrySetResult();
+                        // Both children must finish their write/exec batches while this parent slot is held.
+                        await childrenFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    }
+                    if (command == "pre" && tool == "Write")
+                    {
+                        Assert.True(childrenFinished.Task.IsCompletedSuccessfully);
+                        lock (parentOrder) Assert.Equal(new[] { "pre:Bash", "post:Bash", "pre:Write" }, parentOrder);
+                    }
+                    return;
+                }
+                lock (order)
+                {
+                    if (!order.TryGetValue(id, out var calls)) order[id] = calls = [];
+                    if (command == "pre" && tool == "Bash") Assert.Equal(new[] { "pre:Write", "post:Write" }, calls);
+                    if (command == "pre" && tool == "Edit")
+                        Assert.Equal(new[] { "pre:Write", "post:Write", "pre:Bash", "post:Bash" }, calls);
+                    calls.Add(command + ":" + tool);
                 }
                 if (command == "pre" && tool == "Write")
                 {
-                    Assert.True(childrenFinished.Task.IsCompletedSuccessfully);
-                    lock (parentOrder) Assert.Equal(new[] { "pre:Bash", "post:Bash", "pre:Write" }, parentOrder);
+                    if (Interlocked.Increment(ref writes) == 2) writesEntered.TrySetResult();
+                    await parentEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    await writesEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
                 }
-                return;
             }
-            lock (order)
+            catch (Exception ex)
             {
-                if (!order.TryGetValue(id, out var calls)) order[id] = calls = [];
-                if (command == "pre" && tool == "Bash") Assert.Equal(new[] { "pre:Write", "post:Write" }, calls);
-                if (command == "pre" && tool == "Edit")
-                    Assert.Equal(new[] { "pre:Write", "post:Write", "pre:Bash", "post:Bash" }, calls);
-                calls.Add(command + ":" + tool);
-            }
-            if (command == "pre" && tool == "Write")
-            {
-                if (Interlocked.Increment(ref writes) == 2) writesEntered.TrySetResult();
-                await parentEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
-                await writesEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                string failedTool = payload.TryGetProperty("tool_name", out var t) ? t.GetString() ?? "?" : "?";
+                string agent = payload.TryGetProperty("agent_id", out var a) ? a.GetString() ?? "parent" : "parent";
+                lock (violations) violations.Add($"{command}:{failedTool} ({agent}): {ex.GetType().Name}: {ex.Message}");
+                throw;
             }
         });
         Handler Child(string name) => new(Batch(
@@ -643,7 +656,9 @@ public sealed class ReplSubagentTests : IDisposable
         using var repl = Create(parent, [first, second], AgentMode.Edit, Settings(hooks: hooks), executor);
         parentId = repl.Session.SessionId;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        Assert.Equal(0, await repl.RunOneShotAsync("go", deadline.Token));
+        int exitCode = await repl.RunOneShotAsync("go", deadline.Token);
+        Assert.True(violations.Count == 0, string.Join(Environment.NewLine, violations));
+        Assert.Equal(0, exitCode);
         Assert.Equal(2, writes);
         Assert.Equal(2, finished);
         Assert.NotEmpty(sessionIds);
