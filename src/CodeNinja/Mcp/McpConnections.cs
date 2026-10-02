@@ -12,6 +12,12 @@ public sealed record McpToolDescriptor(string Server, string RawName, string Nam
     JsonElement InputSchema, string Access,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
+/// <summary>Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.</summary>
+public sealed record McpStderrDiagnostic(string Server)
+{
+    public string Reason => "server-stderr";
+}
+
 /// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
 public sealed class McpConnections : IAsyncDisposable
 {
@@ -62,11 +68,19 @@ public sealed class McpConnections : IAsyncDisposable
                         // Deserialization errors may contain untrusted result payloads.
                         return "error: invalid MCP result";
                     }
-                    catch (Exception ex) when (ex is ClientTransportClosedException or IOException or HttpRequestException or McpException ||
+                    catch (Exception ex) when (ex is ClientTransportClosedException or IOException or HttpRequestException { StatusCode: null } ||
                         c.Client.Completion.IsCompleted)
                     {
+                        // Only transport-level failures (closed transport, I/O, connection-level HTTP failure)
+                        // or a completed client mark the server unavailable for the catalog lifetime.
                         Interlocked.Exchange(ref c.Unavailable, 1);
                         return "error: server unavailable";
+                    }
+                    catch (Exception)
+                    {
+                        // Any other SDK or runtime failure (for example a POST that completed without a reply)
+                        // is reported with fixed text and does not disable an otherwise healthy server.
+                        return "error: MCP call failed";
                     }
                 }))).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray());
     }
@@ -134,7 +148,7 @@ public sealed class McpConnections : IAsyncDisposable
                     WorkingDirectory = Path.GetFullPath(root),
                     ShutdownTimeout = ShutdownGrace,
                     // Untrusted stderr may contain secrets. Record its presence, never its payload.
-                    StandardErrorLines = _ => diagnostics?.Write("mcp", new { server, reason = "server-stderr" })
+                    StandardErrorLines = _ => diagnostics?.Write("mcp", new McpStderrDiagnostic(server))
                 });
             }
             else if (type == "http")
@@ -152,7 +166,8 @@ public sealed class McpConnections : IAsyncDisposable
                 transport = httpTransport;
                 // SDK session cleanup sends an uncancelable DELETE. Closing its owned HttpClient on
                 // startup cancellation also aborts cleanup, keeping failure/cancellation within budget.
-                abortHttp = budget.Token.Register(() => httpTransport.DisposeAsync().GetAwaiter().GetResult());
+                // The callback can run on the CancelAfter timer thread, so disposal failures must not escape.
+                abortHttp = budget.Token.Register(() => DisposeSafelyAsync(httpTransport).GetAwaiter().GetResult());
             }
             else throw new InvalidOperationException("Unsupported transport type");
             ownedTransport = transport as IAsyncDisposable;

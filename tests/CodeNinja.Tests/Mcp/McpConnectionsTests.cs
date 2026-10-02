@@ -309,6 +309,30 @@ public sealed class McpConnectionsTests
         Assert.Single(catalog.Tools);
     }
 
+    [Fact]
+    public async Task InvokeAfterDisposalThrowsObjectDisposedException()
+    {
+        using var fixture = new StdioMcpFixture();
+        var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("server", fixture.Settings)));
+        var tool = Assert.Single(catalog.Tools);
+        await catalog.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() =>
+            tool.Invoke(new Dictionary<string, object?> { ["value"] = "after" }, default));
+        Assert.DoesNotContain(fixture.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
+    }
+
+    [Fact]
+    public async Task HttpMissingReplyReturnsFixedTextWithoutLatchingServer()
+    {
+        await using var http = new HttpMcpFixture();
+        await using var catalog = await McpConnections.ConnectAsync(".", Settings(("server", new(Type: "http", Url: http.Url.ToString()))));
+        var tool = Assert.Single(catalog.Tools);
+        Assert.Equal("error: MCP call failed", await tool.Invoke(new Dictionary<string, object?> { ["value"] = "no-reply" }, default));
+        Assert.Equal("remote:later", await tool.Invoke(new Dictionary<string, object?> { ["value"] = "later" }, default));
+        lock (http.Requests)
+            Assert.Equal(2, http.Requests.Count(r => r.Message.GetProperty("method").GetString() == "tools/call"));
+    }
+
     internal static async Task WaitForAsync(Func<bool> predicate)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));

@@ -27,7 +27,8 @@ public sealed class ReplMcpTests : IDisposable
         }, Mcp: new(servers, ConnectTimeout: 1));
     private Repl Create(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null,
-        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null)
+        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null,
+        CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(Project);
         return new Repl(Project, settings, settings.Profiles!["first"],
@@ -35,7 +36,7 @@ public sealed class ReplMcpTests : IDisposable
             clientFactory: factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
             sessionFolder: Sessions, profileName: "first", repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
             repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
-            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor);
+            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor, cancellationToken: cancellationToken);
     }
 
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
@@ -257,7 +258,12 @@ public sealed class ReplMcpTests : IDisposable
             ["healthy"] = healthy.Settings }) with { Hooks = new(PostToolUse: [new("mcp__.*", [new(Command: "post")])]) };
         using var repl = Create(settings, handler, mode: AgentMode.Edit, errors: errors, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("lost server"));
-        Assert.Equal(new[] { "error: server unavailable", "error: server unavailable", "echo:peer" }, Results(handler.Bodies[^1]));
+        // An HTTP server dying mid-call is indistinguishable from a missing reply, so the interrupted
+        // call is not latched; the next call then fails at connection level and latches.
+        string[] expected = remote && during
+            ? ["error: MCP call failed", "error: server unavailable", "echo:peer"]
+            : ["error: server unavailable", "error: server unavailable", "echo:peer"];
+        Assert.Equal(expected, Results(handler.Bodies[^1]));
         Assert.Equal(Results(handler.Bodies[^1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
         Assert.Single(healthy.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
         Assert.All(handler.Bodies, body => Assert.Equal(Tools(handler.Bodies[0]).GetRawText(), Tools(body).GetRawText()));
@@ -329,7 +335,7 @@ public sealed class ReplMcpTests : IDisposable
     }
 
     [Fact]
-    public async Task MissingHttpReplyLatchesUnavailableWithoutSendingLaterCallToLiveListener()
+    public async Task MissingHttpReplyReturnsFixedTextAndLaterCallReachesLiveListener()
     {
         await using var http = new HttpMcpFixture();
         var handler = new Handler { Calls = [("mcp__server__remote", new { value = "no-reply" }), ("mcp__server__remote", new { value = "later" })] };
@@ -340,14 +346,10 @@ public sealed class ReplMcpTests : IDisposable
         };
         using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("no reply"));
-        Assert.Equal(new[] { "error: server unavailable", "error: server unavailable" }, Results(handler.Bodies[1]));
+        Assert.Equal(new[] { "error: MCP call failed", "remote:later" }, Results(handler.Bodies[1]));
         Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
-        Assert.Single(http.Requests, r => r.Message.GetProperty("method").GetString() == "tools/call");
-        // The listener still handles requests: the latch, rather than an unreachable endpoint,
-        // prevents the second tool call from going onto the wire.
-        using var client = new HttpClient();
-        using var probe = await client.GetAsync(http.Url);
-        Assert.Equal(HttpStatusCode.MethodNotAllowed, probe.StatusCode);
+        lock (http.Requests)
+            Assert.Equal(2, http.Requests.Count(r => r.Message.GetProperty("method").GetString() == "tools/call"));
     }
 
     [Fact]
@@ -457,6 +459,25 @@ public sealed class ReplMcpTests : IDisposable
     }
 
     [Fact]
+    public async Task ConstructorCancellationAbortsConnectedClientsWithoutWaitingOnBlockedDelete()
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture { DeleteDelay = 30 };
+        var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
+        using var cts = new CancellationTokenSource();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Task.Run(() => Assert.ThrowsAny<OperationCanceledException>(() => Create(settings, new Handler(),
+            factory: _ => { cts.Cancel(); throw new OperationCanceledException(cts.Token); },
+            cancellationToken: cts.Token))).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+        await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
+        // AbortAsync closes the HTTP transport before session cleanup, so no DELETE reaches the
+        // listener; the DisposeAsync path would send it and only abort after the shutdown grace.
+        await Task.Delay(300);
+        Assert.False(http.Deleted);
+    }
+
+    [Fact]
     public async Task AsyncStartupFailureReleasesConnectedStdioAndHttpClients()
     {
         using var fixture = new StdioMcpFixture();
@@ -559,15 +580,28 @@ public sealed class ReplMcpTests : IDisposable
     [Fact]
     public async Task PostStartupStderrRoutesToCurrentSessionAndDoesNotAccumulateInStartupBuffer()
     {
-        using var stdio = new StdioMcpFixture();
-        var settings = Settings(new() { ["stdio"] = stdio.Settings });
+        using var first = new StdioMcpFixture();
+        using var second = new StdioMcpFixture();
+        var settings = Settings(new() { ["alpha"] = first.Settings, ["beta"] = second.Settings });
         var buffer = new BufferedHookDiagnostics();
         using var repl = Create(settings, new Handler(), buffer: buffer);
-        string firstLog = Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl");
-        await McpConnectionsTests.WaitForAsync(() => File.Exists(firstLog));
-        int before = Lines(firstLog).Length;
-        await stdio.EmitChangedAsync();
-        await McpConnectionsTests.WaitForAsync(() => Lines(firstLog).Length > before);
+        string firstId = repl.Session.SessionId;
+        string firstLog = Path.Combine(Sessions, firstId + ".log.jsonl");
+        async Task EmitBothAsync(int times)
+        {
+            for (int i = 0; i < times; i++) { await first.EmitChangedAsync(); await second.EmitChangedAsync(); }
+            await Task.Delay(200);
+        }
+        void AssertOnePerServer(string log)
+        {
+            Assert.Equal(1, StderrRecords(log, "alpha"));
+            Assert.Equal(1, StderrRecords(log, "beta"));
+        }
+        // Each server's startup stderr line is recorded once; later lines in the same session log are throttled.
+        await McpConnectionsTests.WaitForAsync(() => StderrRecords(firstLog, "alpha") == 1 && StderrRecords(firstLog, "beta") == 1);
+        await EmitBothAsync(3);
+        AssertOnePerServer(firstLog);
+        await repl.RunOneShotAsync("save");
         string adoptedId;
         using (var target = Create(Settings([]), new Handler()))
         {
@@ -575,12 +609,25 @@ public sealed class ReplMcpTests : IDisposable
         }
         Assert.True(await repl.ResumeAsync(adoptedId, null));
         string adoptedLog = Path.Combine(Sessions, adoptedId + ".log.jsonl");
-        await stdio.EmitChangedAsync();
-        await McpConnectionsTests.WaitForAsync(() => File.Exists(adoptedLog) && File.ReadAllText(adoptedLog).Contains("server-stderr"));
+        await first.EmitChangedAsync(); await second.EmitChangedAsync();
+        await McpConnectionsTests.WaitForAsync(() => StderrRecords(adoptedLog, "alpha") == 1 && StderrRecords(adoptedLog, "beta") == 1);
+        await EmitBothAsync(2);
+        AssertOnePerServer(adoptedLog);
+        // Resuming back into the first session reuses that log, which already holds one record per server.
+        Assert.True(await repl.ResumeAsync(firstId, null));
+        await EmitBothAsync(2);
+        AssertOnePerServer(firstLog);
+        AssertOnePerServer(adoptedLog);
         Assert.DoesNotContain("POST_START_SECRET", File.ReadAllText(adoptedLog));
+        Assert.DoesNotContain("POST_START_SECRET", File.ReadAllText(firstLog));
         var sink = new CollectingSink(); buffer.DrainTo(sink);
         Assert.Equal(0, sink.Count);
     }
+
+    private static int StderrRecords(string log, string server) => !File.Exists(log) ? 0 : Lines(log).Count(l =>
+        l.TryGetProperty("kind", out var kind) && kind.GetString() == "mcp" &&
+        l.TryGetProperty("reason", out var reason) && reason.GetString() == "server-stderr" &&
+        l.TryGetProperty("server", out var name) && name.GetString() == server);
 
     private sealed class CollectingSink : IHookDiagnostics
     {

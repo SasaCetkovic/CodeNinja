@@ -1329,16 +1329,36 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         private readonly object _lock = new();
         private IHookDiagnostics? _target;
+        // Servers whose stderr presence is already recorded, per session log. A log is identified by
+        // its file path because each bind creates a new DiagnosticsLog instance for the same file.
+        // Records buffered before the first bind drain into that log, so the buffer's set carries over.
+        private readonly Dictionary<object, HashSet<string>> _stderrServersByLog = [];
+        private HashSet<string> _stderrServers = new(StringComparer.Ordinal);
 
         public void Write(string kind, object fields)
         {
-            lock (_lock) (_target ?? buffer).Write(kind, fields);
+            lock (_lock)
+            {
+                if (fields is McpStderrDiagnostic stderr && !_stderrServers.Add(stderr.Server)) return;
+                (_target ?? buffer).Write(kind, fields);
+            }
         }
 
         internal void Bind(IHookDiagnostics target)
         {
             lock (_lock)
             {
+                object key = target is DiagnosticsLog log ? log.FilePath : target;
+                if (_stderrServersByLog.TryGetValue(key, out var existing))
+                {
+                    if (_target is null) existing.UnionWith(_stderrServers);
+                    _stderrServers = existing;
+                }
+                else
+                {
+                    if (_target is not null) _stderrServers = new(StringComparer.Ordinal);
+                    _stderrServersByLog[key] = _stderrServers;
+                }
                 buffer.DrainTo(target);
                 _target = target;
             }
