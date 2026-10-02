@@ -150,15 +150,45 @@ public record HookCommandEntry(
 );
 
 /// <summary>
-/// Jev decision point settings (AD-10).
+/// Jev settings (AD-10). Thresholds live at <c>jev.&lt;point&gt;.threshold</c>, e.g. <c>jev.subagent.route.threshold</c>.
+/// <c>ApiKey</c> is a <c>${ENV}</c> reference expanded at use; it is never logged.
 /// </summary>
 public record JevSettings(
     [property: JsonPropertyName("timeout")] int? Timeout = 2,
     [property: JsonPropertyName("preview")] bool? Preview = false,
     [property: JsonPropertyName("model")] string? Model = "jev-latest",
-    [property: JsonPropertyName("rerank")] JevDecisionPointSettings? Rerank = null,
-    [property: JsonPropertyName("route")] JevDecisionPointSettings? Route = null,
-    [property: JsonPropertyName("hint")] JevDecisionPointSettings? Hint = null,
+    [property: JsonPropertyName("apiKey")] string? ApiKey = "${TYPESAFE_API_KEY}",
+    [property: JsonPropertyName("search")] JevSearchSettings? Search = null,
+    [property: JsonPropertyName("subagent")] JevSubagentSettings? Subagent = null,
+    [property: JsonPropertyName("skill")] JevSkillSettings? Skill = null,
+    [property: JsonPropertyName("hook")] JevHookSettings? Hook = null
+);
+
+/// <summary>
+/// <c>jev.search.*</c> decision points.
+/// </summary>
+public record JevSearchSettings(
+    [property: JsonPropertyName("rerank")] JevDecisionPointSettings? Rerank = null
+);
+
+/// <summary>
+/// <c>jev.subagent.*</c> decision points.
+/// </summary>
+public record JevSubagentSettings(
+    [property: JsonPropertyName("route")] JevDecisionPointSettings? Route = null
+);
+
+/// <summary>
+/// <c>jev.skill.*</c> decision points.
+/// </summary>
+public record JevSkillSettings(
+    [property: JsonPropertyName("hint")] JevDecisionPointSettings? Hint = null
+);
+
+/// <summary>
+/// <c>jev.hook.*</c> decision points.
+/// </summary>
+public record JevHookSettings(
     [property: JsonPropertyName("askBrake")] JevDecisionPointSettings? AskBrake = null
 );
 

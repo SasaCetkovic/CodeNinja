@@ -1,0 +1,215 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using CodeNinja.Config;
+
+namespace CodeNinja.Jev;
+
+/// <summary>
+/// The fixed, named set of Jev decision points. Adding a point means adding a member here, its name and its settings key.
+/// </summary>
+public enum JevPoint
+{
+    SearchRerank,
+    SubagentRoute,
+    SkillHint,
+    HookAskBrake
+}
+
+public static class JevPointExtensions
+{
+    /// <summary>The dotted point name, which is also its settings path under <c>jev.</c>.</summary>
+    public static string Name(this JevPoint point) => point switch
+    {
+        JevPoint.SearchRerank => "search.rerank",
+        JevPoint.SubagentRoute => "subagent.route",
+        JevPoint.SkillHint => "skill.hint",
+        JevPoint.HookAskBrake => "hook.askBrake",
+        _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.")
+    };
+
+    /// <summary>The configured <c>jev.&lt;point&gt;.threshold</c>, or null when unset.</summary>
+    public static double? ConfiguredThreshold(this JevPoint point, JevSettings? settings) => point switch
+    {
+        JevPoint.SearchRerank => settings?.Search?.Rerank?.Threshold,
+        JevPoint.SubagentRoute => settings?.Subagent?.Route?.Threshold,
+        JevPoint.SkillHint => settings?.Skill?.Hint?.Threshold,
+        JevPoint.HookAskBrake => settings?.Hook?.AskBrake?.Threshold,
+        _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.")
+    };
+}
+
+/// <summary>
+/// A point's reading of Jev's answers: the decided value and the confidence compared against the threshold.
+/// A noul-only point maps the probability to a confidence itself.
+/// </summary>
+public sealed record JevInterpretation<TResult>(TResult Value, double Confidence);
+
+/// <summary>
+/// One Jev decision point: a deterministic state filter producing one batched request, a threshold
+/// (<c>jev.&lt;point&gt;.threshold</c>, default <see cref="DefaultThreshold"/>), an interpretation and a typed fallback.
+/// Run it through <see cref="JevDecisions.RunAsync{TInput,TResult}"/>.
+/// </summary>
+public abstract class JevDecisionPoint<TInput, TResult>
+{
+    protected JevDecisionPoint(JevPoint point)
+    {
+        if (!Enum.IsDefined(point))
+        {
+            throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.");
+        }
+
+        Point = point;
+    }
+
+    public JevPoint Point { get; }
+
+    public string Name => Point.Name();
+
+    /// <summary>Threshold used when <c>jev.&lt;point&gt;.threshold</c> is unset.</summary>
+    public virtual double DefaultThreshold => 0.7;
+
+    /// <summary>The deterministic state filter: same input, same request.</summary>
+    public abstract JevRequest BuildRequest(TInput input);
+
+    /// <summary>The value used whenever Jev is unavailable, fails or is not confident enough.</summary>
+    public abstract TResult Fallback(TInput input);
+
+    /// <summary>Maps Jev's answers to a value and confidence; null means fall back.</summary>
+    public abstract JevInterpretation<TResult>? Interpret(TInput input, JevResult result);
+}
+
+/// <summary>
+/// A request that breaks Jev's limits and cannot be repaired by truncation.
+/// </summary>
+public sealed class JevInvalidRequestException : Exception
+{
+    public JevInvalidRequestException(string message) : base(message)
+    {
+    }
+}
+
+/// <summary>
+/// Deterministic request limits, enforced before anything is sent.
+/// </summary>
+public static class JevLimits
+{
+    public const int MaxChoiceOptions = 255;
+    public const int MinScoreLevels = 2;
+    public const int MaxScoreLevels = 10;
+
+    /// <summary>
+    /// Budget for the state plus the longest serialized question, in UTF-8 bytes. Bytes are a conservative upper bound
+    /// for tokens (the same proxy <c>RepoMapBuilder</c> uses), so this keeps well inside Jev's 32k-token limit.
+    /// </summary>
+    public const int MaxStateAndQuestionBytes = 32_000;
+
+    public const string TruncationMarker = "…[truncated]";
+
+    private static readonly Regex CountOrComputeGuard = new(
+        @"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>
+    /// Validates <paramref name="request"/> and returns it with its state truncated to the byte budget.
+    /// Throws <see cref="JevInvalidRequestException"/> when a limit is broken.
+    /// </summary>
+    public static JevRequest Enforce(JevRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Questions == null || request.Questions.Count == 0)
+        {
+            throw new JevInvalidRequestException("A Jev request needs at least one question.");
+        }
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        int longestQuestionBytes = 0;
+        foreach (var question in request.Questions)
+        {
+            if (question == null)
+            {
+                throw new JevInvalidRequestException("A Jev question is null.");
+            }
+
+            if (string.IsNullOrEmpty(question.Id))
+            {
+                throw new JevInvalidRequestException("A Jev question id is empty.");
+            }
+
+            if (!ids.Add(question.Id))
+            {
+                throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
+            }
+
+            if (question.Instructions == null)
+            {
+                throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
+            }
+
+            if (CountOrComputeGuard.IsMatch(question.Instructions))
+            {
+                throw new JevInvalidRequestException(
+                    $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
+            }
+
+            switch (question)
+            {
+                case ChoiceQuestion choice:
+                    int options = choice.Options?.Count ?? 0;
+                    if (options < 1 || options > MaxChoiceOptions)
+                    {
+                        throw new JevInvalidRequestException(
+                            $"Jev choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
+                    }
+                    break;
+                case ScoreQuestion score:
+                    int levels = score.Levels?.Count ?? 0;
+                    if (levels < MinScoreLevels || levels > MaxScoreLevels)
+                    {
+                        throw new JevInvalidRequestException(
+                            $"Jev score '{question.Id}' has {levels} levels; expected {MinScoreLevels}–{MaxScoreLevels}.");
+                    }
+                    break;
+            }
+
+            longestQuestionBytes = Math.Max(longestQuestionBytes, QuestionBytes(question));
+        }
+
+        int stateBudget = MaxStateAndQuestionBytes - longestQuestionBytes;
+        int markerBytes = Encoding.UTF8.GetByteCount(TruncationMarker);
+        if (stateBudget < markerBytes)
+        {
+            throw new JevInvalidRequestException("A Jev question alone exceeds the request byte budget.");
+        }
+
+        string state = request.State ?? string.Empty;
+        string truncated = Truncate(state, stateBudget, markerBytes);
+        return ReferenceEquals(truncated, state) && request.State != null ? request : request with { State = truncated };
+    }
+
+    /// <summary>UTF-8 size of the question's serialized <c>"id":{...}</c> member as sent on the wire.</summary>
+    public static int QuestionBytes(JevQuestion question) => Encoding.UTF8.GetByteCount(JevWire.QuestionMember(question));
+
+    private static string Truncate(string state, int budget, int markerBytes)
+    {
+        if (Encoding.UTF8.GetByteCount(state) <= budget)
+        {
+            return state;
+        }
+
+        int prefixBudget = budget - markerBytes;
+        int usedBytes = 0;
+        int chars = 0;
+        foreach (var rune in state.EnumerateRunes())
+        {
+            if (usedBytes + rune.Utf8SequenceLength > prefixBudget)
+            {
+                break;
+            }
+
+            usedBytes += rune.Utf8SequenceLength;
+            chars += rune.Utf16SequenceLength;
+        }
+
+        return string.Concat(state.AsSpan(0, chars), TruncationMarker);
+    }
+}

@@ -474,7 +474,8 @@ public static class SettingsLoader
     /// <summary>
     /// Record defaults would make a file that sets one <c>jev.*</c> key override the others with their defaults.
     /// Scalar keys the file does not set become null so lower layers (ultimately the built-in defaults) win.
-    /// Decision points deserialize to null when absent; their inner keys are merged by presence in <c>MergeJevPoint</c>.
+    /// Point groups and decision points deserialize to null when absent; their inner keys are merged by presence in
+    /// <c>MergeJev</c> and <c>MergeJevPoint</c>.
     /// </summary>
     private static Settings WithUnsetJevKeysNormalized(Settings settings, JsonElement root)
     {
@@ -510,7 +511,8 @@ public static class SettingsLoader
             {
                 Timeout = present.Contains("timeout") ? jev.Timeout : null,
                 Preview = present.Contains("preview") ? jev.Preview : null,
-                Model = present.Contains("model") ? jev.Model : null
+                Model = present.Contains("model") ? jev.Model : null,
+                ApiKey = present.Contains("apiKey") ? jev.ApiKey : null
             }
         };
     }
@@ -682,24 +684,51 @@ public static class SettingsLoader
             switch (property.Name.ToLowerInvariant())
             {
                 case "timeout":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int timeout) ||
+                        timeout <= 0)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
+                    }
                     break;
                 case "preview":
                     CheckBooleanValue(filePath, key, property.Value);
                     break;
                 case "model":
+                case "apikey":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
                     break;
-                case "rerank":
-                case "route":
-                case "hint":
-                case "askbrake":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    ValidateJevPointObject(filePath, key, property.Value);
+                case "search":
+                    ValidateJevGroupObject(filePath, key, property.Value, "rerank");
+                    break;
+                case "subagent":
+                    ValidateJevGroupObject(filePath, key, property.Value, "route");
+                    break;
+                case "skill":
+                    ValidateJevGroupObject(filePath, key, property.Value, "hint");
+                    break;
+                case "hook":
+                    ValidateJevGroupObject(filePath, key, property.Value, "askbrake");
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
+        }
+    }
+
+    private static void ValidateJevGroupObject(string filePath, string groupKey, JsonElement element, string pointName)
+    {
+        CheckValueKind(filePath, groupKey, element, JsonValueKind.Object);
+        foreach (var property in element.EnumerateObject())
+        {
+            string key = $"{groupKey}.{property.Name}";
+            if (!string.Equals(property.Name, pointName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+
+            CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+            ValidateJevPointObject(filePath, key, property.Value);
         }
     }
 
@@ -711,7 +740,12 @@ public static class SettingsLoader
             switch (property.Name.ToLowerInvariant())
             {
                 case "threshold":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetDouble(out double threshold) ||
+                        double.IsNaN(threshold) || threshold < 0 || threshold > 1)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected a number in [0, 1] for key '{key}'");
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -1185,11 +1219,23 @@ public static class SettingsLoader
             Timeout: higher.Timeout ?? lower.Timeout,
             Preview: higher.Preview ?? lower.Preview,
             Model: higher.Model ?? lower.Model,
-            Rerank: MergeJevPoint(lower.Rerank, higher.Rerank),
-            Route: MergeJevPoint(lower.Route, higher.Route),
-            Hint: MergeJevPoint(lower.Hint, higher.Hint),
-            AskBrake: MergeJevPoint(lower.AskBrake, higher.AskBrake)
+            ApiKey: higher.ApiKey ?? lower.ApiKey,
+            Search: MergeJevGroup(lower.Search, higher.Search,
+                (l, h) => new JevSearchSettings(MergeJevPoint(l.Rerank, h.Rerank))),
+            Subagent: MergeJevGroup(lower.Subagent, higher.Subagent,
+                (l, h) => new JevSubagentSettings(MergeJevPoint(l.Route, h.Route))),
+            Skill: MergeJevGroup(lower.Skill, higher.Skill,
+                (l, h) => new JevSkillSettings(MergeJevPoint(l.Hint, h.Hint))),
+            Hook: MergeJevGroup(lower.Hook, higher.Hook,
+                (l, h) => new JevHookSettings(MergeJevPoint(l.AskBrake, h.AskBrake)))
         );
+    }
+
+    private static T? MergeJevGroup<T>(T? lower, T? higher, Func<T, T, T> merge) where T : class
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return merge(lower, higher);
     }
 
     private static JevDecisionPointSettings? MergeJevPoint(JevDecisionPointSettings? lower, JevDecisionPointSettings? higher)

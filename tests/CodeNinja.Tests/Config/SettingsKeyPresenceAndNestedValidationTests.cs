@@ -116,10 +116,112 @@ public class SettingsKeyPresenceAndNestedValidationTests
     public void Load_HigherLayerEmptyDecisionPoint_KeepsLowerThreshold()
     {
         var loaded = LoadLayers(
-            """{ "jev": { "rerank": { "threshold": 0.7 } } }""",
-            """{ "jev": { "rerank": {} } }""");
+            """{ "jev": { "search": { "rerank": { "threshold": 0.7 } } } }""",
+            """{ "jev": { "search": { "rerank": {} } } }""");
 
-        Assert.Equal(0.7, loaded.Jev?.Rerank?.Threshold);
+        Assert.Equal(0.7, loaded.Jev?.Search?.Rerank?.Threshold);
+    }
+
+    [Fact]
+    public void Load_HigherLayerEmptyJevGroup_KeepsLowerThreshold()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "subagent": { "route": { "threshold": 0.8 } } } }""",
+            """{ "jev": { "subagent": {} } }""");
+
+        Assert.Equal(0.8, loaded.Jev?.Subagent?.Route?.Threshold);
+    }
+
+    [Fact]
+    public void Load_JevPointThresholdsMergeByPresenceAcrossGroups()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "search": { "rerank": { "threshold": 0.6 } }, "hook": { "askBrake": { "threshold": 0.9 } } } }""",
+            """{ "jev": { "Subagent": { "Route": { "Threshold": 0.75 } }, "skill": { "hint": { "threshold": 0.85 } }, "hook": { "askBrake": { "threshold": 0.95 } } } }""");
+
+        Assert.Equal(0.6, loaded.Jev?.Search?.Rerank?.Threshold);
+        Assert.Equal(0.75, loaded.Jev?.Subagent?.Route?.Threshold);
+        Assert.Equal(0.85, loaded.Jev?.Skill?.Hint?.Threshold);
+        Assert.Equal(0.95, loaded.Jev?.Hook?.AskBrake?.Threshold);
+    }
+
+    [Fact]
+    public void Load_NoJevSettings_UsesBuiltInDefaultsIncludingApiKeyReference()
+    {
+        var loaded = LoadLayers(null, null);
+
+        Assert.Equal(2, loaded.Jev?.Timeout);
+        Assert.False(loaded.Jev?.Preview);
+        Assert.Equal("jev-latest", loaded.Jev?.Model);
+        Assert.Equal("${TYPESAFE_API_KEY}", loaded.Jev?.ApiKey);
+        Assert.Null(loaded.Jev?.Search?.Rerank?.Threshold);
+    }
+
+    [Fact]
+    public void Load_HigherLayerJevWithoutApiKey_KeepsLowerApiKey()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "apiKey": "${MY_JEV_KEY}" } }""",
+            """{ "jev": { "timeout": 3 } }""");
+
+        Assert.Equal("${MY_JEV_KEY}", loaded.Jev?.ApiKey);
+        Assert.Equal(3, loaded.Jev?.Timeout);
+    }
+
+    [Theory]
+    [InlineData("-0.1")]
+    [InlineData("1.5")]
+    [InlineData("\"0.5\"")]
+    [InlineData("true")]
+    public void Validate_JevThresholdOutsideUnitInterval_Throws(string value)
+    {
+        var ex = AssertFileThrows($$"""{ "jev": { "subagent": { "route": { "threshold": {{value}} } } } }""");
+
+        Assert.Equal("jev.subagent.route.threshold", ex.Key);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("0.7")]
+    public void Validate_JevThresholdInUnitInterval_Loads(string value)
+    {
+        var settings = LoadFile($$"""{ "jev": { "skill": { "hint": { "threshold": {{value}} } } } }""");
+
+        Assert.Equal(double.Parse(value, System.Globalization.CultureInfo.InvariantCulture), settings.Jev?.Skill?.Hint?.Threshold);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("\"2\"")]
+    public void Validate_JevTimeoutNotPositiveInteger_Throws(string value)
+    {
+        var ex = AssertFileThrows($$"""{ "jev": { "timeout": {{value}} } }""");
+
+        Assert.Equal("jev.timeout", ex.Key);
+        Assert.Contains("positive integer", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("5")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    public void Validate_JevApiKeyNotString_Throws(string value)
+    {
+        var ex = AssertFileThrows($$"""{ "jev": { "apiKey": {{value}} } }""");
+
+        Assert.Equal("jev.apiKey", ex.Key);
+    }
+
+    [Theory]
+    [InlineData("""{ "jev": { "search": 1 } }""", "jev.search")]
+    [InlineData("""{ "jev": { "search": { "rerank": 0.5 } } }""", "jev.search.rerank")]
+    public void Validate_JevGroupWrongShape_Throws(string json, string expectedKey)
+    {
+        var ex = AssertFileThrows(json);
+        Assert.Equal(expectedKey, ex.Key);
     }
 
     [Fact]
@@ -227,7 +329,9 @@ public class SettingsKeyPresenceAndNestedValidationTests
     [Theory]
     [InlineData("""{ "profiles": { "p": { "provider": { "endpont": "http://x" } } } }""", "profiles.p.provider.endpont")]
     [InlineData("""{ "profiles": { "p": { "sampling": { "topp_": 0.9 } } } }""", "profiles.p.sampling.topp_")]
-    [InlineData("""{ "jev": { "rerank": { "treshold": 0.5 } } }""", "jev.rerank.treshold")]
+    [InlineData("""{ "jev": { "search": { "rerank": { "treshold": 0.5 } } } }""", "jev.search.rerank.treshold")]
+    [InlineData("""{ "jev": { "search": { "route": {} } } }""", "jev.search.route")]
+    [InlineData("""{ "jev": { "rerank": { "threshold": 0.5 } } }""", "jev.rerank")]
     [InlineData("""{ "mcp": { "server": {} } }""", "mcp.server")]
     [InlineData("""{ "hooks": { "postToolUseX": [] } }""", "hooks.postToolUseX")]
     public void Validate_NestedUnknownKey_ThrowsWithDottedPath(string json, string expectedKey)
