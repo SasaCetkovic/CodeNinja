@@ -1174,10 +1174,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
             var skillCatalog = DiscoverSkills();
-            var agentCatalog = DiscoverAgents(_diagnostics);
+            // DW-72/DW-89: agent discovery and reference warnings are buffered until the commit point, so a failed
+            // resume emits none and a successful one logs them to the resumed session (discovery first).
+            var agentWarnings = new List<string>();
+            var agentCatalog = DiscoverAgents(agentWarnings.Add);
             var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
-            var referenceWarnings = new List<string>();
-            agentCatalog.WarnUnknownReferences(tools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), referenceWarnings.Add);
+            agentCatalog.WarnUnknownReferences(tools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
             var hashes = PrefixHashes.Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
@@ -1236,9 +1238,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 WriteRepoMapFailure(_diagnostics, repoMapFailure);
             }
 
-            // DW-72: reference warnings belong to the adopted catalog and the resumed session's log.
+            // DW-72/DW-89: discovery and reference warnings belong to the adopted catalog and the resumed session's log.
             var agentWarning = AgentWarningSink(_diagnostics);
-            foreach (string warning in referenceWarnings) agentWarning(warning);
+            foreach (string warning in agentWarnings) agentWarning(warning);
 
             _mcpDiagnostics.Bind(_diagnostics);
 
@@ -1421,8 +1423,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
     }
 
-    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) =>
-        AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, AgentWarningSink(diagnostics));
+    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) => DiscoverAgents(AgentWarningSink(diagnostics));
+
+    private AgentTypeCatalog DiscoverAgents(Action<string> warning) =>
+        AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, warning);
 
     // DW-72: discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
     private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools,

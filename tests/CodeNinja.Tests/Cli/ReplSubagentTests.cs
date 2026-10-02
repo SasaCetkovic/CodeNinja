@@ -1969,6 +1969,49 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Contains("Updated metadata", resumedParent.Requests[0].GetProperty("tools").GetRawText());
     }
 
+    [Fact]
+    public async Task ResumeDiscoveryWarningsAreDeferredToTheCommitPoint()
+    {
+        string id;
+        using (var previous = Create(new Handler(Text("saved")), []))
+        {
+            await previous.RunOneShotAsync("save"); id = previous.Session.SessionId;
+        }
+        using var repl = Create(new Handler(Text("outgoing")), [new Handler()]);
+        Assert.Equal(0, await repl.RunOneShotAsync("outgoing"));
+        string outgoingId = repl.Session.SessionId;
+        WriteAgentType("ghostly", "model: ghost\ntools: [Nope]\n");
+        string[] AgentWarnings(string sessionId)
+        {
+            string logPath = Path.Combine(Sessions, sessionId + ".log.jsonl");
+            return File.Exists(logPath)
+                ? Lines(logPath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
+                    .Select(line => line.GetProperty("message").GetString()!).ToArray()
+                : [];
+        }
+        // DW-89: fail after discovery, before the commit point.
+        var factoryField = typeof(Repl).GetField("_clientFactory", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalFactory = factoryField.GetValue(repl);
+        factoryField.SetValue(repl, (Func<Profile, ISet<string>, IChatClient>)((_, _) => throw new IOException("replacement provider failed")));
+        Assert.False(await repl.ResumeAsync(id, null));
+        Assert.Contains("cannot resume session", _stderr.ToString());
+        Assert.Contains("replacement provider failed", _stderr.ToString());
+        Assert.DoesNotContain("unknown model profile", _stderr.ToString());
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.Empty(AgentWarnings(id));
+        Assert.Empty(AgentWarnings(outgoingId));
+        factoryField.SetValue(repl, originalFactory);
+        Assert.True(await repl.ResumeAsync(id, null));
+        string stderr = _stderr.ToString();
+        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown model profile 'ghost'"));
+        Assert.Single(stderr.Split('\n'), line => line.Contains("agent type 'ghostly'") && line.Contains("unknown tool 'Nope'"));
+        var warnings = AgentWarnings(id);
+        Assert.Equal(2, warnings.Length);
+        Assert.Contains("unknown model profile 'ghost'", warnings[0]);
+        Assert.Contains("unknown tool 'Nope'", warnings[1]);
+        Assert.Empty(AgentWarnings(outgoingId));
+    }
+
     private sealed class CallbackExecutor(Func<string, JsonElement, CancellationToken, Task> callback, string output = "{}") : IHookProcessExecutor
     {
         public async Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
