@@ -47,6 +47,18 @@ public record HookContext(
 }
 
 /// <summary>
+/// Hook identity of a sub-agent (AD-8): the parent's <c>session_id</c>/<c>transcript_path</c> plus the child's
+/// <c>agent_id</c>, <c>agent_transcript_path</c> and <c>agent_type</c> (<c>""</c> for an unnamed child).
+/// SubagentStop and the child's PreToolUse/PostToolUse hooks all carry this same identity.
+/// </summary>
+public sealed record HookAgentIdentity(
+    string SessionId,
+    string TranscriptPath,
+    string AgentId,
+    string AgentTranscriptPath,
+    string AgentType);
+
+/// <summary>
 /// Helper utilities for hook context and formatting.
 /// </summary>
 public static class HookModels

@@ -610,6 +610,69 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task ToolHooks_WithAgentIdentity_CarrySubagentIdentityOnPreAndPost()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("bash-result"));
+        var mock = new MockHookProcessExecutor();
+        var settings = new HookSettings(
+            PreToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "pre")])],
+            PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "post")])]);
+        var identity = new HookAgentIdentity("parent-sess", "/sessions/parent-sess.jsonl", "parent-sess.1",
+            "/sessions/parent-sess.1.jsonl", "special");
+        var invoker = new ToolInvoker(_sessionFolder, "parent-sess.1", new ToolSettings(),
+            new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, new HookRunner(settings, mock), agentIdentity: identity);
+
+        Assert.Same(identity, invoker.AgentIdentity);
+        Assert.Equal(Path.Combine(_sessionFolder, "parent-sess.1.spill"), invoker.SpillFolder);
+        var result = await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "echo hi" }), CancellationToken.None);
+
+        Assert.Equal("bash-result", result);
+        Assert.Equal(new[] { "pre", "post" }, mock.Invocations.Select(i => i.Command));
+        foreach (var invocation in mock.Invocations)
+        {
+            using var doc = JsonDocument.Parse(invocation.StdinPayload);
+            var root = doc.RootElement;
+            Assert.Equal("parent-sess", root.GetProperty("session_id").GetString());
+            Assert.Equal("/sessions/parent-sess.jsonl", root.GetProperty("transcript_path").GetString());
+            Assert.Equal("parent-sess.1", root.GetProperty("agent_id").GetString());
+            Assert.Equal("/sessions/parent-sess.1.jsonl", root.GetProperty("agent_transcript_path").GetString());
+            Assert.Equal("special", root.GetProperty("agent_type").GetString());
+            Assert.Equal("Bash", root.GetProperty("tool_name").GetString());
+            Assert.Equal("echo hi", root.GetProperty("tool_input").GetProperty("command").GetString());
+            Assert.Equal("bypassPermissions", root.GetProperty("permission_mode").GetString());
+        }
+        using (var post = JsonDocument.Parse(mock.Invocations[1].StdinPayload))
+            Assert.Equal("bash-result", post.RootElement.GetProperty("tool_response").GetString());
+    }
+
+    [Fact]
+    public async Task ToolHooks_WithoutAgentIdentity_UseOwnSessionAndOmitAgentFields()
+    {
+        var tool = BashMock((_, _) => Task.FromResult("bash-result"));
+        var mock = new MockHookProcessExecutor();
+        var settings = new HookSettings(
+            PreToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "pre")])],
+            PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "post")])]);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(),
+            new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, new HookRunner(settings, mock));
+
+        Assert.Null(invoker.AgentIdentity);
+        await invoker.InvokeAsync(Context(tool, "c1", new Dictionary<string, object?> { ["command"] = "echo hi" }), CancellationToken.None);
+
+        Assert.Equal(new[] { "pre", "post" }, mock.Invocations.Select(i => i.Command));
+        foreach (var invocation in mock.Invocations)
+        {
+            using var doc = JsonDocument.Parse(invocation.StdinPayload);
+            var root = doc.RootElement;
+            Assert.Equal("sess-1", root.GetProperty("session_id").GetString());
+            Assert.Equal(Path.Combine(_sessionFolder, "sess-1.jsonl"), root.GetProperty("transcript_path").GetString());
+            Assert.False(root.TryGetProperty("agent_id", out _));
+            Assert.False(root.TryGetProperty("agent_transcript_path", out _));
+            Assert.False(root.TryGetProperty("agent_type", out _));
+        }
+    }
+
+    [Fact]
     public async Task PreToolUse_Exit2Block_DoesNotExecuteTool_ReturnsStderrDirectly()
     {
         bool toolInvoked = false;

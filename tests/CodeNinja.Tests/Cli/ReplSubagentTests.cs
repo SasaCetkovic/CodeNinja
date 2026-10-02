@@ -498,11 +498,14 @@ public sealed class ReplSubagentTests : IDisposable
         var order = new Dictionary<string, List<string>>();
         var parentOrder = new List<string>();
         string? parentId = null;
+        var sessionIds = new List<string?>();
         var executor = new CallbackExecutor(async (command, payload, token) =>
         {
-            string id = payload.GetProperty("session_id").GetString()!;
+            // Child tool hooks carry the parent session_id (AD-8); only the agent_id tells the children apart.
+            lock (sessionIds) sessionIds.Add(payload.GetProperty("session_id").GetString());
+            string? id = payload.TryGetProperty("agent_id", out var agentId) ? agentId.GetString() : null;
             string tool = payload.GetProperty("tool_name").GetString()!;
-            if (id == parentId)
+            if (id is null)
             {
                 lock (parentOrder) parentOrder.Add(command + ":" + tool);
                 if (command == "pre" && tool == "Bash")
@@ -559,6 +562,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("go", deadline.Token));
         Assert.Equal(2, writes);
         Assert.Equal(2, finished);
+        Assert.NotEmpty(sessionIds);
+        Assert.All(sessionIds, id => Assert.Equal(parentId, id));
         Assert.Equal("last-a", File.ReadAllText(Path.Combine(Project, "docs", "a.md")));
         Assert.Equal("last-b", File.ReadAllText(Path.Combine(Project, "docs", "b.md")));
         Assert.Equal("parent write", File.ReadAllText(Path.Combine(Project, "parent.txt")));
@@ -765,13 +770,19 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Single(fixture.Messages, message => message.TryGetProperty("method", out var method) && method.GetString() == "initialize");
         var calls = fixture.Messages.Where(message => message.TryGetProperty("method", out var method) && method.GetString() == "tools/call").ToArray();
         Assert.Equal(new[] { "child", "parent" }, calls.Select(c => c.GetProperty("params").GetProperty("arguments").GetProperty("value").GetString()));
-        var childHooks = executor.Calls.Where(c => c.Payload.GetProperty("session_id").GetString() == repl.Session.SessionId + ".1").ToArray();
+        var childHooks = executor.Calls.Where(c => c.Payload.TryGetProperty("agent_id", out var id) && id.GetString() == repl.Session.SessionId + ".1").ToArray();
         Assert.Equal(new[] { "pre", "post" }, childHooks.Select(c => c.Command));
         Assert.All(childHooks, c =>
         {
             Assert.Equal("mcp__server__echo", c.Payload.GetProperty("tool_name").GetString());
-            Assert.Equal(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"), c.Payload.GetProperty("transcript_path").GetString());
+            Assert.Equal(repl.Session.SessionId, c.Payload.GetProperty("session_id").GetString());
+            Assert.Equal(repl.SessionFilePath, c.Payload.GetProperty("transcript_path").GetString());
+            Assert.Equal(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"), c.Payload.GetProperty("agent_transcript_path").GetString());
+            Assert.Equal("", c.Payload.GetProperty("agent_type").GetString());
         });
+        var rootHooks = executor.Calls.Except(childHooks).ToArray();
+        Assert.Equal(new[] { "pre", "post" }, rootHooks.Select(c => c.Command));
+        Assert.All(rootHooks, c => Assert.False(c.Payload.TryGetProperty("agent_id", out _)));
         Assert.True(child.Disposed);
         Assert.False(parent.Disposed);
         repl.Dispose();
@@ -2121,20 +2132,47 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Null(repl.CurrentProfile.ReasoningEffort);
     }
 
-    [Fact]
-    public async Task ChildUsesToolHooksWithChildIdentityButDoesNotFireRootPromptOrStopHooks()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChildToolHooksCarrySubagentStopIdentityButChildDoesNotFireRootPromptOrStopHooks(bool named)
     {
+        if (named) WriteAgentType("special");
         var executor = new Executor();
         var hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "submit")])],
             Stop: [new("*", [new(Command: "stop")])], PreToolUse: [new("*", [new(Command: "pre")])],
-            PostToolUse: [new("*", [new(Command: "post")])]);
-        using var repl = Create(new Handler(Agent()), [new Handler(Call("Glob", new { pattern = "*" }), Text("done"))],
+            PostToolUse: [new("*", [new(Command: "post")])], SubagentStop: [new("*", [new(Command: "child-stop")])]);
+        var options = new Dictionary<string, object?> { ["description"] = "inspect", ["prompt"] = "task" };
+        if (named) options["subagent_type"] = "special";
+        using var repl = Create(new Handler(Agent(options)), [new Handler(Call("Glob", new { pattern = "*" }), Text("done"))],
             settings: Settings(hooks: hooks), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Single(executor.Calls, c => c.Command == "submit");
         Assert.Single(executor.Calls, c => c.Command == "stop");
-        var childHooks = executor.Calls.Where(c => c.Payload.GetProperty("session_id").GetString() == repl.Session.SessionId + ".1").ToArray();
+        var childStop = Assert.Single(executor.Calls, c => c.Command == "child-stop").Payload;
+        var childHooks = executor.Calls.Where(c => c.Command is "pre" or "post" && c.Payload.TryGetProperty("agent_id", out _)).ToArray();
         Assert.Equal(new[] { "pre", "post" }, childHooks.Select(c => c.Command));
-        Assert.All(childHooks, c => Assert.Equal(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"), c.Payload.GetProperty("transcript_path").GetString()));
+        Assert.All(childHooks, c =>
+        {
+            Assert.Equal("Glob", c.Payload.GetProperty("tool_name").GetString());
+            Assert.Equal(repl.Session.SessionId, c.Payload.GetProperty("session_id").GetString());
+            Assert.Equal(repl.SessionFilePath, c.Payload.GetProperty("transcript_path").GetString());
+            Assert.Equal(repl.Session.SessionId + ".1", c.Payload.GetProperty("agent_id").GetString());
+            Assert.Equal(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"), c.Payload.GetProperty("agent_transcript_path").GetString());
+            Assert.Equal(named ? "special" : "", c.Payload.GetProperty("agent_type").GetString());
+            foreach (string key in new[] { "session_id", "transcript_path", "agent_id", "agent_transcript_path", "agent_type" })
+                Assert.Equal(childStop.GetProperty(key).GetString(), c.Payload.GetProperty(key).GetString());
+        });
+        var rootToolHooks = executor.Calls.Where(c => c.Command is "pre" or "post").Except(childHooks).ToArray();
+        Assert.Equal(new[] { "pre", "post" }, rootToolHooks.Select(c => c.Command));
+        Assert.All(rootToolHooks, c =>
+        {
+            Assert.Equal("Agent", c.Payload.GetProperty("tool_name").GetString());
+            Assert.Equal(repl.Session.SessionId, c.Payload.GetProperty("session_id").GetString());
+            Assert.Equal(repl.SessionFilePath, c.Payload.GetProperty("transcript_path").GetString());
+            Assert.False(c.Payload.TryGetProperty("agent_id", out _));
+            Assert.False(c.Payload.TryGetProperty("agent_transcript_path", out _));
+            Assert.False(c.Payload.TryGetProperty("agent_type", out _));
+        });
     }
 }

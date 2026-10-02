@@ -125,7 +125,11 @@ public partial class Repl
             profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
         });
         var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
-        var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks);
+        var hookIdentity = new HookAgentIdentity(
+            SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
+            AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
+        var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
+            agentIdentity: hookIdentity);
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.MaxResultChars,
@@ -171,9 +175,10 @@ public partial class Repl
                 if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
                     return "error: child reached the tool iteration limit without a final answer";
                 var stopResult = await hooks.RunHooksAsync("SubagentStop", new HookContext(
-                    SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath, Cwd: _projectRoot,
+                    SessionId: hookIdentity.SessionId, TranscriptPath: hookIdentity.TranscriptPath, Cwd: _projectRoot,
                     PermissionMode: mode.ToPermissionMode(), StopHookActive: continuations > 0,
-                    AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? ""),
+                    AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
+                    AgentType: hookIdentity.AgentType),
                     cancellationToken).ConfigureAwait(false);
                 if (!stopResult.IsBlocked) break;
                 if (continuations >= maxStopContinuations)

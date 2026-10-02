@@ -29,6 +29,7 @@ public sealed class ToolInvoker
     private readonly ModeGate? _gate;
     private readonly HookRunner? _hookRunner;
     private readonly ISyntaxChecker _syntaxChecker;
+    private readonly HookAgentIdentity? _agentIdentity;
 
     public ToolInvoker(
         string sessionFolder,
@@ -37,7 +38,8 @@ public sealed class ToolInvoker
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
         WriteSequencer? sequencer = null,
-        ISyntaxChecker? syntaxChecker = null)
+        ISyntaxChecker? syntaxChecker = null,
+        HookAgentIdentity? agentIdentity = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -48,6 +50,7 @@ public sealed class ToolInvoker
         _hookRunner = hookRunner;
         _sequencer = sequencer ?? new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
         _syntaxChecker = syntaxChecker ?? new SyntaxChecker();
+        _agentIdentity = agentIdentity;
     }
 
     /// <summary>
@@ -64,6 +67,12 @@ public sealed class ToolInvoker
     /// The hook runner consulted for PreToolUse and PostToolUse hooks; null means no hooks are run.
     /// </summary>
     public HookRunner? HookRunner => _hookRunner;
+
+    /// <summary>
+    /// Sub-agent hook identity (AD-8) used for PreToolUse/PostToolUse; null for a root session, whose tool hooks carry
+    /// its own <c>session_id</c>/<c>transcript_path</c> and no <c>agent_*</c> fields.
+    /// </summary>
+    public HookAgentIdentity? AgentIdentity => _agentIdentity;
 
     /// <summary>
     /// Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope"/> ran and its
@@ -91,6 +100,21 @@ public sealed class ToolInvoker
         catch (TimeoutException) { return $"error: timed out after {TimeoutSeconds}s"; }
         catch (Exception ex) { return $"error: {OneLine(ex.Message)}"; }
     }
+
+    /// <summary>
+    /// Builds the PreToolUse/PostToolUse hook context. With a sub-agent identity the context carries the same five
+    /// identity values as that child's SubagentStop (AD-8); without one it carries this session's id and transcript.
+    /// </summary>
+    private HookContext ToolHookContext(string toolName, AIFunctionArguments arguments) => new(
+        SessionId: _agentIdentity?.SessionId ?? _sessionId,
+        TranscriptPath: _agentIdentity?.TranscriptPath ?? Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
+        Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
+        PermissionMode: _gate?.Mode.ToPermissionMode(),
+        ToolName: toolName,
+        ToolInput: new Dictionary<string, object?>(arguments),
+        AgentId: _agentIdentity?.AgentId,
+        AgentTranscriptPath: _agentIdentity?.AgentTranscriptPath,
+        AgentType: _agentIdentity?.AgentType);
 
     private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
@@ -121,14 +145,7 @@ public sealed class ToolInvoker
             MergedHookResult? preResult = null;
             if (_hookRunner != null)
             {
-                var preContext = new HookContext(
-                    SessionId: _sessionId,
-                    TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
-                    Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
-                    PermissionMode: _gate?.Mode.ToPermissionMode(),
-                    ToolName: function.Name,
-                    ToolInput: new Dictionary<string, object?>(arguments)
-                );
+                var preContext = ToolHookContext(function.Name, arguments);
 
                 preResult = await _hookRunner.RunHooksAsync("PreToolUse", preContext, cancellationToken).ConfigureAwait(false);
 
@@ -185,15 +202,7 @@ public sealed class ToolInvoker
             {
                 try
                 {
-                    var postContext = new HookContext(
-                        SessionId: _sessionId,
-                        TranscriptPath: Path.Combine(_sessionFolder, _sessionId + ".jsonl"),
-                        Cwd: _gate?.ProjectRoot ?? Directory.GetCurrentDirectory(),
-                        PermissionMode: _gate?.Mode.ToPermissionMode(),
-                        ToolName: function.Name,
-                        ToolInput: new Dictionary<string, object?>(arguments),
-                        ToolResponse: output
-                    );
+                    var postContext = ToolHookContext(function.Name, arguments) with { ToolResponse = output };
 
                     postResult = await _hookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken).ConfigureAwait(false);
                 }
