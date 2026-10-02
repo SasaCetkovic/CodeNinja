@@ -87,7 +87,10 @@ public class Program
         }
     }
 
-    private static int Run(CliRequest request)
+    private static int Run(CliRequest request) =>
+        RunAsync(request).GetAwaiter().GetResult();
+
+    private static async Task<int> RunAsync(CliRequest request)
     {
         try
         {
@@ -143,18 +146,18 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
 
-                        if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
+                        if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token).ConfigureAwait(false))
                         {
-                            repl.Dispose();
+                            await repl.DisposeAsync().ConfigureAwait(false);
                             return 2;
                         }
                     }
 
-                    using (repl)
+                    await using (repl)
                     {
-                        return repl.RunOneShotAsync(prompt, cancellationToken).GetAwaiter().GetResult();
+                        return await repl.RunOneShotAsync(prompt, cancellationToken).ConfigureAwait(false);
                     }
                 }
                 else
@@ -165,12 +168,12 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
                     }
 
-                    using (repl)
+                    await using (repl)
                     {
-                        return repl.RunOneShotAsync(prompt, cancellationToken).GetAwaiter().GetResult();
+                        return await repl.RunOneShotAsync(prompt, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -193,12 +196,12 @@ public class Program
                 using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
-                    repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
                 }
 
-                using (repl)
+                await using (repl)
                 {
-                    return repl.RunAsync(cancellationToken).GetAwaiter().GetResult();
+                    return await repl.RunAsync(cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -213,24 +216,24 @@ public class Program
             using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                resumeRepl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
 
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                if (!resumeRepl.Resume(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token).ConfigureAwait(false))
                 {
-                    resumeRepl.Dispose();
+                    await resumeRepl.DisposeAsync().ConfigureAwait(false);
                     return 2;
                 }
             }
 
-            using (resumeRepl)
+            await using (resumeRepl)
             {
                 if (!CanRunInteractive())
                 {
                     return 0;
                 }
 
-                return resumeRepl.RunAsync(cancellationToken).GetAwaiter().GetResult();
+                return await resumeRepl.RunAsync(cancellationToken).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)

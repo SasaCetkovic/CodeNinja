@@ -126,16 +126,12 @@ public partial class Repl
         });
         var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks);
-        var activation = new SkillActivation(() => catalog, () => _toolSettings.MaxResultChars,
-            message => diagnostics.Write("skill-warning", new { message }));
-        var skillTool = new ToolFunction(SkillActivation.Name,
-            _tools.Single(t => t.Name == SkillActivation.Name).Description,
-            SkillActivation.Schema, "read", (args, ct) =>
-            {
-                var callContext = FunctionInvokingChatClient.CurrentContext;
-                return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, callContext,
-                    (IEnumerable<ChatMessage>?)callContext?.Messages ?? child.Transcript, ct);
-            }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+        var skillTool = SkillToolFactory.Create(
+            () => catalog,
+            () => _toolSettings.MaxResultChars,
+            message => diagnostics.Write("skill-warning", new { message }),
+            () => child.Transcript,
+            description: _tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
         // The same schemas and shared MCP handles are retained; only the stateful Skill delegate is replaced.
         var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
         int toolCount = 0;

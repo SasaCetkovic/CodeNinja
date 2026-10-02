@@ -37,6 +37,21 @@ public sealed class ReplMcpTests : IDisposable
             repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
             initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor);
     }
+
+    private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
+        StringWriter? output = null, bool defer = false, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null,
+        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null,
+        CancellationToken cancellationToken = default)
+    {
+        Directory.CreateDirectory(Project);
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"],
+            new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
+            clientFactory: factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            sessionFolder: Sessions, profileName: "first", repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
+            repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
+            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor,
+            cancellationToken: cancellationToken);
+    }
     private sealed class Handler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
@@ -442,6 +457,63 @@ public sealed class ReplMcpTests : IDisposable
     }
 
     [Fact]
+    public async Task AsyncStartupFailureReleasesConnectedStdioAndHttpClients()
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture();
+        var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
+        await Assert.ThrowsAsync<IOException>(() => CreateAsync(settings, new Handler(), factory: _ => throw new IOException("provider failed")));
+        await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
+        Assert.True(http.Deleted);
+    }
+
+    [Fact]
+    public async Task AsyncStartupFailureAbortsBlockedHttpDeleteAfterShortGrace()
+    {
+        await using var http = new HttpMcpFixture { DeleteDelay = 30 };
+        var settings = Settings(new() { ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Assert.ThrowsAsync<IOException>(() => CreateAsync(settings, new Handler(),
+            factory: _ => throw new IOException("provider failed"))).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(http.Deleted);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task CreateAsync_WithCancelledToken_ThrowsOperationCanceledException()
+    {
+        using var fixture = new StdioMcpFixture();
+        var settings = Settings(new() { ["server"] = fixture.Settings });
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateAsync(settings, new Handler(), cancellationToken: cts.Token));
+        Assert.False(fixture.Running);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WhenCancelledAfterConnect_CleansUpConnectionsAndThrows()
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture();
+        var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
+        using var cts = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateAsync(settings, new Handler(),
+            factory: _ => { cts.Cancel(); throw new OperationCanceledException(cts.Token); },
+            cancellationToken: cts.Token));
+        await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
+        Assert.False(fixture.Running);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WithConfiguredMcpServers_ReturnsReplWithOperationalTools()
+    {
+        using var fixture = new StdioMcpFixture();
+        var settings = Settings(new() { ["healthy"] = fixture.Settings });
+        using var repl = await CreateAsync(settings, new Handler());
+        Assert.Contains(repl.Tools, t => t.Name == "mcp__healthy__echo");
+    }
+
+    [Fact]
     public async Task DuplicateNestedSchemaKeysOmitOnlyMalformedServerAndHealthyPeerCompletesTurn()
     {
         using var bad = new StdioMcpFixture(malformedSchema: true);
@@ -528,5 +600,19 @@ public sealed class ReplMcpTests : IDisposable
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.False(File.Exists(Path.Combine(Sessions, placeholder + ".log.jsonl")));
         Assert.Contains("broken", File.ReadAllText(Path.Combine(Sessions, id + ".log.jsonl")));
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ReleasesConnectedMcpClients()
+    {
+        using var fixture = new StdioMcpFixture();
+        await using var http = new HttpMcpFixture();
+        var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
+        await using (var repl = await CreateAsync(settings, new Handler()))
+        {
+            Assert.Contains(repl.Tools, t => t.Name == "mcp__server__echo");
+        }
+        await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
+        Assert.True(http.Deleted);
     }
 }

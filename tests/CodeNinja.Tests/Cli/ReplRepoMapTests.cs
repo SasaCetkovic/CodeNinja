@@ -77,6 +77,21 @@ public sealed class ReplRepoMapTests : IDisposable
             repoMap: snapshot, deferRepoMap: defer, repoMapFactory: factory);
     }
 
+    private async Task<Repl> CreateAsync(Handler handler, string input = "", Settings? settings = null, StringWriter? errors = null,
+        bool defer = false, RepoMapSnapshot? snapshot = null,
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
+        Func<Profile, Microsoft.Extensions.AI.IChatClient>? clientFactory = null,
+        CancellationToken cancellationToken = default)
+    {
+        settings ??= Settings();
+        return await Repl.CreateAsync(_project, settings, settings.Profiles!["first"],
+            new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
+            clientFactory: clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            sessionFolder: _sessions, profileName: "first", initialMode: AgentMode.Edit,
+            repoMap: snapshot, deferRepoMap: defer, repoMapFactory: factory,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
     private sealed class Handler(params string[] responses) : HttpMessageHandler
     {
         private readonly Queue<string> _responses = new(responses);
@@ -362,6 +377,30 @@ public sealed class ReplRepoMapTests : IDisposable
         var handler = new Handler();
         var calls = 0;
         using var repl = Create(handler, errors: errors, factory: (_, _, _) =>
+        {
+            ++calls;
+            throw new InvalidOperationException("grammar exploded");
+        });
+        Assert.Equal(1, calls);
+        Assert.Same(RepoMapSnapshot.Empty, repl.Session.RepoMap);
+        await repl.RunOneShotAsync("describe");
+        Assert.DoesNotContain("Repository map", Prefix(Assert.Single(handler.Bodies)));
+        var warning = Assert.Single(errors.ToString().Split('\n'), line => line.StartsWith("warning: repository map unavailable"));
+        Assert.Equal("warning: repository map unavailable (InvalidOperationException: grammar exploded); continuing without it",
+            warning.TrimEnd('\r'));
+        var failure = Assert.Single(RepoMapFailures(repl.Session.SessionId));
+        Assert.Equal(typeof(InvalidOperationException).FullName, failure.GetProperty("exception").GetString());
+        Assert.Equal("grammar exploded", failure.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task CreateAsync_ThrowingFactoryAtStartup_FallsBackToEmptyMapAndLogsDiagnostic()
+    {
+        Write("source.py", "def Target(): pass\n");
+        var errors = new StringWriter();
+        var handler = new Handler();
+        var calls = 0;
+        await using var repl = await CreateAsync(handler, errors: errors, factory: (_, _, _) =>
         {
             ++calls;
             throw new InvalidOperationException("grammar exploded");

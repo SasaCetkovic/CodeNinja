@@ -18,7 +18,7 @@ namespace CodeNinja.Cli;
 /// help, and session exit. Each session is persisted to its JSONL file (AD-14); disposing the REPL
 /// releases the file lock.
 /// </summary>
-public partial class Repl : IDisposable
+public partial class Repl : IDisposable, IAsyncDisposable
 {
     private readonly string _projectRoot;
     private readonly Settings _settings;
@@ -45,6 +45,7 @@ public partial class Repl : IDisposable
     private PrefixHashes? _recordedPrefix;
     private IReadOnlyList<AITool> _tools;
     private readonly McpConnections _mcpConnections;
+    private readonly bool _ownsMcpConnections;
     private readonly ToolSettings _toolSettings;
     private ToolInvoker _toolInvoker;
     private DiagnosticsLog _diagnostics;
@@ -143,6 +144,8 @@ public partial class Repl : IDisposable
     /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
     /// <param name="userHomeOverride">Optional hermetic user home for instruction and skill discovery.</param>
     /// <param name="xdgConfigHomeOverride">Optional XDG configuration directory for native user skills.</param>
+    /// <param name="childRouter">Optional child router for subagent profile/effort routing.</param>
+    /// <param name="mcpConnections">Optional pre-connected MCP connections (DW-65).</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -162,7 +165,59 @@ public partial class Repl : IDisposable
         BufferedHookDiagnostics? diagnosticsBuffer = null,
         string? userHomeOverride = null,
         string? xdgConfigHomeOverride = null,
-        IChildRouter? childRouter = null)
+        IChildRouter? childRouter = null,
+        McpConnections? mcpConnections = null)
+        : this(
+            projectRoot,
+            settings,
+            initialProfile,
+            terminal,
+            clientFactory,
+            sessionFolder,
+            profileName,
+            initialMode,
+            hookExecutor,
+            hookRunner,
+            sessionClientFactory,
+            repoMap,
+            deferRepoMap,
+            repoMapFactory,
+            cancellationToken,
+            diagnosticsBuffer,
+            userHomeOverride,
+            xdgConfigHomeOverride,
+            childRouter,
+            mcpConnections,
+            mcpDiagnostics: null,
+            repoMapFailure: null,
+            ownsMcpConnections: mcpConnections == null)
+    {
+    }
+
+    internal Repl(
+        string projectRoot,
+        Settings settings,
+        Profile initialProfile,
+        ITerminal terminal,
+        Func<Profile, IChatClient>? clientFactory,
+        string? sessionFolder,
+        string? profileName,
+        AgentMode initialMode,
+        IHookProcessExecutor? hookExecutor,
+        HookRunner? hookRunner,
+        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory,
+        RepoMapSnapshot? repoMap,
+        bool deferRepoMap,
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory,
+        CancellationToken cancellationToken,
+        BufferedHookDiagnostics? diagnosticsBuffer,
+        string? userHomeOverride,
+        string? xdgConfigHomeOverride,
+        IChildRouter? childRouter,
+        McpConnections? mcpConnections,
+        McpDiagnosticRouter? mcpDiagnostics,
+        Exception? repoMapFailure,
+        bool ownsMcpConnections)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -178,33 +233,30 @@ public partial class Repl : IDisposable
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
-        _mcpDiagnostics = new McpDiagnosticRouter(_earlyDiagnostics);
+        _mcpDiagnostics = mcpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
         _clientFactory = sessionClientFactory
             ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
         _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
+        _ownsMcpConnections = ownsMcpConnections;
 
-        _mcpConnections = McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
+        _mcpConnections = mcpConnections ?? McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
             _terminal.WriteError, _mcpDiagnostics, cancellationToken).GetAwaiter().GetResult();
         try
         {
             // Tools and the choke point are built once per session (AD-5, AD-7).
             _toolSettings = _settings.Tools ?? new ToolSettings();
-            var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, message =>
-            {
-                _terminal.WriteError(message);
-                _diagnostics!.Write("skill-warning", new { message });
-            });
-            var skillTool = new ToolFunction(SkillActivation.Name,
-                "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.",
-                SkillActivation.Schema, "read", (args, ct) =>
+            var skillTool = SkillToolFactory.Create(
+                () => _skillCatalog,
+                () => _toolSettings.MaxResultChars,
+                message =>
                 {
-                    var context = FunctionInvokingChatClient.CurrentContext;
-                    return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, context,
-                        (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
-                }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+                    _terminal.WriteError(message);
+                    _diagnostics?.Write("skill-warning", new { message });
+                },
+                () => _session?.Transcript ?? []);
             _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat)
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
@@ -215,7 +267,7 @@ public partial class Repl : IDisposable
 
             _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
-            var (snapshot, repoMapFailure) = repoMap is not null ? (repoMap, null)
+            var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
                 : deferRepoMap ? (RepoMapSnapshot.Empty, null)
                 : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
             _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills();
@@ -238,9 +290,9 @@ public partial class Repl : IDisposable
             _toolInvoker = bound.ToolInvoker;
             _currentClient = bound.Client;
             _provider = bound.Provider;
-            if (repoMapFailure is not null)
+            if (failure is not null)
             {
-                WriteRepoMapFailure(_diagnostics, repoMapFailure);
+                WriteRepoMapFailure(_diagnostics, failure);
             }
 
             if (!deferRepoMap)
@@ -256,8 +308,133 @@ public partial class Repl : IDisposable
                 try { _store?.Dispose(); }
                 finally
                 {
-                    (cancellationToken.IsCancellationRequested ? _mcpConnections.AbortAsync() : _mcpConnections.DisposeAsync())
-                        .AsTask().GetAwaiter().GetResult();
+                    if (mcpConnections == null)
+                    {
+                        try
+                        {
+                            (cancellationToken.IsCancellationRequested ? _mcpConnections.AbortAsync() : _mcpConnections.DisposeAsync())
+                                .AsTask().GetAwaiter().GetResult();
+                        }
+                        catch { }
+                    }
+                }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Asynchronously creates and initializes a <see cref="Repl"/> instance, establishing MCP connections
+    /// and composing tools without synchronous constructor blocking (DW-65).
+    /// </summary>
+    public static async Task<Repl> CreateAsync(
+        string projectRoot,
+        Settings settings,
+        Profile initialProfile,
+        ITerminal terminal,
+        Func<Profile, IChatClient>? clientFactory = null,
+        string? sessionFolder = null,
+        string? profileName = null,
+        AgentMode initialMode = AgentMode.Ask,
+        IHookProcessExecutor? hookExecutor = null,
+        HookRunner? hookRunner = null,
+        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null,
+        RepoMapSnapshot? repoMap = null,
+        bool deferRepoMap = false,
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
+        CancellationToken cancellationToken = default,
+        BufferedHookDiagnostics? diagnosticsBuffer = null,
+        string? userHomeOverride = null,
+        string? xdgConfigHomeOverride = null,
+        IChildRouter? childRouter = null,
+        McpConnections? mcpConnections = null)
+    {
+        ArgumentNullException.ThrowIfNull(projectRoot);
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(initialProfile);
+        ArgumentNullException.ThrowIfNull(terminal);
+
+        if (clientFactory != null && sessionClientFactory != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(clientFactory)} or {nameof(sessionClientFactory)}, not both.", nameof(sessionClientFactory));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
+        var mcpDiagnostics = new McpDiagnosticRouter(earlyDiagnostics);
+
+        McpConnections? connections = mcpConnections;
+        bool ownsConnections = false;
+
+        if (connections is null)
+        {
+            connections = await McpConnections.ConnectAsync(
+                projectRoot,
+                settings.Mcp,
+                terminal.WriteError,
+                mcpDiagnostics,
+                cancellationToken).ConfigureAwait(false);
+            ownsConnections = true;
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            RepoMapSnapshot? snapshot = repoMap;
+            Exception? repoMapFailure = null;
+            if (snapshot is null && !deferRepoMap)
+            {
+                var mapFactory = repoMapFactory ?? ((root, tokens, ct) => RepoMapHelper.BuildAsync(root, tokens, ct));
+                (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
+                    mapFactory,
+                    projectRoot,
+                    settings.CodeIntel?.RepoMapTokens ?? 4096,
+                    terminal,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return new Repl(
+                projectRoot,
+                settings,
+                initialProfile,
+                terminal,
+                clientFactory,
+                sessionFolder,
+                profileName,
+                initialMode,
+                hookExecutor,
+                hookRunner,
+                sessionClientFactory,
+                snapshot,
+                deferRepoMap,
+                repoMapFactory,
+                cancellationToken,
+                earlyDiagnostics,
+                userHomeOverride,
+                xdgConfigHomeOverride,
+                childRouter,
+                mcpConnections: connections,
+                mcpDiagnostics: mcpDiagnostics,
+                repoMapFailure: repoMapFailure,
+                ownsMcpConnections: ownsConnections);
+        }
+        catch (Exception ex)
+        {
+            if (ownsConnections)
+            {
+                try
+                {
+                    await (ex is OperationCanceledException || cancellationToken.IsCancellationRequested
+                        ? connections.AbortAsync()
+                        : connections.DisposeAsync()).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Suppress secondary cleanup errors to avoid masking initialization exceptions
                 }
             }
             throw;
@@ -1064,7 +1241,45 @@ public partial class Repl : IDisposable
         finally
         {
             try { _store.Dispose(); }
-            finally { _mcpConnections.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            finally
+            {
+                if (_ownsMcpConnections)
+                {
+                    _mcpConnections.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+            }
+        }
+        GC.SuppressFinalize(this);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _disposed = true;
+        try
+        {
+            if (_provider is IAsyncDisposable asyncProvider)
+            {
+                await asyncProvider.DisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                _provider.Dispose();
+            }
+        }
+        finally
+        {
+            try { _store.Dispose(); }
+            finally
+            {
+                if (_ownsMcpConnections)
+                {
+                    await _mcpConnections.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
         GC.SuppressFinalize(this);
     }
@@ -1110,7 +1325,7 @@ public partial class Repl : IDisposable
     private PrefixHashes CurrentPrefixHashes() =>
         PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap, _prefixParts.Catalog);
 
-    private sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
+    internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
     {
         private readonly object _lock = new();
         private IHookDiagnostics? _target;

@@ -48,6 +48,24 @@ public class StructuralSeedAndPackageTests
     }
 
     [Fact]
+    public void StructuralSeed_McpToolsFileExists()
+    {
+        string root = FindRepoRoot();
+        string filePath = Path.Combine(root, "src", "CodeNinja", "Tools", "McpTools.cs");
+
+        Assert.True(File.Exists(filePath), $"Expected tools file 'McpTools.cs' does not exist at {filePath}");
+    }
+
+    [Fact]
+    public void StructuralSeed_SkillToolFactoryFileExists()
+    {
+        string root = FindRepoRoot();
+        string filePath = Path.Combine(root, "src", "CodeNinja", "Cli", "SkillToolFactory.cs");
+
+        Assert.True(File.Exists(filePath), $"Expected CLI file 'SkillToolFactory.cs' does not exist at {filePath}");
+    }
+
+    [Fact]
     public void CodeNinjaCsproj_PinsRequiredPackagesExactly()
     {
         string root = FindRepoRoot();
