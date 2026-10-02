@@ -14,7 +14,7 @@ public sealed class ChildProfileResolverTests
 
     [Theory]
     [MemberData(nameof(PrecedenceCases))]
-    public void ProfileAndEffortResolveIndependentlyAndDoNotMutateProfiles(int profileSource, int effortSource)
+    public void ProfileAndEffortResolveByPrecedenceAndDoNotMutateProfiles(int profileSource, int effortSource)
     {
         string[] sources = ["call", "type", "route", "parent"];
         var configured = new Profile(ModelId: "selected", ReasoningEffort: "selected-default");
@@ -28,15 +28,49 @@ public sealed class ChildProfileResolverTests
             profileSource == 0 ? "selected" : null, effortSource == 0 ? "provider-specific-effort" : null, type, route);
         Assert.Equal(profileSource == 3 ? "current" : "Selected", resolved.ProfileName);
         Assert.Equal(sources[profileSource], resolved.ProfileSource);
-        Assert.Equal(effortSource == 3 ? "profile" : sources[effortSource], resolved.EffortSource);
-        Assert.Equal(effortSource switch
-        {
-            0 => "provider-specific-effort", 1 => "type-effort", 2 => "route-effort",
-            _ => profileSource == 3 ? "runtime-default" : "selected-default"
-        }, resolved.Profile.ReasoningEffort);
+        // Route effort applies only when the routed profile runs; otherwise the resolved profile's default is used.
+        bool profileDefault = effortSource == 3 || (effortSource == 2 && profileSource != 2);
+        Assert.Equal(profileDefault ? "profile" : sources[effortSource], resolved.EffortSource);
+        Assert.Equal(profileDefault ? (profileSource == 3 ? "runtime-default" : "selected-default")
+            : effortSource switch { 0 => "provider-specific-effort", 1 => "type-effort", _ => "route-effort" },
+            resolved.Profile.ReasoningEffort);
         Assert.Equal("selected-default", configured.ReasoningEffort);
         Assert.Equal("runtime-default", parent.ReasoningEffort);
         Assert.NotSame(profileSource == 3 ? parent : configured, resolved.Profile);
+    }
+
+    [Fact]
+    public void CallFixedModel_IgnoresRouteEffortComputedForAnotherProfile()
+    {
+        var settings = new Settings(Profiles: new()
+        {
+            ["plain"] = new(ModelId: "plain-model"),
+            ["reasoner"] = new(ModelId: "reasoner-model", ReasoningEffort: "medium")
+        });
+        var parent = new Profile(ModelId: "parent", ReasoningEffort: "runtime-default");
+        var resolved = ChildProfileResolver.Resolve(settings, "parent", parent, "plain", null, null,
+            new ChildRouteOpinion("reasoner", "high"));
+        Assert.Equal("plain", resolved.ProfileName);
+        Assert.Equal("plain-model", resolved.Profile.ModelId);
+        Assert.Null(resolved.Profile.ReasoningEffort);
+        Assert.Equal("call", resolved.ProfileSource);
+        Assert.Equal("profile", resolved.EffortSource);
+    }
+
+    [Fact]
+    public void CallFixedModel_SameNameAsRoute_StillIgnoresRouteEffort()
+    {
+        var settings = new Settings(Profiles: new()
+        {
+            ["reasoner"] = new(ModelId: "reasoner-model", ReasoningEffort: "medium")
+        });
+        var parent = new Profile(ModelId: "parent", ReasoningEffort: "runtime-default");
+        var resolved = ChildProfileResolver.Resolve(settings, "parent", parent, "REASONER", null, null,
+            new ChildRouteOpinion("reasoner", "high"));
+        Assert.Equal("reasoner", resolved.ProfileName);
+        Assert.Equal("medium", resolved.Profile.ReasoningEffort);
+        Assert.Equal("call", resolved.ProfileSource);
+        Assert.Equal("profile", resolved.EffortSource);
     }
 
     [Fact]

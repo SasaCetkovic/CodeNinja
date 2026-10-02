@@ -38,11 +38,13 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
     private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
 
-    private static string Spawn() =>
+    private static string Spawn(string? model = null) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
             new { index = 0, id = "spawn", type = "function", function = new { name = "Agent",
-                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" }) } }
+                arguments = model is null
+                    ? JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" })
+                    : JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README", model }) } }
         } } } } });
 
     private static Settings Settings(JevSettings jev) => new(
@@ -140,5 +142,46 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.False(log.FallbackUsed);
         Assert.Equal(0.8, log.Confidence);
         Assert.Equal(new ChildRouteOpinion("cheap", "low"), log.Chosen);
+    }
+
+    [Fact]
+    public async Task JevRouter_CallFixedModel_DropsRouteEffortComputedForAnotherProfile()
+    {
+        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
+        {
+            ["profile"] = new("choice", Choice: "reasoner", Confidence: 0.9),
+            ["effort"] = new("score", Score: 2.0, Confidence: 0.9)
+        };
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        var diagnostics = new CapturingJevDiagnostics();
+        var provider = new ProviderSettings("https://example.com/v1", "key");
+        var settings = new Settings(
+            DefaultProfile: "parent",
+            Profiles: new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["parent"] = new(ModelId: "parent-model", Provider: provider, PromptVariant: "glm", ReasoningEffort: "high"),
+                ["plain"] = new(ModelId: "plain-model", Provider: provider, PromptVariant: "glm"),
+                ["reasoner"] = new(ModelId: "reasoner-model", Provider: provider, PromptVariant: "glm", ReasoningEffort: "medium")
+            },
+            Jev: new JevSettings(ApiKey: ""));
+        var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
+        var parent = new Handler(Spawn(model: "plain"), Text("parent done"));
+        var child = new Handler(Text("child done"));
+        using var repl = Create(settings, parent, child, router);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+
+        Assert.Single(client.Requests);
+        Assert.Equal(new ChildRouteOpinion("reasoner", "high"), diagnostics.Single().Chosen);
+
+        var request = Assert.Single(child.Requests);
+        Assert.Equal("plain-model", request.GetProperty("model").GetString());
+        Assert.False(request.TryGetProperty("reasoning_effort", out _));
+
+        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
+        Assert.Equal("plain", resolution.GetProperty("profile").GetString());
+        Assert.Equal("call", resolution.GetProperty("profileSource").GetString());
+        Assert.Equal("profile", resolution.GetProperty("effortSource").GetString());
     }
 }

@@ -136,7 +136,7 @@ public sealed class ReplSubagentTests : IDisposable
 
     [Theory]
     [MemberData(nameof(ResolutionCases))]
-    public async Task AgentRequestsAndDiagnosticsUseIndependentProfileAndEffortChains(int profileSource, int effortSource)
+    public async Task AgentRequestsAndDiagnosticsUseProfileAndEffortPrecedence(int profileSource, int effortSource)
     {
         string[] sources = ["call", "type", "route", "parent"];
         WriteAgentType("special", (profileSource <= 1 ? "model: CHILD\n" : "") +
@@ -153,9 +153,11 @@ public sealed class ReplSubagentTests : IDisposable
         using var repl = Create(parent, [child], settings: settings, router: router);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string profileName = profileSource is 0 or 3 ? "parent" : "child";
-        string expectedEffort = effortSource switch
+        // Route effort applies only when the routed profile runs; otherwise the resolved profile's default is used.
+        bool profileDefault = effortSource == 3 || (effortSource == 2 && profileSource != 2);
+        string expectedEffort = profileDefault ? profileName + "-default" : effortSource switch
         {
-            0 => "provider-specific-effort", 1 => "type-effort", 2 => "route-effort", _ => profileName + "-default"
+            0 => "provider-specific-effort", 1 => "type-effort", _ => "route-effort"
         };
         Assert.Equal(profileName + "-model", child.Requests[0].GetProperty("model").GetString());
         Assert.Equal(expectedEffort, child.Requests[0].GetProperty("reasoning_effort").GetString());
@@ -167,7 +169,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(profileName, entry.GetProperty("profile").GetString());
         Assert.Equal(expectedEffort, entry.GetProperty("effort").GetString());
         Assert.Equal(sources[profileSource], entry.GetProperty("profileSource").GetString());
-        Assert.Equal(effortSource == 3 ? "profile" : sources[effortSource], entry.GetProperty("effortSource").GetString());
+        Assert.Equal(profileDefault ? "profile" : sources[effortSource], entry.GetProperty("effortSource").GetString());
         Assert.DoesNotContain("apiKey", File.ReadAllText(logPath));
         Assert.Equal(profileSource >= 2 || effortSource >= 2 ? 1 : 0, router.Requests.Count);
         if (router.Requests.Count > 0)
