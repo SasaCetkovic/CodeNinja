@@ -192,6 +192,63 @@ public class SettingsKeyPresenceAndNestedValidationTests
     }
 
     [Theory]
+    [InlineData("\"false\"")]
+    [InlineData("1")]
+    [InlineData("0")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    public void Validate_JevPointEnabledNotBoolean_Throws(string value)
+    {
+        var ex = AssertFileThrows($$"""{ "jev": { "subagent": { "route": { "enabled": {{value}} } } } }""");
+
+        Assert.Equal("jev.subagent.route.enabled", ex.Key);
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public void Validate_JevPointEnabledBoolean_Loads(string value, bool expected)
+    {
+        var settings = LoadFile($$"""{ "jev": { "skill": { "hint": { "enabled": {{value}}, "threshold": 0.6 } } } }""");
+
+        Assert.Equal(expected, settings.Jev?.Skill?.Hint?.Enabled);
+        Assert.Equal(0.6, settings.Jev?.Skill?.Hint?.Threshold);
+        Assert.Null(settings.Jev?.Subagent?.Route?.Enabled);
+    }
+
+    [Fact]
+    public void Load_HigherLayerThresholdOnly_KeepsLowerEnabled()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "subagent": { "route": { "enabled": false } } } }""",
+            """{ "jev": { "subagent": { "route": { "threshold": 0.8 } } } }""");
+
+        Assert.False(loaded.Jev?.Subagent?.Route?.Enabled);
+        Assert.Equal(0.8, loaded.Jev?.Subagent?.Route?.Threshold);
+    }
+
+    [Fact]
+    public void Load_HigherLayerEnabledOnly_KeepsLowerThreshold()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "hook": { "askBrake": { "threshold": 0.9 } } } }""",
+            """{ "jev": { "hook": { "askBrake": { "enabled": false } } } }""");
+
+        Assert.False(loaded.Jev?.Hook?.AskBrake?.Enabled);
+        Assert.Equal(0.9, loaded.Jev?.Hook?.AskBrake?.Threshold);
+    }
+
+    [Fact]
+    public void Load_HigherLayerEnabledOverridesLowerEnabled()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "search": { "rerank": { "enabled": false } } } }""",
+            """{ "jev": { "search": { "rerank": { "enabled": true } } } }""");
+
+        Assert.True(loaded.Jev?.Search?.Rerank?.Enabled);
+    }
+
+    [Theory]
     [InlineData("0")]
     [InlineData("-1")]
     [InlineData("1.5")]

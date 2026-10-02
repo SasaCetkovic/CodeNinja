@@ -189,8 +189,9 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 }
 
 /// <summary>
-/// <see cref="IChildRouter"/> backed by the <c>subagent.route</c> Jev decision. With no candidate profiles it returns
-/// an empty opinion without asking Jev; otherwise it makes exactly one fail-open decision.
+/// <see cref="IChildRouter"/> backed by the <c>subagent.route</c> Jev decision. With no candidate profiles, or a single
+/// candidate with no default effort (nothing to choose), it returns an empty opinion without asking Jev or logging;
+/// otherwise it makes exactly one fail-open decision.
 /// </summary>
 public sealed class JevChildRouter : IChildRouter
 {
@@ -208,7 +209,7 @@ public sealed class JevChildRouter : IChildRouter
     {
         ArgumentNullException.ThrowIfNull(request);
         var candidates = SubagentRoutePoint.Candidates(_settings);
-        if (candidates.Count == 0)
+        if (candidates.Count == 0 || (candidates.Count == 1 && string.IsNullOrWhiteSpace(candidates[0].DefaultEffort)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             return new ChildRouteOpinion();

@@ -28,12 +28,20 @@ public static class JevPointExtensions
     };
 
     /// <summary>The configured <c>jev.&lt;point&gt;.threshold</c>, or null when unset.</summary>
-    public static double? ConfiguredThreshold(this JevPoint point, JevSettings? settings) => point switch
+    public static double? ConfiguredThreshold(this JevPoint point, JevSettings? settings) =>
+        point.PointSettings(settings)?.Threshold;
+
+    /// <summary>The configured <c>jev.&lt;point&gt;.enabled</c>, or null when unset (which means enabled).</summary>
+    public static bool? ConfiguredEnabled(this JevPoint point, JevSettings? settings) =>
+        point.PointSettings(settings)?.Enabled;
+
+    /// <summary>The <c>jev.&lt;point&gt;</c> settings object, or null when unset.</summary>
+    private static JevDecisionPointSettings? PointSettings(this JevPoint point, JevSettings? settings) => point switch
     {
-        JevPoint.SearchRerank => settings?.Search?.Rerank?.Threshold,
-        JevPoint.SubagentRoute => settings?.Subagent?.Route?.Threshold,
-        JevPoint.SkillHint => settings?.Skill?.Hint?.Threshold,
-        JevPoint.HookAskBrake => settings?.Hook?.AskBrake?.Threshold,
+        JevPoint.SearchRerank => settings?.Search?.Rerank,
+        JevPoint.SubagentRoute => settings?.Subagent?.Route,
+        JevPoint.SkillHint => settings?.Skill?.Hint,
+        JevPoint.HookAskBrake => settings?.Hook?.AskBrake,
         _ => throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.")
     };
 }

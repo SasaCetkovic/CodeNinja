@@ -150,7 +150,8 @@ public record HookCommandEntry(
 );
 
 /// <summary>
-/// Jev settings (AD-10). Thresholds live at <c>jev.&lt;point&gt;.threshold</c>, e.g. <c>jev.subagent.route.threshold</c>.
+/// Jev settings (AD-10). Per-point settings live at <c>jev.&lt;point&gt;</c>: <c>threshold</c> (e.g.
+/// <c>jev.subagent.route.threshold</c>) and <c>enabled</c> (e.g. <c>jev.skill.hint.enabled: false</c> turns that point off).
 /// <c>ApiKey</c> is a <c>${ENV}</c> reference expanded at use; it is never logged.
 /// </summary>
 public record JevSettings(
@@ -193,10 +194,12 @@ public record JevHookSettings(
 );
 
 /// <summary>
-/// Threshold settings for an individual Jev decision point.
+/// Settings for an individual Jev decision point. <c>Threshold</c> is the minimum confidence in [0, 1];
+/// <c>Enabled: false</c> turns the point off so it returns its fallback without a request. Unset means enabled.
 /// </summary>
 public record JevDecisionPointSettings(
-    [property: JsonPropertyName("threshold")] double? Threshold = null
+    [property: JsonPropertyName("threshold")] double? Threshold = null,
+    [property: JsonPropertyName("enabled")] bool? Enabled = null
 );
 
 /// <summary>

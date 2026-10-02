@@ -184,6 +184,163 @@ public class JevDecisionsTests
         Assert.Equal(expected, new JevDecisions(null, settings, null).ThresholdFor(new TestPoint(point)));
     }
 
+    private static JevSettings WithPointEnabled(JevPoint point, bool? enabled, JevSettings? baseSettings = null)
+    {
+        var settings = baseSettings ?? new JevSettings();
+        var pointSettings = new JevDecisionPointSettings(Enabled: enabled);
+        return point switch
+        {
+            JevPoint.SearchRerank => settings with { Search = new JevSearchSettings(pointSettings) },
+            JevPoint.SubagentRoute => settings with { Subagent = new JevSubagentSettings(pointSettings) },
+            JevPoint.SkillHint => settings with { Skill = new JevSkillSettings(pointSettings) },
+            JevPoint.HookAskBrake => settings with { Hook = new JevHookSettings(pointSettings) },
+            _ => throw new ArgumentOutOfRangeException(nameof(point))
+        };
+    }
+
+    [Theory]
+    [InlineData(JevPoint.SearchRerank, "search.rerank")]
+    [InlineData(JevPoint.SubagentRoute, "subagent.route")]
+    [InlineData(JevPoint.SkillHint, "skill.hint")]
+    [InlineData(JevPoint.HookAskBrake, "hook.askBrake")]
+    public async Task Run_PointDisabled_FallsBackWithoutRequestAndLogsDisabled(JevPoint point, string name)
+    {
+        var settings = WithPointEnabled(point, false);
+        var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
+        var diagnostics = new CapturingDiagnostics();
+        int builds = 0;
+        var testPoint = new TestPoint(point)
+        {
+            BuildOverride = input =>
+            {
+                builds++;
+                return new JevRequest("Task: " + input,
+                    [new ChoiceQuestion("pick", "Which action fits the task?", new Dictionary<string, string> { ["edit"] = "e", ["read"] = "r" })]);
+            }
+        };
+        var decisions = Runner(handler, diagnostics, settings);
+
+        var decision = await decisions.RunAsync(testPoint, "x", CancellationToken.None);
+
+        Assert.True(decisions.IsEnabled);
+        Assert.False(decisions.EnabledFor(testPoint));
+        Assert.Equal("fallback", decision.Value);
+        Assert.True(decision.FallbackUsed);
+        Assert.Equal(JevFallbackReasons.Disabled, decision.FallbackReason);
+        Assert.Null(decision.Confidence);
+        Assert.Null(decision.Model);
+        Assert.Equal(0, handler.RequestCount);
+        Assert.Equal(0, builds);
+        var log = diagnostics.Single();
+        Assert.Equal(name, log.Point);
+        Assert.True(log.FallbackUsed);
+        Assert.Equal("disabled", log.FallbackReason);
+        Assert.Null(log.Model);
+        Assert.Null(log.Answers);
+        Assert.Null(log.Confidence);
+        Assert.Equal("fallback", log.Chosen);
+
+        // Every other point still asks Jev.
+        foreach (var other in Enum.GetValues<JevPoint>().Where(p => p != point))
+        {
+            var otherHandler = FakeJevHandler.Json(ChoiceResponse(0.9));
+            var otherDecision = await Runner(otherHandler, new CapturingDiagnostics(), settings)
+                .RunAsync(new TestPoint(other), "x", CancellationToken.None);
+            Assert.False(otherDecision.FallbackUsed);
+            Assert.Equal(1, otherHandler.RequestCount);
+        }
+    }
+
+    [Fact]
+    public async Task Run_PointDisabledWithNoKey_LogsDisabledNotNoKey()
+    {
+        var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
+        var diagnostics = new CapturingDiagnostics();
+        var jev = WithPointEnabled(JevPoint.SubagentRoute, false,
+            new JevSettings(ApiKey: "${CN_JEV_TEST_DEFINITELY_UNSET_VAR}"));
+        var decisions = JevDecisions.Create(new Settings(Jev: jev), diagnostics, new HttpClient(handler));
+
+        var decision = await decisions.RunAsync(new TestPoint(), "x", CancellationToken.None);
+
+        Assert.False(decisions.IsEnabled);
+        Assert.Equal(JevFallbackReasons.Disabled, decision.FallbackReason);
+        Assert.Equal(0, handler.RequestCount);
+        Assert.Equal("disabled", diagnostics.Single().FallbackReason);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public async Task Run_PointEnabledOrUnset_AsksJev(bool? enabled)
+    {
+        var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
+        var diagnostics = new CapturingDiagnostics();
+        var decisions = Runner(handler, diagnostics, WithPointEnabled(JevPoint.SubagentRoute, enabled));
+
+        var decision = await decisions.RunAsync(new TestPoint(), "x", CancellationToken.None);
+
+        Assert.True(decisions.EnabledFor(new TestPoint()));
+        Assert.False(decision.FallbackUsed);
+        Assert.Equal("edit", decision.Value);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Null(diagnostics.Single().FallbackReason);
+    }
+
+    [Fact]
+    public async Task Run_PointDisabledAndCallerCancelled_ThrowsAndLogsCancelled()
+    {
+        var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
+        var diagnostics = new CapturingDiagnostics();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Runner(handler, diagnostics, WithPointEnabled(JevPoint.SubagentRoute, false))
+                .RunAsync(new TestPoint(), "x", cts.Token));
+
+        Assert.Equal(0, handler.RequestCount);
+        Assert.Equal(JevFallbackReasons.Cancelled, diagnostics.Single().FallbackReason);
+    }
+
+    [Fact]
+    public async Task Run_EnabledFalseLoadedFromSettingsFile()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_jev_" + Guid.NewGuid().ToString("N"));
+        string projectDir = Path.Combine(tempDir, "project");
+        Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "xdg"));
+        Directory.CreateDirectory(Path.Combine(tempDir, "home"));
+        string keyVar = SetTestKey();
+        try
+        {
+            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"),
+                $$"""{ "jev": { "apiKey": "${{{keyVar}}}", "skill": { "hint": { "enabled": false } } } }""");
+            var settings = SettingsLoader.Load(projectDir, xdgConfigHomeOverride: Path.Combine(tempDir, "xdg"),
+                userHomeOverride: Path.Combine(tempDir, "home"));
+            var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
+            var diagnostics = new CapturingDiagnostics();
+
+            var decisions = JevDecisions.Create(settings, diagnostics, new HttpClient(handler));
+            var disabled = await decisions.RunAsync(new TestPoint(JevPoint.SkillHint), "x", CancellationToken.None);
+
+            Assert.Equal(JevFallbackReasons.Disabled, disabled.FallbackReason);
+            Assert.Equal(0, handler.RequestCount);
+            var log = diagnostics.Single();
+            Assert.Equal("skill.hint", log.Point);
+            Assert.True(log.FallbackUsed);
+            Assert.Equal("disabled", log.FallbackReason);
+
+            var route = await decisions.RunAsync(new TestPoint(JevPoint.SubagentRoute), "x", CancellationToken.None);
+            Assert.False(route.FallbackUsed);
+            Assert.Equal(1, handler.RequestCount);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(keyVar, null);
+            Directory.Delete(tempDir, true);
+        }
+    }
+
     [Fact]
     public async Task Run_HugeTimeoutSetting_StillYieldsNormalDecision()
     {

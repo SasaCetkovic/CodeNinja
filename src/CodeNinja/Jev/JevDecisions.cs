@@ -32,6 +32,10 @@ public sealed record JevDecisionLogEntry(
 public static class JevFallbackReasons
 {
     public const string NoKey = "no-key";
+
+    /// <summary>Logged when <c>jev.&lt;point&gt;.enabled</c> is false; no request is built or sent.</summary>
+    public const string Disabled = "disabled";
+
     public const string Timeout = "timeout";
     public const string HttpError = "http-error";
     public const string InvalidResponse = "invalid-response";
@@ -46,8 +50,8 @@ public static class JevFallbackReasons
 }
 
 /// <summary>
-/// The fail-open runner (AD-10): applies key, filter, limit, timeout, error and threshold fallbacks around one Jev
-/// request and logs exactly one <c>jev</c> event per decision. Only the caller's own cancellation escapes.
+/// The fail-open runner (AD-10): applies disabled-point, key, filter, limit, timeout, error and threshold fallbacks
+/// around one Jev request and logs exactly one <c>jev</c> event per decision. Only the caller's own cancellation escapes.
 /// </summary>
 public sealed class JevDecisions
 {
@@ -70,7 +74,10 @@ public sealed class JevDecisions
         _diagnostics = diagnostics;
     }
 
-    /// <summary>True when a client is configured; otherwise every decision falls back with <c>no-key</c>.</summary>
+    /// <summary>
+    /// True when a client is configured. It does not reflect <c>jev.&lt;point&gt;.enabled</c>; without a client every
+    /// decision for an enabled point falls back with <c>no-key</c>.
+    /// </summary>
     public bool IsEnabled => _client != null;
 
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
@@ -128,9 +135,14 @@ public sealed class JevDecisions
     public double ThresholdFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point) =>
         point.Point.ConfiguredThreshold(_settings) ?? point.DefaultThreshold;
 
+    /// <summary>Whether <paramref name="point"/> may ask Jev: <c>jev.&lt;point&gt;.enabled</c>, else true.</summary>
+    public bool EnabledFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point) =>
+        point.Point.ConfiguredEnabled(_settings) ?? true;
+
     /// <summary>
     /// Runs one decision. Never throws for Jev failures; only <paramref name="cancellationToken"/> cancellation
-    /// propagates as <see cref="OperationCanceledException"/>.
+    /// propagates as <see cref="OperationCanceledException"/>. A point with <c>jev.&lt;point&gt;.enabled: false</c>
+    /// returns its fallback with reason <c>disabled</c> without building or sending a request, even with no key.
     /// </summary>
     public async Task<JevDecision<TResult>> RunAsync<TInput, TResult>(
         JevDecisionPoint<TInput, TResult> point,
@@ -144,6 +156,11 @@ public sealed class JevDecisions
         {
             Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Cancelled));
             cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        if (!EnabledFor(point))
+        {
+            return FallBack(point, input, name, JevFallbackReasons.Disabled, null);
         }
 
         if (_client == null)

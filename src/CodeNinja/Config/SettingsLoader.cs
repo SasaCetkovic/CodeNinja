@@ -747,6 +747,9 @@ public static class SettingsLoader
                         throw new SettingsValidationException(filePath, key, $"Expected a number in [0, 1] for key '{key}'");
                     }
                     break;
+                case "enabled":
+                    CheckBooleanValue(filePath, key, property.Value);
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
@@ -1242,7 +1245,9 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return new JevDecisionPointSettings(Threshold: higher.Threshold ?? lower.Threshold);
+        return new JevDecisionPointSettings(
+            Threshold: higher.Threshold ?? lower.Threshold,
+            Enabled: higher.Enabled ?? lower.Enabled);
     }
 
     private static McpSettings? MergeMcp(McpSettings? lower, McpSettings? higher)

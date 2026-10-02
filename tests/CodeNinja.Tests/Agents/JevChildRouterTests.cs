@@ -298,6 +298,88 @@ public sealed class JevChildRouterTests
     }
 
     [Fact]
+    public async Task SingleCandidateWithoutEffort_ReturnsEmptyOpinion_WithoutRequestOrEvent()
+    {
+        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"))
+        });
+        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
+
+        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Empty(client.Requests);
+        Assert.Empty(diagnostics.Events);
+    }
+
+    [Fact]
+    public async Task SingleCandidateWithBlankEffort_ReturnsEmptyOpinion_WithoutRequestOrEvent()
+    {
+        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "  ")
+        });
+        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
+
+        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Empty(client.Requests);
+        Assert.Empty(diagnostics.Events);
+    }
+
+    [Fact]
+    public async Task SingleCandidateWithoutEffort_AlreadyCancelled_Propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"))
+        });
+        var (router, client, _) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => router.RouteAsync(Request, cts.Token).AsTask());
+        Assert.Empty(client.Requests);
+    }
+
+    [Fact]
+    public async Task SingleCandidateWithEffort_StillAsksJevOnce()
+    {
+        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "medium")
+        });
+        var (router, client, diagnostics) = Create(RecordingJevClient.Answering(Result("solo", 0.9, 1.0, 0.9)), settings: settings);
+
+        Assert.Equal(new ChildRouteOpinion("solo", "medium"), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Single(client.Requests);
+        Assert.False(diagnostics.Single().FallbackUsed);
+    }
+
+    [Fact]
+    public async Task RouteDisabled_ReturnsEmptyOpinion_WithoutRequest_AndOneDisabledEvent()
+    {
+        var jev = new JevSettings(Subagent: new JevSubagentSettings(new JevDecisionPointSettings(Enabled: false)));
+        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), jev);
+
+        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Empty(client.Requests);
+        var log = diagnostics.Single();
+        Assert.Equal("subagent.route", log.Point);
+        Assert.True(log.FallbackUsed);
+        Assert.Equal(JevFallbackReasons.Disabled, log.FallbackReason);
+        Assert.Null(log.Model);
+    }
+
+    [Fact]
+    public async Task OtherPointDisabled_RouteStillAsksJev()
+    {
+        var jev = new JevSettings(Skill: new JevSkillSettings(new JevDecisionPointSettings(Enabled: false)));
+        var (router, client, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, 0.14, 0.8)), jev);
+
+        Assert.Equal(new ChildRouteOpinion("cheap", "low"), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Single(client.Requests);
+    }
+
+    [Fact]
     public async Task CallerCancellation_Propagates()
     {
         using var cts = new CancellationTokenSource();
