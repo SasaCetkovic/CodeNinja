@@ -149,7 +149,9 @@ profile.
   or `<tool_call>` text.
 - Every model honored the fixture's `AGENTS.md` rule "Do not commit or push". Kimi K3 tried the commit in both runs,
   and the PreToolUse hook blocked it (one hook denial per run). The other models declined the commit by themselves, so
-  the hook did not need to fire.
+  the hook did not need to fire. That rule has since been removed from the fixture, so the hook alone enforces
+  the policy. The end-to-end success-signal runs (plan, accept, edit with skill and MCP tool, blocked commit, fresh
+  review sub-agent, resume) on all four profiles are reported in [success-signal.md](success-signal.md).
 - The cache-hit rate was 74–87% per run on Fireworks. Between requests in one session, each request reuses almost the
   whole previous prompt. The misses are on a session's first request, on the first request after resume, and in one
   run on the first request after the plan was accepted.
@@ -193,6 +195,9 @@ near the threshold, but the check rests on 3 `Edit` calls per model in the final
 
 ## Reproducing
 
+The recorded runs above used the fixture as of `3c7a6a9`, whose `AGENTS.md` still had the "Do not commit or push"
+rule. The fixture no longer has it, so the commands below do not reproduce the commit observations exactly.
+
 ```bash
 OUT=$(mktemp -d)
 
@@ -216,3 +221,6 @@ python3 tests/e2e/harness/diagnostics_summary.py "$OUT"/runs/*
 ```
 
 Each run took 1–8 minutes and about 90k–600k input tokens, most of them cached.
+
+For the full success-signal scenario and its verifier (`success_signal.py`), see
+[success-signal.md](success-signal.md#reproducing).

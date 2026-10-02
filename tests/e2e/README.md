@@ -11,8 +11,17 @@ tests/e2e/
   fixture/                 the repository every scenario runs against
   harness/scenario.py      drives codeninja through a pseudo-terminal and collects evidence
   harness/fake_provider.py scripted OpenAI-compatible SSE server for offline rehearsals
-  harness/test_scenario.py offline self-test of fixture + harness (stdlib unittest)
+  harness/diagnostics_summary.py  per-run request/error/retry/cache/tool counts as a markdown table
+  harness/success_signal.py       checks run folders for the success signal, prints the per-model report
+  harness/test_*.py        offline self-tests of fixture + harness (stdlib unittest)
 ```
+
+| Harness script | Purpose |
+|---|---|
+| `scenario.py` | drives one session (and its resume) through a pty and collects the evidence |
+| `fake_provider.py` | scripted provider for the offline tests |
+| `diagnostics_summary.py` | request, protocol-error, retry, cache and tool counts per run ([model profiles](../../docs/model-profiles.md)) |
+| `success_signal.py` | checks the five success-signal steps in order, protocol errors and the resume; per-model report ([success signal](../../docs/success-signal.md)) |
 
 ## Build the image
 
@@ -95,7 +104,9 @@ else `<real home>/.nuget/packages`) so builds inside the scenario reuse the pack
 
 ```
 <out>/
-  result.json            ok, exit_code, steps [{name, ok, seconds, detail}], exit codes, session id, paths
+  result.json            ok, exit_code, steps [{name, ok, seconds, detail}], exit codes, session id, paths,
+                         first_session_lines (lines of the root session file written by session 1; null when
+                         unknown) so the resumed session's lines can be told apart
   session-1.pty.log      raw pty output (with ANSI sequences)
   session-1.stdout.txt   ANSI-stripped pty output
   session-1.stderr.txt   stderr (stdout/stdin are the pty; the REPL requires an unredirected stdout)
@@ -124,7 +135,11 @@ text followed by `\r`.
 
 - `TextStats.slnx`, `src/TextStats` (`TextStatistics.WordCount`, `CharacterCount`), `tests/TextStats.Tests` (xunit);
   `dotnet test TextStats.slnx` passes.
-- `CHANGELOG.md` with an `## Unreleased` section, a short `AGENTS.md`, `.gitignore` (`bin/`, `obj/`).
+- `CHANGELOG.md` with an `## Unreleased` section, `.gitignore` (`bin/`, `obj/`) and a short `AGENTS.md` (build and
+  test command, the changelog rule, the issue tracker). It deliberately says nothing about committing: the hook alone
+  enforces that policy and its stderr tells the model (in the profile-tuning runs,
+  [story 8.2](../../docs/model-profiles.md#runs), an `AGENTS.md` "do not commit" line made three of four models skip
+  the commit, so the hook never fired).
 - Project skill `.agents/skills/changelog/SKILL.md` (`name: changelog`): add a `CHANGELOG.md` entry under
   `## Unreleased`.
 - Stdio MCP server `fixture` in `.mcp.json` → `python3 tools/mcp/fixture_server.py` (stdlib, newline-delimited
@@ -148,6 +163,31 @@ to stderr and exits 2, which denies the call and hands the reason to the model. 
 tool is allowed (exit 0), so it never interferes with editing, building or testing. To trigger it deterministically,
 ask the agent to commit its changes.
 
+## Success signal
+
+`harness/success_signal.py [--json] OUT_DIR...` reads `run` folders and checks, from the session files, the diagnostics
+logs and `result.json`: (1) a plan file written in plan mode, (2) the plan offer accepted, (3) a `Skill` and an
+`mcp__*` call in edit mode, (4) a `git commit`/`push` blocked by the hook with the hook's stderr in the tool result,
+(5) a fresh-context review sub-agent with findings, each after the previous one; then zero protocol errors and a clean
+resume. It prints one table row per run (with requests, repairs, retry rate and cache-hit rate) and the failure
+reasons, and exits 0 only when every run passes. The checks and the latest four-model report are in
+[docs/success-signal.md](../../docs/success-signal.md).
+
+The four Fireworks runs plus the verifier, in the container (no settings file is needed: the `fireworks/*` profiles
+are built in; `TYPESAFE_API_KEY` is not passed, so Jev cannot route the review child to another model):
+
+```sh
+OUT=e2e-out/$(date +%Y%m%d-%H%M%S); mkdir -p "$OUT"   # a fresh folder per invocation
+docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
+  for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do
+    python3 harness/scenario.py run --profile "fireworks/$p" --out "/out/$p" \
+      --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
+      --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
+      --resume-prompt "In one sentence, what did the review sub-agent find?"
+  done
+  python3 harness/success_signal.py /out/glm-5.3 /out/deepseek-v4.1-flash /out/kimi-k3 /out/qwen3.8'
+```
+
 ## Offline self-test
 
 Without a model or container: pack and install the tool from the local package only, then run the harness tests.
@@ -167,7 +207,8 @@ Inside the image: `docker run --rm codeninja-e2e python3 -m unittest discover -s
 The tests remove `TYPESAFE_API_KEY` and run against `fake_provider.py`, which serves the Nth scripted response to the
 Nth `POST …/chat/completions`, records every request body to a JSONL file, supports a per-response `delay` and
 answers HTTP 500 once the script is exhausted. They cover the MCP server, the hook, `smoke`, a full `run` (plan
-`Write`, `Skill changelog`, both MCP tools, a blocked `git commit`, a review sub-agent, resume) and the failure rows
+`Write`, `Skill changelog`, both MCP tools, a blocked `git commit`, a review sub-agent, resume; `success_signal.py`
+must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
 (no plan offer, a hanging turn, a process that exits immediately, missing `--prompt`). Set `E2E_KEEP_OUT=1` to keep
 their output folders. The tests that need the tool fail (they are not skipped) when `codeninja` is not on `PATH` and
 `CODENINJA_CMD` is unset.

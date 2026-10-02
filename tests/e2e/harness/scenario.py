@@ -14,7 +14,9 @@ XDG_CONFIG_HOME isolated under --out/home. Artifacts written to --out:
   session-N.stdout.txt   ANSI-stripped pty output
   session-N.stderr.txt   stderr of session N
   sessions/              the session folder's files: <id>.jsonl, child transcripts <id>.<n>.jsonl, <id>.log.jsonl
-  result.json            steps (ok/seconds/detail), exit codes, session id and paths
+  result.json            steps (ok/seconds/detail), exit codes, session id and paths; first_session_lines is the
+                         number of root session file lines written by session 1 (null when unknown), so a
+                         verifier can tell session 1 from the resume
 Exit codes: 0 all steps passed, 1 a step failed, 2 usage error.
 
 Prompt detection is heuristic: the REPL writes "> " without a sentinel, so a turn is considered finished when the
@@ -288,6 +290,7 @@ class Scenario:
         self.steps = []
         self.sessions = []
         self.session_id = None
+        self.first_session_lines = None
         self.failed = False
         self.env = self._make_env()
         self.command = shlex.split(args.codeninja)
@@ -443,6 +446,7 @@ class Scenario:
             self.session_id = self.find_session_id()
             if not self.session_id:
                 raise StepFailure(f"no session file found under {self.sessions_root()}")
+            self.first_session_lines = self.count_session_lines(self.session_id)
             return self.session_id
 
         self.step("session-file", find_session)
@@ -492,6 +496,15 @@ class Scenario:
             return None
         return max(candidates)[1]
 
+    def count_session_lines(self, sid):
+        """Number of non-empty lines in the root session file <sid>.jsonl (None when it is not found)."""
+        for folder in self.session_folders():
+            path = os.path.join(folder, f"{sid}.jsonl")
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    return sum(1 for line in f if line.strip())
+        return None
+
     def collect(self):
         target = os.path.join(self.out, "sessions")
         os.makedirs(target, exist_ok=True)
@@ -523,6 +536,7 @@ class Scenario:
             "ok": ok,
             "exit_code": 0 if ok else 1,
             "session_id": sid,
+            "first_session_lines": self.first_session_lines,
             "steps": self.steps,
             "sessions": [s.describe(self.out) for s in self.sessions],
             "exit_codes": [s.exit_code for s in self.sessions],

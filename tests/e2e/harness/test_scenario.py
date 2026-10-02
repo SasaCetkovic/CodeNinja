@@ -15,6 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import scenario  # noqa: E402  (pure prompt-detection helpers)
+import success_signal  # noqa: E402
 
 FIXTURE = os.path.normpath(os.path.join(HERE, "..", "fixture"))
 SCENARIO = os.path.join(HERE, "scenario.py")
@@ -337,6 +338,13 @@ class FullRunTests(TempDirTestCase):
         self.assertTrue(any(d.get("kind") == "hook" and d.get("outcome") == "blocked" for d in diagnostics))
         for name in ("session-1.pty.log", "session-2.pty.log", "session-1.stdout.txt"):
             self.assertGreater(os.path.getsize(os.path.join(out, name)), 0, name)
+
+        # session 1's line count separates it from the resume; the success-signal verifier passes on this run
+        self.assertIsInstance(result["first_session_lines"], int)
+        self.assertGreater(result["first_session_lines"], 0)
+        report = success_signal.check_run(out)
+        self.assertTrue(report["pass"], report["reasons"])
+        self.assertEqual("fake", report["child_profile"])
 
 
 # ---------------------------------------------------------------------------------------------------------------
