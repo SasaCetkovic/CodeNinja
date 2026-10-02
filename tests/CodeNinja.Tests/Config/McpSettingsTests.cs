@@ -39,6 +39,103 @@ public sealed class McpSettingsTests : IDisposable
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home")).Mcp!.ConnectTimeout);
     }
 
+    private Settings LoadProject(Settings? cli = null, TextWriter? stderr = null, IHookDiagnostics? diagnostics = null) =>
+        SettingsLoader.Load(Path.Combine(_root, "project"), cliOverrides: cli,
+            xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home"),
+            stderr: stderr ?? TextWriter.Null, diagnostics: diagnostics);
+
+    private static Settings CliServer(string name, string command) =>
+        new(Mcp: new(Servers: new() { [name] = new(Command: command) }));
+
+    [Fact]
+    public void NativeDefinitionBeatsUserLocalAndCliLayers()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"}}}}""");
+        Write("project/.codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"project"},"projectPeer":{"command":"p"}}}}""");
+        Write("project/.codeninja/settings.local.json", """{"mcp":{"servers":{"s":{"command":"local"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"native"}}}""");
+        var servers = LoadProject(CliServer("s", "cli")).Mcp!.Servers!;
+        Assert.Equal(["projectPeer", "s"], servers.Keys.Order());
+        Assert.Equal("native", servers["s"].Command);
+    }
+
+    [Fact]
+    public void SkippedNativeServerSuppressesSameNameLowerLayersAndKeepsPeers()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"},"userPeer":{"command":"u"}}}}""");
+        Write("project/.codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"project"},"projectPeer":{"command":"p"}}}}""");
+        Write("project/.codeninja/settings.local.json", """{"mcp":{"servers":{"s":{"command":"local"},"localPeer":{"command":"l"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"native","oauth":{}},"nativePeer":{"command":"n"}}}""");
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        var servers = LoadProject(CliServer("s", "cli"), stderr, diagnostics).Mcp!.Servers!;
+        Assert.False(servers.ContainsKey("s"));
+        Assert.Equal(["localPeer", "nativePeer", "projectPeer", "userPeer"], servers.Keys.Order());
+        Assert.Contains("MCP server 's'", stderr.ToString());
+        Assert.Contains("unknown key 'oauth'", stderr.ToString());
+        Assert.Equal("mcp", Assert.Single(diagnostics.Kinds));
+        Assert.Contains("\"reason\":\"unknown-key\"", diagnostics.Text);
+        Assert.Contains("\"server\":\"s\"", diagnostics.Text);
+        Assert.Contains("\"key\":\"oauth\"", diagnostics.Text);
+    }
+
+    [Fact]
+    public void SkippedNativeServerSuppressesLowerLayerCaseInsensitively()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"github":{"command":"user"},"other":{"command":"o"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"native","oauth":{}}}}""");
+        var stderr = new StringWriter();
+        var servers = LoadProject(stderr: stderr).Mcp!.Servers!;
+        Assert.False(servers.ContainsKey("github"));
+        Assert.Equal("o", Assert.Single(servers).Value.Command);
+        Assert.Contains("MCP server 'GitHub'", stderr.ToString());
+    }
+
+    [Fact]
+    public void LaterValidNativeDuplicateWinsOverEarlierSkippedDefinition()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"first","oauth":{}},"s":{"command":"second"}}}""");
+        var stderr = new StringWriter();
+        var servers = LoadProject(stderr: stderr).Mcp!.Servers!;
+        Assert.Equal("second", Assert.Single(servers).Value.Command);
+        Assert.Contains("MCP server 's'", stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData("s", "s")]
+    [InlineData("s", "S")]
+    [InlineData("github", "GitHub")]
+    public void LaterSkippedNativeDuplicateRemovesEarlierValidDefinition(string valid, string skipped)
+    {
+        Write("xdg/codeninja/settings.json", "{\"mcp\":{\"servers\":{\"" + valid + "\":{\"command\":\"user\"}}}}");
+        Write("project/.mcp.json", "{\"mcpServers\":{\"" + valid + "\":{\"command\":\"native\"},\"" + skipped
+            + "\":{\"command\":\"foreign\",\"oauth\":{}}}}");
+        var mcp = LoadProject().Mcp;
+        Assert.False(mcp?.Servers?.Keys.Any(k => string.Equals(k, valid, StringComparison.OrdinalIgnoreCase)) ?? false);
+    }
+
+    [Fact]
+    public void SkipInEarlierMcpServersBlockDoesNotSuppressLowerLayers()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"first","oauth":{}}},"mcpServers":{"n":{"command":"native"}}}""");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal(["n", "s"], servers.Keys.Order());
+        Assert.Equal("user", servers["s"].Command);
+        Assert.Equal("native", servers["n"].Command);
+    }
+
+    [Fact]
+    public void SkippedNativeServerWithoutLowerDefinitionIsSimplyAbsent()
+    {
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"native","oauth":{}}}}""");
+        var stderr = new StringWriter();
+        var mcp = LoadProject(stderr: stderr).Mcp;
+        Assert.False(mcp?.Servers?.ContainsKey("s") ?? false);
+        Assert.Contains("unknown key 'oauth'", stderr.ToString());
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]

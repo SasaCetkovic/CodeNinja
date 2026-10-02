@@ -115,11 +115,14 @@ public static class SettingsLoader
             current = MergeSettings(current, cliOverrides);
         }
 
-        // Native project MCP definitions replace complete same-name servers after ordinary layers.
+        // Native project MCP definitions replace complete same-name servers after every ordinary layer
+        // (user, project, project-local and CLI). A native server skipped for an unknown key also removes
+        // same-name lower-layer servers, so it is absent rather than silently replaced by a fallback.
         string mcpPath = Path.Combine(projectRoot, ".mcp.json");
         if (File.Exists(mcpPath))
         {
-            current = current with { Mcp = MergeMcp(current.Mcp, LoadProjectMcpFile(mcpPath, stderr, diagnostics)) };
+            var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, diagnostics);
+            current = current with { Mcp = MergeMcp(RemoveMcpServers(current.Mcp, skipped), native) };
         }
 
         return current;
@@ -135,8 +138,16 @@ public static class SettingsLoader
     /// CodeNinja does not understand (e.g. written for another tool) is skipped with a warning.
     /// </summary>
     public static McpSettings LoadProjectMcpFile(string filePath, TextWriter? stderr = null,
-        IHookDiagnostics? diagnostics = null)
+        IHookDiagnostics? diagnostics = null) => LoadProjectMcpFileCore(filePath, stderr, diagnostics).Settings;
+
+    /// <summary>
+    /// Loads native <c>.mcp.json</c> and also returns the names of servers skipped for an unknown key
+    /// (excluding names later redefined validly in the same document).
+    /// </summary>
+    private static (McpSettings Settings, HashSet<string> Skipped) LoadProjectMcpFileCore(string filePath,
+        TextWriter? stderr, IHookDiagnostics? diagnostics)
     {
+        var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         JsonDocument document;
         try { document = JsonDocument.Parse(File.ReadAllText(filePath)); }
         catch (JsonException ex) { throw new SettingsValidationException(filePath, "syntax", ex.Message); }
@@ -150,6 +161,7 @@ public static class SettingsLoader
                     throw new SettingsValidationException(filePath, property.Name, $"Unknown key '{property.Name}'");
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
                 servers = new Dictionary<string, McpServerSettings>();
+                skipped.Clear();
                 foreach (var server in property.Value.EnumerateObject())
                 {
                     string key = $"mcpServers.{server.Name}";
@@ -162,15 +174,36 @@ public static class SettingsLoader
                         (stderr ?? Console.Error).WriteLine(
                             $"warning: MCP server '{name}' in '{filePath}' has unknown key '{field}'; continuing without it");
                         diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file = filePath });
-                        servers.Remove(server.Name);
+                        foreach (string existing in servers.Keys
+                                     .Where(k => string.Equals(k, server.Name, StringComparison.OrdinalIgnoreCase)).ToList())
+                            servers.Remove(existing);
+                        skipped.Add(server.Name);
                         continue;
                     }
                     ValidateMcpServerObject(filePath, key, server.Value);
                     servers[server.Name] = server.Value.Deserialize<McpServerSettings>(JsonOptions)!;
+                    skipped.Remove(server.Name);
                 }
             }
-            return new McpSettings(Servers: servers);
+            return (new McpSettings(Servers: servers), skipped);
         }
+    }
+
+    /// <summary>
+    /// Removes servers whose names match <paramref name="names"/> case-insensitively, the same rule the
+    /// merged server map uses. Does not rely on the lower map's comparer, which may be ordinal.
+    /// </summary>
+    private static McpSettings? RemoveMcpServers(McpSettings? mcp, IReadOnlyCollection<string> names)
+    {
+        if (mcp?.Servers is null || names.Count == 0) return mcp;
+        var remove = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        if (!mcp.Servers.Keys.Any(remove.Contains)) return mcp;
+        var servers = new Dictionary<string, McpServerSettings>(mcp.Servers.Comparer);
+        foreach (var kvp in mcp.Servers)
+        {
+            if (!remove.Contains(kvp.Key)) servers[kvp.Key] = kvp.Value;
+        }
+        return mcp with { Servers = servers };
     }
 
     private static string SafeMcpLabel(string label) => label.ReplaceLineEndings(" ").Replace('\u001b', '_');
