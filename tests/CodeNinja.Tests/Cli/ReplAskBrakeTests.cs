@@ -1,0 +1,211 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Hooks;
+using CodeNinja.Jev;
+using CodeNinja.Providers;
+using CodeNinja.Tests.Search;
+using CodeNinja.Tools;
+
+namespace CodeNinja.Tests.Cli;
+
+/// <summary>Proves the Repl's PreToolUse ask brake (FR7, NFR8): a confident "risky" blocks an asked-then-allowed call.</summary>
+public sealed class ReplAskBrakeTests : IDisposable
+{
+    private const string AskOutput =
+        "{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Confirm deploy\"}}";
+
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-ask-brake-").FullName;
+    private string Project => Path.Combine(_root, "project");
+    private string Home => Path.Combine(_root, "home");
+    private string Xdg => Path.Combine(_root, "xdg");
+    private string Sessions => Path.Combine(_root, "sessions");
+    private string Marker => Path.Combine(Project, "deployed.txt");
+
+    public void Dispose() => Directory.Delete(_root, true);
+
+    private sealed class Handler(params string[] rounds) : HttpMessageHandler
+    {
+        private readonly Queue<string> _rounds = new(rounds);
+        public List<JsonElement> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).RootElement.Clone());
+            string response = _rounds.Count > 0 ? _rounds.Dequeue() : Text("done");
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: " + response + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream")
+            };
+        }
+    }
+
+    private sealed class HookExecutor : IHookProcessExecutor
+    {
+        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new HookProcessOutput(0, AskOutput, string.Empty, false, TimeSpan.FromMilliseconds(1)));
+    }
+
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+
+    private static string ToolCall(string id, string name, object arguments) => JsonSerializer.Serialize(new
+    {
+        choices = new[]
+        {
+            new
+            {
+                delta = new
+                {
+                    tool_calls = new[]
+                    {
+                        new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                    }
+                },
+                finish_reason = "tool_calls"
+            }
+        }
+    });
+
+    private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch '" + Marker + "'" });
+
+    private static Settings Settings(JevSettings? jev = null, string? askDefault = null) => new(
+        DefaultProfile: "p",
+        Profiles: new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
+        },
+        Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "gate")])]),
+        Jev: jev ?? new JevSettings(ApiKey: ""));
+
+    private Repl Create(Settings settings, IJevClient? jev, params Handler[] handlers)
+    {
+        Directory.CreateDirectory(Project);
+        var queue = new Queue<Handler>(handlers);
+        return new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+            sessionClientFactory: (profile, ids) =>
+            {
+                lock (queue)
+                    return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
+            },
+            sessionFolder: Sessions, profileName: "p", initialMode: AgentMode.Edit, hookExecutor: new HookExecutor(),
+            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev);
+    }
+
+    /// <summary>Answers <c>risky</c> for the brake; any other point gets no answers (and falls back).</summary>
+    private static RecordingJevClient Jev(double risky) => new((_, questions, _) =>
+    {
+        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
+        if (questions.Any(q => q.Id == AskBrakePoint.RiskyQuestionId)) answers["risky"] = new JevAnswer("noul", Noul: risky);
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        return Task.FromResult(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+    });
+
+    private static List<(string State, IReadOnlyList<JevQuestion> Questions)> BrakeRequests(RecordingJevClient client) =>
+        client.Requests.Where(r => r.Questions.Any(q => q.Id == AskBrakePoint.RiskyQuestionId)).ToList();
+
+    private static List<JsonElement> BrakeEvents(Repl repl, string sessions)
+    {
+        string path = Path.Combine(sessions, repl.Session.SessionId + ".log.jsonl");
+        return File.Exists(path)
+            ? File.ReadLines(path)
+                .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+                .Where(e => e.GetProperty("kind").GetString() == "jev" && e.GetProperty("point").GetString() == "hook.askBrake")
+                .ToList()
+            : [];
+    }
+
+    private static string ToolResult(JsonElement request, string callId) => request.GetProperty("messages").EnumerateArray()
+        .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == callId)
+        .GetProperty("content").GetString()!;
+
+    [Fact]
+    public async Task ConfidentRisky_BlocksTheCall_WithJevsReason_AndLogsOneDecision()
+    {
+        var client = Jev(0.95);
+        var handler = new Handler(Deploy(), Text("ok"));
+        using var repl = Create(Settings(), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
+
+        Assert.False(File.Exists(Marker));
+        Assert.Equal("tool call blocked: " + AskBrakePoint.DenyReason("Confirm deploy"), ToolResult(handler.Requests[^1], "deploy"));
+        var (state, questions) = Assert.Single(BrakeRequests(client));
+        Assert.Single(questions);
+        using (var doc = JsonDocument.Parse(state))
+        {
+            Assert.Equal("Bash", doc.RootElement.GetProperty("tool").GetString());
+            Assert.Equal("Confirm deploy", doc.RootElement.GetProperty("hookReason").GetString());
+            Assert.Equal("touch '" + Marker + "'", doc.RootElement.GetProperty("input").GetProperty("command").GetString());
+        }
+
+        var jev = Assert.Single(BrakeEvents(repl, Sessions));
+        Assert.True(jev.GetProperty("chosen").GetBoolean());
+        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal(0.95, jev.GetProperty("confidence").GetDouble());
+    }
+
+    [Fact]
+    public async Task NotConfident_LetsTheCallRun_WithOneLowConfidenceDecision()
+    {
+        var client = Jev(0.6);
+        var handler = new Handler(Deploy(), Text("ok"));
+        using var repl = Create(Settings(), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
+
+        Assert.True(File.Exists(Marker));
+        Assert.Single(BrakeRequests(client));
+        var jev = Assert.Single(BrakeEvents(repl, Sessions));
+        Assert.Equal("low-confidence", jev.GetProperty("fallbackReason").GetString());
+        Assert.False(jev.GetProperty("chosen").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AskDefaultDeny_NeverConsultsJev_AndDeniesWithTheHookReason()
+    {
+        var client = Jev(0.01);
+        var handler = new Handler(Deploy(), Text("ok"));
+        using var repl = Create(Settings(askDefault: "deny"), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
+
+        Assert.False(File.Exists(Marker));
+        Assert.Equal("tool call blocked: Confirm deploy", ToolResult(handler.Requests[^1], "deploy"));
+        Assert.Empty(BrakeRequests(client));
+        Assert.Empty(BrakeEvents(repl, Sessions));
+    }
+
+    [Fact]
+    public async Task UnsetKey_RunsTheTool_WithOneNoKeyDecision()
+    {
+        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
+        var handler = new Handler(Deploy(), Text("ok"));
+        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}")), null, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
+
+        Assert.True(File.Exists(Marker));
+        var jev = Assert.Single(BrakeEvents(repl, Sessions));
+        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
+    }
+
+    [Fact]
+    public async Task ChildSession_ConfidentRisky_BlocksTheChildsCall()
+    {
+        var client = Jev(0.95);
+        var parent = new Handler(ToolCall("spawn", "Agent", new { description = "deploy", prompt = "run the deploy" }), Text("parent done"));
+        var child = new Handler(Deploy("child-deploy"), Text("child done"));
+        using var repl = Create(Settings(), client, parent, child);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate the deploy"));
+
+        Assert.False(File.Exists(Marker));
+        Assert.Equal(2, child.Requests.Count);
+        Assert.Equal("tool call blocked: " + AskBrakePoint.DenyReason("Confirm deploy"), ToolResult(child.Requests[^1], "child-deploy"));
+        Assert.Single(BrakeRequests(client));
+    }
+}

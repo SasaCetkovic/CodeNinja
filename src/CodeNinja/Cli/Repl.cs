@@ -29,6 +29,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly IChildRouter _childRouter;
     private readonly JevDecisions _jevDecisions;
     private readonly JevSkillHinter _skillHinter;
+    private readonly JevAskBrake _askBrake;
 
     private Profile _currentProfile;
     private string _profileName;
@@ -241,13 +242,14 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = mcpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
-        // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12) log through the router, which buffers
-        // until a session log binds.
+        // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12, hook.askBrake FR7) log through the
+        // router, which buffers until a session log binds.
         _jevDecisions = jevClient != null
             ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
             : JevDecisions.Create(_settings, _mcpDiagnostics);
         _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings);
         _skillHinter = new JevSkillHinter(_jevDecisions);
+        _askBrake = new JevAskBrake(_jevDecisions);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 
@@ -1361,7 +1363,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         Session.Session session, Profile profile, ISet<string> callIds)
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
-        var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
+        var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
         var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics);
         return (diagnostics, hookRunner, toolInvoker, pipeline, provider);

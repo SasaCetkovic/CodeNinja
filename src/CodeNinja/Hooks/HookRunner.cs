@@ -14,22 +14,30 @@ public class HookRunner
     private readonly HookSettings _settings;
     private readonly IHookProcessExecutor _executor;
     private readonly IHookDiagnostics? _diagnostics;
+    private readonly JevAskBrake? _askBrake;
 
+    /// <param name="askBrake">
+    /// The optional one-way brake (FR7, AD-8): consulted only when a PreToolUse merge asks and <c>hooks.askDefault</c>
+    /// resolved it to allow; it can only turn that allow into a deny.
+    /// </param>
     public HookRunner(
         HookSettings? settings,
         IHookProcessExecutor? executor = null,
-        IHookDiagnostics? diagnostics = null)
+        IHookDiagnostics? diagnostics = null,
+        JevAskBrake? askBrake = null)
     {
         _settings = settings ?? new HookSettings();
         _executor = executor ?? new DefaultHookProcessExecutor();
         _diagnostics = diagnostics;
+        _askBrake = askBrake;
     }
 
     public HookRunner(
         Settings settings,
         IHookProcessExecutor? executor = null,
-        IHookDiagnostics? diagnostics = null)
-        : this(settings?.Hooks, executor, diagnostics)
+        IHookDiagnostics? diagnostics = null,
+        JevAskBrake? askBrake = null)
+        : this(settings?.Hooks, executor, diagnostics, askBrake)
     {
     }
 
@@ -251,8 +259,53 @@ public class HookRunner
         var tasks = matchingHooks.Select(hook => RunSingleHookAsync(hook, eventName, stdinJson, context, cancellationToken));
         var results = await Task.WhenAll(tasks);
 
-        return MergeResults(results);
+        var merged = MergeResults(results);
+        return await ApplyAskBrakeAsync(eventName, context, results, merged, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The one-way ask brake: for a PreToolUse merge whose raw decision is <c>ask</c> and whose effective decision
+    /// resolved to allow, a confident "risky" from Jev turns the result into a deny. Every other outcome, and every other
+    /// merge, is returned unchanged; nothing here can turn a deny into an allow.
+    /// </summary>
+    private async Task<MergedHookResult> ApplyAskBrakeAsync(
+        string eventName,
+        HookContext context,
+        IReadOnlyList<HookResult> results,
+        MergedHookResult merged,
+        CancellationToken cancellationToken)
+    {
+        if (_askBrake == null
+            || !string.Equals(eventName, "PreToolUse", StringComparison.OrdinalIgnoreCase)
+            || merged.RawDecision != HookDecision.Ask
+            || merged.EffectiveDecision != HookDecision.Allow)
+        {
+            return merged;
+        }
+
+        string? denyReason;
+        try
+        {
+            denyReason = await _askBrake.DenyReasonAsync(
+                // Judge the input that would actually run: a hook's updatedInput replaces the original arguments.
+                new AskBrakeInput(context.ToolName, FirstAskReason(results),
+                    merged.UpdatedInput.HasValue ? merged.UpdatedInput.Value : context.ToolInput),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The brake is fail-open: a failure leaves the allow default in place.
+            return merged;
+        }
+
+        return denyReason == null
+            ? merged
+            : merged with { EffectiveDecision = HookDecision.Deny, Reason = denyReason };
+    }
+
+    /// <summary>The first non-blank reason among the <c>ask</c> results, in config order (as <see cref="MergeResults"/> picks it).</summary>
+    private static string? FirstAskReason(IReadOnlyList<HookResult> results) =>
+        results.FirstOrDefault(r => r.Decision == HookDecision.Ask && !string.IsNullOrWhiteSpace(r.Reason))?.Reason;
 
     private async Task<HookResult> RunSingleHookAsync(
         HookCommandEntry hook,

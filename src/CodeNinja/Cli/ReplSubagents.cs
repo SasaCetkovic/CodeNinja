@@ -124,7 +124,7 @@ public partial class Repl
             profile = profileName, effort = profile.ReasoningEffort,
             profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
         });
-        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics);
+        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks);
         var skillTool = SkillToolFactory.Create(
             () => catalog,
