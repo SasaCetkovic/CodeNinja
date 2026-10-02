@@ -72,9 +72,10 @@ public static class AgentModes
 
     /// <summary>
     /// The <c>&lt;cn-context kind="plan"&gt;</c> block carrying an accepted plan's full content (FR17); one trailing
-    /// newline of the content is dropped so no blank line precedes the closing tag. Any closing
-    /// <c>&lt;/cn-context</c> sequence inside the content is escaped via
-    /// <see cref="HookModels.EscapeContextClosingTags"/> so the plan cannot close the block early.
+    /// newline of the content is dropped so no blank line precedes the closing tag. Any opening
+    /// <c>&lt;cn-context</c> or closing <c>&lt;/cn-context</c> sequence inside the content is escaped via
+    /// <see cref="HookModels.EscapeContextTags"/> so the plan can neither close the block early nor forge a nested
+    /// context block.
     /// </summary>
     public static string PlanContextBlock(string content)
     {
@@ -87,6 +88,6 @@ public static class AgentModes
         {
             content = content[..^1];
         }
-        return "<cn-context kind=\"plan\">\n" + HookModels.EscapeContextClosingTags(content) + "\n</cn-context>";
+        return "<cn-context kind=\"plan\">\n" + HookModels.EscapeContextTags(content) + "\n</cn-context>";
     }
 }

@@ -66,8 +66,10 @@ public static class HookModels
     /// <summary>
     /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
     /// One trailing newline of the content is dropped so no blank line precedes the closing tag.
-    /// Any closing <c>&lt;/cn-context</c> sequence inside the content (matched case-insensitively) is rewritten to
-    /// <c>&lt;\/cn-context</c>, keeping its original casing, so the content cannot close the block early.
+    /// The content is escaped via <see cref="EscapeContextTags"/>: closing <c>&lt;/cn-context</c> and opening
+    /// <c>&lt;cn-context</c> sequences (matched case-insensitively, original casing kept) become
+    /// <c>&lt;\/cn-context</c> and <c>&lt;\cn-context</c>, so the content can neither close the block early nor
+    /// forge a nested context block.
     /// </summary>
     public static string FormatHookContextBlock(string content)
     {
@@ -80,22 +82,25 @@ public static class HookModels
         {
             content = content[..^1];
         }
-        return "<cn-context kind=\"hook\">\n" + EscapeContextClosingTags(content) + "\n</cn-context>";
+        return "<cn-context kind=\"hook\">\n" + EscapeContextTags(content) + "\n</cn-context>";
     }
 
     /// <summary>
-    /// Rewrites every closing <c>&lt;/cn-context</c> sequence in <paramref name="content"/> (matched
-    /// case-insensitively) to <c>&lt;\/cn-context</c>, keeping its original casing, so content wrapped in a
-    /// <c>&lt;cn-context&gt;</c> block cannot close it early. Opening tags and other markup are left untouched.
+    /// Rewrites every closing <c>&lt;/cn-context</c> sequence in <paramref name="content"/> to
+    /// <c>&lt;\/cn-context</c> and every opening <c>&lt;cn-context</c> sequence to <c>&lt;\cn-context</c>
+    /// (matched case-insensitively and culture-invariantly, keeping the original casing), so content wrapped in a
+    /// <c>&lt;cn-context&gt;</c> block can neither close it early nor forge a nested-looking context block.
+    /// Neither escaped form contains a real tag sequence. Other markup, backslashes and <c>cn-context</c> text not
+    /// preceded by <c>&lt;</c> are left untouched.
     /// </summary>
-    public static string EscapeContextClosingTags(string content)
+    public static string EscapeContextTags(string content)
     {
         ArgumentNullException.ThrowIfNull(content);
-        return ClosingTagPattern.Replace(content, m => "<\\/" + m.Groups[1].Value);
+        return ContextTagPattern.Replace(content, m => "<\\" + m.Groups[1].Value + m.Groups[2].Value);
     }
 
-    private static readonly System.Text.RegularExpressions.Regex ClosingTagPattern = new(
-        "</(cn-context)",
+    private static readonly System.Text.RegularExpressions.Regex ContextTagPattern = new(
+        "<(/?)(cn-context)",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 }
 
