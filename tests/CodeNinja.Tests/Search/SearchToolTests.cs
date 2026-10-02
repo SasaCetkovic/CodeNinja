@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
+using CodeNinja.Jev;
 using CodeNinja.Search;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -628,6 +629,50 @@ public sealed class SearchToolTests : IDisposable
             .. Enumerable.Range(1, 253).Select(line => new SearchHit(P("zz-later.txt"), line, "Target"))];
         Assert.Equal(expected, ranker.Candidates);
         Assert.Equal("no relevant hits\n" + string.Join('\n', expected.Reverse().Select(hit => hit.ToString())), result);
+    }
+
+    private async Task<(string Output, RecordingJevClient Client)> JevSearchAsync(RecordingJevClient client, int? limit = null)
+    {
+        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(), null), _root);
+        var tool = new SearchTool(_root, ranker: ranker).Create();
+        string output = (string)(await tool.InvokeAsync(Args(("query", "needle in"), ("head_limit", limit))))!;
+        return (output, client);
+    }
+
+    // Grep order for "needle in": a.txt (h1), b.txt (h2), ignored.txt (h3).
+    private string GrepLine(string file) => $"{P(file)}:1:needle in {Path.GetFileNameWithoutExtension(file)}";
+
+    [Fact]
+    public async Task Search_JevConfident_ShowsJevOrder_ThenAppliesHeadLimit()
+    {
+        var answer = RecordingJevClient.Result(relevant: 0.95, choice: "h3", confidence: 0.9,
+            new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.3, ["h3"] = 0.6 });
+
+        var (output, client) = await JevSearchAsync(RecordingJevClient.Answering(answer));
+        Assert.Equal(string.Join('\n', GrepLine("ignored.txt"), GrepLine("b.txt"), GrepLine("a.txt")), output);
+        var (state, _) = Assert.Single(client.Requests);
+        Assert.Contains("\"at\":\"a.txt:1\"", state);
+
+        var (limited, _) = await JevSearchAsync(RecordingJevClient.Answering(answer), limit: 1);
+        Assert.Equal(GrepLine("ignored.txt"), limited);
+    }
+
+    [Fact]
+    public async Task Search_JevSaysNoneRelevant_PrintsFlagFirst()
+    {
+        var (output, _) = await JevSearchAsync(RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.05,
+            choice: "h2", confidence: 0.4, new Dictionary<string, double> { ["h1"] = 0.2, ["h2"] = 0.5, ["h3"] = 0.3 })));
+
+        Assert.Equal(string.Join('\n', "no relevant hits", GrepLine("b.txt"), GrepLine("ignored.txt"), GrepLine("a.txt")), output);
+    }
+
+    [Fact]
+    public async Task Search_JevFails_KeepsGrepOrderWithoutFlag()
+    {
+        var (output, client) = await JevSearchAsync(RecordingJevClient.Throwing(new JevException("HTTP 500", 500)));
+
+        Assert.Single(client.Requests);
+        Assert.Equal(string.Join('\n', GrepLine("a.txt"), GrepLine("b.txt"), GrepLine("ignored.txt")), output);
     }
 
     [Fact]

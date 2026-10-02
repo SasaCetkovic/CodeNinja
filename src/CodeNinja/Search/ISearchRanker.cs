@@ -35,12 +35,19 @@ public sealed class FallbackSearchRanker : ISearchRanker
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new SearchRankingResult(GrepOrder(candidates), NoRelevantHits: false));
+    }
 
-        var sorted = candidates
+    /// <summary>
+    /// The one definition of Grep order: <see cref="SearchHit.FilePath"/> (ordinal), then
+    /// <see cref="SearchHit.LineNumber"/>. The sort is stable, so equal keys keep their input order.
+    /// </summary>
+    public static IReadOnlyList<SearchHit> GrepOrder(IEnumerable<SearchHit> hits)
+    {
+        ArgumentNullException.ThrowIfNull(hits);
+        return hits
             .OrderBy(h => h.FilePath, StringComparer.Ordinal)
             .ThenBy(h => h.LineNumber)
             .ToList();
-
-        return Task.FromResult(new SearchRankingResult(sorted, NoRelevantHits: false));
     }
 }

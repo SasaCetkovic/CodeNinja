@@ -10,7 +10,9 @@ namespace CodeNinja.Tools;
 /// </summary>
 public static class BuiltInTools
 {
-    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null)
+    /// <param name="searchRanker">Ranks the <c>Search</c> shortlist; null keeps Grep order (the composition root supplies it).</param>
+    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null,
+        ISearchRanker? searchRanker = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -24,7 +26,7 @@ public static class BuiltInTools
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
             new GlobTool(projectRoot, respectIgnore).Create(),
-            new SearchTool(projectRoot, respectIgnore, symbolIndex: symbolIndex).Create(),
+            new SearchTool(projectRoot, respectIgnore, ranker: searchRanker, symbolIndex: symbolIndex).Create(),
             new SymbolsTool(projectRoot, symbolIndex).Create(),
             WriteTool.Create(),
             EditingTool(editFormat)

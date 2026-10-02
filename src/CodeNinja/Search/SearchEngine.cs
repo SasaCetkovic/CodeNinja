@@ -73,9 +73,7 @@ public sealed class SearchEngine
             byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
         }
 
-        var candidates = byFile.Values.SelectMany(byLine => byLine.Values)
-            .OrderBy(hit => hit.FilePath, StringComparer.Ordinal)
-            .ThenBy(hit => hit.LineNumber)
+        var candidates = FallbackSearchRanker.GrepOrder(byFile.Values.SelectMany(byLine => byLine.Values))
             .Take(MaxShortlistEntries)
             .ToList();
         return await _ranker.RankAsync(query, candidates, cancellationToken).ConfigureAwait(false);

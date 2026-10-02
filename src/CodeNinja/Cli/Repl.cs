@@ -2,6 +2,7 @@ using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.CodeIntel;
 using CodeNinja.Hooks;
+using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Providers;
 using CodeNinja.Session;
@@ -258,7 +259,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 },
                 () => _session?.Transcript ?? []);
             _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
-            _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat)
+            // search.rerank (FR10): Jev decisions log through the router, which buffers until a session log binds.
+            var searchRanker = new JevSearchRanker(JevDecisions.Create(_settings, _mcpDiagnostics), _projectRoot);
+            _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat,
+                    searchRanker)
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
             _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
