@@ -1,0 +1,148 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using CodeNinja.Config;
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
+
+namespace CodeNinja.Agents;
+
+/// <summary>A frozen reusable agent definition. Null lists are unrestricted; empty lists allow nothing.</summary>
+public sealed record AgentTypeDefinition(
+    string Name, string Description, string Body, string? FilePath = null,
+    IReadOnlyList<string>? Tools = null, string? Model = null, string? Mode = null,
+    string? PermissionMode = null, IReadOnlyList<string>? WriteScope = null,
+    string? Context = null, IReadOnlyList<string>? Skills = null, string? Effort = null);
+
+/// <summary>Immutable startup/resume snapshot, independent of tool and skill runtime namespaces.</summary>
+public sealed class AgentTypeCatalog
+{
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly Regex Frontmatter = new("\\A\\uFEFF?---\\r?\\n(?<header>[\\s\\S]*?)^---(?:\\r?\\n|\\z)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    private static readonly AgentTypeDefinition Reviewer = new("reviewer",
+        "Independently review a change for correctness, risks and missing verification.",
+        "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
+        Mode: "ask", Context: "fresh");
+    public static AgentTypeCatalog Default { get; } = new([Reviewer]);
+    public IReadOnlyList<AgentTypeDefinition> Entries { get; }
+    public string Text { get; }
+
+    private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries)
+    {
+        Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
+        Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
+            $"- {JsonSerializer.Serialize(e.Name)}: {JsonSerializer.Serialize(e.Description)}"));
+    }
+
+    public AgentTypeDefinition? Find(string name) => Entries.FirstOrDefault(e => e.Name == name);
+
+    public static AgentTypeCatalog Discover(string projectRoot, Settings? settings = null,
+        string? userHomeOverride = null, Action<string>? warning = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        string home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        bool claude = settings?.Claude?.Agents ?? true;
+        var roots = new List<string> { Path.Combine(projectRoot, ".agents", "agents") };
+        if (claude) roots.Add(Path.Combine(projectRoot, ".claude", "agents"));
+        roots.Add(Path.Combine(home, ".agents", "agents"));
+        if (claude) roots.Add(Path.Combine(home, ".claude", "agents"));
+        var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
+        foreach (string root in roots) Visit(root, entries, settings, warning);
+        entries.TryAdd(Reviewer.Name, Reviewer);
+        return new(entries.Values);
+    }
+
+    private static void Visit(string root, Dictionary<string, AgentTypeDefinition> entries,
+        Settings? settings, Action<string>? warning)
+    {
+        string[] paths;
+        try
+        {
+            var attributes = File.GetAttributes(root);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) return;
+            if ((attributes & FileAttributes.Directory) == 0) throw new IOException("agent root is not a directory");
+            paths = Directory.GetFileSystemEntries(root).Order(StringComparer.Ordinal).ToArray();
+        }
+        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException) { return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Warn(warning, root, ex.Message);
+            return;
+        }
+        foreach (string path in paths)
+        {
+            try
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    if ((attributes & FileAttributes.ReparsePoint) == 0) Visit(path, entries, settings, warning);
+                }
+                else if (Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase))
+                {
+                    var definition = Read(path, settings, warning);
+                    entries.TryAdd(definition.Name, definition);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlException or FormatException or DecoderFallbackException)
+            {
+                Warn(warning, path, ex.Message);
+            }
+        }
+    }
+
+    private static AgentTypeDefinition Read(string path, Settings? settings, Action<string>? warning)
+    {
+        // Avoid opening empty files and special files such as named pipes.
+        if (new FileInfo(path).Length == 0) throw new FormatException("empty agent definition");
+        string source = File.ReadAllText(path, Utf8);
+        var match = Frontmatter.Match(source);
+        if (!match.Success) throw new FormatException("missing or unclosed YAML frontmatter");
+        var yaml = new YamlStream();
+        yaml.Load(new StringReader(match.Groups["header"].Value));
+        if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode is not YamlMappingNode mapping)
+            throw new FormatException("frontmatter must be a YAML mapping");
+
+        string Scalar(YamlNode node, string key)
+        {
+            if (node is not YamlScalarNode s || string.IsNullOrWhiteSpace(s.Value) ||
+                s.Tag == "tag:yaml.org,2002:null" ||
+                (s.Tag != "tag:yaml.org,2002:str" && s.Style == ScalarStyle.Plain && s.Value is "~" or "null" or "Null" or "NULL"))
+                throw new FormatException($"'{key}' must be a nonblank scalar");
+            return s.Value;
+        }
+        string? Optional(string key) => mapping.Children.TryGetValue(new YamlScalarNode(key), out var node)
+            ? Scalar(node, key) : null;
+        string Required(string key) => Optional(key) ?? throw new FormatException($"missing '{key}'");
+        IReadOnlyList<string>? List(string key, bool commaList = false)
+        {
+            if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node)) return null;
+            string[] values;
+            if (node is YamlSequenceNode sequence) values = sequence.Children.Select(n => Scalar(n, key)).ToArray();
+            else if (commaList && node is YamlScalarNode)
+            {
+                values = Scalar(node, key).Split(',').Select(s => s.Trim()).ToArray();
+                if (values.Any(string.IsNullOrWhiteSpace)) throw new FormatException($"'{key}' must contain nonblank names");
+            }
+            else throw new FormatException($"'{key}' must be a YAML sequence" + (commaList ? " or comma-separated scalar" : ""));
+            return Array.AsReadOnly(values);
+        }
+        string name = Required("name"), description = Required("description");
+        string? mode = Optional("mode"), permissionMode = Optional("permissionMode"), context = Optional("context");
+        if (mode is not null && mode is not ("ask" or "plan" or "edit")) throw new FormatException("invalid mode; expected ask, plan or edit");
+        if (context is not null && context is not ("fresh" or "fork")) throw new FormatException("invalid context; expected fresh or fork");
+        mode ??= permissionMode is null ? null : permissionMode == "plan" ? "plan" : "edit";
+        string? model = Optional("model");
+        if (model is not null)
+        {
+            string? canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
+            if (canonical is null) Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
+            model = canonical;
+        }
+        return new(name, description, source[match.Length..], Path.GetFullPath(path), List("tools", true), model,
+            mode, permissionMode, List("writeScope"), context, List("skills"), Optional("effort"));
+    }
+
+    private static void Warn(Action<string>? warning, string path, string reason) =>
+        warning?.Invoke($"warning: cannot discover agent at {path}: {reason.ReplaceLineEndings(" ")}");
+}

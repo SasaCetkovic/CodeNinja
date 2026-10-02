@@ -28,6 +28,15 @@ public sealed class SkillCatalog
             Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description)}"));
     }
 
+    /// <summary>Restrict metadata and activation paths together; null keeps all, empty keeps none.</summary>
+    public SkillCatalog Filter(IEnumerable<string>? names)
+    {
+        if (names is null) return this;
+        var allowed = new HashSet<string>(names, StringComparer.Ordinal);
+        var entries = Entries.Where(e => allowed.Contains(e.Name)).ToArray();
+        return entries.Length == 0 ? Empty : new SkillCatalog(entries);
+    }
+
     public static SkillCatalog Discover(string projectRoot, Settings? settings = null,
         string? userHomeOverride = null, string? xdgConfigHomeOverride = null, Action<string>? warning = null)
     {

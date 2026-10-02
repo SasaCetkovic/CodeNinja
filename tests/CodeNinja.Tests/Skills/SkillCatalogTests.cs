@@ -31,6 +31,22 @@ public sealed class SkillCatalogTests : IDisposable
         SkillCatalog.Discover(Project, settings, Home, xdg, warnings is null ? null : warnings.Add);
 
     [Fact]
+    public void FilterRetainsSortedMetadataPathsAndNullVersusEmpty()
+    {
+        string path = Write(Native, "one", Skill("one", "First"));
+        Write(Native, "two", Skill("two", "Second"));
+        var catalog = Discover();
+        Assert.Same(catalog, catalog.Filter(null));
+        Assert.Same(SkillCatalog.Empty, catalog.Filter([]));
+        var filtered = catalog.Filter(["one", "missing"]);
+        Assert.Equal(path, Assert.Single(filtered.Entries).FilePath);
+        Assert.Contains("First", filtered.Text);
+        Assert.DoesNotContain("Second", filtered.Text);
+        Assert.Equal("one", filtered.Entries[0].Name);
+        Assert.Equal(2, catalog.Entries.Count);
+    }
+
+    [Fact]
     public void AllFourRootsUseProjectThenNativePrecedenceAndOrdinalNames()
     {
         Write(UserClaude, "z-last", Skill("z-last", "user Claude"));

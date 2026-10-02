@@ -678,7 +678,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task UnsupportedOptionsFailWithoutRunningChild(string option)
     {
         var args = new Dictionary<string, object?> { ["description"] = "test", ["prompt"] = "task" };
-        args[option switch { "type" => "subagent_type", "profile" => "model", _ => "context" }] = option == "type" ? "reviewer" : option == "profile" ? "unknown" : option;
+        args[option switch { "type" => "subagent_type", "profile" => "model", _ => "context" }] = option == "type" ? "unknown" : option == "profile" ? "unknown" : option;
         var parent = new Handler(Agent(args));
         using var repl = Create(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -1357,6 +1357,243 @@ public sealed class ReplSubagentTests : IDisposable
         var childIds = Lines(repl.SessionFilePath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned")
             .Select(line => line.GetProperty("childId").GetString()).ToArray();
         Assert.Equal(new[] { firstId + ".1", firstId + ".2" }, childIds);
+    }
+
+    private string WriteAgentType(string name, string fields = "", string body = "CUSTOM TYPE BODY", string? description = null)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents")).FullName;
+        string path = Path.Combine(directory, name + ".md");
+        File.WriteAllText(path, $"---\nname: {name}\ndescription: {description ?? "Specialized child"}\n{fields}---\n{body}");
+        return path;
+    }
+
+    private void WriteTypeSkill(string name)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(Project, ".agents", "skills", name)).FullName;
+        File.WriteAllText(Path.Combine(directory, "SKILL.md"), $"---\nname: {name}\ndescription: SKILL {name}\n---\nBODY {name}");
+    }
+
+    [Fact]
+    public async Task NamedFreshUsesBodyProfileFilteredSkillsAndIndependentToolAndScopeGates()
+    {
+        WriteAgentType("special", "model: CHILD\nmode: edit\ncontext: fresh\ntools: [Read, Write, Skill]\nwriteScope: [allowed.txt]\nskills: [one]\neffort: high\n", description: "PUBLIC DESCRIPTION");
+        WriteTypeSkill("one"); WriteTypeSkill("two");
+        File.WriteAllText(Path.Combine(Project, "read.txt"), "read content");
+        var parent = new Handler(Agent(new { description = "typed", prompt = "task", subagent_type = "special" }));
+        var child = new Handler(Batch(
+            ("Read", new { file_path = Path.Combine(Project, "read.txt") }, "read"),
+            ("Write", new { file_path = Path.Combine(Project, "allowed.txt"), content = "allowed" }, "write"),
+            ("Write", new { file_path = Path.Combine(Project, "denied.txt"), content = "denied" }, "denied"),
+            ("Grep", new { pattern = "content", path = Project }, "grep"),
+            ("Skill", new { name = "two" }, "omitted-skill"),
+            ("Skill", new { name = "one" }, "permitted-skill")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE HISTORY"));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal("child-model", _clients[1].Profile.ModelId);
+        Assert.Null(_clients[1].Profile.ReasoningEffort); // Parsed effort routing belongs to Story 6.5.
+        Assert.Equal("child-model", child.Requests[0].GetProperty("model").GetString());
+        string prefix = Prefix(child.Requests[0]);
+        Assert.StartsWith(PromptVariants.GetVariant("qwen").Trim(), prefix);
+        Assert.Contains("CUSTOM TYPE BODY", prefix); Assert.Contains("SKILL one", prefix); Assert.DoesNotContain("SKILL two", prefix);
+        Assert.DoesNotContain("CUSTOM TYPE BODY", Prefix(parent.Requests[0]));
+        Assert.DoesNotContain("PRIVATE HISTORY", child.Requests[0].GetRawText());
+        Assert.Equal(parent.Requests[0].GetProperty("tools").GetRawText(), child.Requests[0].GetProperty("tools").GetRawText());
+        Assert.Contains("PUBLIC DESCRIPTION", parent.Requests[0].GetProperty("tools").GetRawText());
+        Assert.DoesNotContain("CUSTOM TYPE BODY", parent.Requests[0].GetProperty("tools").GetRawText());
+        var results = Messages(child.Requests[1], "tool").Select(r => r.GetProperty("content").GetString()!).ToArray();
+        Assert.Contains("read content", results[0]);
+        Assert.Contains("outside the write scope", results[2]);
+        Assert.Contains("agent type", results[3]);
+        Assert.Contains("error:", results[4]);
+        Assert.StartsWith("Skill activated:", results[5]);
+        Assert.Equal("allowed", File.ReadAllText(Path.Combine(Project, "allowed.txt")));
+        Assert.False(File.Exists(Path.Combine(Project, "denied.txt")));
+        Assert.Single(child.Requests.Select(Prefix).Distinct());
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store)
+        {
+            Assert.Equal("child", loaded.Header.Profile);
+            Assert.Equal(PrefixHashes.Hash("CUSTOM TYPE BODY"), loaded.Header.Prefix.TypePrompt);
+            Assert.Equal("edit", loaded.Mode);
+        }
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Edit, "ask")]
+    [InlineData(AgentMode.Ask, "ask")]
+    public async Task BuiltinReviewerIsFreshAskAndDoesNotInheritPrivateHistory(AgentMode parentMode, string expectedMode)
+    {
+        var parent = new Handler(Agent(new { description = "review", prompt = "task", subagent_type = "reviewer" }));
+        var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, "target"), content = "blocked" }), Text("review done"));
+        using var repl = Create(parent, [child], parentMode);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE PARENT HISTORY"));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.DoesNotContain("PRIVATE PARENT", child.Requests[0].GetRawText());
+        Assert.Contains("independent reviewer", Prefix(child.Requests[0]));
+        Assert.Contains(expectedMode, ModeContext(Messages(child.Requests[0], "user")[0].GetProperty("content").GetString()!));
+        Assert.Contains("ask mode", Result(child.Requests[1]));
+        Assert.False(File.Exists(Path.Combine(Project, "target")));
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Edit, true)]
+    [InlineData(AgentMode.Ask, false)]
+    public async Task DefinedReviewerReplacesBuiltinButParentModeRemainsAuthoritative(AgentMode mode, bool writes)
+    {
+        WriteAgentType("reviewer", "mode: edit\ncontext: fresh\n");
+        var parent = new Handler(Agent(new { description = "review", prompt = "task", subagent_type = "reviewer" }));
+        var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, "target"), content = "custom" }), Text("done"));
+        using var repl = Create(parent, [child], mode);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Contains("CUSTOM TYPE BODY", Prefix(child.Requests[0]));
+        Assert.Equal(writes, File.Exists(Path.Combine(Project, "target")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TypeForkAndCallOverridesPreserveInheritedPrefixSchemasAndSkillActivation(bool overrideDefaults)
+    {
+        WriteTypeSkill("one");
+        WriteAgentType("forker", $"context: {(overrideDefaults ? "fresh" : "fork")}\nmodel: child\nmode: edit\ntools: [Read, Write, Skill]\nwriteScope: [blocked.txt]\nskills: []\n");
+        var options = new Dictionary<string, object?> { ["description"] = "fork", ["prompt"] = "task", ["subagent_type"] = "forker" };
+        if (overrideDefaults)
+        {
+            options["context"] = "fork"; options["model"] = "parent"; options["writeScope"] = new[] { "allowed.txt" };
+        }
+        var parent = new Handler(Agent(options));
+        var child = new Handler(Batch(
+            ("Skill", new { name = "one" }, "skill"),
+            ("Write", new { file_path = Path.Combine(Project, "allowed.txt"), content = "write" }, "write"),
+            ("Glob", new { pattern = "*" }, "unlisted")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        repl.Session.CommitUserMessage(new(ChatRole.User, "INHERITED HISTORY"));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(overrideDefaults ? "parent-model" : "child-model", _clients[1].Profile.ModelId);
+        Assert.Equal(Prefix(parent.Requests[0]), Prefix(child.Requests[0]));
+        Assert.Equal(parent.Requests[0].GetProperty("tools").GetRawText(), child.Requests[0].GetProperty("tools").GetRawText());
+        Assert.Contains("INHERITED HISTORY", child.Requests[0].GetRawText());
+        var results = Messages(child.Requests[1], "tool").Select(r => r.GetProperty("content").GetString()!).ToArray();
+        Assert.StartsWith("Skill activated:", results[0]);
+        Assert.Equal(overrideDefaults, File.Exists(Path.Combine(Project, "allowed.txt")));
+        if (!overrideDefaults) Assert.Contains("outside the write scope", results[1]);
+        Assert.Contains("agent type", results[2]);
+    }
+
+    [Fact]
+    public async Task FreshCallOverridesTypeContextProfileAndScopeButStillIntersectsParentScope()
+    {
+        WriteAgentType("overridden", "context: fork\nmodel: child\nmode: edit\nwriteScope: [type-only.txt]\n");
+        var parent = new Handler(Agent(new { description = "override", prompt = "task", subagent_type = "overridden",
+            context = "fresh", model = "parent", writeScope = new[] { "**" } }));
+        var child = new Handler(Batch(
+            ("Write", new { file_path = Path.Combine(Project, "parent-only.txt"), content = "allowed" }, "allowed"),
+            ("Write", new { file_path = Path.Combine(Project, "elsewhere.txt"), content = "denied" }, "denied")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            new ModeGate(Project, editScope: ["parent-only.txt"]) { Mode = AgentMode.Edit });
+        repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE PARENT"));
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal("parent-model", child.Requests[0].GetProperty("model").GetString());
+        Assert.DoesNotContain("PRIVATE PARENT", child.Requests[0].GetRawText());
+        Assert.Contains("CUSTOM TYPE BODY", Prefix(child.Requests[0]));
+        Assert.True(File.Exists(Path.Combine(Project, "parent-only.txt")));
+        Assert.False(File.Exists(Path.Combine(Project, "elsewhere.txt")));
+        Assert.Contains("outside the write scope", Result(child.Requests[1]));
+    }
+
+    [Fact]
+    public async Task PermissionModePlanAppliesAndUnknownTypeModelFallsBackWithDiagnostic()
+    {
+        WriteAgentType("planner", "permissionMode: plan\nmodel: sonnet\n");
+        var parent = new Handler(Agent(new { description = "plan", prompt = "task", subagent_type = "planner" }));
+        var child = new Handler(Batch(
+            ("Write", new { file_path = Path.Combine(Project, ".agents", "plans", "plan.md"), content = "plan" }, "plan"),
+            ("Write", new { file_path = Path.Combine(Project, "outside.txt"), content = "blocked" }, "outside")), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal("parent-model", child.Requests[0].GetProperty("model").GetString());
+        Assert.Contains("unknown model profile 'sonnet'", _stderr.ToString());
+        Assert.True(File.Exists(Path.Combine(Project, ".agents", "plans", "plan.md")));
+        Assert.False(File.Exists(Path.Combine(Project, "outside.txt")));
+        Assert.Contains("plan mode", Result(child.Requests[1]));
+        string log = File.ReadAllText(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"));
+        Assert.Contains("agent-warning", log);
+    }
+
+    [Theory]
+    [InlineData("tools: []\n", "Read")]
+    [InlineData("skills: []\n", "Skill")]
+    [InlineData("writeScope: []\n", "Write")]
+    public async Task EmptyTypeListsDenyToolsSkillsOrWrites(string fields, string tool)
+    {
+        WriteAgentType("empty", "mode: edit\n" + fields); WriteTypeSkill("one");
+        var parent = new Handler(Agent(new { description = "empty", prompt = "task", subagent_type = "empty" }));
+        object args = tool == "Skill" ? new { name = "one" } : tool == "Write"
+            ? new { file_path = Path.Combine(Project, "target"), content = "blocked" } : new { file_path = Path.Combine(Project, "target") };
+        var child = new Handler(Call(tool, args), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string result = Result(child.Requests[1]);
+        Assert.True(result.StartsWith("error:") || result.StartsWith("tool call blocked:"), result);
+        Assert.False(File.Exists(Path.Combine(Project, "target")));
+        if (tool == "Skill") Assert.DoesNotContain("SKILL one", Prefix(child.Requests[0]));
+    }
+
+    [Fact]
+    public async Task HookRewrittenWriteIsRegatedAgainstNamedTypeScope()
+    {
+        WriteAgentType("writer", "mode: edit\ntools: [Write]\nwriteScope: [allowed.txt]\n");
+        string allowed = Path.Combine(Project, "allowed.txt"), denied = Path.Combine(Project, "denied.txt");
+        File.WriteAllText(allowed, "original"); File.WriteAllText(denied, "original");
+        string rewrite = JsonSerializer.Serialize(new { hookSpecificOutput = new { hookEventName = "PreToolUse",
+            updatedInput = new { file_path = denied, content = "changed" } } });
+        int hooks = 0;
+        var executor = new CallbackExecutor((_, _, _) => { hooks++; return Task.CompletedTask; }, rewrite);
+        var parent = new Handler(Agent(new { description = "write", prompt = "task", subagent_type = "writer" }));
+        var child = new Handler(Call("Write", new { file_path = allowed, content = "changed" }), Text("done"));
+        using var repl = Create(parent, [child], AgentMode.Edit,
+            Settings(hooks: new(PreToolUse: [new("Write", [new(Command: "rewrite")])])), executor);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal(1, hooks); Assert.Contains("outside the write scope", Result(child.Requests[1]));
+        Assert.Equal("original", File.ReadAllText(allowed)); Assert.Equal("original", File.ReadAllText(denied));
+    }
+
+    [Fact]
+    public async Task TypeRefreshIsFrozenUntilSuccessfulResumeAndFailedResumePreservesMetadata()
+    {
+        WriteAgentType("special", body: "ORIGINAL BODY", description: "Original metadata");
+        var saved = new Handler(Text("saved"));
+        string id;
+        using (var previous = Create(saved, []))
+        {
+            await previous.RunOneShotAsync("save"); id = previous.Session.SessionId;
+        }
+        var parent = new Handler(Agent(new { description = "old", prompt = "task", subagent_type = "special" }));
+        var oldChild = new Handler(Text("old"));
+        var resumedParent = new Handler(Agent(new { description = "new", prompt = "task", subagent_type = "special" }));
+        var newChild = new Handler(Text("new"));
+        using var repl = Create(parent, [oldChild, resumedParent, newChild]);
+        string originalTools = PrefixHashes.Compute(repl.Tools, "", "").Tools;
+        WriteAgentType("special", body: "UPDATED BODY", description: "Updated metadata");
+        Assert.False(await repl.ResumeAsync(id, "missing-profile"));
+        Assert.Equal(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
+        // Fail after the replacement catalog/tools have been prepared, before adoption commits.
+        var factoryField = typeof(Repl).GetField("_clientFactory", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var originalFactory = factoryField.GetValue(repl);
+        factoryField.SetValue(repl, (Func<Profile, ISet<string>, IChatClient>)((_, _) => throw new IOException("replacement provider failed")));
+        Assert.False(await repl.ResumeAsync(id, null));
+        Assert.Equal(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
+        factoryField.SetValue(repl, originalFactory);
+        Assert.Equal(0, await repl.RunOneShotAsync("old"));
+        Assert.Contains("ORIGINAL BODY", Prefix(oldChild.Requests[0]));
+        Assert.Contains("Original metadata", parent.Requests[0].GetProperty("tools").GetRawText());
+        Assert.True(await repl.ResumeAsync(id, null));
+        Assert.NotEqual(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
+        Assert.Equal(0, await repl.RunOneShotAsync("new"));
+        Assert.Contains("UPDATED BODY", Prefix(newChild.Requests[0]));
+        Assert.Contains("Updated metadata", resumedParent.Requests[0].GetProperty("tools").GetRawText());
     }
 
     private sealed class CallbackExecutor(Func<string, JsonElement, CancellationToken, Task> callback, string output = "{}") : IHookProcessExecutor

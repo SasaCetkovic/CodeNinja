@@ -41,11 +41,36 @@ Optional arguments:
 - `context`: omit it or use `"fresh"` for independent history, or use `"fork"` to inherit all committed parent history, including tool exchanges, activated skills and the current user message. The entire assistant unit spawning the children is excluded, including its text, calls and results. Forks retain the exact parent stable prefix, tool schemas and edit format even when a different model profile is selected. Copied readable reasoning is removed when the model or protocol differs; protected reasoning is also removed when the provider differs. The parent history remains unchanged.
 - `model`: a configured profile name. Unknown names return an error; the parent profile stays unchanged.
 - `writeScope`: an array of project-relative globs, such as `["src/**", ".agents/plans/review.md"]`. Writes must satisfy the child and parent scopes, including in plan mode. An empty array permits no path-based writes.
-- `subagent_type`: reserved; a nonempty value returns an error.
+- `subagent_type`: a discovered reusable agent type name, advertised with its description in the Agent tool. Unknown names return an error before a child is allocated.
 
 Children inherit the parent's ask, plan or edit mode and cannot spawn further children. All tool schemas remain visible; the gate blocks recursive delegation. Path scopes apply to write tools and are workflow restrictions; shell commands are not confined by them. Child tasks do not run `UserPromptSubmit` or `Stop` hooks; tool hooks still run.
 
 Fork tasks announce the effective mode and the intersection of child, inherited and mode write scopes. Inherited exchanges are persisted before the child task in its own transcript; sibling forks share the same inherited history and keep their tasks and results isolated.
+
+Reusable types are Markdown files in project `.agents/agents`, project `.claude/agents`, user `~/.agents/agents`, and user `~/.claude/agents`, in that priority order. Project definitions beat user definitions, and native definitions beat Claude definitions at each level. Set `claude.agents` to `false` to disable both Claude roots. Invalid or unreadable files warn and are skipped. Definitions are frozen at startup and refreshed when a session is successfully resumed or a new session starts.
+
+For example, `.agents/agents/reviewer.md`:
+
+```markdown
+---
+name: reviewer
+description: Review changes for correctness and missing verification
+model: fast
+mode: ask
+context: fresh
+tools: [Read, Glob, Grep, Skill]
+skills: [review-guide]
+writeScope: []
+effort: high
+---
+Inspect the delegated change and report actionable findings with evidence.
+```
+
+Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, and `effort`. `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` is parsed and retained for Story 6.5 routing; it does not yet change child requests.
+
+Explicit call `context`, `model`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name allow-list, including reads, while every tool schema stays available. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
+
+Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Without a valid discovered `reviewer`, a built-in reviewer defaults to fresh context and ask mode. Any valid discovered `reviewer` replaces it.
 
 Several `Agent` calls in one assistant batch run concurrently, alongside the parent's ordinary tools. Delegation bypasses the parent's write/exec sequencer. Each child owns an independent sequencer that runs its ordinary write/exec calls in batch order, so a waiting parent or sibling does not hold up another child's scoped writes. `Write` and `Edit` must satisfy both parent and child scopes.
 

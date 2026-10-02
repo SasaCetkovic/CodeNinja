@@ -24,10 +24,12 @@ public sealed class ModeGate
     private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
     public int DelegationDepth { get; }
     public IReadOnlyList<IReadOnlyList<string>> WriteScopes { get; }
+    private readonly HashSet<string>? _allowedTools;
     private volatile AgentMode _mode = AgentMode.Ask;
 
     public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null,
-        int delegationDepth = 0, IEnumerable<IEnumerable<string>>? inheritedScopes = null)
+        int delegationDepth = 0, IEnumerable<IEnumerable<string>>? inheritedScopes = null,
+        IEnumerable<string>? allowedTools = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
@@ -39,6 +41,7 @@ public sealed class ModeGate
             .Concat((inheritedScopes ?? []).Select(s => (IReadOnlyList<string>)s.ToArray())).ToArray();
         _inheritedScopes = WriteScopes.Select(s => (IReadOnlyList<Regex>)s.Select(GlobToRegex).ToArray()).ToArray();
         DelegationDepth = delegationDepth;
+        _allowedTools = allowedTools is null ? null : new HashSet<string>(allowedTools, StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -70,6 +73,9 @@ public sealed class ModeGate
         {
             return "tool call blocked: sub-agents cannot delegate below depth one";
         }
+
+        if (_allowedTools is not null && !_allowedTools.Contains(function.Name))
+            return $"tool call blocked: tool '{function.Name}' is not allowed by the agent type";
 
         AgentMode mode = _mode;
         string access = ToolFunction.ToolAccess(function);

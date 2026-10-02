@@ -1,3 +1,4 @@
+using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.CodeIntel;
 using CodeNinja.Hooks;
@@ -35,12 +36,13 @@ public partial class Repl : IDisposable
     private bool _disposed;
     private PrefixParts _prefixParts;
     private SkillCatalog _skillCatalog = SkillCatalog.Empty;
+    private AgentTypeCatalog _agentCatalog = AgentTypeCatalog.Default;
     private readonly string? _userHomeOverride;
     private readonly string? _xdgConfigHomeOverride;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
-    private readonly IReadOnlyList<AITool> _tools;
+    private IReadOnlyList<AITool> _tools;
     private readonly McpConnections _mcpConnections;
     private readonly ToolSettings _toolSettings;
     private ToolInvoker _toolInvoker;
@@ -200,8 +202,9 @@ public partial class Repl : IDisposable
                     return activation.ActivateAsync(ToolArgs.GetString(args, "name")!, context,
                         (IEnumerable<ChatMessage>?)context?.Messages ?? _session!.Transcript, ct);
                 }, preserveSuccessfulResult: true, invocationCompleted: activation.Complete);
+            _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat)
-                .Append(skillTool).Append(CreateAgentTool()).Concat(McpTools.Create(_mcpConnections)));
+                .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
             _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
             _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
@@ -941,9 +944,11 @@ public partial class Repl : IDisposable
 
             var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
             var skillCatalog = DiscoverSkills();
+            var agentCatalog = DiscoverAgents(_diagnostics);
+            var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
+            var hashes = PrefixHashes.Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
@@ -979,6 +984,8 @@ public partial class Repl : IDisposable
             _currentProfile = profile;
             _profileName = chosenName;
             _skillCatalog = skillCatalog;
+            _agentCatalog = agentCatalog;
+            _tools = tools;
             _prefixParts = parts;
             _currentPrefix = prefix;
             _recordedPrefix = hashes;
@@ -1119,6 +1126,13 @@ public partial class Repl : IDisposable
             }
         }
     }
+
+    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) =>
+        AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, message =>
+        {
+            _terminal.WriteError(message);
+            diagnostics?.Write("agent-warning", new { message });
+        });
 
     private SkillCatalog DiscoverSkills() =>
         SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, _terminal.WriteError);

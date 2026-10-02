@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Prompts;
@@ -24,8 +25,8 @@ public partial class Repl
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
     private readonly object _childStatusLock = new();
 
-    private ToolFunction CreateAgentTool() => new("Agent",
-        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs.",
+    private ToolFunction CreateAgentTool(AgentTypeCatalog catalog) => new("Agent",
+        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
         """
         {"type":"object","properties":{
           "description":{"type":"string","minLength":1},
@@ -39,12 +40,14 @@ public partial class Repl
 
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        string? context = ToolArgs.GetString(arguments, "context");
+        string? typeName = ToolArgs.GetString(arguments, "subagent_type");
+        AgentTypeDefinition? type = string.IsNullOrEmpty(typeName) ? null : _agentCatalog.Find(typeName);
+        if (!string.IsNullOrEmpty(typeName) && type is null)
+            return $"error: unknown Agent subagent_type '{typeName}'; available types: {string.Join(", ", _agentCatalog.Entries.Select(e => e.Name))}";
+        string? context = ToolArgs.GetString(arguments, "context") ?? type?.Context;
         if (context is not null && context is not ("fresh" or "fork"))
             return $"error: Agent context '{context}' is unsupported; supported contexts are fresh and fork";
         bool fork = context == "fork";
-        if (!string.IsNullOrEmpty(ToolArgs.GetString(arguments, "subagent_type")))
-            return "error: Agent subagent_type is unsupported; reusable agent types are not available";
         string description = ToolArgs.GetString(arguments, "description")!;
         string prompt = ToolArgs.GetString(arguments, "prompt")!;
         if (string.IsNullOrWhiteSpace(description) || string.IsNullOrWhiteSpace(prompt))
@@ -52,13 +55,13 @@ public partial class Repl
 
         var parent = _session;
         var parentStore = _store;
-        var catalog = _skillCatalog;
+        var catalog = fork ? _skillCatalog : _skillCatalog.Filter(type?.Skills);
         // Capture only committed history, before yielding. The entire active spawn unit is absent,
         // so sibling forks receive the same history even while their calls run concurrently.
         var snapshot = fork ? parent.ForkSnapshot() : [];
         var parentParts = _prefixParts;
         var parentPrefix = _currentPrefix;
-        string? requestedProfile = ToolArgs.GetString(arguments, "model");
+        string? requestedProfile = ToolArgs.GetString(arguments, "model") ?? type?.Model;
         string profileName = requestedProfile is null ? _profileName : CanonicalProfileName(requestedProfile);
         Profile profile;
         try
@@ -71,7 +74,7 @@ public partial class Repl
             return "error: " + ex.Message;
         }
 
-        string[]? scope = null;
+        string[]? scope = type?.WriteScope?.ToArray();
         if (arguments.TryGetValue("writeScope", out var value))
         {
             scope = JsonSerializer.SerializeToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
@@ -79,13 +82,15 @@ public partial class Repl
         }
         cancellationToken.ThrowIfCancellationRequested();
         // The default child's mode is edit; taking the minimum preserves every parent restriction.
-        var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)AgentMode.Edit);
+        AgentMode typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
+        var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)typeMode);
         var childGate = new ModeGate(_projectRoot, _gate.ReadOnlyPrefixes, scope,
-            delegationDepth: 1, inheritedScopes: _gate.WriteScopes) { Mode = mode };
+            delegationDepth: 1, inheritedScopes: _gate.WriteScopes, allowedTools: type?.Tools) { Mode = mode };
         var parts = fork ? parentParts : parentParts with
         {
             Variant = PromptVariants.GetVariant(profile.PromptVariant).Trim(),
-            TypePrompt = DefaultSubagentPrompt
+            TypePrompt = type?.Body ?? DefaultSubagentPrompt,
+            Catalog = catalog.Text
         };
         string spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
             ?? throw new InvalidOperationException("Agent requires a tool invocation call id");

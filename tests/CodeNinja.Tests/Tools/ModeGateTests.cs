@@ -15,6 +15,22 @@ public sealed class ModeGateTests : IDisposable
         if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
     }
 
+    [Fact]
+    public void ToolAllowListGatesExactNamesIncludingReadsAndPreservesModeAndDepth()
+    {
+        var names = new List<string> { "Read", "Write", "Agent" };
+        var gate = new ModeGate(_root, delegationDepth: 1, allowedTools: names) { Mode = AgentMode.Ask };
+        names.Add("Grep"); // Gate owns its immutable snapshot.
+        Assert.Null(gate.Check(ReadTool.Create(), Args(("file_path", "x"))));
+        Assert.Contains("agent type", gate.Check(Custom("read", name: "read"), Args()));
+        Assert.Contains("agent type", gate.Check(Custom("read", name: "Grep"), Args()));
+        Assert.Contains("ask mode", gate.Check(WriteTool.Create(), WriteArgs("x")));
+        Assert.Contains("depth one", gate.Check(Custom("read", name: "Agent"), Args()));
+        var empty = new ModeGate(_root, allowedTools: []) { Mode = AgentMode.Edit };
+        Assert.Contains("agent type", empty.Check(ReadTool.Create(), Args()));
+        Assert.Null(new ModeGate(_root).Check(ReadTool.Create(), Args()));
+    }
+
     private ModeGate Gate(AgentMode mode) => new(_root) { Mode = mode };
 
     private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs) =>
