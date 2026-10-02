@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Mcp;
 
 namespace CodeNinja.Tests.Config;
 
@@ -89,6 +90,29 @@ public sealed class McpSettingsTests : IDisposable
         Assert.False(servers.ContainsKey("github"));
         Assert.Equal("o", Assert.Single(servers).Value.Command);
         Assert.Contains("MCP server 'GitHub'", stderr.ToString());
+    }
+
+    [Fact]
+    public void ValidNativeCaseOnlyOverrideKeepsLowerLayerSpelling()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"github":{"command":"user","args":["lower"]}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"native"}}}""");
+        var servers = LoadProject().Mcp!.Servers!;
+        var server = Assert.Single(servers);
+        Assert.Equal(["github"], servers.Keys);
+        Assert.Equal("native", server.Value.Command);
+        Assert.Null(server.Value.Args);
+        Assert.Equal("mcp__github__search", McpToolNames.Create([(server.Key, "search")])[(server.Key, "search")]);
+    }
+
+    [Fact]
+    public void LayeredCaseOnlyOverridesKeepLowestLayerSpelling()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"github":{"command":"user"}}}}""");
+        Write("project/.codeninja/settings.json", """{"mcp":{"servers":{"GitHub":{"command":"project"}}}}""");
+        var servers = LoadProject(CliServer("GITHUB", "cli")).Mcp!.Servers!;
+        Assert.Equal(["github"], servers.Keys);
+        Assert.Equal("cli", servers["github"].Command);
     }
 
     [Fact]
