@@ -32,6 +32,27 @@ Check version:
 codeninja --version
 ```
 
+## Jev decisions
+
+> **Data sent to TypeSafe.** By default, exporting a nonblank `TYPESAFE_API_KEY` turns Jev on with no other setting, unless settings override the key or disable the decision points. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. To opt out, unset `TYPESAFE_API_KEY`, set `"jev": { "apiKey": "" }` in settings, or turn off individual points with `jev.<point>.enabled: false`; a higher settings layer can undo a settings opt-out. Unsetting `TYPESAFE_API_KEY` works when `jev.apiKey` retains its default; a project can instead select another variable or a literal key. Set `"jev": { "apiKey": "" }` in `.codeninja/settings.local.json` to opt out regardless of lower-layer keys.
+
+Jev, the TypeSafe System One model, makes four small fail-open decisions. When Jev is off, slow, failing or not confident enough, each one does what CodeNinja does without it:
+
+- `search.rerank`: reorders `Search` hits and can flag that no hit answers the query; otherwise Grep order.
+- `subagent.route`: picks a profile and effort for a delegated child when the call and agent type leave them open; otherwise the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
+- `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise no hint.
+- `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when the action looks risky; otherwise the allow stands.
+
+```json
+{
+  "jev": {
+    "skill": { "hint": { "enabled": false } }
+  }
+}
+```
+
+Each decision is logged as a `jev` line in the session diagnostics log. See [docs/jev.md](docs/jev.md) for every `jev.*` setting and default, what each point sends, the fallback reasons and the log format.
+
 ## Delegating to a sub-agent
 
 The model can call `Agent` to delegate a task. Supply `description` (a short status label) and `prompt` (the complete task). By default, a fresh child receives no parent conversation history. It uses the same turn loop and tools, project/user instructions, frozen skill catalog and repository map, with a git status snapshot in its task. Its final assistant text becomes the parent tool result and follows the normal output truncation and spill rules.
