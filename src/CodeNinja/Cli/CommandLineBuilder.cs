@@ -22,12 +22,14 @@ public sealed record CliRequest(
     string? ResumeId,
     string? Prompt = null,
     AgentMode? Mode = null,
-    BufferedHookDiagnostics? DiagnosticsBuffer = null);
+    BufferedHookDiagnostics? DiagnosticsBuffer = null,
+    CancellationToken CancellationToken = default);
 
 public static class CommandLineBuilder
 {
     /// <param name="onExecute">Runs the session and returns the process exit code.</param>
-    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute)
+    /// <param name="cancellationToken">Cancellation token for CLI execution.</param>
+    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 
@@ -177,7 +179,8 @@ public static class CommandLineBuilder
                     string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
                     prompt,
                     mode,
-                    diagnosticsBuffer));
+                    diagnosticsBuffer,
+                    cancellationToken));
             }
             catch (SettingsValidationException ex)
             {

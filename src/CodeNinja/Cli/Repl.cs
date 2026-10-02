@@ -1141,46 +1141,22 @@ public partial class Repl : IDisposable
         SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, _terminal.WriteError);
 
     /// <summary>
-    /// CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal
-    /// errors and unreadable files are skipped; a hard failure (e.g. a missing root) throws.
+    /// Delegating forwarder to <see cref="RepoMapHelper.BuildAsync"/> so callers continue working without breakage.
     /// </summary>
-    public static async Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget,
-        CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
-        var root = Path.GetFullPath(projectRoot);
-        var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken).ConfigureAwait(false);
-    }
+    public static Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget,
+        CancellationToken cancellationToken = default) =>
+        RepoMapHelper.BuildAsync(projectRoot, tokenBudget, cancellationToken);
 
     /// <summary>
     /// Runs the map factory; any non-cancellation failure prints one warning and yields an empty map (DW-43).
     /// The failure is returned so the caller can log it once a diagnostics log exists.
     /// </summary>
-    private async Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildRepoMapOrFallbackAsync(
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var snapshot = await _repoMapFactory(_projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, cancellationToken)
-                .ConfigureAwait(false);
-            return (snapshot ?? RepoMapSnapshot.Empty, null);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _terminal.WriteError($"warning: repository map unavailable ({ex.GetType().Name}: {ex.Message.ReplaceLineEndings(" ")}); continuing without it");
-            return (RepoMapSnapshot.Empty, ex);
-        }
-    }
+    private Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildRepoMapOrFallbackAsync(
+        CancellationToken cancellationToken) =>
+        RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, _terminal, cancellationToken);
 
     private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure) =>
-        diagnostics.Write("repoMapFailed", new { exception = failure.GetType().FullName, message = failure.Message });
+        RepoMapHelper.WriteRepoMapFailure(diagnostics, failure);
 
     private string CanonicalProfileName(string name) =>
         _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;

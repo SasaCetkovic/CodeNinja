@@ -39,6 +39,15 @@ public class StructuralSeedAndPackageTests
     }
 
     [Fact]
+    public void StructuralSeed_ProgramFileExists()
+    {
+        string root = FindRepoRoot();
+        string filePath = Path.Combine(root, "src", "CodeNinja", "Program.cs");
+
+        Assert.True(File.Exists(filePath), $"Expected entry point file 'Program.cs' does not exist at {filePath}");
+    }
+
+    [Fact]
     public void CodeNinjaCsproj_PinsRequiredPackagesExactly()
     {
         string root = FindRepoRoot();

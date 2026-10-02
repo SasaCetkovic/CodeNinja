@@ -17,7 +17,8 @@ internal static class ProgramHarness
     public static Result Run(
         string[] args,
         IReadOnlyList<string>? typedLines = null,
-        Func<Profile, IChatClient>? clientFactory = null)
+        Func<Profile, IChatClient>? clientFactory = null,
+        CancellationToken cancellationToken = default)
     {
         var originalIn = Console.In;
         var originalOut = Console.Out;
@@ -25,6 +26,7 @@ internal static class ProgramHarness
         var originalRedirect = Program.IsInputRedirectedOverride;
         var originalTerminalFactory = Program.TerminalFactoryOverride;
         var originalClientFactory = Program.ClientFactoryOverride;
+        var originalCancellationTokenOverride = Program.CancellationTokenOverride;
 
         using var stdin = new StringReader(string.Empty);
         using var stdout = new StringWriter();
@@ -55,11 +57,12 @@ internal static class ProgramHarness
                     onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"));
             }
 
-            int exitCode = Program.Main(args);
+            int exitCode = Program.Main(args, cancellationToken);
             return new Result(exitCode, stdout.ToString(), stderr.ToString());
         }
         finally
         {
+            Program.CancellationTokenOverride = originalCancellationTokenOverride;
             Program.ClientFactoryOverride = originalClientFactory;
             Program.TerminalFactoryOverride = originalTerminalFactory;
             Program.IsInputRedirectedOverride = originalRedirect;

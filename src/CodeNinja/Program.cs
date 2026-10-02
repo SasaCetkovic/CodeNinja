@@ -10,6 +10,7 @@ public class Program
 {
     public static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
     public static Func<bool>? IsInputRedirectedOverride { get; set; }
+    public static Func<CancellationToken>? CancellationTokenOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, the interactive and resume paths run the REPL through the terminal it returns,
@@ -36,7 +37,11 @@ public class Program
     private static bool CanRunInteractive() =>
         TerminalFactoryOverride != null || !Console.IsOutputRedirected;
 
-    public static int Main(string[] args)
+    public static int Main(string[] args) => Main(args, default);
+
+#pragma warning disable CS0028 // Overload has wrong signature to be an entry point, intentional
+    public static int Main(string[] args, CancellationToken cancellationToken = default)
+#pragma warning restore CS0028
     {
         // Check Windows first: v1 supports Linux and macOS only (NFR1, AD-17)
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
@@ -45,11 +50,16 @@ public class Program
             return 2;
         }
 
-        var rootCommand = CommandLineBuilder.BuildRootCommand(Run);
+        var effectiveToken = CancellationTokenOverride?.Invoke() ?? cancellationToken;
+        var rootCommand = CommandLineBuilder.BuildRootCommand(Run, effectiveToken);
 
         try
         {
             return CommandLineBuilder.ParseAndInvoke(rootCommand, args);
+        }
+        catch (OperationCanceledException)
+        {
+            return 1;
         }
         catch (SettingsValidationException ex)
         {
@@ -66,6 +76,10 @@ public class Program
             Console.Error.WriteLine(ex.Message);
             return 2;
         }
+        catch (Exception ex) when (ex.InnerException is OperationCanceledException)
+        {
+            return 1;
+        }
         catch (Exception ex) when (ex.InnerException is SettingsValidationException || ex.InnerException is UnsetEnvironmentVariableException || ex.InnerException is KeyNotFoundException)
         {
             Console.Error.WriteLine(ex.InnerException.Message);
@@ -75,110 +89,153 @@ public class Program
 
     private static int Run(CliRequest request)
     {
-        // Only session commands need the runtime tools; help, version and profile listing never reach here.
-        var envChecker = EnvironmentCheckerFactoryOverride?.Invoke() ?? new EnvironmentChecker();
-        var checkResult = envChecker.CheckEnvironment();
-        if (!checkResult.Success)
+        try
         {
-            Console.Error.WriteLine(checkResult.ErrorMessage);
-            return checkResult.ExitCode;
-        }
+            var cancellationToken = CancellationTokenOverride?.Invoke() ?? request.CancellationToken;
 
-        var settings = request.Settings;
-        string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
-
-        bool isOneShot = request.Prompt != null;
-        string? prompt = request.Prompt;
-
-        if (!isOneShot && IsInputRedirected())
-        {
-            string stdinContent = Console.In.ReadToEnd();
-            if (string.IsNullOrWhiteSpace(stdinContent))
+            // Only session commands need the runtime tools; help, version and profile listing never reach here.
+            var envChecker = EnvironmentCheckerFactoryOverride?.Invoke() ?? new EnvironmentChecker();
+            var checkResult = envChecker.CheckEnvironment();
+            if (!checkResult.Success)
             {
-                Console.Error.WriteLine("Prompt cannot be empty.");
-                return 2;
-            }
-            isOneShot = true;
-            prompt = stdinContent.TrimEnd('\r', '\n');
-        }
-
-        if (isOneShot)
-        {
-            if (string.IsNullOrWhiteSpace(prompt))
-            {
-                Console.Error.WriteLine("Prompt cannot be empty.");
-                return 2;
+                Console.Error.WriteLine(checkResult.ErrorMessage);
+                return checkResult.ExitCode;
             }
 
-            // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
-            AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
+            var settings = request.Settings;
+            string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
 
-            Console.Error.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+            bool isOneShot = request.Prompt != null;
+            string? prompt = request.Prompt;
 
-            if (request.Resume)
+            if (!isOneShot && IsInputRedirected())
             {
-                Profile resumeProfile = request.Profile
-                    ?? settings.Profiles?.GetValueOrDefault(profileName)
-                    ?? new Profile();
-                using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, diagnosticsBuffer: request.DiagnosticsBuffer);
-
-                if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode))
+                string stdinContent = Console.In.ReadToEnd();
+                if (string.IsNullOrWhiteSpace(stdinContent))
                 {
+                    Console.Error.WriteLine("Prompt cannot be empty.");
+                    return 2;
+                }
+                isOneShot = true;
+                prompt = stdinContent.TrimEnd('\r', '\n');
+            }
+
+            if (isOneShot)
+            {
+                if (string.IsNullOrWhiteSpace(prompt))
+                {
+                    Console.Error.WriteLine("Prompt cannot be empty.");
                     return 2;
                 }
 
-                return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
+                // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
+                AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
+
+                Console.Error.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+
+                if (request.Resume)
+                {
+                    Profile resumeProfile = request.Profile
+                        ?? settings.Profiles?.GetValueOrDefault(profileName)
+                        ?? new Profile();
+                    using var terminal = new OneShotTerminal();
+                    Repl repl;
+                    using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    using (terminal.RegisterTurnCancellation(startupCts))
+                    {
+                        repl = new Repl(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+
+                        if (!repl.Resume(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
+                        {
+                            repl.Dispose();
+                            return 2;
+                        }
+                    }
+
+                    using (repl)
+                    {
+                        return repl.RunOneShotAsync(prompt, cancellationToken).GetAwaiter().GetResult();
+                    }
+                }
+                else
+                {
+                    Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                    using var terminal = new OneShotTerminal();
+                    Repl repl;
+                    using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    using (terminal.RegisterTurnCancellation(startupCts))
+                    {
+                        repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                    }
+
+                    using (repl)
+                    {
+                        return repl.RunOneShotAsync(prompt, cancellationToken).GetAwaiter().GetResult();
+                    }
+                }
             }
-            else
+
+            // Interactive / resume path
+            Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+
+            if (!request.Resume)
             {
+                // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
+                if (!CanRunInteractive())
+                {
+                    return 0;
+                }
+
                 Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
-                using var terminal = new OneShotTerminal();
-                using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, diagnosticsBuffer: request.DiagnosticsBuffer);
+                ITerminal terminal = CreateInteractiveTerminal();
+                using var terminalScope = terminal as IDisposable;
+                Repl repl;
+                using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                using (terminal.RegisterTurnCancellation(startupCts))
+                {
+                    repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+                }
 
-                return repl.RunOneShotAsync(prompt).GetAwaiter().GetResult();
+                using (repl)
+                {
+                    return repl.RunAsync(cancellationToken).GetAwaiter().GetResult();
+                }
+            }
+
+            // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
+            // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
+            Profile initialProfile = request.Profile
+                ?? settings.Profiles?.GetValueOrDefault(profileName)
+                ?? new Profile();
+            ITerminal resumeTerminal = CreateInteractiveTerminal();
+            using var resumeTerminalScope = resumeTerminal as IDisposable;
+            Repl resumeRepl;
+            using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            using (resumeTerminal.RegisterTurnCancellation(resumeCts))
+            {
+                resumeRepl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer);
+
+                // An explicit --mode wins; otherwise the latest recorded mode is restored.
+                if (!resumeRepl.Resume(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
+                {
+                    resumeRepl.Dispose();
+                    return 2;
+                }
+            }
+
+            using (resumeRepl)
+            {
+                if (!CanRunInteractive())
+                {
+                    return 0;
+                }
+
+                return resumeRepl.RunAsync(cancellationToken).GetAwaiter().GetResult();
             }
         }
-
-        // Interactive / resume path
-        Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
-
-        if (!request.Resume)
+        catch (OperationCanceledException)
         {
-            // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
-            if (!CanRunInteractive())
-            {
-                return 0;
-            }
-
-            Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
-            ITerminal terminal = CreateInteractiveTerminal();
-            using var terminalScope = terminal as IDisposable;
-            using var repl = new Repl(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, diagnosticsBuffer: request.DiagnosticsBuffer);
-            return repl.RunAsync().GetAwaiter().GetResult();
-        }
-
-        // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
-        // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
-        Profile initialProfile = request.Profile
-            ?? settings.Profiles?.GetValueOrDefault(profileName)
-            ?? new Profile();
-        ITerminal resumeTerminal = CreateInteractiveTerminal();
-        using var resumeTerminalScope = resumeTerminal as IDisposable;
-        using (var repl = new Repl(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, diagnosticsBuffer: request.DiagnosticsBuffer))
-        {
-            // An explicit --mode wins; otherwise the latest recorded mode is restored.
-            if (!repl.Resume(request.ResumeId, request.ProfileName, request.Mode))
-            {
-                return 2;
-            }
-
-            if (!CanRunInteractive())
-            {
-                return 0;
-            }
-
-            return repl.RunAsync().GetAwaiter().GetResult();
+            return 1;
         }
     }
 }

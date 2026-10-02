@@ -9,9 +9,11 @@ using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.CodeIntel;
 using CodeNinja.Tools;
+using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
+[Collection("SequentialCli")]
 public sealed class ReplRepoMapTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-map-").FullName;
@@ -29,6 +31,19 @@ public sealed class ReplRepoMapTests : IDisposable
         })!;
         git.WaitForExit();
         Assert.Equal(0, git.ExitCode);
+
+        Directory.CreateDirectory(Path.Combine(_project, ".codeninja"));
+        File.WriteAllText(Path.Combine(_project, ".codeninja", "settings.json"), """
+        {
+            "defaultProfile": "mock",
+            "profiles": {
+                "mock": {
+                    "modelId": "mock-model",
+                    "provider": { "endpoint": "https://example.com/v1", "apiKey": "mock-key" }
+                }
+            }
+        }
+        """);
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
@@ -417,5 +432,194 @@ public sealed class ReplRepoMapTests : IDisposable
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Repl.BuildRepoMapAsync(_project, 1024, cancelled.Token));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Repl.BuildRepoMapAsync(_project, 0, cancelled.Token));
+    }
+
+    [Fact]
+    public async Task RepoMapHelper_CancelledToken_ThrowsOperationCanceledException_BeforeDiscovery()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        // Even with an invalid directory, OperationCanceledException is thrown first before any search discovery
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RepoMapHelper.BuildAsync(Path.Combine(_project, "nonexistent"), 1024, cancelled.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RepoMapHelper.BuildAsync(_project, 0, cancelled.Token));
+    }
+
+    [Fact]
+    public async Task RepoMapHelper_BuildOrFallbackAsync_ThrowsOnCancellation_AndFallsBackOnFailure()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        var errors = new StringWriter();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RepoMapHelper.BuildOrFallbackAsync((_, _, _) => Task.FromResult(RepoMapSnapshot.Empty),
+                _project, 1024, errors.WriteLine, cancelled.Token));
+
+        var (snapshot, failure) = await RepoMapHelper.BuildOrFallbackAsync(
+            (_, _, _) => throw new InvalidOperationException("forced map fault"),
+            _project, 1024, errors.WriteLine, CancellationToken.None);
+
+        Assert.Same(RepoMapSnapshot.Empty, snapshot);
+        Assert.IsType<InvalidOperationException>(failure);
+        Assert.Contains("warning: repository map unavailable (InvalidOperationException: forced map fault); continuing without it",
+            errors.ToString());
+    }
+
+    [Fact]
+    public async Task RepoMapHelper_NullArguments_ThrowArgumentNullException()
+    {
+        await Assert.ThrowsAsync<ArgumentNullException>(() => RepoMapHelper.BuildAsync(null!, 1024));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => RepoMapHelper.BuildOrFallbackAsync(null, null!, 1024, _ => { }));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => RepoMapHelper.BuildOrFallbackAsync(null, _project, 1024, (Action<string>)null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => RepoMapHelper.BuildOrFallbackAsync(null, _project, 1024, (ITerminal)null!));
+        Assert.Throws<ArgumentNullException>(
+            () => RepoMapHelper.WriteRepoMapFailure(null!, new Exception()));
+        Assert.Throws<ArgumentNullException>(
+            () => RepoMapHelper.WriteRepoMapFailure(new DiagnosticsLog(_sessions, "test-session"), null!));
+    }
+
+    private ProgramHarness.Result RunProgram(string[] args, IReadOnlyList<string>? typedLines = null, CancellationToken cancellationToken = default)
+    {
+        var originalRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        try
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _project);
+            return ProgramHarness.Run(args, typedLines, cancellationToken: cancellationToken);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalRoot);
+        }
+    }
+
+    [Fact]
+    public void ProgramStartup_CancelledToken_OneShot_ExitsCode1Cleanly()
+    {
+        Write("source.py", "def Target(): pass\n");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        var result = RunProgram(["--prompt", "hello"], cancellationToken: cancelled.Token);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.DoesNotContain("Unhandled exception", result.Stderr);
+        Assert.DoesNotContain("OperationCanceledException", result.Stderr);
+    }
+
+    [Fact]
+    public void ProgramStartup_CancelledToken_Interactive_ExitsCode1Cleanly()
+    {
+        Write("source.py", "def Target(): pass\n");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        var result = RunProgram([], typedLines: ["/exit"], cancellationToken: cancelled.Token);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.DoesNotContain("Unhandled exception", result.Stderr);
+        Assert.DoesNotContain("OperationCanceledException", result.Stderr);
+    }
+
+    [Fact]
+    public void ProgramStartup_CancellationTokenOverride_ExitsCode1Cleanly()
+    {
+        Write("source.py", "def Target(): pass\n");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        try
+        {
+            Program.CancellationTokenOverride = () => cancelled.Token;
+            var result = RunProgram(["--prompt", "hello"]);
+
+            Assert.Equal(1, result.ExitCode);
+            Assert.DoesNotContain("Unhandled exception", result.Stderr);
+            Assert.DoesNotContain("OperationCanceledException", result.Stderr);
+        }
+        finally
+        {
+            Program.CancellationTokenOverride = null;
+        }
+    }
+
+    [Fact]
+    public void ProgramStartup_CancellationTriggeredDuringRepoMapConstruction_AbortsCleanly()
+    {
+        Write("source.py", "def Target(): pass\n");
+        CancellationTokenSource? registeredCts = null;
+
+        var terminal = new TestStartupCancelTerminal(cts =>
+        {
+            registeredCts = cts;
+            // Simulate Ctrl+C / turn cancellation occurring during the startup map build
+            cts.Cancel();
+        });
+
+        var originalIn = Console.In;
+        var originalOut = Console.Out;
+        var originalErr = Console.Error;
+        var originalRedirect = Program.IsInputRedirectedOverride;
+        var originalTerminal = Program.TerminalFactoryOverride;
+        var originalRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        try
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _project);
+            Program.IsInputRedirectedOverride = () => false;
+            Program.TerminalFactoryOverride = () => terminal;
+
+            // Token is NOT pre-cancelled before Program.Run entry
+            int exitCode = Program.Main([]);
+
+            Assert.Equal(1, exitCode);
+            Assert.NotNull(registeredCts);
+            Assert.True(registeredCts.IsCancellationRequested);
+            Assert.DoesNotContain("Unhandled exception", stderr.ToString());
+            Assert.DoesNotContain("OperationCanceledException", stderr.ToString());
+        }
+        finally
+        {
+            Program.TerminalFactoryOverride = originalTerminal;
+            Program.IsInputRedirectedOverride = originalRedirect;
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalRoot);
+            Console.SetOut(originalOut);
+            Console.SetError(originalErr);
+            Console.SetIn(originalIn);
+        }
+    }
+
+    private sealed class TestStartupCancelTerminal(Action<CancellationTokenSource> onRegister) : ITerminal
+    {
+        public bool ReasoningVisible { get; set; }
+        public string? ReadLine() => null;
+        public void Write(string text) { }
+        public void WriteLine(string? line = null) { }
+        public void WriteReasoningDelta(string delta) { }
+        public void CollapseReasoning(TimeSpan duration) { }
+        public void WriteRetry(string reason) { }
+        public void WriteError(string text) { }
+        public void WriteDim(string text) { }
+        public void RenderUpdate(string update) { }
+
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
+        {
+            onRegister(cts);
+            return new NoOpDisposable();
+        }
+
+        private sealed class NoOpDisposable : IDisposable
+        {
+            public void Dispose() { }
+        }
     }
 }
