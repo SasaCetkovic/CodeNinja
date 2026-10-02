@@ -126,17 +126,67 @@ public sealed class McpSettingsTests : IDisposable
         Assert.Contains("MCP server 's'", stderr.ToString());
     }
 
-    [Theory]
-    [InlineData("s", "s")]
-    [InlineData("s", "S")]
-    [InlineData("github", "GitHub")]
-    public void LaterSkippedNativeDuplicateRemovesEarlierValidDefinition(string valid, string skipped)
+    [Fact]
+    public void LaterSkippedNativeDuplicateRemovesEarlierValidDefinition()
     {
-        Write("xdg/codeninja/settings.json", "{\"mcp\":{\"servers\":{\"" + valid + "\":{\"command\":\"user\"}}}}");
-        Write("project/.mcp.json", "{\"mcpServers\":{\"" + valid + "\":{\"command\":\"native\"},\"" + skipped
-            + "\":{\"command\":\"foreign\",\"oauth\":{}}}}");
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"user"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"s":{"command":"native"},"s":{"command":"foreign","oauth":{}}}}""");
         var mcp = LoadProject().Mcp;
-        Assert.False(mcp?.Servers?.Keys.Any(k => string.Equals(k, valid, StringComparison.OrdinalIgnoreCase)) ?? false);
+        Assert.False(mcp?.Servers?.ContainsKey("s") ?? false);
+    }
+
+    [Fact]
+    public void CaseOnlyNativeDuplicateIsRejectedWithoutOrdinaryMcp()
+    {
+        Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"a"},"github":{"command":"b"}}}""");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers.github", ex.Key);
+        Assert.Contains("'github'", ex.Message);
+        Assert.Contains("'GitHub'", ex.Message);
+    }
+
+    [Fact]
+    public void CaseOnlyNativeDuplicateIsRejectedWithOrdinaryMcp()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"other":{"command":"o"}}}}""");
+        Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"a"},"github":{"command":"b"}}}""");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers.github", ex.Key);
+        Assert.Contains("'github'", ex.Message);
+        Assert.Contains("'GitHub'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaseOnlyNativeDuplicateIsRejectedWhenOneVariantWouldBeSkipped(bool skippedFirst)
+    {
+        string valid = "\"github\":{\"command\":\"native\"}", skipped = "\"GitHub\":{\"command\":\"foreign\",\"oauth\":{}}";
+        Write("project/.mcp.json", "{\"mcpServers\":{" + (skippedFirst ? skipped + "," + valid : valid + "," + skipped) + "}}");
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject(stderr: stderr, diagnostics: diagnostics));
+        Assert.Equal(skippedFirst ? "mcpServers.github" : "mcpServers.GitHub", ex.Key);
+        Assert.Empty(stderr.ToString());
+        Assert.Empty(diagnostics.Kinds);
+    }
+
+    [Fact]
+    public void CaseOnlyNativeDuplicateErrorSanitizesServerNames()
+    {
+        Write("project/.mcp.json", "{\"mcpServers\":{\"a\\u001bb\":{\"command\":\"x\"},\"A\\u001bB\":{\"command\":\"y\"}}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers.A_B", ex.Key);
+        Assert.DoesNotContain('\u001b', ex.Message);
+    }
+
+    [Fact]
+    public void CaseOnlyVariantInDiscardedEarlierBlockIsNotRejected()
+    {
+        Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"first"}},"mcpServers":{"github":{"command":"second"}}}""");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal(["github"], servers.Keys);
+        Assert.Equal("second", servers["github"].Command);
     }
 
     [Fact]

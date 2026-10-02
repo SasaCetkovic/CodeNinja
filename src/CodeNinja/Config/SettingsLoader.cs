@@ -134,8 +134,9 @@ public static class SettingsLoader
     };
 
     /// <summary>
-    /// Loads native <c>.mcp.json</c>. Syntax and type errors are strict; a server definition with a key
-    /// CodeNinja does not understand (e.g. written for another tool) is skipped with a warning.
+    /// Loads native <c>.mcp.json</c>. Syntax and type errors are strict, as are server names in one
+    /// <c>mcpServers</c> object that differ only in letter case; a server definition with a key CodeNinja does
+    /// not understand (e.g. written for another tool) is skipped with a warning.
     /// </summary>
     public static McpSettings LoadProjectMcpFile(string filePath, TextWriter? stderr = null,
         IHookDiagnostics? diagnostics = null) => LoadProjectMcpFileCore(filePath, stderr, diagnostics).Settings;
@@ -162,6 +163,18 @@ public static class SettingsLoader
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
                 servers = new Dictionary<string, McpServerSettings>();
                 skipped.Clear();
+                // Case-only name clashes are checked before any server is skipped, so a rejected file emits
+                // no skip warnings or diagnostics records.
+                var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var server in property.Value.EnumerateObject())
+                {
+                    if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
+                    {
+                        string name = SafeMcpLabel(server.Name);
+                        throw new SettingsValidationException(filePath, $"mcpServers.{name}",
+                            $"Server name '{name}' differs only in letter case from '{SafeMcpLabel(spellings[server.Name])}'");
+                    }
+                }
                 foreach (var server in property.Value.EnumerateObject())
                 {
                     string key = $"mcpServers.{server.Name}";
@@ -174,9 +187,7 @@ public static class SettingsLoader
                         (stderr ?? Console.Error).WriteLine(
                             $"warning: MCP server '{name}' in '{filePath}' has unknown key '{field}'; continuing without it");
                         diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file = filePath });
-                        foreach (string existing in servers.Keys
-                                     .Where(k => string.Equals(k, server.Name, StringComparison.OrdinalIgnoreCase)).ToList())
-                            servers.Remove(existing);
+                        servers.Remove(server.Name);
                         skipped.Add(server.Name);
                         continue;
                     }
