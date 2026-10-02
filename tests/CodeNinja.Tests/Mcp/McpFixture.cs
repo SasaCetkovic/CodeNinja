@@ -120,7 +120,8 @@ for line in sys.stdin:
 
 internal sealed class HttpMcpFixture : IAsyncDisposable
 {
-    private readonly HttpListener _listener = new();
+    internal const int BindAttempts = 5;
+    private readonly HttpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
     public Uri Url { get; }
@@ -135,16 +136,38 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
     private int _disposed;
     public bool Deleted { get; private set; }
     public List<(JsonElement Message, string? Header)> Requests { get; } = [];
-    public HttpMcpFixture()
+    /// <param name="nextPort">Yields a candidate port per bind attempt; defaults to a fresh loopback probe.</param>
+    public HttpMcpFixture(Func<int>? nextPort = null)
+    {
+        nextPort ??= ProbeFreePort;
+        // A probed port is released before HttpListener binds it, so another process can take it in
+        // between. Retry a bounded number of times with a fresh port and a fresh listener.
+        for (int attempt = 1; ; attempt++)
+        {
+            var url = new Uri($"http://127.0.0.1:{nextPort()}/mcp/");
+            var listener = new HttpListener();
+            try
+            {
+                listener.Prefixes.Add(url.ToString());
+                listener.Start();
+                Url = url;
+                _listener = listener;
+                break;
+            }
+            catch (Exception ex)
+            {
+                listener.Close();
+                if (ex is not HttpListenerException || attempt >= BindAttempts) throw;
+            }
+        }
+        _loop = LoopAsync();
+    }
+    internal static int ProbeFreePort()
     {
         var probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
-        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
-        Url = new Uri($"http://127.0.0.1:{port}/mcp/");
-        _listener.Prefixes.Add(Url.ToString());
-        _listener.Start();
-        _loop = LoopAsync();
+        try { return ((IPEndPoint)probe.LocalEndpoint).Port; }
+        finally { probe.Stop(); }
     }
     private async Task LoopAsync()
     {

@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
 using CodeNinja.Tools;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace CodeNinja.Tests.Mcp;
 
@@ -244,6 +247,63 @@ public sealed class McpConnectionsTests
             cancellationToken: cancellation.Token));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
         await WaitForAsync(() => !stdio.Running);
+    }
+
+    [Fact]
+    public async Task CallerCancellationContainsThrowingHttpTransportDisposalInBudgetCallback()
+    {
+        await using var slow = new HttpMcpFixture { ListDelay = 5 };
+        ThrowingDisposeTransport? created = null;
+        using var cancellation = new CancellationTokenSource();
+        var clock = Stopwatch.StartNew();
+        var connect = ConnectCoreAsync(".", Settings(("slow-http", new(Type: "http", Url: slow.Url.ToString()))),
+            null, options => created = new ThrowingDisposeTransport(options), cancellation.Token);
+        // tools/list in flight means the transport exists and the budget callback is registered.
+        await WaitForAsync(() => { lock (slow.Requests) return slow.Requests.Any(r => r.Message.GetProperty("method").GetString() == "tools/list"); });
+        cancellation.Cancel(); // Callbacks run synchronously here; a leaked disposal failure throws AggregateException.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect);
+        Assert.True(created!.DisposedFromBudgetCallback);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Elapsed {clock.Elapsed}");
+    }
+
+    [Fact]
+    public async Task StartupTimeoutContainsThrowingHttpTransportDisposalOnTimerThread()
+    {
+        await using var slow = new HttpMcpFixture { ListDelay = 5 };
+        ThrowingDisposeTransport? created = null;
+        var warnings = new List<string>();
+        var clock = Stopwatch.StartNew();
+        await using var omitted = await ConnectCoreAsync(".",
+            Settings(("slow-http", new(Type: "http", Url: slow.Url.ToString()))) with { ConnectTimeout = 1 },
+            warnings.Add, options => created = new ThrowingDisposeTransport(options), default);
+        Assert.Empty(omitted.Tools);
+        Assert.Contains("startup timed out", Assert.Single(warnings));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Elapsed {clock.Elapsed}");
+        Assert.True(created!.DisposedFromBudgetCallback);
+    }
+
+    private static Task<McpConnections> ConnectCoreAsync(string root, McpSettings settings, Action<string>? warning,
+        Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken) =>
+        (Task<McpConnections>)typeof(McpConnections).GetMethod("ConnectCoreAsync", BindingFlags.NonPublic | BindingFlags.Static)!
+            .Invoke(null, [root, settings, warning, null, httpTransportFactory, cancellationToken])!;
+
+    /// <summary>Wraps a real HTTP transport; disposal releases it, then throws to exercise the cleanup guard.</summary>
+    private sealed class ThrowingDisposeTransport(HttpClientTransportOptions options) : IClientTransport, IAsyncDisposable
+    {
+        private readonly HttpClientTransport _inner = new(options);
+        private int _fromBudgetCallback;
+        // Catch-path cleanup also disposes the transport, so only a call from the registered budget
+        // callback lambda (<ConnectServerAsync>b__*) proves the guarded callback path ran.
+        public bool DisposedFromBudgetCallback => Volatile.Read(ref _fromBudgetCallback) != 0;
+        public string Name => _inner.Name;
+        public Task<ITransport> ConnectAsync(CancellationToken cancellationToken = default) => _inner.ConnectAsync(cancellationToken);
+        public async ValueTask DisposeAsync()
+        {
+            if (new StackTrace().GetFrames().Any(f => f.GetMethod()?.Name.StartsWith("<ConnectServerAsync>b__", StringComparison.Ordinal) == true))
+                Interlocked.Exchange(ref _fromBudgetCallback, 1);
+            await _inner.DisposeAsync();
+            throw new InvalidOperationException("transport disposal failed");
+        }
     }
 
     [Fact]

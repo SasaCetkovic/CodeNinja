@@ -92,8 +92,14 @@ public sealed class McpConnections : IAsyncDisposable
         _ => "exec"
     };
 
-    public static async Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
-        Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default)
+    public static Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
+        Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default) =>
+        ConnectCoreAsync(projectRoot, settings, warning, diagnostics, options => new HttpClientTransport(options), cancellationToken);
+
+    // Test seam (reached by reflection): production always builds the SDK HttpClientTransport.
+    private static async Task<McpConnections> ConnectCoreAsync(string projectRoot, McpSettings? settings,
+        Action<string>? warning, IHookDiagnostics? diagnostics,
+        Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
@@ -102,7 +108,7 @@ public sealed class McpConnections : IAsyncDisposable
         var timeout = TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
         var tasks = (settings?.Servers ?? []).OrderBy(x => x.Key, StringComparer.Ordinal)
             .Select(entry => ConnectServerAsync(entry.Key, entry.Value, projectRoot, timeout,
-                warning, diagnostics, cancellationToken)).ToArray();
+                warning, diagnostics, httpTransportFactory, cancellationToken)).ToArray();
         Connected?[] connected;
         try { connected = await Task.WhenAll(tasks).ConfigureAwait(false); }
         catch
@@ -124,7 +130,8 @@ public sealed class McpConnections : IAsyncDisposable
     }
 
     private static async Task<Connected?> ConnectServerAsync(string server, McpServerSettings settings, string root,
-        TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics, CancellationToken cancellationToken)
+        TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics,
+        Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(timeout);
@@ -157,17 +164,17 @@ public sealed class McpConnections : IAsyncDisposable
                     throw new InvalidOperationException("Invalid HTTP definition");
                 var endpoint = new Uri(Expand(settings.Url), UriKind.Absolute);
                 if (endpoint.Scheme is not ("http" or "https")) throw new InvalidOperationException("Invalid HTTP URL");
-                var httpTransport = new HttpClientTransport(new HttpClientTransportOptions
+                transport = httpTransportFactory(new HttpClientTransportOptions
                 {
                     Name = server, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp,
                     AdditionalHeaders = settings.Headers?.ToDictionary(p => p.Key, p => Expand(p.Value)),
                     ConnectionTimeout = timeout, MaxReconnectionAttempts = 0
                 });
-                transport = httpTransport;
                 // SDK session cleanup sends an uncancelable DELETE. Closing its owned HttpClient on
                 // startup cancellation also aborts cleanup, keeping failure/cancellation within budget.
                 // The callback can run on the CancelAfter timer thread, so disposal failures must not escape.
-                abortHttp = budget.Token.Register(() => DisposeSafelyAsync(httpTransport).GetAwaiter().GetResult());
+                if (transport is IAsyncDisposable httpTransport)
+                    abortHttp = budget.Token.Register(() => DisposeSafelyAsync(httpTransport).GetAwaiter().GetResult());
             }
             else throw new InvalidOperationException("Unsupported transport type");
             ownedTransport = transport as IAsyncDisposable;
