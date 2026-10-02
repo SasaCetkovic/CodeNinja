@@ -227,4 +227,66 @@ public sealed class ReplSkillCatalogTests : IDisposable
         await current.RunOneShotAsync("still active");
         Assert.EndsWith(currentCatalog, Prefix(Assert.Single(handler.Bodies)));
     }
+
+    [Fact]
+    public async Task ResumeSkillDiscoveryWarningsAreDeferredToTheCommitPoint()
+    {
+        string id;
+        using (var previous = Create(new Handler()))
+        {
+            await previous.RunOneShotAsync("save");
+            id = previous.Session.SessionId;
+        }
+        int clients = 0;
+        var handler = new Handler();
+        var errors = new StringWriter();
+        using var repl = Create(handler, errors: errors, factory: profile =>
+        {
+            if (++clients == 2) throw new IOException("replacement provider failed");
+            return new ChatCompletionsClient(new HttpClient(handler), profile);
+        });
+        Assert.Equal(0, await repl.RunOneShotAsync("outgoing"));
+        string outgoingId = repl.Session.SessionId;
+        string invalid = Path.Combine(Directory.CreateDirectory(Path.Combine(Native, "broken")).FullName, "SKILL.md");
+        File.WriteAllText(invalid, "no frontmatter here");
+        string agents = Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents")).FullName;
+        File.WriteAllText(Path.Combine(agents, "helper.md"),
+            "---\nname: helper\ndescription: Uses a broken skill.\nskills: [broken]\n---\nbody");
+        string[] Warnings(string sessionId, params string[] kinds)
+        {
+            string logPath = Path.Combine(Sessions, sessionId + ".log.jsonl");
+            return File.Exists(logPath)
+                ? Lines(logPath).Where(line => line.TryGetProperty("kind", out var kind) && kinds.Contains(kind.GetString()))
+                    .Select(line => line.GetProperty("kind").GetString() + ": " + line.GetProperty("message").GetString()).ToArray()
+                : [];
+        }
+        string[] SkillWarnings(string sessionId) => Warnings(sessionId, "skill-warning")
+            .Select(entry => entry["skill-warning: ".Length..]).ToArray();
+
+        // DW-95: fail after discovery, before the commit point.
+        Assert.False(await repl.ResumeAsync(id, null));
+        Assert.Contains("cannot resume session", errors.ToString());
+        Assert.Contains("replacement provider failed", errors.ToString());
+        Assert.DoesNotContain("cannot discover skill", errors.ToString());
+        Assert.DoesNotContain("unknown skill", errors.ToString());
+        Assert.Empty(SkillWarnings(id));
+        Assert.Empty(SkillWarnings(outgoingId));
+
+        Assert.True(await repl.ResumeAsync(id, null));
+        string[] stderr = errors.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        int skillLine = Array.FindIndex(stderr, line => line.Contains("cannot discover skill"));
+        string warning = Assert.Single(stderr, line => line.Contains("cannot discover skill"));
+        Assert.StartsWith("warning: cannot discover skill at", warning);
+        Assert.Contains(invalid, warning);
+        Assert.Equal(warning, Assert.Single(SkillWarnings(id)));
+        int agentLine = Array.FindIndex(stderr, line => line.Contains("unknown skill 'broken'"));
+        Assert.Single(stderr, line => line.Contains("unknown skill 'broken'"));
+        Assert.True(skillLine < agentLine, "skill warnings must precede agent warnings on stderr");
+        var logged = Warnings(id, "skill-warning", "agent-warning");
+        Assert.Equal(2, logged.Length);
+        Assert.StartsWith("skill-warning: ", logged[0]);
+        Assert.StartsWith("agent-warning: ", logged[1]);
+        Assert.Contains("unknown skill 'broken'", logged[1]);
+        Assert.Empty(SkillWarnings(outgoingId));
+    }
 }

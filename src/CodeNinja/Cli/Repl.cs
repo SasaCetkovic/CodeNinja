@@ -269,11 +269,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             var skillTool = SkillToolFactory.Create(
                 () => _skillCatalog,
                 () => _toolSettings.MaxResultChars,
-                message =>
-                {
-                    _terminal.WriteError(message);
-                    _diagnostics?.Write("skill-warning", new { message });
-                },
+                message => SkillWarningSink(_diagnostics)(message),
                 () => _session?.Transcript ?? []);
             _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
@@ -290,7 +286,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
                 : deferRepoMap ? (RepoMapSnapshot.Empty, null)
                 : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
-            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills();
+            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills(_terminal.WriteError);
             if (!deferRepoMap) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
@@ -1173,9 +1169,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
 
             var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
-            var skillCatalog = DiscoverSkills();
-            // DW-72/DW-89: agent discovery and reference warnings are buffered until the commit point, so a failed
-            // resume emits none and a successful one logs them to the resumed session (discovery first).
+            // DW-72/DW-89/DW-95: skill discovery, agent discovery and reference warnings are buffered until the commit
+            // point, so a failed resume emits none and a successful one logs them to the resumed session in that order:
+            // skills, then agents, then references.
+            var skillWarnings = new List<string>();
+            var skillCatalog = DiscoverSkills(skillWarnings.Add);
             var agentWarnings = new List<string>();
             var agentCatalog = DiscoverAgents(agentWarnings.Add);
             var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
@@ -1238,7 +1236,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 WriteRepoMapFailure(_diagnostics, repoMapFailure);
             }
 
-            // DW-72/DW-89: discovery and reference warnings belong to the adopted catalog and the resumed session's log.
+            // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
+            // session's log; skill warnings replay before agent warnings, matching discovery order.
+            var skillWarning = SkillWarningSink(_diagnostics);
+            foreach (string warning in skillWarnings) skillWarning(warning);
             var agentWarning = AgentWarningSink(_diagnostics);
             foreach (string warning in agentWarnings) agentWarning(warning);
 
@@ -1440,8 +1441,14 @@ public partial class Repl : IDisposable, IAsyncDisposable
         diagnostics?.Write("agent-warning", new { message });
     };
 
-    private SkillCatalog DiscoverSkills() =>
-        SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, _terminal.WriteError);
+    private SkillCatalog DiscoverSkills(Action<string> warning) =>
+        SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, warning);
+
+    private Action<string> SkillWarningSink(IHookDiagnostics? diagnostics) => message =>
+    {
+        _terminal.WriteError(message);
+        diagnostics?.Write("skill-warning", new { message });
+    };
 
     /// <summary>
     /// Delegating forwarder to <see cref="RepoMapHelper.BuildAsync"/> so callers continue working without breakage.
