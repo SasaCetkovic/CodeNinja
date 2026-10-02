@@ -181,6 +181,74 @@ public sealed class McpSettingsTests : IDisposable
     }
 
     [Fact]
+    public void CaseOnlySettingsDuplicateIsRejectedWithoutLowerMcp()
+    {
+        string path = Write("project/.codeninja/settings.json",
+            """{"mcp":{"servers":{"GitHub":{"command":"a"},"github":{"command":"b"}}}}""");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.servers.github", ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'github'", ex.Message);
+        Assert.Contains("'GitHub'", ex.Message);
+    }
+
+    [Fact]
+    public void CaseOnlySettingsDuplicateIsRejectedWithLowerMcp()
+    {
+        Write("xdg/codeninja/settings.json", """{"mcp":{"servers":{"other":{"command":"o"}}}}""");
+        string path = Write("project/.codeninja/settings.local.json",
+            """{"mcp":{"servers":{"GitHub":{"command":"a"},"github":{"command":"b"}}}}""");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.servers.github", ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'github'", ex.Message);
+        Assert.Contains("'GitHub'", ex.Message);
+    }
+
+    [Fact]
+    public void CaseOnlyUserSettingsDuplicateIsRejected()
+    {
+        string path = Write("xdg/codeninja/settings.json",
+            """{"mcp":{"servers":{"GitHub":{"command":"a"},"github":{"command":"b"}}}}""");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.servers.github", ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'github'", ex.Message);
+        Assert.Contains("'GitHub'", ex.Message);
+    }
+
+    [Fact]
+    public void CaseOnlySettingsDuplicateErrorSanitizesServerNames()
+    {
+        string path = Write("project/.codeninja/settings.json",
+            "{\"mcp\":{\"servers\":{\"a\\u001bb\":{\"command\":\"x\"},\"A\\u001bB\":{\"command\":\"y\"}}}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.servers.A_B", ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'A_B'", ex.Message);
+        Assert.Contains("'a_b'", ex.Message);
+        Assert.DoesNotContain('\u001b', ex.Message);
+    }
+
+    [Fact]
+    public void ExactDuplicateSettingsServerNameIsAcceptedAndLastWins()
+    {
+        Write("project/.codeninja/settings.json", """{"mcp":{"servers":{"s":{"command":"a"},"s":{"command":"b"}}}}""");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal("b", Assert.Single(servers).Value.Command);
+    }
+
+    [Fact]
+    public void CaseOnlySettingsVariantInDiscardedEarlierServersBlockIsNotRejected()
+    {
+        Write("project/.codeninja/settings.json",
+            """{"mcp":{"servers":{"GitHub":{"command":"first"}},"servers":{"github":{"command":"second"}}}}""");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal(["github"], servers.Keys);
+        Assert.Equal("second", servers["github"].Command);
+    }
+
+    [Fact]
     public void CaseOnlyVariantInDiscardedEarlierBlockIsNotRejected()
     {
         Write("project/.mcp.json", """{"mcpServers":{"GitHub":{"command":"first"}},"mcpServers":{"github":{"command":"second"}}}""");

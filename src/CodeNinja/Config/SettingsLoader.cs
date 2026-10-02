@@ -781,8 +781,17 @@ public static class SettingsLoader
                     break;
                 case "servers":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    // Case-only name clashes within one servers object are rejected (as for .mcp.json): they would
+                    // otherwise survive as two servers or collapse into one depending on whether a lower layer has mcp.
+                    var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var server in property.Value.EnumerateObject())
                     {
+                        if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
+                        {
+                            string name = SafeMcpLabel(server.Name);
+                            throw new SettingsValidationException(filePath, $"{key}.{name}",
+                                $"Server name '{name}' differs only in letter case from '{SafeMcpLabel(spellings[server.Name])}'");
+                        }
                         string serverKey = $"{key}.{server.Name}";
                         CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
                         ValidateMcpServerObject(filePath, serverKey, server.Value);
