@@ -39,6 +39,32 @@ public sealed class AgentTypeCatalog
 
     public AgentTypeDefinition? Find(string name) => Entries.FirstOrDefault(e => e.Name == name);
 
+    /// <summary>
+    /// Reports <c>tools</c> and <c>skills</c> names that match no supplied tool or skill (ordinal, like the
+    /// runtime allow-lists). Advisory only: definitions are never dropped or altered.
+    /// </summary>
+    public void WarnUnknownReferences(IEnumerable<string> toolNames, IEnumerable<string> skillNames, Action<string>? warning)
+    {
+        ArgumentNullException.ThrowIfNull(toolNames);
+        ArgumentNullException.ThrowIfNull(skillNames);
+        if (warning is null) return;
+        var tools = new HashSet<string>(toolNames, StringComparer.Ordinal);
+        var skills = new HashSet<string>(skillNames, StringComparer.Ordinal);
+        foreach (var entry in Entries)
+        {
+            string where = $"agent type '{entry.Name}' at {entry.FilePath ?? entry.Name}";
+            foreach (string tool in Unknown(entry.Tools, tools))
+                Emit($"warning: {where}: unknown tool '{tool}' never matches the case-sensitive tools allow-list");
+            foreach (string skill in Unknown(entry.Skills, skills))
+                Emit($"warning: {where}: unknown skill '{skill}' is omitted from its skill catalog");
+        }
+
+        void Emit(string message) => warning(message.ReplaceLineEndings(" "));
+
+        static IEnumerable<string> Unknown(IReadOnlyList<string>? names, HashSet<string> known) =>
+            (names ?? []).Where(n => !known.Contains(n)).Distinct(StringComparer.Ordinal);
+    }
+
     public static AgentTypeCatalog Discover(string projectRoot, Settings? settings = null,
         string? userHomeOverride = null, Action<string>? warning = null)
     {

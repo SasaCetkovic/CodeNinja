@@ -189,4 +189,70 @@ public sealed class AgentTypeCatalogTests : IDisposable
         Directory.CreateSymbolicLink(Native, outside);
         Assert.Null(Discover().Find("hidden"));
     }
+
+    private List<string> WarnUnknown(string fields, params string[] skills)
+    {
+        Write(Native, "typed", Agent("typed", fields));
+        var catalog = Discover();
+        var warnings = new List<string>();
+        catalog.WarnUnknownReferences(["Read", "Skill", "Agent"], skills, warnings.Add);
+        Assert.NotNull(catalog.Find("typed"));
+        return warnings;
+    }
+
+    [Theory]
+    [InlineData("tools: [Read, Skill]\nskills: [one]\n")]
+    [InlineData("")]
+    [InlineData("tools: []\nskills: []\n")]
+    public void KnownOmittedAndEmptyReferencesDoNotWarn(string fields) =>
+        Assert.Empty(WarnUnknown(fields, "one"));
+
+    [Theory]
+    [InlineData("tools: [Read, Bash(git:*)]\n", "Bash(git:*)")]
+    [InlineData("tools: [read]\n", "read")]
+    [InlineData("tools: [Nope, Nope]\n", "Nope")]
+    public void UnknownOrCaseMismatchedToolsWarnOncePerNameAndKeepTheDefinition(string fields, string tool)
+    {
+        string warning = Assert.Single(WarnUnknown(fields, "one"));
+        Assert.Equal($"warning: agent type 'typed' at {Path.GetFullPath(Path.Combine(Native, "typed.md"))}: " +
+            $"unknown tool '{tool}' never matches the case-sensitive tools allow-list", warning);
+    }
+
+    [Fact]
+    public void UnknownSkillsWarnInDeclarationOrderAfterTools()
+    {
+        var warnings = WarnUnknown("tools: [Nope]\nskills: [missing, one, One, missing]\n", "one");
+        Assert.Equal(3, warnings.Count);
+        Assert.Contains("unknown tool 'Nope'", warnings[0]);
+        Assert.EndsWith("unknown skill 'missing' is omitted from its skill catalog", warnings[1]);
+        Assert.EndsWith("unknown skill 'One' is omitted from its skill catalog", warnings[2]);
+    }
+
+    [Fact]
+    public void ReferenceWarningsStayOnOneLineForMultilineNames()
+    {
+        Write(Native, "typed", Agent("\"multi\\nline\"", "tools: [\"bad\\nname\"]\nskills: [\"lost\\r\\nskill\"]\n"));
+        var warnings = new List<string>();
+        Discover().WarnUnknownReferences([], [], warnings.Add);
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains("unknown tool 'bad name'", warnings[0]);
+        Assert.Contains("unknown skill 'lost skill'", warnings[1]);
+        Assert.All(warnings, w => Assert.Contains("agent type 'multi line'", w));
+        Assert.All(warnings, w => Assert.DoesNotContain('\n', w));
+        Assert.All(warnings, w => Assert.DoesNotContain('\r', w));
+    }
+
+    [Fact]
+    public void ReferenceWarningsFollowEntryOrderAndTheDefaultCatalogNeverWarns()
+    {
+        Write(Native, "b", Agent("b", "tools: [Zeta]\n"));
+        Write(Native, "a", Agent("a", "skills: [ghost]\n"));
+        var warnings = new List<string>();
+        Discover().WarnUnknownReferences([], [], warnings.Add);
+        Assert.Equal(2, warnings.Count);
+        Assert.Contains("agent type 'a'", warnings[0]);
+        Assert.Contains("agent type 'b'", warnings[1]);
+        AgentTypeCatalog.Default.WarnUnknownReferences([], [], warnings.Add);
+        Assert.Equal(2, warnings.Count);
+    }
 }

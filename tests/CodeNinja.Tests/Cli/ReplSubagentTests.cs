@@ -1735,6 +1735,66 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
+    public async Task UnknownTypeToolAndSkillNamesWarnAtStartupButTheTypeStaysSpawnable()
+    {
+        WriteTypeSkill("one");
+        WriteAgentType("broken", "tools: [Read, Bash(git:*), read]\nskills: [missing]\n");
+        WriteAgentType("valid", "tools: [Read, Skill]\nskills: [one]\n");
+        var parent = new Handler(Agent(new { description = "broken", prompt = "task", subagent_type = "broken" }));
+        var child = new Handler(Text("child done"));
+        using var repl = Create(parent, [child], AgentMode.Edit);
+        string stderr = _stderr.ToString();
+        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown tool 'Bash(git:*)'"));
+        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown tool 'read'"));
+        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown skill 'missing'"));
+        Assert.DoesNotContain("agent type 'valid'", stderr);
+        Assert.DoesNotContain("'Read'", stderr);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Single(child.Requests);
+        Assert.Contains("CUSTOM TYPE BODY", Prefix(child.Requests[0]));
+        var warnings = Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
+            .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
+            .Select(line => line.GetProperty("message").GetString()!).ToArray();
+        Assert.Equal(3, warnings.Length);
+        Assert.Contains(warnings, message => message.Contains("unknown skill 'missing'"));
+    }
+
+    [Fact]
+    public async Task UnknownTypeReferencesWarnOnResumeOfADeferredRepl()
+    {
+        string id;
+        using (var first = Create(new Handler(Text("first")), []))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("first"));
+            id = first.Session.SessionId;
+        }
+        WriteAgentType("broken", "tools: [Nope, Nope]\nskills: [missing]\n");
+        using var resumed = Create(new Handler(), [new Handler()], defer: true);
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.True(await resumed.ResumeAsync(id, null));
+        string stderr = _stderr.ToString();
+        Assert.Single(stderr.Split('\n'), line => line.Contains("agent type 'broken'") && line.Contains("unknown tool 'Nope'"));
+        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown skill 'missing'"));
+        var warnings = Lines(Path.Combine(Sessions, id + ".log.jsonl"))
+            .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
+            .Select(line => line.GetProperty("message").GetString()!).ToArray();
+        Assert.Equal(2, warnings.Length);
+        Assert.Contains("unknown tool 'Nope'", warnings[0]);
+        Assert.Contains("unknown skill 'missing'", warnings[1]);
+    }
+
+    [Fact]
+    public void McpToolNamesCountAsKnownTypeTools()
+    {
+        using var fixture = new StdioMcpFixture(annotations: new() { ["echo"] = true });
+        var settings = Settings() with { Mcp = new(new() { ["server"] = fixture.Settings }, ConnectTimeout: 3) };
+        WriteAgentType("mcp", "tools: [mcp__server__echo]\n");
+        using var repl = Create(new Handler(), [], settings: settings);
+        Assert.Contains("mcp__server__echo", repl.Tools.Select(t => t.Name));
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+    }
+
+    [Fact]
     public async Task HookRewrittenWriteIsRegatedAgainstNamedTypeScope()
     {
         WriteAgentType("writer", "mode: edit\ntools: [Write]\nwriteScope: [allowed.txt]\n");
@@ -1769,7 +1829,7 @@ public sealed class ReplSubagentTests : IDisposable
         var newChild = new Handler(Text("new"));
         using var repl = Create(parent, [oldChild, resumedParent, newChild]);
         string originalTools = PrefixHashes.Compute(repl.Tools, "", "").Tools;
-        WriteAgentType("special", body: "UPDATED BODY", description: "Updated metadata");
+        WriteAgentType("special", "tools: [Nope]\nskills: [missing]\n", body: "UPDATED BODY", description: "Updated metadata");
         Assert.False(await repl.ResumeAsync(id, "missing-profile"));
         Assert.Equal(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
         // Fail after the replacement catalog/tools have been prepared, before adoption commits.
@@ -1778,11 +1838,21 @@ public sealed class ReplSubagentTests : IDisposable
         factoryField.SetValue(repl, (Func<Profile, ISet<string>, IChatClient>)((_, _) => throw new IOException("replacement provider failed")));
         Assert.False(await repl.ResumeAsync(id, null));
         Assert.Equal(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.DoesNotContain("unknown skill", _stderr.ToString());
+        foreach (string sessionId in new[] { id, repl.Session.SessionId })
+        {
+            string logPath = Path.Combine(Sessions, sessionId + ".log.jsonl");
+            if (File.Exists(logPath))
+                Assert.DoesNotContain(Lines(logPath), line => line.GetProperty("kind").GetString() == "agent-warning");
+        }
         factoryField.SetValue(repl, originalFactory);
         Assert.Equal(0, await repl.RunOneShotAsync("old"));
         Assert.Contains("ORIGINAL BODY", Prefix(oldChild.Requests[0]));
         Assert.Contains("Original metadata", parent.Requests[0].GetProperty("tools").GetRawText());
         Assert.True(await repl.ResumeAsync(id, null));
+        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains("unknown tool 'Nope'"));
+        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains("unknown skill 'missing'"));
         Assert.NotEqual(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
         Assert.Equal(0, await repl.RunOneShotAsync("new"));
         Assert.Contains("UPDATED BODY", Prefix(newChild.Requests[0]));
