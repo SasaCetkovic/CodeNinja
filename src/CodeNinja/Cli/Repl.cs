@@ -723,8 +723,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             continuations++;
             stopHookActive = true;
 
+            // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
             string continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                ? stopResult.Reason
+                ? HookModels.EscapeContextTags(stopResult.Reason)
                 : "Stop hook continuation";
 
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);

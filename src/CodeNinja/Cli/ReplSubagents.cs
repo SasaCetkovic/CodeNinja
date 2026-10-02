@@ -201,7 +201,9 @@ public partial class Repl
             }
             var loop = new TurnLoop(child, bound.Pipeline, SilentChildTerminal.Instance, tools, invoker);
             var prefix = fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts);
-            var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks).ConfigureAwait(false);
+            // DW-97: escape only the model-facing prompt; routing above keeps the original text.
+            var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(prompt), prefix, cancellationToken, blocks)
+                .ConfigureAwait(false);
             int continuations = 0;
             int maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
             while (true)
@@ -236,8 +238,9 @@ public partial class Repl
                 var continuationBlocks = new List<string> { ForkModeContext(childGate) };
                 if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
                     continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
                 string continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                    ? stopResult.Reason : "SubagentStop hook continuation";
+                    ? HookModels.EscapeContextTags(stopResult.Reason) : "SubagentStop hook continuation";
                 result = await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
