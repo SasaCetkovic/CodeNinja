@@ -11,27 +11,33 @@ namespace CodeNinja.Tools;
 public static class BuiltInTools
 {
     /// <param name="searchRanker">Ranks the <c>Search</c> shortlist; null keeps Grep order (the composition root supplies it).</param>
+    /// <param name="symbolIndex">The index Search and Symbols share; null creates one (the composition root may pass its own
+    /// to share it with further Search instances).</param>
     public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null,
-        ISearchRanker? searchRanker = null)
+        ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
 
         bool respectIgnore = settings.Search?.RespectIgnore ?? false;
         // One index so Search and Symbols share the stamp-keyed definition cache.
-        var symbolIndex = new SymbolIndex();
+        symbolIndex ??= new SymbolIndex();
         return
         [
             new BashTool(projectRoot, settings.Tools?.Bash?.Timeout).Create(),
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore).Create(),
             new GlobTool(projectRoot, respectIgnore).Create(),
-            new SearchTool(projectRoot, respectIgnore, ranker: searchRanker, symbolIndex: symbolIndex).Create(),
+            CreateSearch(projectRoot, settings, searchRanker, symbolIndex),
             new SymbolsTool(projectRoot, symbolIndex).Create(),
             WriteTool.Create(),
             EditingTool(editFormat)
         ];
     }
+
+    /// <summary>The session's <c>Search</c> tool; child sessions build theirs here too, so both stay configured alike.</summary>
+    internal static ToolFunction CreateSearch(string projectRoot, Settings settings, ISearchRanker? ranker, SymbolIndex symbolIndex) =>
+        new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex).Create();
 
     /// <summary>
     /// Resolves a profile's <c>editFormat</c> to its editing tool: <c>searchReplace</c> (or unset) → <c>Edit</c>.

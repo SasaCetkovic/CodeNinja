@@ -30,6 +30,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly JevDecisions _jevDecisions;
     private readonly JevSkillHinter _skillHinter;
     private readonly JevAskBrake _askBrake;
+    // Shared by the session's Search and Symbols tools and by each child's Search tool (one definition cache).
+    private readonly SymbolIndex _symbolIndex = new();
 
     private Profile _currentProfile;
     private string _profileName;
@@ -276,7 +278,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat,
-                    searchRanker)
+                    searchRanker, _symbolIndex)
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
             _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;

@@ -5,8 +5,10 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Jev;
 using CodeNinja.Prompts;
 using CodeNinja.Providers;
+using CodeNinja.Search;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
@@ -153,7 +155,10 @@ public partial class Repl
             profile = profileName, effort = profile.ReasoningEffort,
             profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
         });
-        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
+        // DW-81: the child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
+        var childJev = _jevDecisions.WithDiagnostics(diagnostics);
+        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics,
+            askBrake: new JevAskBrake(childJev));
         var hookIdentity = new HookAgentIdentity(
             SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
             AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
@@ -165,8 +170,15 @@ public partial class Repl
             message => diagnostics.Write("skill-warning", new { message }),
             () => child.Transcript,
             description: _tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
-        // The same schemas and shared MCP handles are retained; only the stateful Skill delegate is replaced.
-        var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
+        var searchTool = BuiltInTools.CreateSearch(_projectRoot, _settings, new JevSearchRanker(childJev, _projectRoot), _symbolIndex);
+        // The same schemas and shared MCP handles are retained; only the stateful Skill delegate and the Search tool
+        // (whose ranker logs to the child) are replaced.
+        var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name switch
+        {
+            SkillActivation.Name => skillTool,
+            SearchTool.Name => searchTool,
+            _ => t
+        }));
         int toolCount = 0;
         string outcome = "failed";
         var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics);

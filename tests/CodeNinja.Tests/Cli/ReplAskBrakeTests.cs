@@ -106,9 +106,11 @@ public sealed class ReplAskBrakeTests : IDisposable
     private static List<(string State, IReadOnlyList<JevQuestion> Questions)> BrakeRequests(RecordingJevClient client) =>
         client.Requests.Where(r => r.Questions.Any(q => q.Id == AskBrakePoint.RiskyQuestionId)).ToList();
 
-    private static List<JsonElement> BrakeEvents(Repl repl, string sessions)
+    private static List<JsonElement> BrakeEvents(Repl repl, string sessions) => BrakeEvents(repl.Session.SessionId, sessions);
+
+    private static List<JsonElement> BrakeEvents(string sessionId, string sessions)
     {
-        string path = Path.Combine(sessions, repl.Session.SessionId + ".log.jsonl");
+        string path = Path.Combine(sessions, sessionId + ".log.jsonl");
         return File.Exists(path)
             ? File.ReadLines(path)
                 .Select(line => JsonDocument.Parse(line).RootElement.Clone())
@@ -207,5 +209,14 @@ public sealed class ReplAskBrakeTests : IDisposable
         Assert.Equal(2, child.Requests.Count);
         Assert.Equal("tool call blocked: " + AskBrakePoint.DenyReason("Confirm deploy"), ToolResult(child.Requests[^1], "child-deploy"));
         Assert.Single(BrakeRequests(client));
+
+        // DW-81: the child's decision lands in the child session log, not the parent's.
+        string childId = repl.Session.SessionId + ".1";
+        var jev = Assert.Single(BrakeEvents(childId, Sessions));
+        Assert.Equal(childId, jev.GetProperty("session").GetString());
+        Assert.True(jev.GetProperty("chosen").GetBoolean());
+        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal(0.95, jev.GetProperty("confidence").GetDouble());
+        Assert.Empty(BrakeEvents(repl, Sessions));
     }
 }

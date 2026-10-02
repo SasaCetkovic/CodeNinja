@@ -75,6 +75,12 @@ public sealed class JevDecisions
     }
 
     /// <summary>
+    /// A runner with the same client and settings that logs its <c>jev</c> events to <paramref name="diagnostics"/>,
+    /// so one runner configuration can serve several sessions, each with its own log sink.
+    /// </summary>
+    public JevDecisions WithDiagnostics(IHookDiagnostics? diagnostics) => new(_client, _settings, diagnostics);
+
+    /// <summary>
     /// True when a client is configured. It does not reflect <c>jev.&lt;point&gt;.enabled</c>; without a client every
     /// decision for an enabled point falls back with <c>no-key</c>.
     /// </summary>
