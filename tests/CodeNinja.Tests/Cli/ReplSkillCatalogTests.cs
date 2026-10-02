@@ -133,6 +133,25 @@ public sealed class ReplSkillCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task StartupSkillDiscoveryWarningsReachStderrAndTheNewSessionLog()
+    {
+        string invalid = Write(Native, "broken", "description");
+        File.WriteAllText(invalid, "missing frontmatter");
+        Write(Native, "healthy", "usable metadata");
+        var errors = new StringWriter();
+        var handler = new Handler();
+        using var repl = Create(handler, errors: errors);
+        Assert.Equal(0, await repl.RunOneShotAsync("hello"));
+        string warning = Assert.Single(errors.ToString().Split('\n'),
+            line => line.StartsWith("warning: cannot discover skill at")).TrimEnd('\r');
+        Assert.Contains(invalid, warning);
+        var logged = Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
+            .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "skill-warning")
+            .Select(line => line.GetProperty("message").GetString()!).ToArray();
+        Assert.Equal(warning, Assert.Single(logged));
+    }
+
+    [Fact]
     public async Task TurnsAndProfileSwitchFreezeCatalogBytesAndPersistTheSameCatalogHash()
     {
         Write(Native, "stable", "original description");

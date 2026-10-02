@@ -286,7 +286,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
                 : deferRepoMap ? (RepoMapSnapshot.Empty, null)
                 : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
-            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills(_terminal.WriteError);
+            // DW-96: startup skill warnings go to stderr and are buffered with the startup agent warnings, so they
+            // drain into the new session log when _mcpDiagnostics binds.
+            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills(SkillWarningSink(_earlyDiagnostics));
             if (!deferRepoMap) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
