@@ -68,8 +68,18 @@ public static class HookModels
         {
             content = content[..^1];
         }
-        content = ClosingTagPattern.Replace(content, m => "<\\/" + m.Groups[1].Value);
-        return "<cn-context kind=\"hook\">\n" + content + "\n</cn-context>";
+        return "<cn-context kind=\"hook\">\n" + EscapeContextClosingTags(content) + "\n</cn-context>";
+    }
+
+    /// <summary>
+    /// Rewrites every closing <c>&lt;/cn-context</c> sequence in <paramref name="content"/> (matched
+    /// case-insensitively) to <c>&lt;\/cn-context</c>, keeping its original casing, so content wrapped in a
+    /// <c>&lt;cn-context&gt;</c> block cannot close it early. Opening tags and other markup are left untouched.
+    /// </summary>
+    public static string EscapeContextClosingTags(string content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return ClosingTagPattern.Replace(content, m => "<\\/" + m.Groups[1].Value);
     }
 
     private static readonly System.Text.RegularExpressions.Regex ClosingTagPattern = new(

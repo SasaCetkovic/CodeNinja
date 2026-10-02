@@ -1,3 +1,5 @@
+using CodeNinja.Hooks;
+
 namespace CodeNinja.Tools;
 
 /// <summary>
@@ -70,7 +72,9 @@ public static class AgentModes
 
     /// <summary>
     /// The <c>&lt;cn-context kind="plan"&gt;</c> block carrying an accepted plan's full content (FR17); one trailing
-    /// newline of the content is dropped so no blank line precedes the closing tag.
+    /// newline of the content is dropped so no blank line precedes the closing tag. Any closing
+    /// <c>&lt;/cn-context</c> sequence inside the content is escaped via
+    /// <see cref="HookModels.EscapeContextClosingTags"/> so the plan cannot close the block early.
     /// </summary>
     public static string PlanContextBlock(string content)
     {
@@ -83,6 +87,6 @@ public static class AgentModes
         {
             content = content[..^1];
         }
-        return "<cn-context kind=\"plan\">\n" + content + "\n</cn-context>";
+        return "<cn-context kind=\"plan\">\n" + HookModels.EscapeContextClosingTags(content) + "\n</cn-context>";
     }
 }
