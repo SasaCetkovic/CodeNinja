@@ -9,10 +9,13 @@ namespace CodeNinja.Session;
 /// <summary>
 /// Hashes of the stable-prefix parts recorded in the session file (AD-14). Each hash is the lowercase hex
 /// SHA-256 of the part's UTF-8 text; absent parts (type prompt, skill catalog, optional repo map) hash the empty text.
+/// <see cref="ProjectRoot"/> hashes the project-root line (DW-112); a session file written before that part existed
+/// has no <c>projectRoot</c> key, which reads as <see cref="EmptyHash"/>.
 /// </summary>
 public sealed record PrefixHashes(
     string Tools,
     string Variant,
+    string ProjectRoot,
     string TypePrompt,
     string Instructions,
     string Catalog,
@@ -20,12 +23,22 @@ public sealed record PrefixHashes(
 {
     public static readonly string EmptyHash = Hash(string.Empty);
 
-    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "")
+    /// <summary>
+    /// Hashes every part of <paramref name="parts"/>, so no part is dropped.
+    /// </summary>
+    public static PrefixHashes Compute(IEnumerable<AITool> tools, PrefixParts parts)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        return Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt, parts.ProjectRoot);
+    }
+
+    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "", string projectRootText = "")
     {
         ArgumentNullException.ThrowIfNull(tools);
         return new PrefixHashes(
             Tools: Hash(CanonicalToolsJson(tools)),
             Variant: Hash(variantText ?? string.Empty),
+            ProjectRoot: Hash(projectRootText ?? string.Empty),
             TypePrompt: Hash(typePromptText ?? string.Empty),
             Instructions: Hash(instructionsText ?? string.Empty),
             Catalog: Hash(catalogText ?? string.Empty),
@@ -34,7 +47,7 @@ public sealed record PrefixHashes(
 
     /// <summary>
     /// Names of the parts whose hash differs from <paramref name="other"/>, in the fixed order
-    /// tools, variant, typePrompt, instructions, catalog, repoMap.
+    /// tools, variant, projectRoot, typePrompt, instructions, catalog, repoMap.
     /// </summary>
     public IReadOnlyList<string> ChangedParts(PrefixHashes other)
     {
@@ -42,6 +55,7 @@ public sealed record PrefixHashes(
         var changed = new List<string>();
         if (Tools != other.Tools) changed.Add("tools");
         if (Variant != other.Variant) changed.Add("variant");
+        if (ProjectRoot != other.ProjectRoot) changed.Add("projectRoot");
         if (TypePrompt != other.TypePrompt) changed.Add("typePrompt");
         if (Instructions != other.Instructions) changed.Add("instructions");
         if (Catalog != other.Catalog) changed.Add("catalog");
@@ -53,12 +67,18 @@ public sealed record PrefixHashes(
     {
         ["tools"] = Tools,
         ["variant"] = Variant,
+        ["projectRoot"] = ProjectRoot,
         ["typePrompt"] = TypePrompt,
         ["instructions"] = Instructions,
         ["catalog"] = Catalog,
         ["repoMap"] = RepoMap
     };
 
+    /// <summary>
+    /// Reads a recorded <c>prefix</c> object. Every part is required except <c>projectRoot</c>, which session files
+    /// written before DW-112 lack: a missing one reads as <see cref="EmptyHash"/>, so it reports as changed on resume.
+    /// A present part that is not a string throws <see cref="FormatException"/>.
+    /// </summary>
     public static PrefixHashes FromJson(JsonElement element)
     {
         string Get(string name) =>
@@ -66,7 +86,13 @@ public sealed record PrefixHashes(
                 ? value.GetString()!
                 : throw new FormatException($"prefix is missing '{name}'");
 
-        return new PrefixHashes(Get("tools"), Get("variant"), Get("typePrompt"), Get("instructions"), Get("catalog"), Get("repoMap"));
+        string GetOptional(string name) =>
+            !element.TryGetProperty(name, out var value) ? EmptyHash
+            : value.ValueKind == JsonValueKind.String ? value.GetString()!
+            : throw new FormatException($"prefix '{name}' is not a string");
+
+        return new PrefixHashes(Get("tools"), Get("variant"), GetOptional("projectRoot"), Get("typePrompt"), Get("instructions"),
+            Get("catalog"), Get("repoMap"));
     }
 
     public static string Hash(string text) =>

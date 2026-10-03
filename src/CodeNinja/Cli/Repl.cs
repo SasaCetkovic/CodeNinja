@@ -969,7 +969,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         PrefixHashes? recordedPrefix = _recordedPrefix;
         if (_store.IsCreated)
         {
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
+            var hashes = PrefixHashes.Compute(_tools, parts);
             PrefixHashes? prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
             try
             {
@@ -1186,7 +1186,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             agentCatalog.WarnUnknownReferences(tools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var hashes = PrefixHashes.Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog);
+            var hashes = PrefixHashes.Compute(tools, parts);
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
@@ -1387,8 +1387,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
 
-    private PrefixHashes CurrentPrefixHashes() =>
-        PrefixHashes.Compute(_tools, _prefixParts.Variant, _prefixParts.Instructions, _prefixParts.RepoMap, _prefixParts.Catalog);
+    private PrefixHashes CurrentPrefixHashes() => PrefixHashes.Compute(_tools, _prefixParts);
 
     internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
     {

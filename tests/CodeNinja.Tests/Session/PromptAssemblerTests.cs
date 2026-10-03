@@ -36,6 +36,87 @@ public class PromptAssemblerTests
         Assert.Equal(parts.RepoMap, PromptAssembler.BuildStablePrefix(new PrefixParts("", "", parts.RepoMap)).Text);
     }
 
+    private static string RootLine(string root) =>
+        "The project root is `" + root + "`. `Read`, `Edit`, `Write` and `Symbols` take an absolute `file_path`; " +
+        "for a project file, that is a path under this root. Never pass a relative path.";
+
+    [Fact]
+    public void ProjectRootLine_IsExact_ComesDirectlyAfterTheVariant_AndIgnoresATrailingSeparator()
+    {
+        string tempProject = Directory.CreateTempSubdirectory("prompt_root_").FullName;
+        string emptyHome = Path.Combine(tempProject, "no-home");
+        try
+        {
+            var profile = new Profile(
+                ModelId: "glm-5.3",
+                Provider: new ProviderSettings("https://example.com", "key"),
+                Protocol: "chat-completions",
+                PromptVariant: "glm");
+
+            var parts = PromptAssembler.BuildPrefixParts(tempProject, profile, emptyHome);
+            Assert.Equal(RootLine(tempProject), parts.ProjectRoot);
+            Assert.Equal(parts, PromptAssembler.BuildPrefixParts(tempProject + Path.DirectorySeparatorChar, profile, emptyHome));
+
+            // Variant, a blank line, the root line, a blank line, then the rest.
+            File.WriteAllText(Path.Combine(tempProject, "AGENTS.md"), "PROJECT INSTRUCTIONS");
+            string text = PromptAssembler.BuildStablePrefix(tempProject, profile, emptyHome).Text;
+            Assert.Equal(PromptVariants.GetVariant("glm").Trim() + "\n\n" + RootLine(tempProject) + "\n\nPROJECT INSTRUCTIONS", text);
+            Assert.Single(text.Split(RootLine(tempProject)).Skip(1));
+        }
+        finally
+        {
+            Directory.Delete(tempProject, true);
+        }
+    }
+
+    [Fact]
+    public void AllSixPartsJoinInOrder_AndTheProjectRootHasItsOwnHash()
+    {
+        var parts = new PrefixParts("variant", "instructions", "map", "catalog", "type", "root");
+        Assert.Equal("variant\n\nroot\n\ntype\n\ninstructions\n\ncatalog\n\nmap", PromptAssembler.BuildStablePrefix(parts).Text);
+        Assert.Equal("root", PromptAssembler.BuildStablePrefix(new PrefixParts("", "", ProjectRoot: "root")).Text);
+        Assert.Equal("variant\n\ntype", PromptAssembler.BuildStablePrefix(new PrefixParts("variant", "", TypePrompt: "type")).Text);
+
+        // The PrefixParts overload hashes every part.
+        var hashes = PrefixHashes.Compute([], parts);
+        Assert.Equal(PrefixHashes.Compute([], "variant", "instructions", "map", "catalog", "type", "root"), hashes);
+        Assert.Equal(PrefixHashes.Hash("root"), hashes.ProjectRoot);
+        Assert.Equal(PrefixHashes.Hash("type"), hashes.TypePrompt);
+
+        var withoutRoot = PrefixHashes.Compute([], parts with { ProjectRoot = "" });
+        Assert.Equal(PrefixHashes.EmptyHash, withoutRoot.ProjectRoot);
+        Assert.Equal(["projectRoot"], withoutRoot.ChangedParts(hashes));
+        Assert.Equal(["variant", "projectRoot", "typePrompt"],
+            PrefixHashes.Compute([], parts with { Variant = "v2", ProjectRoot = "r2", TypePrompt = "t2" }).ChangedParts(hashes));
+
+        var json = hashes.ToJson();
+        Assert.Equal(["tools", "variant", "projectRoot", "typePrompt", "instructions", "catalog", "repoMap"], json.Select(p => p.Key));
+        Assert.Equal(hashes, PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(json)));
+    }
+
+    [Fact]
+    public void FromJson_MissingProjectRootReadsAsEmptyHash_NonStringThrows_OtherPartsStayRequired()
+    {
+        var hashes = PrefixHashes.Compute([], new PrefixParts("variant", "instructions", ProjectRoot: "root"));
+
+        var old = hashes.ToJson();
+        Assert.True(old.Remove("projectRoot"));
+        var read = PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(old));
+        Assert.Equal(hashes with { ProjectRoot = PrefixHashes.EmptyHash }, read);
+        Assert.Equal(["projectRoot"], read.ChangedParts(hashes));
+
+        foreach (var malformed in new System.Text.Json.Nodes.JsonNode?[] { 5, null })
+        {
+            var json = hashes.ToJson();
+            json["projectRoot"] = malformed;
+            Assert.Throws<FormatException>(() => PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(json)));
+        }
+
+        var noCatalog = hashes.ToJson();
+        Assert.True(noCatalog.Remove("catalog"));
+        Assert.Throws<FormatException>(() => PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(noCatalog)));
+    }
+
     [Fact]
     public void BuildStablePrefix_ContainsPromptVariant_StrictToolRules_AndLanguageDirective()
     {
@@ -196,6 +277,13 @@ public class PromptAssemblerTests
         {
             Assert.DoesNotContain("`" + foreign + "`", text);
         }
+    }
+
+    [Theory]
+    [MemberData(nameof(Variants))]
+    public void ShippedPromptVariants_LeaveTheProjectRootToThePrefix(string variant)
+    {
+        Assert.DoesNotContain("learn the project root", PromptVariants.GetVariant(variant));
     }
 
     [Fact]

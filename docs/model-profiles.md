@@ -200,7 +200,7 @@ profile.
   accepted `top_k` for Qwen3.8. All of this rests on one or two runs per model.
 - **Reasoning effort:** `high` for all four. DeepSeek moved from `medium` to `high` because the model's template
   accepts only low/high/xhigh/max (Together rejects `medium`).
-- **Prompt variants:** rewritten as short, strict rules (15 lines each). They act through tools rather than guessing,
+- **Prompt variants:** rewritten as short, strict rules (15 lines each at the time). They act through tools rather than guessing,
   call only listed tools with their exact argument names, prefer `Search`/`Grep`/`Glob`/`Symbols` over `Bash` to find
   code, read before `Edit`, keep `old_string` exact and unique, emit a call when they announce one, and do not retry
   failed or blocked calls unchanged. They also carry a language directive: respond, and write code comments, in the
@@ -210,11 +210,16 @@ profile.
   - DeepSeek: be brief between tool calls.
   - Kimi: tool calls go in the tool-call field, never inside reasoning or text.
   - Qwen: no XML or `<tool_call>` text in answers.
-- **`file_path` rule, tuned from the runs:** the variants now tell the model to learn the project root from a
+- **`file_path` rule, tuned from the runs:** the variants then told the model to learn the project root from a
   `Glob`/`Grep` result or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and
   DeepSeek's from 3 to 1. GLM and Qwen still guessed (3 and 2 failures). The prompt alone does not fix this. The
   lasting fix belongs in the tools or the context: give the model the project root, or accept project-relative paths
   like `Grep`/`Glob`/`Search` do. That is recorded as deferred work.
+  - **Superseded by DW-112:** the stable prefix now gives the model the project root. Directly after the variant, the
+    system message says ``The project root is `<root>`. `Read`, `Edit`, `Write` and `Symbols` take an absolute
+    `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line
+    above was removed from all four variants (now 14 lines each). The tools still require absolute paths. The run
+    results above predate the change.
 - **Extras:** the Fireworks profiles drop `preserve_thinking` (HTTP 400) and keep every other vendor extra. No other
   quirk flag was needed.
 

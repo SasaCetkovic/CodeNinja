@@ -255,7 +255,7 @@ public sealed class ReplResumeTests : IDisposable
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, CreateSettings().Profiles!["ds"]);
         using (var probe = CreateRepl(new ScriptedHandler(), ""))
         using (var store = SessionStore.Create(_sessionFolder, id,
-            () => new SessionHeader(id, _projectRoot, "ds", PrefixHashes.Compute(probe.Tools, parts.Variant, parts.Instructions))))
+            () => new SessionHeader(id, _projectRoot, "ds", PrefixHashes.Compute(probe.Tools, parts))))
         {
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "look")));
             store.AppendUnit(new AssistantExchangeUnit(
@@ -458,6 +458,36 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Contains("instructions", log);
 
         // Resuming again with nothing changed reports nothing.
+        var stderr2 = new StringWriter();
+        using var again = CreateRepl(new ScriptedHandler(), "", stderr: stderr2);
+        Assert.True(again.Resume(id, null));
+        Assert.DoesNotContain("prefix changed", stderr2.ToString());
+    }
+
+    [Fact]
+    public void Resume_HeaderWithoutProjectRoot_Succeeds_ReportsProjectRoot_AndAppendsPrefixEvent()
+    {
+        var (id, path, persisted) = PersistToolSession();
+        // A session file written before DW-112: its header's prefix has no projectRoot hash.
+        var lines = File.ReadAllLines(path);
+        var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
+        Assert.True(header["prefix"]!.AsObject().Remove("projectRoot"));
+        lines[0] = header.ToJsonString();
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+
+        var stderr = new StringWriter();
+        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr))
+        {
+            Assert.True(repl.Resume(id, null), stderr.ToString());
+            Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
+        }
+
+        Assert.Contains("prefix changed: projectRoot (first request won't hit the cache)", stderr.ToString());
+        var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
+        Assert.Equal(PrefixHashes.Hash(PromptAssembler.BuildPrefixParts(_projectRoot, CreateSettings().Profiles!["ds"]).ProjectRoot),
+            prefixEvent.GetProperty("prefix").GetProperty("projectRoot").GetString());
+
+        // The appended event is now the recorded prefix, so resuming again reports nothing.
         var stderr2 = new StringWriter();
         using var again = CreateRepl(new ScriptedHandler(), "", stderr: stderr2);
         Assert.True(again.Resume(id, null));

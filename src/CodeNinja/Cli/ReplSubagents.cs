@@ -303,7 +303,7 @@ public partial class Repl
                 _childNumbers[parentId] = highest = Math.Max(highest, diskHighest);
                 _childNumbersToRefresh.Remove(parentId);
             }
-            var hashes = PrefixHashes.Compute(_tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt);
+            var hashes = PrefixHashes.Compute(_tools, parts);
             while (true)
             {
                 // Advance under the reservation lock, even if another process owns the candidate.

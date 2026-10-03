@@ -103,8 +103,10 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         string prefix = Prefix(Assert.Single(handler.Bodies));
         Assert.EndsWith("PROJECT INSTRUCTIONS\n\n" + expected + "\n\n" + map.Text, prefix);
+        string rootSpan = "`" + Project + "`";
+        string withoutRoot = prefix.Remove(prefix.IndexOf(rootSpan, StringComparison.Ordinal), rootSpan.Length);
         foreach (string privateText in new[] { "PRIVATE SKILL BODY", "PRIVATE RESOURCE", "LOWER PRIORITY", _root })
-            Assert.DoesNotContain(privateText, prefix);
+            Assert.DoesNotContain(privateText, withoutRoot);
         Assert.Empty(errors.ToString());
         repl.Dispose();
         Assert.Equal(PrefixHashes.Hash(expected), Assert.Single(RecordedPrefixes(repl.SessionFilePath)).GetProperty("catalog").GetString());

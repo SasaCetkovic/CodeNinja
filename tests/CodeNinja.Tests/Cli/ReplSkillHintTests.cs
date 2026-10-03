@@ -18,7 +18,8 @@ public sealed class ReplSkillHintTests : IDisposable
     private const string HintLine =
         "<cn-context kind=\"skill-hint\">The \"pdf\" skill looks relevant to this request; activate it with the Skill tool if it applies.</cn-context>";
 
-    private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-skill-hint-").FullName;
+    // The prefix names the project root (DW-112), so the folder name must not contain the "skill-hint" block kind.
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-hint-").FullName;
     private string Project => Path.Combine(_root, "project");
     private string Home => Path.Combine(_root, "home");
     private string Xdg => Path.Combine(_root, "xdg");

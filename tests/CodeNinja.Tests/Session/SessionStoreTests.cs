@@ -69,7 +69,7 @@ public sealed class SessionStoreTests : IDisposable
         Assert.False(h.TryGetProperty("spawnCallId", out _));
         var prefix = h.GetProperty("prefix");
         Assert.Equal(
-            ["tools", "variant", "typePrompt", "instructions", "catalog", "repoMap"],
+            ["tools", "variant", "projectRoot", "typePrompt", "instructions", "catalog", "repoMap"],
             prefix.EnumerateObject().Select(p => p.Name));
         Assert.Equal(PrefixHashes.Hash(""), prefix.GetProperty("repoMap").GetString());
 

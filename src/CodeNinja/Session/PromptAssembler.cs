@@ -9,12 +9,13 @@ namespace CodeNinja.Session;
 /// Assembles the byte-stable prefix held outside the transcript (AD-5, AD-13).
 /// The prefix is one system message consisting of:
 /// 1. The profile's prompt variant
-/// 2. The optional child/type prompt
-/// 3. AGENTS.md from the project root (if present)
-/// 4. CLAUDE.md from the project root (if present)
-/// 5. ~/.claude/CLAUDE.md from the user profile (if present)
-/// 6. The frozen skill metadata catalog (if supplied and nonempty)
-/// 7. The frozen, budgeted repository map (if supplied and nonempty)
+/// 2. The project-root line: the canonical absolute project root, and the absolute <c>file_path</c> rule (DW-112)
+/// 3. The optional child/type prompt
+/// 4. AGENTS.md from the project root (if present)
+/// 5. CLAUDE.md from the project root (if present)
+/// 6. ~/.claude/CLAUDE.md from the user profile (if present)
+/// 7. The frozen skill metadata catalog (if supplied and nonempty)
+/// 8. The frozen, budgeted repository map (if supplied and nonempty)
 /// Nested instruction files in subdirectories are explicitly not loaded in v1.
 /// </summary>
 public static class PromptAssembler
@@ -41,13 +42,15 @@ public static class PromptAssembler
     }
 
     /// <summary>
-    /// Joins the prefix parts into one system message: variant, optional child/type prompt, instructions, catalog, then map.
+    /// Joins the prefix parts into one system message: variant, project-root line, optional child/type prompt,
+    /// instructions, catalog, then map. Parts are separated by a blank line; empty parts are skipped.
     /// </summary>
     public static ChatMessage BuildStablePrefix(PrefixParts parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
-        var sections = new List<string>(5);
+        var sections = new List<string>(6);
         if (parts.Variant.Length > 0) sections.Add(parts.Variant);
+        if (parts.ProjectRoot.Length > 0) sections.Add(parts.ProjectRoot);
         if (parts.TypePrompt.Length > 0) sections.Add(parts.TypePrompt);
         if (parts.Instructions.Length > 0) sections.Add(parts.Instructions);
         if (parts.Catalog.Length > 0) sections.Add(parts.Catalog);
@@ -57,7 +60,7 @@ public static class PromptAssembler
 
     /// <summary>
     /// Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
-    /// the trimmed prompt variant, joined instruction files, and supplied frozen catalog and map.
+    /// the trimmed prompt variant, the project-root line, joined instruction files, and supplied frozen catalog and map.
     /// </summary>
     public static PrefixParts BuildPrefixParts(
         string projectRoot,
@@ -90,7 +93,19 @@ public static class PromptAssembler
             AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
         }
 
-        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt);
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt,
+            ProjectRootLine(projectRoot));
+    }
+
+    /// <summary>
+    /// The byte-stable project-root line (DW-112). The canonical root (full path, trailing separator trimmed) is
+    /// inserted verbatim, never escaped, because the path-taking tools need its exact bytes.
+    /// </summary>
+    private static string ProjectRootLine(string projectRoot)
+    {
+        string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
+        return $"The project root is `{root}`. `Read`, `Edit`, `Write` and `Symbols` take an absolute `file_path`; " +
+            "for a project file, that is a path under this root. Never pass a relative path.";
     }
 
     private static void AddFile(List<string> sections, string path)
@@ -107,6 +122,8 @@ public static class PromptAssembler
 }
 
 /// <summary>
-/// Stable-prefix part texts, with optional frozen repository map and skill catalog.
+/// Stable-prefix part texts, with optional frozen repository map and skill catalog. <see cref="ProjectRoot"/> is the
+/// project-root line; it is last only so that positional construction stays source-compatible, and is joined second.
 /// </summary>
-public sealed record PrefixParts(string Variant, string Instructions, string RepoMap = "", string Catalog = "", string TypePrompt = "");
+public sealed record PrefixParts(string Variant, string Instructions, string RepoMap = "", string Catalog = "", string TypePrompt = "",
+    string ProjectRoot = "");

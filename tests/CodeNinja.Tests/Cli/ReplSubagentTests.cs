@@ -430,19 +430,34 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.NotSame(_clients[0].Ids, _clients[1].Ids);
         Assert.True(child.Disposed);
         Assert.False(parent.Disposed);
+        // DW-112: parent and child state the project root once, directly after their variant; the child's type
+        // prompt follows it.
+        string rootLine = "The project root is `" + Project + "`. `Read`, `Edit`, `Write` and `Symbols` take an absolute " +
+            "`file_path`; for a project file, that is a path under this root. Never pass a relative path.";
+        string parentPrefix = Prefix(parent.Requests[0]);
+        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n" + rootLine + "\n\nPROJECT INSTRUCTIONS", parentPrefix);
+        Assert.Single(parentPrefix.Split(rootLine).Skip(1));
+        string childPrefix = Prefix(child.Requests[0]);
+        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n" + rootLine + "\n\n" + ChildPrompt + "\n\n", childPrefix);
+        Assert.Single(childPrefix.Split(rootLine).Skip(1));
         string parentId = repl.Session.SessionId;
         string childPath = Path.Combine(Sessions, parentId + ".1.jsonl");
         var (store, loaded) = SessionStore.Open(childPath);
+        string childRootHash;
         using (store)
         {
             Assert.Equal(parentId, loaded.Header.ParentId);
             Assert.Equal("spawn", loaded.Header.SpawnCallId);
             Assert.Equal(parentId + ".1", loaded.Header.SessionId);
             Assert.Equal(PrefixHashes.Hash(ChildPrompt), loaded.Header.Prefix.TypePrompt);
+            Assert.Equal(PrefixHashes.Hash(rootLine), loaded.Header.Prefix.ProjectRoot);
+            childRootHash = loaded.Header.Prefix.ProjectRoot;
             Assert.DoesNotContain("PARENT PRIVATE", string.Concat(loaded.Units.SelectMany(u => u.Messages).Select(m => m.Text)));
         }
         repl.Dispose();
-        var spawned = Assert.Single(Lines(repl.SessionFilePath), line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned");
+        var parentLines = Lines(repl.SessionFilePath);
+        Assert.Equal(childRootHash, parentLines[0].GetProperty("prefix").GetProperty("projectRoot").GetString());
+        var spawned = Assert.Single(parentLines, line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned");
         Assert.Equal(parentId + ".1", spawned.GetProperty("childId").GetString());
         Assert.Equal("spawn", spawned.GetProperty("spawnCallId").GetString());
     }
