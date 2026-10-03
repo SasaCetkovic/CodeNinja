@@ -352,7 +352,54 @@ public sealed class ToolInvokerTests : IDisposable
     // Unchanged: an enum at a sibling location of the same depth does not move the reported location.
     [InlineData("""{"type":"object","properties":{"a":{"type":"string"},"b":{"enum":["p"]}}}""", """{"a":1,"b":"z"}""",
         "/a: Value is \"integer\" but should be \"string\"")]
-    public async Task SchemaFailure_EnumPrecedence_ReportsEnumOnlyWhenItCausedTheFailure(string schema, string argumentsJson, string expected)
+    public Task SchemaFailure_EnumPrecedence_ReportsEnumOnlyWhenItCausedTheFailure(string schema, string argumentsJson, string expected) =>
+        AssertProbeSchemaFailure(schema, argumentsJson, expected);
+
+    [Theory]
+    // DW-131 probe 1: a nested enum under not names the forbidden value; the missing required property decided the failure.
+    [InlineData("""{"type":"object","properties":{"y":{"type":"object","required":["m"],"not":{"properties":{"k":{"type":"integer","enum":[1]}}}}}}""", """{"y":{"k":"s"}}""",
+        "/y: Required properties [\"m\"] are not present")]
+    // DW-131 probe 2: the forbidden enum sits at /y/z; the missing required "k" is reported at /y.
+    [InlineData("""{"type":"object","properties":{"y":{"type":"object","required":["k"],"not":{"properties":{"z":{"enum":[1]}}}}}}""", """{"y":{"z":2}}""",
+        "/y: Required properties [\"k\"] are not present")]
+    // The failing branch of a passing anyOf/oneOf did not decide the failure.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"object"}],"required":["m"]}}}""", """{"y":{"k":2}}""",
+        "/y: Required properties [\"m\"] are not present")]
+    [InlineData("""{"type":"object","properties":{"y":{"oneOf":[{"properties":{"k":{"enum":[1]}}},{"type":"object"}],"required":["m"]}}}""", """{"y":{"k":2}}""",
+        "/y: Required properties [\"m\"] are not present")]
+    // A oneOf that matched too many branches reports its own summary, not the failing branch.
+    [InlineData("""{"type":"object","properties":{"y":{"oneOf":[{"properties":{"k":{"enum":[1]}}},{"type":"object"},{"type":"object"}]}}}""", """{"y":{"k":2}}""",
+        "/y: Expected 1 matching subschema but found 2")]
+    // A passing anyOf under items: the sibling branch is matched at the same item location.
+    [InlineData("""{"type":"object","properties":{"y":{"items":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"object"}],"required":["m"]}}}}""", """{"y":[{"k":2}]}""",
+        "/y/0: Required properties [\"m\"] are not present")]
+    // A failing if subschema only selects then/else.
+    [InlineData("""{"type":"object","properties":{"y":{"if":{"properties":{"k":{"enum":[1]}}},"then":{"required":["a"]},"required":["m"]}}}""", """{"y":{"k":2}}""",
+        "/y: Required properties [\"m\"] are not present")]
+    // A contains item that does not match is not a failure while another item matches.
+    [InlineData("""{"type":"object","properties":{"y":{"type":"array","contains":{"properties":{"k":{"enum":[1]}}},"minItems":3}}}""", """{"y":[{"k":2},{"k":1}]}""",
+        "/y: Value should have at least 3 items")]
+    // A failing then subschema is dropped too, so the if owner's summary is reported.
+    [InlineData("""{"type":"object","properties":{"y":{"if":{"required":["a"]},"then":{"properties":{"b":{"type":"string"}}}}}}""", """{"y":{"a":1,"b":2}}""",
+        "/y: The if condition passed, but the then schema did not")]
+    // The deeper else error is dropped like then's; this summary wording is JsonSchema.Net 9.4.0's own.
+    [InlineData("""{"type":"object","properties":{"y":{"if":{"required":["a"]},"else":{"properties":{"b":{"type":"string"}}}}}}""", """{"y":{"b":2}}""",
+        "/y: The if subschema failed, but the else subschema passed")]
+    // A passing item's valid branch must not drop another item's failed anyOf.
+    [InlineData("""{"type":"object","properties":{"y":{"items":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"string"}]}}}}""", """{"y":["s",{"k":2}]}""",
+        "/y/1/k: Value should match one of [1]")]
+    [InlineData("""{"type":"object","properties":{"y":{"items":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"string"}]}}}}""", """{"y":[{"k":2},"s"]}""",
+        "/y/0/k: Value should match one of [1]")]
+    // A property named "not" is not the not keyword.
+    [InlineData("""{"type":"object","properties":{"not":{"properties":{"k":{"enum":[1]}}}}}""", """{"not":{"k":2}}""",
+        "/not/k: Value should match one of [1]")]
+    // Unchanged: every branch of a failed anyOf failed, so the deep branch error still counts.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"string"}]}}}""", """{"y":{"k":2}}""",
+        "/y/k: Value should match one of [1]")]
+    public Task SchemaFailure_DecidingSubschema_ReportsTheErrorThatDecidedTheFailure(string schema, string argumentsJson, string expected) =>
+        AssertProbeSchemaFailure(schema, argumentsJson, expected);
+
+    private async Task AssertProbeSchemaFailure(string schema, string argumentsJson, string expected)
     {
         bool invoked = false;
         var probe = Tool("Probe", (_, _) => { invoked = true; return Task.FromResult("x"); }, schema);

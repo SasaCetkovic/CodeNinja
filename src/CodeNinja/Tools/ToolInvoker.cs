@@ -383,13 +383,18 @@ public sealed class ToolInvoker
 
     private static string? FirstError(EvaluationResults results)
     {
-        // Applicators (e.g. "properties") report a generic summary at a shallower location than the
-        // keyword that actually failed, so the deepest instance location picks the node; its message prefers an enum
-        // (see EnumError) and falls back to the node's first error.
+        // Only error-carrying nodes of subschemas that decided the failure are candidates (see Decides); when none is
+        // left, every error-carrying node is. Applicators (e.g. "properties") report a generic summary at a shallower
+        // location than the keyword that actually failed, so the deepest instance location picks the node; its message
+        // prefers an enum (see EnumError) and falls back to the node's first error.
         var all = Flatten(results).ToList();
-        var best = all
-            .Where(node => node.Errors is { Count: > 0 })
-            .Select(node => (Node: node, Location: node.InstanceLocation.ToString()))
+        var entries = all
+            .Select(node => (Node: node, Path: node.EvaluationPath.ToString(), Location: node.InstanceLocation.ToString()))
+            .ToList();
+        var failed = entries.Where(entry => entry.Node.Errors is { Count: > 0 }).ToList();
+        var deciding = failed.Where(entry => Decides(entry.Path, entry.Location, entries)).ToList();
+        var best = (deciding.Count > 0 ? deciding : failed)
+            .Select(entry => (entry.Node, entry.Location))
             .OrderByDescending(e => e.Location.Count(c => c == '/'))
             .FirstOrDefault();
 
@@ -400,6 +405,44 @@ public sealed class ToolInvoker
 
         string message = EnumError(best.Node, all) ?? best.Node.Errors!.Values.First();
         return string.IsNullOrEmpty(best.Location) || best.Location == "#" ? message : $"{best.Location}: {message}";
+    }
+
+    /// <summary>
+    /// False when an ancestor of the node at <paramref name="path"/>/<paramref name="location"/> reached it through
+    /// <c>not</c>, <c>if</c>, <c>then</c>, <c>else</c> or <c>contains</c>, or through an <c>anyOf</c>/<c>oneOf</c> with a
+    /// valid branch at the ancestor's location.
+    /// </summary>
+    private static bool Decides(string path, string location, IReadOnlyList<(EvaluationResults Node, string Path, string Location)> all)
+    {
+        // The list output keeps errors of subschemas that did not decide the result, and their deeper location would
+        // otherwise win: not, if and a failing branch of a passing anyOf/oneOf did not decide the failure (a not
+        // subschema's errors would even suggest the forbidden value). then/else and contains are dropped as well, even
+        // when they decided, so their owner's summary is reported (then/else complete the EnumError never-searched set).
+        // Ancestors match by path and location, because items/contains repeat a path per item.
+        foreach (var ancestor in all)
+        {
+            if (!path.StartsWith(ancestor.Path + "/", StringComparison.Ordinal) ||
+                !(location == ancestor.Location || location.StartsWith(ancestor.Location + "/", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            // Node paths end at a schema position, so the first segment after an ancestor's path is a keyword.
+            string keyword = path[(ancestor.Path.Length + 1)..].Split('/')[0];
+            if (keyword is "not" or "if" or "then" or "else" or "contains")
+            {
+                return false;
+            }
+
+            if (keyword is "anyOf" or "oneOf" &&
+                all.Any(sibling => sibling.Node.IsValid && sibling.Location == ancestor.Location &&
+                                   ChildEdge(ancestor.Path, sibling.Path) == keyword))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
