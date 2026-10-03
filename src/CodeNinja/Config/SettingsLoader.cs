@@ -156,11 +156,11 @@ public static class SettingsLoader
         {
             CheckValueKind(filePath, "root", document.RootElement, JsonValueKind.Object);
             Dictionary<string, McpServerSettings>? servers = null;
-            foreach (var property in document.RootElement.EnumerateObject())
+            foreach (var property in Properties(filePath, "root", document.RootElement))
             {
                 if (property.Name != "mcpServers")
                 {
-                    string label = McpLabel.Safe(property.Name);
+                    string label = DisplayText.Safe(property.Name);
                     throw new SettingsValidationException(filePath, label, $"Unknown key '{label}'");
                 }
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
@@ -169,33 +169,38 @@ public static class SettingsLoader
                 // Case-only name clashes are checked before any server is skipped, so a rejected file emits
                 // no skip warnings or diagnostics records.
                 var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var server in property.Value.EnumerateObject())
+                foreach (var server in Properties(filePath, "mcpServers", property.Value))
                 {
                     if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
                     {
-                        string name = McpLabel.Safe(server.Name);
+                        string name = DisplayText.Safe(server.Name);
                         throw new SettingsValidationException(filePath, $"mcpServers.{name}",
-                            $"Server name '{name}' differs only in letter case from '{McpLabel.Safe(spellings[server.Name])}'");
+                            $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
                     }
                 }
-                foreach (var server in property.Value.EnumerateObject())
+                foreach (var server in Properties(filePath, "mcpServers", property.Value))
                 {
-                    string key = $"mcpServers.{McpLabel.Safe(server.Name)}";
+                    string key = $"mcpServers.{DisplayText.Safe(server.Name)}";
                     CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
-                    string? unknown = server.Value.EnumerateObject().Select(p => p.Name)
+                    // Lazy: names after the first unknown key of a skipped server are never read.
+                    string? unknown = Properties(filePath, key, server.Value).Select(p => p.Name)
                         .FirstOrDefault(name => !McpServerKeys.Contains(name));
                     if (unknown is not null)
                     {
-                        string name = McpLabel.Safe(server.Name), field = McpLabel.Safe(unknown);
+                        string name = DisplayText.Safe(server.Name), field = DisplayText.Safe(unknown);
+                        string file = DisplayText.Safe(filePath);
                         (stderr ?? Console.Error).WriteLine(
-                            $"warning: MCP server '{name}' in '{filePath}' has unknown key '{field}'; continuing without it");
-                        diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file = filePath });
+                            $"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
+                        diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file });
                         servers.Remove(server.Name);
                         skipped.Add(server.Name);
                         continue;
                     }
                     ValidateMcpServerObject(filePath, key, server.Value);
-                    servers[server.Name] = server.Value.Deserialize<McpServerSettings>(JsonOptions)!;
+                    McpServerSettings definition;
+                    try { definition = server.Value.Deserialize<McpServerSettings>(JsonOptions)!; }
+                    catch (JsonException ex) { throw new SettingsValidationException(filePath, key, ex.Message); }
+                    servers[server.Name] = definition;
                     skipped.Remove(server.Name);
                 }
             }
@@ -531,7 +536,7 @@ public static class SettingsLoader
 
     private static void ValidateRootElement(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "root", element))
         {
             string propName = property.Name;
             switch (propName.ToLowerInvariant())
@@ -583,7 +588,7 @@ public static class SettingsLoader
 
     private static void ValidateToolsObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "tools", element))
         {
             string key = $"tools.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -612,7 +617,7 @@ public static class SettingsLoader
 
     private static void ValidateBashToolObject(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, parentKey, element))
         {
             string key = $"{parentKey}.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -627,7 +632,7 @@ public static class SettingsLoader
                     break;
                 case "readonlyprefixes":
                     if (property.Value.ValueKind != JsonValueKind.Array ||
-                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(item.GetString())))
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
                     {
                         throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
                     }
@@ -640,7 +645,7 @@ public static class SettingsLoader
 
     private static void ValidateSearchObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "search", element))
         {
             string key = $"search.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -656,7 +661,7 @@ public static class SettingsLoader
 
     private static void ValidateClaudeObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "claude", element))
         {
             string key = $"claude.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -674,7 +679,7 @@ public static class SettingsLoader
 
     private static void ValidateCodeIntelObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "codeIntel", element))
         {
             string key = $"codeIntel.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -690,7 +695,7 @@ public static class SettingsLoader
 
     private static void ValidateJevObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "jev", element))
         {
             string key = $"jev.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -731,7 +736,7 @@ public static class SettingsLoader
     private static void ValidateJevGroupObject(string filePath, string groupKey, JsonElement element, string pointName)
     {
         CheckValueKind(filePath, groupKey, element, JsonValueKind.Object);
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, groupKey, element))
         {
             string key = $"{groupKey}.{property.Name}";
             if (!string.Equals(property.Name, pointName, StringComparison.OrdinalIgnoreCase))
@@ -746,7 +751,7 @@ public static class SettingsLoader
 
     private static void ValidateJevPointObject(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, parentKey, element))
         {
             string key = $"{parentKey}.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -770,9 +775,9 @@ public static class SettingsLoader
 
     private static void ValidateMcpObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "mcp", element))
         {
-            string label = McpLabel.Safe(property.Name);
+            string label = DisplayText.Safe(property.Name);
             string key = $"mcp.{label}";
             switch (property.Name.ToLowerInvariant())
             {
@@ -786,15 +791,15 @@ public static class SettingsLoader
                     // Case-only name clashes within one servers object are rejected (as for .mcp.json): they would
                     // otherwise survive as two servers or collapse into one depending on whether a lower layer has mcp.
                     var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var server in property.Value.EnumerateObject())
+                    foreach (var server in Properties(filePath, key, property.Value))
                     {
                         if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
                         {
-                            string name = McpLabel.Safe(server.Name);
+                            string name = DisplayText.Safe(server.Name);
                             throw new SettingsValidationException(filePath, $"{key}.{name}",
-                                $"Server name '{name}' differs only in letter case from '{McpLabel.Safe(spellings[server.Name])}'");
+                                $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
                         }
-                        string serverKey = $"{key}.{McpLabel.Safe(server.Name)}";
+                        string serverKey = $"{key}.{DisplayText.Safe(server.Name)}";
                         CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
                         ValidateMcpServerObject(filePath, serverKey, server.Value);
                     }
@@ -807,9 +812,9 @@ public static class SettingsLoader
 
     private static void ValidateMcpServerObject(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, parentKey, element))
         {
-            string label = McpLabel.Safe(property.Name);
+            string label = DisplayText.Safe(property.Name);
             string key = $"{parentKey}.{label}";
             switch (property.Name.ToLowerInvariant())
             {
@@ -825,9 +830,9 @@ public static class SettingsLoader
                 case "env":
                 case "headers":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    foreach (var envVar in property.Value.EnumerateObject())
+                    foreach (var envVar in Properties(filePath, key, property.Value))
                     {
-                        CheckValueKind(filePath, $"{key}.{McpLabel.Safe(envVar.Name)}", envVar.Value, JsonValueKind.String);
+                        CheckValueKind(filePath, $"{key}.{DisplayText.Safe(envVar.Name)}", envVar.Value, JsonValueKind.String);
                     }
                     break;
                 case "readonlyhint":
@@ -845,9 +850,9 @@ public static class SettingsLoader
 
     private static void ValidateMcpToolsObject(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, parentKey, element))
         {
-            string label = McpLabel.Safe(property.Name);
+            string label = DisplayText.Safe(property.Name);
             string key = $"{parentKey}.{label}";
             switch (property.Name.ToLowerInvariant())
             {
@@ -868,7 +873,7 @@ public static class SettingsLoader
         {
             string entryKey = $"{parentKey}[{index}]";
             CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
-            foreach (var property in entry.EnumerateObject())
+            foreach (var property in Properties(filePath, entryKey, entry))
             {
                 string key = $"{entryKey}.{property.Name}";
                 switch (property.Name.ToLowerInvariant())
@@ -896,7 +901,7 @@ public static class SettingsLoader
         {
             string entryKey = $"{parentKey}[{index}]";
             CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
-            foreach (var property in entry.EnumerateObject())
+            foreach (var property in Properties(filePath, entryKey, entry))
             {
                 string key = $"{entryKey}.{property.Name}";
                 switch (property.Name.ToLowerInvariant())
@@ -928,14 +933,14 @@ public static class SettingsLoader
 
     private static void ValidateHooksObject(string filePath, JsonElement element)
     {
-        foreach (var property in element.EnumerateObject())
+        foreach (var property in Properties(filePath, "hooks", element))
         {
             string key = $"hooks.{property.Name}";
             switch (property.Name.ToLowerInvariant())
             {
                 case "askdefault":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
-                    string? askVal = property.Value.GetString();
+                    string? askVal = ReadString(filePath, key, property.Value);
                     if (!string.Equals(askVal, "allow", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(askVal, "deny", StringComparison.OrdinalIgnoreCase))
                     {
@@ -966,7 +971,7 @@ public static class SettingsLoader
 
     private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
     {
-        foreach (var profileProp in profilesElement.EnumerateObject())
+        foreach (var profileProp in Properties(filePath, "profiles", profilesElement))
         {
             string profileName = profileProp.Name;
             if (profileProp.Value.ValueKind != JsonValueKind.Object)
@@ -974,7 +979,7 @@ public static class SettingsLoader
                 throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");
             }
 
-            foreach (var field in profileProp.Value.EnumerateObject())
+            foreach (var field in Properties(filePath, $"profiles.{profileName}", profileProp.Value))
             {
                 string key = $"profiles.{profileName}.{field.Name}";
                 switch (field.Name.ToLowerInvariant())
@@ -988,9 +993,10 @@ public static class SettingsLoader
                         break;
                     case "editformat":
                         CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
-                        if (field.Value.GetString() != EditFormats.SearchReplace)
+                        string? editFormat = ReadString(filePath, key, field.Value);
+                        if (editFormat != EditFormats.SearchReplace)
                         {
-                            throw new SettingsValidationException(filePath, key, $"'{field.Value.GetString()}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+                            throw new SettingsValidationException(filePath, key, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
                         }
                         break;
                     case "provider":
@@ -1013,7 +1019,7 @@ public static class SettingsLoader
 
     private static void ValidateProviderDetails(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var prop in element.EnumerateObject())
+        foreach (var prop in Properties(filePath, parentKey, element))
         {
             string key = $"{parentKey}.{prop.Name}";
             switch (prop.Name.ToLowerInvariant())
@@ -1030,7 +1036,7 @@ public static class SettingsLoader
 
     private static void ValidateSamplingDetails(string filePath, string parentKey, JsonElement element)
     {
-        foreach (var prop in element.EnumerateObject())
+        foreach (var prop in Properties(filePath, parentKey, element))
         {
             string key = $"{parentKey}.{prop.Name}";
             switch (prop.Name.ToLowerInvariant())
@@ -1048,7 +1054,7 @@ public static class SettingsLoader
 
     private static void ValidateProvidersObject(string filePath, JsonElement providersElement)
     {
-        foreach (var property in providersElement.EnumerateObject())
+        foreach (var property in Properties(filePath, "providers", providersElement))
         {
             string key = $"providers.{property.Name}";
             switch (property.Name.ToLowerInvariant())
@@ -1080,6 +1086,39 @@ public static class SettingsLoader
         if (value.ValueKind != expectedKind)
         {
             throw new SettingsValidationException(filePath, key, $"Expected {expectedKind} value for key '{key}', got {value.ValueKind}");
+        }
+    }
+
+    /// <summary>
+    /// Enumerates the properties of <paramref name="element"/>, an object, reading each name before yielding it. A
+    /// name with an unpaired UTF-16 surrogate escape cannot be read as a string, so it fails here, where the loop
+    /// first reads it, as a settings error naming <paramref name="key"/>, the object's own validator key. Lazy like
+    /// <see cref="JsonElement.EnumerateObject"/>: names after the point where the caller stops are never read.
+    /// </summary>
+    private static IEnumerable<JsonProperty> Properties(string filePath, string key, JsonElement element)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            try { _ = property.Name; }
+            catch (InvalidOperationException)
+            {
+                throw new SettingsValidationException(filePath, key,
+                    "A key name in this object contains an unpaired UTF-16 surrogate escape");
+            }
+            yield return property;
+        }
+    }
+
+    /// <summary>
+    /// Reads <paramref name="value"/>, already checked to be a JSON string. A value with an unpaired UTF-16
+    /// surrogate escape cannot be read as a string, so it fails as a settings error naming <paramref name="key"/>.
+    /// </summary>
+    private static string? ReadString(string filePath, string key, JsonElement value)
+    {
+        try { return value.GetString(); }
+        catch (InvalidOperationException)
+        {
+            throw new SettingsValidationException(filePath, key, "Value contains an unpaired UTF-16 surrogate escape");
         }
     }
 

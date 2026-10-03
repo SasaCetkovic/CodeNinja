@@ -123,7 +123,10 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 
 Every CodeNinja settings file is validated strictly. Invalid JSON, an unknown key, a wrong value type or an
 out-of-range value prints `Error in settings file '<path>': <message> (key '<key>')` to stderr, and CodeNinja exits
-with code 2.
+with code 2. The path, message and key in that line have line endings replaced with a space and control and Unicode
+format characters replaced with `_`. An unpaired UTF-16 surrogate escape (such as `\ud800`) in a key name or string
+value that the settings loader reads is a settings error, and for a key name the error names the object that
+contains it.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that

@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.Tests.Config;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -124,6 +125,42 @@ public class CommandLineProfileTests
             string errOutput = swErr.ToString();
             Assert.Contains(badFile, errOutput);
             Assert.Contains("invalidConfigKey", errOutput);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Console.SetError(originalErr);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    [Fact]
+    public void Program_McpFileWithLoneSurrogateKeyName_ExitsWithCode2AndNamesContainingKey()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_surrogate_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        var originalErr = Console.Error;
+        using var swErr = new StringWriter();
+        Console.SetError(swErr);
+
+        try
+        {
+            // File text: \ud800 is a JSON escape for an unpaired high surrogate.
+            File.WriteAllText(Path.Combine(tempDir, ".mcp.json"), """{"mcpServers":{"a\ud800":{"command":"c"}}}""");
+
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
+
+            int exitCode = Program.Main(Array.Empty<string>());
+            Assert.Equal(2, exitCode);
+
+            string errOutput = swErr.ToString();
+            Assert.Contains("Error in settings file", errOutput);
+            Assert.Contains("(key 'mcpServers')", errOutput);
+            McpSettingsTests.AssertSafeLabelText(errOutput.TrimEnd('\r', '\n'));
         }
         finally
         {

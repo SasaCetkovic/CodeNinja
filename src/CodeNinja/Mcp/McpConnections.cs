@@ -14,7 +14,7 @@ public sealed record McpToolDescriptor(string Server, string RawName, string Nam
 
 /// <summary>
 /// Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
-/// <see cref="Server"/> is the server's display label (see <c>McpLabel</c>), not its stored name.
+/// <see cref="Server"/> is the server's display label (see <c>DisplayText</c>), not its stored name.
 /// </summary>
 public sealed record McpStderrDiagnostic(string Server)
 {
@@ -136,7 +136,7 @@ public sealed class McpConnections : IAsyncDisposable
         TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics,
         Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
-        string label = McpLabel.Safe(server);
+        string label = DisplayText.Safe(server);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(timeout);
         McpClient? client = null;
@@ -220,7 +220,7 @@ public sealed class McpConnections : IAsyncDisposable
     }
 
     private static string Expand(string value) => Regex.Replace(value, @"\$\{([^}]+)\}", match =>
-        Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(McpLabel.Safe(match.Groups[1].Value)));
+        Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(DisplayText.Safe(match.Groups[1].Value)));
 
     // JsonNode canonicalization rejects duplicate object keys. Validate recursively while failures
     // are still isolated to this server; MCP must not depend on the Tools canonicalizer.
