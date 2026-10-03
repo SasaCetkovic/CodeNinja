@@ -90,9 +90,13 @@ public sealed class GrepTool
             case "count":
                 argv.Add("--count");
                 argv.Add("--with-filename");
+                // path NUL N: CountLines reads each whole path and restores the v1 path:N line.
+                argv.Add("--null");
                 break;
             default:
                 argv.Add("--files-with-matches");
+                // NUL-terminated paths, so a file name with a line break is read whole.
+                argv.Add("--null");
                 break;
         }
 
@@ -130,85 +134,130 @@ public sealed class GrepTool
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var argv = BuildArguments(args);
+        string mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";
         string? glob = ToolArgs.GetString(args, "glob");
         bool respectIgnore = ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault;
 
         var result = respectIgnore && !string.IsNullOrEmpty(glob)
-            ? await SearchListedFilesAsync(argv, glob, ToolArgs.GetString(args, "type"), cancellationToken).ConfigureAwait(false)
+            ? await SearchListedFilesAsync(argv, glob, ToolArgs.GetString(args, "type"),
+                nulTerminated: mode is not ("content" or "count"), cancellationToken).ConfigureAwait(false)
             : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken).ConfigureAwait(false);
 
         // The final output is filtered on every path: the backend searches an explicitly passed file even when an
         // exclusion glob matches it, and listed-file batches pass every candidate explicitly.
-        var (output, withheld) = (ToolArgs.GetString(args, "output_mode") ?? "files_with_matches") switch
+        var (output, withheld) = mode switch
         {
             "content" => ContentLines(result.StandardOutput, ToolArgs.GetBool(args, "-n") ?? true),
-            // A count line is path:N; the withheld matches are the file's N.
-            "count" => SearchPaths.WithoutSensitiveLines(result.StandardOutput, _sensitiveFiles,
-                line => line.LastIndexOf(':') is int colon and >= 0 ? line[..colon] : line,
-                line => line.LastIndexOf(':') is int colon and >= 0 &&
-                    int.TryParse(line.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int count)
-                    ? count : 1),
-            _ => SearchPaths.WithoutSensitiveLines(result.StandardOutput, _sensitiveFiles, line => line)
+            "count" => CountLines(result.StandardOutput),
+            _ => SearchPaths.WithoutSensitivePaths(result.StandardOutput, _sensitiveFiles)
         };
         return SearchPaths.FormatHits(result with { StandardOutput = output }, "No matches found",
             ToolArgs.GetInt(args, "head_limit"), withheld);
     }
 
     /// <summary>
-    /// Filters <c>--null --line-number</c> content output and rebuilds each kept line in the v1 format:
-    /// <c>path</c> + sep + (<paramref name="lineNumbers"/> ? <c>N</c> + sep : "") + text, where sep is <c>:</c> for a
-    /// match and <c>-</c> for a context line. Only withheld match lines are counted. A <c>--</c> group separator is
-    /// kept only between two kept lines; NUL-less notice lines that name a sensitive file (binary-file notices and
-    /// warnings) are dropped uncounted.
+    /// Filters <c>--null --line-number</c> content output record by record and rebuilds each kept record in the v1
+    /// format: <c>path</c> + sep + (<paramref name="lineNumbers"/> ? <c>N</c> + sep : "") + text, where sep is
+    /// <c>:</c> for a match and <c>-</c> for a context line; a kept binary-file notice is kept verbatim.
     /// </summary>
+    /// <remarks>
+    /// At a record boundary (the output start, or just after a record's final line break) a line that is exactly
+    /// <c>--</c> is a group separator, kept only between two kept records. Otherwise the record's path runs from the
+    /// boundary, line breaks included, to the first NUL. A line that ends with a binary-file notice suffix is a
+    /// notice only when the longer path, from the boundary through that line to the next NUL after it, is not an
+    /// existing file, and the text before the suffix is a fully qualified path that names an existing file. Otherwise
+    /// it is part of a longer path: confirmed when that longer path exists, unconfirmed when it does not. A NUL record
+    /// is withheld when its path is not fully qualified, is sensitive, or ends a run with an unconfirmed line (that run
+    /// cannot be framed unambiguously): a match counts, a context line does not. A notice never counts, and one that
+    /// names a sensitive file is dropped. A trailing piece that never reaches its terminator is dropped uncounted.
+    /// </remarks>
     private (string Output, int Withheld) ContentLines(string output, bool lineNumbers)
     {
         var kept = new StringBuilder(output.Length);
         int withheld = 0;
         bool anyKept = false;
         bool separatorPending = false;
-        foreach (string line in output.Split('\n'))
+        int start = 0;
+        int lineStart = 0;
+        bool unconfirmed = false;
+        // The first NUL at or after the start of the line after a notice-shaped line, cached; output.Length when none.
+        int nulAfter = -1;
+        while (lineStart < output.Length)
         {
-            string text = line;
-            if (line == "--")
+            int newline = output.IndexOf('\n', lineStart);
+            int lineEnd = newline < 0 ? output.Length : newline;
+            int next = newline < 0 ? output.Length : newline + 1;
+            var line = output.AsSpan(lineStart, lineEnd - lineStart);
+
+            if (lineStart == start && line is "--")
             {
                 separatorPending = anyKept;
+                start = lineStart = next;
                 continue;
             }
 
+            string text;
             int nul = line.IndexOf('\0');
             if (nul >= 0)
             {
-                // path NUL digits sep text, with sep ':' for a match and '-' for a context line.
-                string path = line[..nul];
-                int end = nul + 1;
-                while (end < line.Length && char.IsAsciiDigit(line[end])) end++;
-                bool numbered = end > nul + 1 && end < line.Length && line[end] is ':' or '-';
-                if (_sensitiveFiles.IsSensitive(path))
+                // path NUL digits sep text, with sep ':' for a match and '-' for a context line. A path never holds a
+                // NUL, so the first one after the boundary ends it.
+                string path = output[start..(lineStart + nul)];
+                string rest = output[(lineStart + nul + 1)..lineEnd];
+                int digits = 0;
+                while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
+                bool numbered = digits > 0 && digits < rest.Length && rest[digits] is ':' or '-';
+                start = lineStart = next;
+                bool ambiguous = unconfirmed;
+                unconfirmed = false;
+                if (ambiguous || SearchPaths.IsWithheld(path, _sensitiveFiles))
                 {
-                    if (numbered && line[end] == ':') withheld++;
+                    if (numbered && rest[digits] == ':') withheld++;
                     continue;
                 }
 
                 if (numbered)
                 {
-                    char separator = line[end];
-                    string number = line[(nul + 1)..end];
-                    string rest = line[(end + 1)..];
-                    text = lineNumbers ? $"{path}{separator}{number}{separator}{rest}" : $"{path}{separator}{rest}";
+                    char separator = rest[digits];
+                    string number = rest[..digits];
+                    string after = rest[(digits + 1)..];
+                    text = lineNumbers ? $"{path}{separator}{number}{separator}{after}" : $"{path}{separator}{after}";
                 }
                 else
                 {
-                    text = path + line[(nul + 1)..];
+                    text = path + rest;
                 }
             }
-            else if (line.Length == 0)
+            else if (NoticeSuffixStart(line) is int suffix and >= 0)
             {
-                // Every output line starts with a path, so this is the remainder after the final newline.
-                continue;
+                if (nulAfter < next)
+                {
+                    int found = output.IndexOf('\0', next);
+                    nulAfter = found < 0 ? output.Length : found;
+                }
+
+                // No path is longer than LongestPath, so a longer run is never an existing file.
+                bool longerExists = nulAfter < output.Length && nulAfter - start <= LongestPath &&
+                    IsExistingFile(output[start..nulAfter]);
+                string noticePath = output[start..(lineStart + suffix)];
+                if (longerExists || !IsExistingFile(noticePath))
+                {
+                    // Part of a longer path; unless that path exists, the record ending this run is withheld.
+                    unconfirmed |= !longerExists;
+                    lineStart = next;
+                    continue;
+                }
+
+                // A binary-file notice (no NUL) never counts; one that names a sensitive file is dropped.
+                text = output[start..lineEnd];
+                start = lineStart = next;
+                unconfirmed = false;
+                if (_sensitiveFiles.IsSensitive(noticePath)) continue;
             }
-            else if (NamesSensitiveFile(line))
+            else
             {
+                // Part of a path that continues to the next terminator.
+                lineStart = next;
                 continue;
             }
 
@@ -222,18 +271,63 @@ public sealed class GrepTool
         return (kept.ToString(), withheld);
     }
 
+    /// <summary>The longest path any file system accepts (Windows' extended-length limit), in UTF-16 units.</summary>
+    private const int LongestPath = 32_767;
+
+    private static bool IsExistingFile(string path) => Path.IsPathFullyQualified(path) && File.Exists(path);
+
+    private const string NoticeOffset = " (found \"\\0\" byte around offset ";
+
+    private static readonly string[] NoticeKinds =
+        [": binary file matches", ": WARNING: stopped searching binary file after match"];
+
     /// <summary>
-    /// Whether a NUL-less notice line (<c>path: binary file matches …</c>, <c>path: WARNING: stopped searching binary
-    /// file after match …</c>) names a sensitive file: the text before some <c>": "</c> is a sensitive path.
+    /// Where the exact binary-file notice suffix <c>: (binary file matches|WARNING: stopped searching binary file
+    /// after match) (found "\0" byte around offset N)</c> starts in <paramref name="line"/>, or -1.
     /// </summary>
-    private bool NamesSensitiveFile(string line)
+    private static int NoticeSuffixStart(ReadOnlySpan<char> line)
     {
-        for (int i = line.IndexOf(": ", StringComparison.Ordinal); i >= 0; i = line.IndexOf(": ", i + 1, StringComparison.Ordinal))
+        if (line.IsEmpty || line[^1] != ')') return -1;
+        int digits = line.Length - 1;
+        while (digits > 0 && char.IsAsciiDigit(line[digits - 1])) digits--;
+        if (digits == line.Length - 1 || !line[..digits].EndsWith(NoticeOffset, StringComparison.Ordinal)) return -1;
+        var head = line[..(digits - NoticeOffset.Length)];
+        foreach (string kind in NoticeKinds)
         {
-            if (_sensitiveFiles.IsSensitive(line[..i])) return true;
+            if (head.EndsWith(kind, StringComparison.Ordinal)) return head.Length - kind.Length;
         }
 
-        return false;
+        return -1;
+    }
+
+    /// <summary>
+    /// Filters <c>--count --null</c> output (<c>path NUL N</c> records) and rebuilds each kept record as the v1
+    /// <c>path:N</c> line. A withheld record counts its N; a trailing piece without a NUL is dropped uncounted.
+    /// </summary>
+    private (string Output, int Withheld) CountLines(string output)
+    {
+        var kept = new List<string>();
+        int withheld = 0;
+        int start = 0;
+        while (start < output.Length)
+        {
+            int nul = output.IndexOf('\0', start);
+            if (nul < 0) break;
+            int newline = output.IndexOf('\n', nul + 1);
+            int end = newline < 0 ? output.Length : newline;
+            string path = output[start..nul];
+            string count = output[(nul + 1)..end];
+            start = newline < 0 ? output.Length : newline + 1;
+            if (SearchPaths.IsWithheld(path, _sensitiveFiles))
+            {
+                withheld += int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : 1;
+                continue;
+            }
+
+            kept.Add(path + ":" + count);
+        }
+
+        return (string.Join('\n', kept), withheld);
     }
 
     private const int FilesPerBatch = 500;
@@ -242,11 +336,17 @@ public sealed class GrepTool
     /// A <c>--glob</c> whitelist overrides ignore files, so with ignore files respected the candidate files are
     /// listed first (the same way <c>Glob</c> lists them) and then searched explicitly, in path order.
     /// </summary>
-    private async Task<RipgrepResult> SearchListedFilesAsync(List<string> argv, string glob, string? type, CancellationToken cancellationToken)
+    /// <param name="nulTerminated">
+    /// Whether the batch output is NUL-terminated paths (files mode), concatenated whole; otherwise each batch's
+    /// output is line-based (content, count), trimmed of its final line break and joined with <c>\n</c> as in v1.
+    /// </param>
+    private async Task<RipgrepResult> SearchListedFilesAsync(List<string> argv, string glob, string? type, bool nulTerminated,
+        CancellationToken cancellationToken)
     {
         string searchPath = argv[^1];
         var listArgv = RipgrepRunner.BuildBaseArguments(respectIgnore: true);
         listArgv.Add("--files");
+        listArgv.Add("--null");
         RipgrepRunner.AddGlob(listArgv, glob);
         listArgv.Add("--");
         listArgv.Add(searchPath);
@@ -257,7 +357,7 @@ public sealed class GrepTool
             return listing;
         }
 
-        var files = GlobTool.SplitLines(listing.StandardOutput).ToList();
+        var files = SearchPaths.SplitNul(listing.StandardOutput);
         var output = new List<string>();
         var errors = new List<string>();
         int exitCode = 1;
@@ -268,7 +368,7 @@ public sealed class GrepTool
             batchArgv.AddRange(files.Skip(start).Take(FilesPerBatch));
             var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken).ConfigureAwait(false);
 
-            string text = batch.StandardOutput.TrimEnd('\n', '\r');
+            string text = nulTerminated ? batch.StandardOutput : batch.StandardOutput.TrimEnd('\n', '\r');
             if (text.Length > 0)
             {
                 output.Add(text);
@@ -285,7 +385,7 @@ public sealed class GrepTool
             return new RipgrepResult(2, string.Empty, errors[0]);
         }
 
-        return new RipgrepResult(exitCode, string.Join('\n', output), string.Empty);
+        return new RipgrepResult(exitCode, string.Join(nulTerminated ? string.Empty : "\n", output), string.Empty);
     }
 
     private static void AddCount(List<string> argv, string flag, int? value)
@@ -299,7 +399,7 @@ public sealed class GrepTool
 }
 
 /// <summary>
-/// Shared path resolution and hit formatting for the search tools.
+/// Shared path resolution, NUL-terminated path filtering and hit formatting for the search tools.
 /// </summary>
 internal static class SearchPaths
 {
@@ -344,26 +444,42 @@ internal static class SearchPaths
     }
 
     /// <summary>
-    /// Drops every line whose path (as <paramref name="pathOf"/> extracts it) is a sensitive file, counting
-    /// <paramref name="countOf"/> withheld matches per dropped line (one when it is null); kept lines are unchanged.
+    /// The paths of NUL-terminated backend output (<c>--files --null</c>, <c>--files-with-matches --null</c>), in
+    /// order, each read whole (line breaks included). A trailing piece without its NUL is dropped.
     /// </summary>
-    public static (string Output, int Withheld) WithoutSensitiveLines(string output, SensitiveFiles sensitiveFiles,
-        Func<string, string> pathOf, Func<string, int>? countOf = null)
+    public static List<string> SplitNul(string output)
+    {
+        var records = output.Split('\0');
+        // The last piece follows the final NUL: empty when the output is complete, an unterminated tail otherwise.
+        return records[..^1].ToList();
+    }
+
+    /// <summary>
+    /// Whether a framed result path is withheld: it names a sensitive file, or it is not fully qualified. The backend
+    /// prints every path under the absolute scope <see cref="Resolve"/> passes, so any other path is a framing error.
+    /// </summary>
+    public static bool IsWithheld(string path, SensitiveFiles sensitiveFiles) =>
+        !Path.IsPathFullyQualified(path) || sensitiveFiles.IsSensitive(path);
+
+    /// <summary>
+    /// Filters NUL-terminated backend paths (see <see cref="SplitNul"/>) and returns the kept paths joined with
+    /// <c>\n</c>, as v1 printed them, and the number withheld (one per path).
+    /// </summary>
+    public static (string Output, int Withheld) WithoutSensitivePaths(string output, SensitiveFiles sensitiveFiles)
     {
         int withheld = 0;
         var kept = new List<string>();
-        foreach (string line in output.Split('\n'))
+        foreach (string path in SplitNul(output))
         {
-            string entry = line.TrimEnd('\r');
-            if (line.Length > 0 && sensitiveFiles.IsSensitive(pathOf(entry)))
+            if (IsWithheld(path, sensitiveFiles))
             {
-                withheld += countOf?.Invoke(entry) ?? 1;
+                withheld++;
                 continue;
             }
 
-            kept.Add(line);
+            kept.Add(path);
         }
 
-        return withheld == 0 ? (output, 0) : (string.Join('\n', kept), withheld);
+        return (string.Join('\n', kept), withheld);
     }
 }

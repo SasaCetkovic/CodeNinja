@@ -446,7 +446,9 @@ A match is one result the tool would otherwise have returned: a file for `Glob` 
 lines do not count), and a deduplicated entry for `Search`, counted before its 255-entry cap. `head_limit` counts
 only the lines that are kept. The paths and content of withheld files never appear in the result, and the filter
 applies however the files were reached, including an explicit `path` that names a sensitive file and the `glob` and
-`type` arguments. When nothing is withheld, the output is exactly what it would be without the denylist.
+`type` arguments. A file or directory name with a line break is matched whole: a withheld one is left out with no
+part of its path shown, and a kept one is shown as is, line break included. When nothing is withheld, the output is
+exactly what it would be without the denylist.
 
 Nothing withheld reaches Jev either. `search.rerank` ranks only the kept hits, and when a tool input's `file_path`
 names a sensitive file, the `hook.askBrake` state replaces every other top-level value of that input with

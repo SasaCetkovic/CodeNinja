@@ -34,7 +34,14 @@ public sealed class SensitiveSearchToolTests : IDisposable
         Write("notes/local.md", "# Local notes\n\nsee DATABASE_URL\n");
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    /// <summary>The (prefix, suffix) of every name <see cref="RenameWithFfByte"/> made; .NET cannot delete them.</summary>
+    private readonly List<(string Prefix, string Suffix)> _ffNames = [];
+
+    public void Dispose()
+    {
+        foreach (var (prefix, suffix) in _ffNames) WithFfByte("rm -f -- \"$2$(printf '\\377')$3\"", "", prefix, suffix);
+        Directory.Delete(_root, recursive: true);
+    }
 
     private void Write(string relative, string content)
     {
@@ -310,6 +317,195 @@ public sealed class SensitiveSearchToolTests : IDisposable
         }
     }
 
+    private static readonly string[] Modes = ["files_with_matches", "count", "content"];
+
+    /// <summary>Grep in every mode, directly and through listed-file batches (<c>glob</c> with ignore files respected).</summary>
+    private static IEnumerable<(string Mode, (string Key, object? Value)[] Args)> GrepCalls(string pattern, string path) =>
+        Modes.SelectMany(mode => new[]
+        {
+            (mode, new (string, object?)[] { ("pattern", pattern), ("path", path), ("output_mode", mode) }),
+            (mode, new (string, object?)[] { ("pattern", pattern), ("path", path), ("output_mode", mode), ("glob", "**/*"), ("respectIgnore", true) })
+        });
+
+    [Fact]
+    public async Task LineBreakName_NotSensitive_IsShownWithItsRawName_AsV1ShowedIt()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Write("lb/new\nline.txt", "needle\n");
+        Write("lb/z.txt", "needle\n");
+        string name = P("lb/new\nline.txt");
+        string z = P("lb/z.txt");
+        var expected = new Dictionary<string, string>
+        {
+            ["files_with_matches"] = Lines(name, z),
+            ["count"] = Lines(name + ":1", z + ":1"),
+            ["content"] = Lines(name + ":1:needle", z + ":1:needle")
+        };
+
+        foreach (var (mode, args) in GrepCalls("needle", "lb"))
+            Assert.Equal(expected[mode], await Run("Grep", args));
+
+        // Glob: the same backend call without --null gives the same bytes.
+        var glob = new GlobTool(_root, respectIgnoreDefault: false);
+        foreach (bool respectIgnore in new[] { false, true })
+        {
+            var args = Args(("pattern", "**/*"), ("path", "lb"), ("respectIgnore", respectIgnore));
+            var argv = glob.BuildArguments(args);
+            Assert.True(argv.Remove("--null"));
+            var v1 = await RipgrepRunner.RunAsync(argv, _root, CancellationToken.None);
+            string actual = await glob.ExecuteAsync(args, CancellationToken.None);
+            Assert.Equal(v1.StandardOutput.TrimEnd('\n', '\r'), actual);
+            Assert.Equal(Lines(name, z), actual);
+        }
+    }
+
+    [Fact]
+    public async Task LineBreakInADirectoryName_SensitiveFileBelowIt_IsWithheldWhole()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        // Not gitignored, so the listed-file batches and the ignore-respecting Glob reach it too.
+        Write("nl/dir\n/server.key", "DATABASE_URL=" + Secret + "\n");
+        Write("nl/ok.txt", "DATABASE_URL=fine\n");
+        string ok = P("nl/ok.txt");
+        var expected = new Dictionary<string, string>
+        {
+            ["files_with_matches"] = Lines(Notice1, ok),
+            ["count"] = Lines(Notice1, ok + ":1"),
+            ["content"] = Lines(Notice1, ok + ":1:DATABASE_URL=fine")
+        };
+
+        foreach (var (mode, args) in GrepCalls("DATABASE_URL", "nl"))
+        {
+            string result = await Run("Grep", args);
+            Assert.Equal(expected[mode], result);
+            Assert.DoesNotContain(Secret, result);
+        }
+
+        foreach (bool respectIgnore in new[] { false, true })
+            Assert.Equal(Lines(Notice1, ok), await Run("Glob", ("pattern", "**/*"), ("path", "nl"), ("respectIgnore", respectIgnore)));
+
+        // The same for an .env below such a directory; it is gitignored, so only the walk reaches it.
+        Write("nl-env/dir\n/.env", "DATABASE_URL=" + Secret + "\n");
+        Write("nl-env/ok.txt", "DATABASE_URL=fine\n");
+        string okEnv = P("nl-env/ok.txt");
+        Assert.Equal(Lines(Notice1, okEnv), await Run("Grep", ("pattern", "DATABASE_URL"), ("path", "nl-env")));
+        Assert.Equal(Lines(Notice1, okEnv + ":1"),
+            await Run("Grep", ("pattern", "DATABASE_URL"), ("path", "nl-env"), ("output_mode", "count")));
+        string content = await Run("Grep", ("pattern", "DATABASE_URL"), ("path", "nl-env"), ("output_mode", "content"));
+        Assert.Equal(Lines(Notice1, okEnv + ":1:DATABASE_URL=fine"), content);
+        Assert.DoesNotContain(Secret, content);
+        Assert.Equal(Lines(Notice1, okEnv), await Run("Glob", ("pattern", "**/*"), ("path", "nl-env")));
+    }
+
+    [Fact]
+    public async Task BinaryNotice_ForALineBreakName_IsReadWhole()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Write("bin/.env\nx.bin", "DATABASE_URL\0" + Secret + "\n");
+        Write("bin/c\nd.bin", "DATABASE_URL\0x\n");
+        var grep = new GrepTool(_root, respectIgnoreDefault: false);
+
+        var sensitive = Args(("pattern", "DATABASE_URL"), ("output_mode", "content"), ("path", "bin/.env\nx.bin"));
+        Assert.Equal("No matches found", await grep.ExecuteAsync(sensitive, CancellationToken.None));
+
+        var plain = Args(("pattern", "DATABASE_URL"), ("output_mode", "content"), ("path", "bin/c\nd.bin"));
+        string notice = await grep.ExecuteAsync(plain, CancellationToken.None);
+        Assert.Equal(P("bin/c\nd.bin") + ": binary file matches (found \"\\0\" byte around offset 12)", notice);
+        Assert.Equal(await V1Async(grep, plain, "content", null, null), notice);
+
+        // A walk prints the sensitive file's match, then its NUL-less warning, then the next file's record.
+        Write("bw/.env\nbig.bin", "DATABASE_URL=x\n" + new string('a', 200_000) + "\n\0tail\n");
+        Write("bw/zz.txt", "DATABASE_URL=ok\n");
+        string walk = await Run("Grep", ("pattern", "DATABASE_URL"), ("output_mode", "content"), ("path", "bw"));
+        Assert.Equal(Lines(Notice1, P("bw/zz.txt") + ":1:DATABASE_URL=ok"), walk);
+        Assert.DoesNotContain("big.bin", walk);
+        Assert.DoesNotContain(".env", walk);
+    }
+
+    [Fact]
+    public async Task DirectoryNamedLikeABinaryNotice_IsReadAsPartOfThePath()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        // "<root>/imit/x" does not exist, so the notice-shaped first line is the start of a longer path.
+        const string directory = "x: binary file matches (found \"\\0\" byte around offset 1)\n";
+        Write("imit/" + directory + "/.env", "hit " + Secret + "\n");
+        Write("imit/" + directory + "/y.txt", "hit\n");
+
+        string result = await Run("Grep", ("pattern", "hit"), ("output_mode", "content"), ("path", "imit"));
+
+        Assert.Equal(Lines(Notice1, P("imit/" + directory + "/y.txt") + ":1:hit"), result);
+        Assert.DoesNotContain(Secret, result);
+    }
+
+    [Fact]
+    public async Task DirectoryNamedLikeABinaryNotice_WithADecoyFile_IsStillReadAsPartOfThePath()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        // "<root>/imit2/x" exists, but the longer path through the next NUL exists too, so it wins.
+        const string directory = "x: binary file matches (found \"\\0\" byte around offset 1)\n";
+        Write("imit2/x", "decoy\n");
+        Write("imit2/" + directory + "/.env", "hit " + Secret + "\n");
+        Write("imit2/" + directory + "/y.txt", "hit\n");
+
+        string result = await Run("Grep", ("pattern", "hit"), ("output_mode", "content"), ("path", "imit2"));
+
+        Assert.Equal(Lines(Notice1, P("imit2/" + directory + "/y.txt") + ":1:hit"), result);
+        Assert.DoesNotContain(Secret, result);
+    }
+
+    /// <summary>
+    /// Renames <paramref name="source"/> to <paramref name="prefix"/> + the byte 0xFF + <paramref name="suffix"/>, a
+    /// name that is not UTF-8 (.NET cannot create one), so the backend's output decodes it with U+FFFD.
+    /// </summary>
+    private void RenameWithFfByte(string source, string prefix, string suffix = "")
+    {
+        _ffNames.Add((prefix, suffix));
+        WithFfByte("mv -- \"$1\" \"$2$(printf '\\377')$3\"", source, prefix, suffix);
+    }
+
+    /// <summary>Runs <c>sh -c <paramref name="command"/></c> with $1 = <paramref name="source"/>, $2 and $3.</summary>
+    private static void WithFfByte(string command, string source, string prefix, string suffix)
+    {
+        var psi = new ProcessStartInfo("sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string arg in new[] { "-c", command, "sh", source, prefix, suffix })
+            psi.ArgumentList.Add(arg);
+        using var process = Process.Start(psi)!;
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
+    }
+
+    [Fact]
+    public async Task UnconfirmedNoticeShapedLine_WithholdsTheRecordThatEndsItsRun()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        // The warning names "secret\uFFFD.key", which does not exist, so it reads as the start of a longer path that
+        // does not exist either: the zz.txt record ending that run cannot be framed, so it is withheld.
+        Write("nu/staging", "DATABASE_URL=x\n" + new string('a', 200_000) + "\n\0tail\n");
+        RenameWithFfByte(P("nu/staging"), P("nu/secret"), ".key");
+        Write("nu/zz.txt", "DATABASE_URL=ok\n");
+
+        string result = await Run("Grep", ("pattern", "DATABASE_URL"), ("output_mode", "content"), ("path", "nu"));
+
+        Assert.Equal(Lines("[2 matches in sensitive files withheld]", "No matches found"), result);
+        Assert.DoesNotContain(".key", result);
+    }
+
+    [Fact]
+    public async Task RecordFramedAsANotFullyQualifiedPath_IsWithheldAndCounted()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string other = "mysql://u:pw@h/other";
+        // The name's first line is a notice for the existing .env; its second line, a lone 0xFF, frames as "\uFFFD".
+        Write("staging", "DATABASE_URL=" + other + "\n");
+        RenameWithFfByte(P("staging"), P(".env: binary file matches (found \"\\0\" byte around offset 1)\n"));
+
+        string result = await Run("Grep", ("pattern", "DATABASE_URL"), ("output_mode", "content"));
+
+        Assert.Equal(Lines("[2 matches in sensitive files withheld]", Example + ":1:DATABASE_URL=", Notes + ":3:see DATABASE_URL"),
+            result);
+        Assert.DoesNotContain(other, result);
+    }
+
     public static TheoryData<string, bool?, int?, int?, int?, bool> V1Cases()
     {
         var data = new TheoryData<string, bool?, int?, int?, int?, bool>();
@@ -336,6 +532,8 @@ public sealed class SensitiveSearchToolTests : IDisposable
         Write("v1/c-d.txt", "x\nneedle:c\ny\n");
         Write("v1/sub/multi.txt", "needle start\nneedle end\n");
         Write("v1/data.bin", "needle\0binary\n");
+        // A file name with a line break is shown with its raw name, as v1 showed it.
+        if (!OperatingSystem.IsWindows()) Write("v1/new\nline.txt", "needle nl\nctx\n");
         var grep = new GrepTool(_root, respectIgnoreDefault: false);
 
         foreach (string? path in new[] { "v1", "v1/data.bin", "v1/a.txt" })
@@ -356,11 +554,8 @@ public sealed class SensitiveSearchToolTests : IDisposable
     private async Task<string> V1Async(GrepTool grep, AIFunctionArguments args, string mode, bool? numbers, int? limit)
     {
         var argv = grep.BuildArguments(args);
-        if (mode == "content")
-        {
-            Assert.True(argv.Remove("--null"));
-            if (numbers == false) Assert.True(argv.Remove("--line-number"));
-        }
+        Assert.True(argv.Remove("--null"));
+        if (mode == "content" && numbers == false) Assert.True(argv.Remove("--line-number"));
 
         var result = await RipgrepRunner.RunAsync(argv, _root, CancellationToken.None);
         string output = result.StandardOutput.TrimEnd('\n', '\r');

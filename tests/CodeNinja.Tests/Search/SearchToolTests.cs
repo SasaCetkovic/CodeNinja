@@ -169,7 +169,7 @@ public sealed class SearchToolTests : IDisposable
         var glob = new GlobTool(_root, respectIgnoreDefault: false);
         var args = Args(("pattern", "*.txt"));
 
-        Assert.Equal([.. PinnedPrefix, "--no-ignore", "--files", "--glob", "*.txt", "--glob", "!.git/", "--", _root], glob.BuildArguments(args));
+        Assert.Equal([.. PinnedPrefix, "--no-ignore", "--files", "--null", "--glob", "*.txt", "--glob", "!.git/", "--", _root], glob.BuildArguments(args));
         Assert.Equal(string.Join('\n', P("a.txt"), P("b.txt"), P("ignored.txt")), await glob.ExecuteAsync(args, CancellationToken.None));
 
         string respecting = await glob.ExecuteAsync(Args(("pattern", "*.txt"), ("respectIgnore", true)), CancellationToken.None);
