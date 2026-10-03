@@ -12,17 +12,21 @@ CodeNinja is a CLI coding agent built for .NET 10.
 
 ## Installation
 
-Install as a global .NET tool:
+The `codeninja` package is not published on nuget.org yet (see [docs/release.md](docs/release.md)). Until it is,
+pack the tool and install it as a global .NET tool from the local package. Run this from the root of a clone of this
+repository; packing needs the .NET 10 SDK, not only the runtime:
 
 ```bash
-dotnet tool install -g codeninja
-```
-
-Or install from a local package source:
-
-```bash
+dotnet pack src/CodeNinja -c Release -o ./nupkg
 dotnet tool install -g codeninja --add-source ./nupkg
 ```
+
+`--add-source` adds `./nupkg` beside your configured package sources, so nuget.org is still queried: until this project
+claims the `codeninja` ID there, anyone can publish a package under it, and one with the same or a higher version
+could be installed instead of the local build. `--source ./nupkg` installs from the folder only.
+
+The package version stays 0.1.0, so run `dotnet tool uninstall -g codeninja` before packing and installing a newer
+checkout; installing over an existing install keeps the old build.
 
 ## Usage
 
