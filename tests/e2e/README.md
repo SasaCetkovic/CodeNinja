@@ -190,16 +190,17 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
 
 ## Offline self-test
 
-Without a model or container: pack and install the tool from the local package only, then run the harness tests.
+Without a model or container: from the repository root, pack and install the tool from the local package only, then
+run the harness tests. [`tests/run-all.sh`](../run-all.sh) does the same (after the build and the xunit tests).
 
 ```sh
-P=$(mktemp -d); B=$(mktemp -d)
-dotnet pack src/CodeNinja -c Release -o "$P"
-cat > "$P/nuget.config" <<EOF
-<configuration><packageSources><clear /><add key="local" value="$P" /></packageSources></configuration>
+T="$PWD/e2e-out/tools"; rm -rf "$T"   # gitignored; not /tmp: /tmp can be a small tmpfs and the install is ~700 MB
+dotnet pack src/CodeNinja -c Release -o "$T/nupkg"
+cat > "$T/nuget.config" <<EOF
+<configuration><packageSources><clear /><add key="local" value="$T/nupkg" /></packageSources></configuration>
 EOF
-dotnet tool install codeninja --tool-path "$B" --configfile "$P/nuget.config"
-CODENINJA_CMD="$B/codeninja" python3 -m unittest discover -s tests/e2e/harness -v
+dotnet tool install codeninja --tool-path "$T/bin" --configfile "$T/nuget.config"
+CODENINJA_CMD="'$T/bin/codeninja'" python3 -m unittest discover -s tests/e2e/harness -v   # quoted: split with shlex
 ```
 
 Inside the image: `docker run --rm codeninja-e2e python3 -m unittest discover -s harness -v`.
@@ -211,7 +212,8 @@ answers HTTP 500 once the script is exhausted. They cover the MCP server, the ho
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
 (no plan offer, a hanging turn, a process that exits immediately, missing `--prompt`). Set `E2E_KEEP_OUT=1` to keep
 their output folders. The tests that need the tool fail (they are not skipped) when `codeninja` is not on `PATH` and
-`CODENINJA_CMD` is unset.
+`CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even `0`) skips them whether or not the
+tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).
 
 The hook tests here and `FixtureRepositoryTests` (part of the normal `dotnet test CodeNinja.slnx` run) need `bash`
 and `jq` on `PATH`.

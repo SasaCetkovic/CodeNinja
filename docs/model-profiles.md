@@ -236,16 +236,17 @@ The recorded runs above used the fixture as of `3c7a6a9`, whose `AGENTS.md` stil
 rule. The fixture no longer has it, so the commands below do not reproduce the commit observations exactly.
 
 ```bash
-OUT=$(mktemp -d)
-
-# Pack and install the tool from the local package only
-dotnet pack src/CodeNinja -c Release -o "$OUT/nupkg"
-cat > "$OUT/nuget.config" <<EOF
+# Pack and install the tool from the local package only (the same layout as tests/run-all.sh)
+T="$PWD/e2e-out/tools"; rm -rf "$T"   # gitignored; not /tmp: /tmp can be a small tmpfs and the install is ~700 MB
+dotnet pack src/CodeNinja -c Release -o "$T/nupkg"
+cat > "$T/nuget.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
-<configuration><packageSources><clear /><add key="local" value="$OUT/nupkg" /></packageSources></configuration>
+<configuration><packageSources><clear /><add key="local" value="$T/nupkg" /></packageSources></configuration>
 EOF
-dotnet tool install codeninja --tool-path "$OUT/tool" --configfile "$OUT/nuget.config"
-export CODENINJA_CMD="$OUT/tool/codeninja"
+dotnet tool install codeninja --tool-path "$T/bin" --configfile "$T/nuget.config"
+export CODENINJA_CMD="'$T/bin/codeninja'"   # quoted: the harness splits it with shlex
+
+OUT=e2e-out/$(date +%Y%m%d-%H%M%S)   # a fresh folder per invocation; each run goes to $OUT/runs/<profile>
 
 # One run per Fireworks profile (needs FIREWORKS_API_KEY; TYPESAFE_API_KEY is optional and turns on Jev)
 for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do

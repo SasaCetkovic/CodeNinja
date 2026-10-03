@@ -132,3 +132,28 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
 Once initialized, each child writes several status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), one per tool call (a running count), and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count). Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+
+## Running the tests
+
+The tests need the .NET 10 SDK, `git` and `bash` (see [Prerequisites](#prerequisites)), plus `rg` >= 15, `jq` and
+`python3` on `PATH`. Run the build, the xunit tests and the e2e harness self-tests with:
+
+```bash
+tests/run-all.sh
+```
+
+The script works from any directory. It runs, from the repository root and stopping at the first failing step:
+`dotnet build CodeNinja.slnx -warnaserror`, `dotnet test CodeNinja.slnx`, a pack and install of the current source
+into `e2e-out/tools/` (from the local package only), and the e2e harness self-tests
+(`python3 -m unittest discover -s tests/e2e/harness`) with `CODENINJA_CMD` set to the installed tool, where any
+skipped harness test fails the run. The install (~700 MB) goes to the gitignored, per-checkout `e2e-out/tools/` rather
+than a `mktemp` folder because `/tmp` can be a small tmpfs; it is emptied before each pack, since the package version
+is fixed.
+
+- `--no-tool`: skips the pack and install; the harness tests that start `codeninja` are reported as skipped
+  (`E2E_SKIP_CODENINJA=1`) and the others still run.
+- `--docker`: also builds the e2e image, tagged `codeninja-e2e`
+  (`docker build -f tests/e2e/Dockerfile -t codeninja-e2e .`). That build also runs the fixture's own tests
+  (`tests/e2e/fixture/TextStats.slnx`), which the script does not run otherwise. Fails when `docker` is not on `PATH`.
+
+See [tests/e2e/README.md](tests/e2e/README.md) for the e2e container, the scenario harness and the offline self-test.

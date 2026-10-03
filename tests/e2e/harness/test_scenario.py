@@ -2,6 +2,7 @@
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -v
 Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
+Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) the tests that need codeninja.
 """
 import json
 import os
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -47,6 +49,8 @@ def hermetic_env():
 
 
 def require_codeninja():
+    if os.environ.get("E2E_SKIP_CODENINJA", "").strip():
+        raise unittest.SkipTest("needs codeninja; skipped because E2E_SKIP_CODENINJA is set")
     argv = shlex.split(codeninja_cmd())
     if not argv or shutil.which(argv[0]) is None:
         raise AssertionError(f"codeninja not found ({codeninja_cmd()!r}); set CODENINJA_CMD")
@@ -102,6 +106,35 @@ class FakeProvider:
 def run_scenario(args, timeout=600):
     return subprocess.run([sys.executable, SCENARIO] + args, env=hermetic_env(), capture_output=True, text=True,
                           timeout=timeout)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+class RequireCodeninjaTests(unittest.TestCase):
+    """A nonblank E2E_SKIP_CODENINJA skips; blank or unset fails when the command is missing."""
+
+    def outcome(self, skip_value):
+        """Calls require_codeninja() with a missing CODENINJA_CMD; a SkipTest is returned, never raised here."""
+        with mock.patch.dict(os.environ, {"CODENINJA_CMD": os.path.join(HERE, "no-such-codeninja")}):
+            os.environ.pop("E2E_SKIP_CODENINJA", None)
+            if skip_value is not None:
+                os.environ["E2E_SKIP_CODENINJA"] = skip_value
+            try:
+                require_codeninja()
+            except unittest.SkipTest:
+                return "skip"
+            except AssertionError:
+                return "fail"
+            return "found"
+
+    def test_nonblank_value_skips(self):
+        for value in ("1", "0"):
+            with self.subTest(value=value):
+                self.assertEqual(self.outcome(value), "skip")
+
+    def test_blank_or_unset_fails(self):
+        for value in ("", " \t", None):
+            with self.subTest(value=value):
+                self.assertEqual(self.outcome(value), "fail")
 
 
 # ---------------------------------------------------------------------------------------------------------------
