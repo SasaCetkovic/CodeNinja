@@ -186,8 +186,9 @@ switch in the REPL keeps the current profile. The same replacement applies to th
 profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`), after secret
 redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the interactive
 REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner and the bare
-`/profile` reply, and to the profile name in that reply (`Current profile:`), in `Switched to profile` and in the
-`Resumed session` line.
+`/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`, and to the
+session id and profile name in the `Resumed session` line. The same replacement applies to the child's profile name in
+the sub-agent `Agent <id>: started:` status line on stderr.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that

@@ -14,10 +14,12 @@ namespace CodeNinja.Config;
 /// names in the REPL's <c>/profile</c> failure and its <c>Available profiles:</c> list and in the <c>--resume</c>
 /// <c>profile '&lt;name&gt;' not found</c> and <c>Cannot use profile '&lt;name&gt;'</c> errors, the profile text in
 /// these REPL lines: the model id in the session banner and the bare <c>/profile</c> reply, and the profile name in
-/// that reply, in <c>Switched to profile</c> and in the <c>Resumed session</c> line, and the settings text in the
-/// profile listing (<c>profiles</c>, <c>profiles list</c> and <c>--list-profiles</c>): profile names, model ids,
+/// that reply, in <c>Switched to profile</c> and in the <c>Resumed session</c> line; the child's profile name in the
+/// sub-agent <c>Agent &lt;id&gt;: started:</c> status line, in the REPL and in one-shot runs; and the settings text in
+/// the profile listing (<c>profiles</c>, <c>profiles list</c> and <c>--list-profiles</c>): profile names, model ids,
 /// endpoints, the other profile strings, and <c>extras</c> keys and values after secret redaction. Outside settings, it
-/// also applies to the project root in the <c>CodeNinja initialized for repository:</c> startup line.
+/// also applies to the project root in the <c>CodeNinja initialized for repository:</c> startup line and to the session
+/// id, read from the session file's header, in the <c>Resumed session</c> line.
 /// </summary>
 internal static class DisplayText
 {

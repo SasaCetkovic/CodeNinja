@@ -1281,7 +1281,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _diagnostics.Write("cache", new { reason = "prefix changed", changed });
         }
 
-        _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{_requestedMode.ToWire()}').");
+        _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{_requestedMode.ToWire()}').");
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("resume", cancellationToken).ConfigureAwait(false);

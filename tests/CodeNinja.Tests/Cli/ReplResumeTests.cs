@@ -1041,6 +1041,30 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Equal(profileName, repl.CurrentProfileName);
     }
 
+    // DW-147: the Resumed session line labels the header's session id; the session keeps the stored id.
+    [Fact]
+    public void Resume_EscapedHeaderSessionId_LabelsSessionIdInResumedLine()
+    {
+        var (id, path, _) = PersistToolSession();
+        var lines = File.ReadAllLines(path);
+        var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
+        header["sessionId"] = id + "\u001b\u202e";
+        lines[0] = header.ToJsonString();
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+
+        Assert.True(repl.Resume(id, null), stderr.ToString());
+
+        string[] outLines = stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Contains($"Resumed session {id}__ (4 messages, profile 'ds', mode 'ask').", outLines);
+        foreach (string line in outLines.Concat(stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r'))))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(id + "\u001b\u202e", repl.Session.SessionId);
+    }
+
     [Fact]
     public void Resume_NonGuidId_FailsWithSessionNotFound()
     {

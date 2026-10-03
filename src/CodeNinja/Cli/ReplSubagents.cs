@@ -191,7 +191,7 @@ public partial class Repl
                 ChildStatus(child.SessionId, $"{count} tool call(s)");
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
-            ChildStatus(child.SessionId, $"started: {OneLineStatus(description)} (profile '{OneLineStatus(profileName)}')");
+            ChildStatus(child.SessionId, $"started: {OneLineStatus(description)} (profile '{DisplayText.Safe(profileName)}')");
             var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock() };
             if (!fork)
             {

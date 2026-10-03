@@ -46,7 +46,7 @@ public sealed class ReplSubagentTests : IDisposable
 
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
-        IChildRouter? router = null)
+        IChildRouter? router = null, string profileName = "parent")
     {
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
@@ -55,7 +55,7 @@ public sealed class ReplSubagentTests : IDisposable
         ITerminal terminal = terminalOverride ?? (interactive
             ? new ConsoleTerminal(new StringReader("task\n/exit\n"), _stdout, _stderr) { ReasoningVisible = true }
             : new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true });
-        return new Repl(Project, settings, settings.Profiles!["parent"], terminal,
+        return new Repl(Project, settings, settings.Profiles![profileName], terminal,
             sessionClientFactory: (profile, ids) =>
             {
                 lock (handlers)
@@ -64,7 +64,7 @@ public sealed class ReplSubagentTests : IDisposable
                     _clients.Add((profile, ids, handler));
                     return new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids, disposeHttpClient: true);
                 }
-            }, sessionFolder: Sessions, initialMode: mode, profileName: "parent", hookExecutor: executor,
+            }, sessionFolder: Sessions, initialMode: mode, profileName: profileName, hookExecutor: executor,
             userHomeOverride: Home, deferRepoMap: defer, childRouter: router,
             repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
     }
@@ -1032,6 +1032,26 @@ public sealed class ReplSubagentTests : IDisposable
         var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
         using (store) Assert.Equal("child", loaded.Header.Profile);
         Assert.Contains("(profile 'child')", _stderr.ToString());
+    }
+
+    // DW-146: the start line labels the child's profile name; the child session header keeps the stored name.
+    [Fact]
+    public async Task EscapedInheritedProfileNameIsLabelledInStartLine()
+    {
+        const string profileName = "p\u001b\u202e";
+        var settings = Settings();
+        settings.Profiles![profileName] = settings.Profiles["parent"];
+        var parent = new Handler(Agent(new { description = "test", prompt = "task" }));
+        var child = new Handler(Text("answer"));
+        using var repl = Create(parent, [child], settings: settings, router: NoOpChildRouter.Instance,
+            profileName: profileName);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string stderr = _stderr.ToString();
+        Assert.Contains("started: test (profile 'p__')", stderr);
+        foreach (string line in stderr.Split('\n'))
+            CodeNinja.Tests.Config.McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store) Assert.Equal(profileName, loaded.Header.Profile);
     }
 
     [Theory]
