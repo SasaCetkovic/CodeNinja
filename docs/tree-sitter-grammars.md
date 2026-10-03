@@ -44,7 +44,8 @@ dotnet test CodeNinja.slnx --filter FullyQualifiedName~TreeSitterContractTests
 dotnet test CodeNinja.slnx
 P="$PWD/e2e-out/r5-package"; rm -rf "$P"   # gitignored; not /tmp: /tmp can be a small tmpfs and the nupkg is ~50 MB
 dotnet pack src/CodeNinja/CodeNinja.csproj -c Release -o "$P"
-python3 docs/verify-tree-sitter-package.py "$P/codeninja.0.1.0.nupkg" --test-missing-runtime-targets
+V="$PWD/e2e-out/r5-tmp"; rm -rf "$V"; mkdir -p "$V"   # gitignored TMPDIR, must exist: the verifier unpacks the ~620 MB tools payload
+TMPDIR="$V" python3 docs/verify-tree-sitter-package.py "$P/codeninja.0.1.0.nupkg" --test-missing-runtime-targets
 git diff --check
 ```
 

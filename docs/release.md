@@ -66,9 +66,11 @@ value, `<license type="expression">` with the chosen license, a `url` on `<repos
 
 nuget.org never accepts the same ID and version twice, and a pushed version cannot be deleted, only unlisted. Check
 everything before pushing. For any later fix, raise `Version` in the csproj and in the other places that hard-code
-0.1.0: `.github/workflows/tree-sitter-contract.yml:39` (verifier path), `src/CodeNinja/Mcp/McpConnections.cs:183` (MCP
-`ClientInfo` version), `docs/tree-sitter-grammars.md:47`, the comment at `tests/run-all.sh:89`, and this checklist's
-file names. Set `NUGET_API_KEY` to the step 3 key, then push:
+0.1.0, which `git grep -nF 0.1.0` lists: the verifier's nupkg path in `.github/workflows/tree-sitter-contract.yml` and
+in the "Reproduce verification" block of `docs/tree-sitter-grammars.md`, the MCP `ClientInfo` version in
+`src/CodeNinja/Mcp/McpConnections.cs`, the fixed-version comment in `tests/run-all.sh`, the "The package version stays
+0.1.0" sentence in `README.md` (packed as the package readme), and this checklist's file names and version mentions. Set
+`NUGET_API_KEY` to the step 3 key, then push:
 
 ```bash
 dotnet nuget push nupkg/codeninja.0.1.0.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
