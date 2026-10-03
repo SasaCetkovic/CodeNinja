@@ -21,8 +21,11 @@ namespace CodeNinja.Config;
 /// line, in the REPL and in one-shot runs; and the settings text in the profile listing (<c>profiles</c>, <c>profiles
 /// list</c> and <c>--list-profiles</c>): profile names, model ids, endpoints, the other profile strings, and
 /// <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the project root in the
-/// <c>CodeNinja initialized for repository:</c> startup line and to the session id, read from the session file's
-/// header, in the <c>Resumed session</c> line.
+/// <c>CodeNinja initialized for repository:</c> startup line; to the session id, read from the session file's header,
+/// in the <c>Resumed session</c> line; to the child id in every sub-agent <c>Agent &lt;id&gt;:</c> status line and the
+/// model-written description in its <c>started:</c> line, in the REPL and in one-shot runs; and to the header
+/// <c>schema</c>, line type and message role that the <c>session file corrupt:</c> resume error quotes from the session
+/// file.
 /// </summary>
 internal static class DisplayText
 {

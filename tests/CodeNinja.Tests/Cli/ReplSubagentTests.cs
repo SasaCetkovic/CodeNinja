@@ -1054,6 +1054,60 @@ public sealed class ReplSubagentTests : IDisposable
         using (store) Assert.Equal(profileName, loaded.Header.Profile);
     }
 
+    // DW-149: every status line labels the child id, which carries a resumed header id's characters; the child file
+    // name and header keep the raw id.
+    [Fact]
+    public async Task EscapedResumedHeaderIdIsLabelledInEveryChildStatusLine()
+    {
+        string id;
+        string path;
+        using (var first = Create(new Handler(Text("first answer")), []))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("first"));
+            id = first.Session.SessionId;
+            path = first.SessionFilePath;
+        }
+        string rawId = id + "\u001b\u202e";
+        var lines = File.ReadAllLines(path);
+        var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
+        header["sessionId"] = rawId;
+        lines[0] = header.ToJsonString();
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+        var parentHandler = new Handler(Agent());
+        var childHandler = new Handler(Call("Glob", new { pattern = "*" }), Text("child final"));
+        using var resumed = Create(new Handler(), [parentHandler, childHandler], defer: true);
+        Assert.True(await resumed.ResumeAsync(id, null), _stderr.ToString());
+        Assert.Equal(0, await resumed.RunOneShotAsync("next"));
+        string[] errLines = _stderr.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        Assert.Contains($"Agent {id}__.1: started: inspect repository (profile 'parent')", errLines);
+        Assert.Contains($"Agent {id}__.1: 1 tool call(s)", errLines);
+        Assert.Contains($"Agent {id}__.1: completed (1 tool call(s))", errLines);
+        foreach (string line in errLines)
+            CodeNinja.Tests.Config.McpSettingsTests.AssertSafeLabelText(line);
+        string childPath = Path.Combine(Sessions, rawId + ".1.jsonl");
+        Assert.True(File.Exists(childPath));
+        var (store, loaded) = SessionStore.Open(childPath);
+        using (store)
+        {
+            Assert.Equal(rawId, loaded.Header.ParentId);
+            Assert.Equal(rawId + ".1", loaded.Header.SessionId);
+        }
+    }
+
+    // DW-150: the start line labels the model-written description.
+    [Fact]
+    public async Task EscapedDescriptionIsLabelledInStartLine()
+    {
+        var parent = new Handler(Agent(new { description = "a\u001bb\u0007c\u202ed\u0085e\u2028f", prompt = "task" }));
+        var child = new Handler(Text("answer"));
+        using var repl = Create(parent, [child]);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        string stderr = _stderr.ToString();
+        Assert.Contains("started: a_b_c_d e f (profile 'parent')", stderr);
+        foreach (string line in stderr.Split('\n'))
+            CodeNinja.Tests.Config.McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
+    }
+
     [Theory]
     [InlineData("type")]
     [InlineData("profile")]

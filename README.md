@@ -194,8 +194,10 @@ profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja 
 redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the interactive
 REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner and the bare
 `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`, and to the
-session id and profile name in the `Resumed session` line. The same replacement applies to the child's profile name in
-the sub-agent `Agent <id>: started:` status line on stderr.
+session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the child id in
+every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its `started:` line,
+and to the header `schema`, line type and message role that a `session file corrupt:` resume error quotes from the
+session file.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that

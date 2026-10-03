@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -544,12 +545,12 @@ public sealed class SessionStore : IDisposable
                         }
                         else
                         {
-                            throw new SessionCorruptException(path, lineNumber, $"unexpected role '{message.Role}'");
+                            throw new SessionCorruptException(path, lineNumber, $"unexpected role '{DisplayText.Safe(message.Role.Value)}'");
                         }
                         break;
 
                     default:
-                        throw new SessionCorruptException(path, lineNumber, $"unknown line type '{type}'");
+                        throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(type ?? string.Empty)}'");
                 }
             }
         }
@@ -578,7 +579,7 @@ public sealed class SessionStore : IDisposable
             int version = root.GetProperty("version").GetInt32();
             if (schema != Schema || version != Version)
             {
-                throw new SessionCorruptException(path, lineNumber, $"unsupported schema '{schema}' version {version}");
+                throw new SessionCorruptException(path, lineNumber, $"unsupported schema '{DisplayText.Safe(schema)}' version {version}");
             }
 
             return new SessionHeader(

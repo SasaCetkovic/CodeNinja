@@ -1065,6 +1065,55 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Equal(id + "\u001b\u202e", repl.Session.SessionId);
     }
 
+    // DW-151: the session file corrupt error labels the header schema, line type and message role it quotes.
+    [Theory]
+    [InlineData("schema")]
+    [InlineData("type")]
+    [InlineData("role")]
+    public void Resume_EscapedCorruptReasonText_IsLabelled(string field)
+    {
+        var (id, path, _) = PersistToolSession();
+        var lines = File.ReadAllLines(path);
+        string expected;
+        if (field == "schema")
+        {
+            var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
+            header["schema"] = "codeninja.session\u001b\u202e";
+            lines[0] = header.ToJsonString();
+            expected = "line 1: unsupported schema 'codeninja.session__' version 1";
+        }
+        else
+        {
+            var message = System.Text.Json.Nodes.JsonNode.Parse(lines[2])!.AsObject();
+            Assert.Equal("msg", message["t"]!.GetValue<string>());
+            if (field == "type")
+            {
+                message["t"] = "x\u001b\u202e";
+                expected = "line 3: unknown line type 'x__'";
+            }
+            else
+            {
+                message["msg"]!["role"] = "x\u001b\u202e";
+                expected = "line 3: unexpected role 'x__'";
+            }
+            lines[2] = message.ToJsonString();
+        }
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        string sessionBefore = repl.Session.SessionId;
+
+        Assert.False(repl.Resume(id, null));
+
+        string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Contains($"session file corrupt: {path}: {expected}", errLines);
+        foreach (string line in stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).Concat(errLines))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
     [Fact]
     public void Resume_NonGuidId_FailsWithSessionNotFound()
     {
