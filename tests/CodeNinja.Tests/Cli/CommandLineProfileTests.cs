@@ -1,3 +1,4 @@
+using System.Globalization;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Tests.Config;
@@ -181,22 +182,34 @@ public class CommandLineProfileTests
     }
 
     // Runs `--prompt hi` in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
-    private static ProgramHarness.Result RunPromptInProject(string settingsJson)
+    private static ProgramHarness.Result RunPromptInProject(string settingsJson) =>
+        RunInProject(settingsJson, ["--prompt", "hi"], out _);
+
+    // Runs Main with args in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
+    // The project is a fresh temp directory, or a directory named projectDirName inside one; projectRoot is its full
+    // path (deleted again on return). typedLines attach a terminal through ProgramHarness, so the REPL path is taken.
+    private static ProgramHarness.Result RunInProject(
+        string settingsJson,
+        string[] args,
+        out string projectRoot,
+        IReadOnlyList<string>? typedLines = null,
+        string? projectDirName = null)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_label_" + Guid.NewGuid().ToString("N"));
-        string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
+        projectRoot = Path.GetFullPath(projectDirName == null ? tempDir : Path.Combine(tempDir, projectDirName));
+        string codeNinjaDir = Path.Combine(projectRoot, ".codeninja");
         Directory.CreateDirectory(codeNinjaDir);
         var originalCheckerFactory = Program.EnvironmentCheckerFactoryOverride;
 
         try
         {
             File.WriteAllText(Path.Combine(codeNinjaDir, "settings.json"), settingsJson);
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", projectRoot);
             Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(
                 processRunner: new AllPresentProcessRunner(),
                 isWindows: () => false,
                 isMacOS: () => false);
-            return ProgramHarness.Run(["--prompt", "hi"],
+            return ProgramHarness.Run(args, typedLines,
                 clientFactory: _ => throw new InvalidOperationException("no network in test"));
         }
         finally
@@ -210,12 +223,31 @@ public class CommandLineProfileTests
         }
     }
 
-    private static void AssertSafeStderrLines(string stderr)
+    // Splits captured console output into lines without their line terminators.
+    private static string[] Lines(string output) =>
+        output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+
+    // Asserts that no line of captured stdout or stderr holds a control (Cc) or format (Cf) character.
+    private static void AssertSafeLines(string output)
     {
-        foreach (string line in stderr.Split('\n'))
+        foreach (string line in Lines(output))
         {
-            McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
+            McpSettingsTests.AssertSafeLabelText(line);
         }
+    }
+
+    // The lines of the listing block of the profile whose header line is header, up to the next profile's header.
+    private static string[] ProfileBlock(string output, string header)
+    {
+        string[] lines = Lines(output);
+        int start = Array.IndexOf(lines, header);
+        Assert.True(start >= 0, $"No listing block with header '{header}'");
+        int end = start + 1;
+        while (end < lines.Length && !lines[end].StartsWith("  - ", StringComparison.Ordinal))
+        {
+            end++;
+        }
+        return lines[start..end];
     }
 
     // DW-139: a lone surrogate in a profile's extras is a settings error at load, before any request.
@@ -227,7 +259,7 @@ public class CommandLineProfileTests
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("(key 'profiles.p.extras.x')", result.Stderr);
-        AssertSafeStderrLines(result.Stderr);
+        AssertSafeLines(result.Stderr);
     }
 
     // DW-138: a defaultProfile with terminal escapes is labelled in the not-found error.
@@ -239,7 +271,7 @@ public class CommandLineProfileTests
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("Profile 'x_]0;t_' not found in settings.", result.Stderr);
-        AssertSafeStderrLines(result.Stderr);
+        AssertSafeLines(result.Stderr);
     }
 
     // DW-138: a profile name with control and format characters is labelled in the unset-variable error.
@@ -259,7 +291,7 @@ public class CommandLineProfileTests
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'p__' is not set.", result.Stderr);
-        AssertSafeStderrLines(result.Stderr);
+        AssertSafeLines(result.Stderr);
     }
 
     [Fact]
@@ -406,5 +438,135 @@ public class CommandLineProfileTests
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    // File text: \u001b, \u0007 and \u202e are JSON escapes for ESC, BEL and RLO.
+    private const string EscapedProfileSettings = """
+        {
+            "profiles": {
+                "x\u001b]0;t\u0007": {
+                    "modelId": "m\u001bid",
+                    "apiKey": "${K}\n",
+                    "provider": { "endpoint": "https://e.test/\u0007v1" },
+                    "protocol": "chat\u202e",
+                    "reasoningEffort": "h\u0007",
+                    "promptVariant": "v\u001b",
+                    "extras": { "k\u001b": "v\u0007", "n": { "a\u0007": ["b\u001b"] }, "api_key\u0007": "s\u001b" }
+                }
+            }
+        }
+        """;
+
+    // DW-142: every settings string the profile listing prints is labelled, after secret redaction.
+    [Theory]
+    [InlineData("profiles")]
+    [InlineData("profiles list")]
+    [InlineData("--list-profiles")]
+    public void Program_ProfileListing_LabelsSettingsText(string command)
+    {
+        var result = RunInProject(EscapedProfileSettings, command.Split(' '), out _);
+
+        Assert.Equal(0, result.ExitCode);
+        string[] block = ProfileBlock(result.Stdout, "  - x_]0;t_:");
+        Assert.Contains("      Model ID: m_id", block);
+        Assert.Contains("      Provider Endpoint: https://e.test/_v1", block);
+        Assert.Contains("      Provider ApiKey: ${K} ", block);
+        Assert.Contains("      Protocol: chat_", block);
+        Assert.Contains("      Reasoning Effort: h_", block);
+        Assert.Contains("      Prompt Variant: v_", block);
+        string extras = Assert.Single(block, line => line.StartsWith("      Extras: ", StringComparison.Ordinal));
+        Assert.Contains("k_=v_", extras);
+        Assert.Contains("n={a_=[b_]}", extras);
+        Assert.Contains("api_key_=[redacted]", extras);
+        Assert.DoesNotContain("=s_", extras);
+        AssertSafeLines(result.Stdout);
+    }
+
+    // DW-142: the listing labels a profile name for output only; the loaded settings keep the stored name.
+    [Fact]
+    public void PrintProfiles_EscapedProfileName_LabelsOutputAndKeepsStoredName()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_stored_" + Guid.NewGuid().ToString("N"));
+        string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
+        Directory.CreateDirectory(codeNinjaDir);
+
+        var originalOut = Console.Out;
+        using var sw = new StringWriter();
+
+        try
+        {
+            File.WriteAllText(Path.Combine(codeNinjaDir, "settings.json"), EscapedProfileSettings);
+            var settings = SettingsLoader.Load(tempDir);
+
+            Console.SetOut(sw);
+            CommandLineBuilder.PrintProfiles(settings);
+            Console.SetOut(originalOut);
+
+            Assert.Contains("  - x_]0;t_:", Lines(sw.ToString()));
+            Assert.Contains("x\u001b]0;t\u0007", settings.Profiles!.Keys);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    // The Sampling line holds only culture-formatted numbers and is not labelled: some cultures, such as he, ar and
+    // fa, put a format mark (for example U+200E, U+200F or U+061C) in a negative sign, which a label would print as
+    // '_'. The test needs he-IL culture data (ICU), and it guards the line only where that culture's negative sign
+    // carries a format mark; the expected line is computed under the same culture.
+    [Fact]
+    public void Program_ProfilesCommand_KeepsCultureFormattedSamplingLine()
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("he-IL");
+            string expected = "      Sampling: Temperature=" + (-0.5).ToString() + ", TopP=, TopK=";
+
+            var result = RunInProject(
+                """{"profiles":{"neg":{"modelId":"neg-model","sampling":{"temperature":-0.5}}}}""",
+                ["profiles"], out _);
+
+            Assert.Equal(0, result.ExitCode);
+            Assert.Contains(expected, ProfileBlock(result.Stdout, "  - neg:"));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
+    }
+
+    // DW-143: the one-shot startup line on stderr labels the project root (ESC and RLO in the directory name).
+    [Fact]
+    public void Program_OneShotStartupLine_LabelsProjectRoot()
+    {
+        var result = RunInProject("""{"defaultProfile":"missing"}""", ["--prompt", "hi"], out string projectRoot,
+            projectDirName: "r\u001bs\u202et");
+
+        Assert.Equal(2, result.ExitCode);
+        string labelledRoot = Path.Combine(Path.GetDirectoryName(projectRoot)!, "r_s_t");
+        Assert.Contains("CodeNinja initialized for repository: " + labelledRoot, Lines(result.Stderr));
+        Assert.Contains("Profile 'missing' not found in settings.", result.Stderr);
+        AssertSafeLines(result.Stderr);
+    }
+
+    // DW-143: the interactive startup line on stdout labels the project root (ESC and RLO in the directory name).
+    [Fact]
+    public void Program_InteractiveStartupLine_LabelsProjectRoot()
+    {
+        var result = RunInProject("""{"defaultProfile":"missing"}""", [], out string projectRoot,
+            typedLines: [], projectDirName: "r\u001bs\u202et");
+
+        Assert.Equal(2, result.ExitCode);
+        string labelledRoot = Path.Combine(Path.GetDirectoryName(projectRoot)!, "r_s_t");
+        Assert.Contains("CodeNinja initialized for repository: " + labelledRoot, Lines(result.Stdout));
+        Assert.Contains("Profile 'missing' not found in settings.", result.Stderr);
+        AssertSafeLines(result.Stdout);
+        AssertSafeLines(result.Stderr);
     }
 }

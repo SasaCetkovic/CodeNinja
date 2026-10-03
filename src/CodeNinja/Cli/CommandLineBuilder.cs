@@ -240,24 +240,31 @@ public static class CommandLineBuilder
                 continue;
             }
 
-            Console.WriteLine($"  - {name}:");
-            Console.WriteLine($"      Model ID: {profile.ModelId}");
-            Console.WriteLine($"      Provider Endpoint: {profile.Provider?.Endpoint}");
-            Console.WriteLine($"      Provider ApiKey: {RedactSecret(profile.Provider?.ApiKey ?? profile.ApiKey)}");
-            Console.WriteLine($"      Protocol: {profile.Protocol}");
+            WriteLabelled($"  - {name}:");
+            WriteLabelled($"      Model ID: {profile.ModelId}");
+            WriteLabelled($"      Provider Endpoint: {profile.Provider?.Endpoint}");
+            WriteLabelled($"      Provider ApiKey: {RedactSecret(profile.Provider?.ApiKey ?? profile.ApiKey)}");
+            WriteLabelled($"      Protocol: {profile.Protocol}");
             if (profile.Sampling != null)
             {
                 Console.WriteLine($"      Sampling: Temperature={profile.Sampling.Temperature}, TopP={profile.Sampling.TopP}, TopK={profile.Sampling.TopK}");
             }
-            Console.WriteLine($"      Reasoning Effort: {profile.ReasoningEffort}");
-            Console.WriteLine($"      Prompt Variant: {profile.PromptVariant}");
-            Console.WriteLine($"      Edit Format: {profile.EditFormat}");
+            WriteLabelled($"      Reasoning Effort: {profile.ReasoningEffort}");
+            WriteLabelled($"      Prompt Variant: {profile.PromptVariant}");
+            WriteLabelled($"      Edit Format: {profile.EditFormat}");
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
                 string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
-                Console.WriteLine($"      Extras: {extrasStr}");
+                WriteLabelled($"      Extras: {extrasStr}");
             }
         }
+
+        // Prints a line that interpolates settings strings (names, ids, endpoints, extras after redaction) through
+        // DisplayText.Safe. The literal parts are printable ASCII without line endings, so labelling the whole line
+        // equals labelling each value. The Sampling line is not labelled: it holds no settings text, only numbers the
+        // current culture formats, and some cultures, such as he, ar and fa, put a format mark (for example U+200E,
+        // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value.
+        static void WriteLabelled(string line) => Console.WriteLine(DisplayText.Safe(line));
     }
 
     internal const string RedactedPlaceholder = "[redacted]";

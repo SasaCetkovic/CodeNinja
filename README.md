@@ -182,7 +182,9 @@ in the `.claude` hooks warning described above and to the `file` and `error` of 
 record. It also applies to the profile and variable names in profile errors: `Profile '<name>' not found in settings.`,
 `Environment variable '<variable>' referenced in profile '<name>' is not set.`, and the `--resume` and `/profile`
 messages that name a profile. A profile error exits with code 2 only when it stops startup; a failed `/profile`
-switch in the REPL keeps the current profile.
+switch in the REPL keeps the current profile. The same replacement applies to the settings text printed by the
+profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`), after secret
+redaction, and to the project root in the `CodeNinja initialized for repository:` startup line.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that

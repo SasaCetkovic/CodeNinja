@@ -134,7 +134,7 @@ public class Program
                 // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
                 AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
 
-                Console.Error.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+                Console.Error.WriteLine($"CodeNinja initialized for repository: {DisplayText.Safe(request.ProjectRoot)}");
 
                 if (request.Resume)
                 {
@@ -179,7 +179,7 @@ public class Program
             }
 
             // Interactive / resume path
-            Console.WriteLine($"CodeNinja initialized for repository: {request.ProjectRoot}");
+            Console.WriteLine($"CodeNinja initialized for repository: {DisplayText.Safe(request.ProjectRoot)}");
 
             if (!request.Resume)
             {
