@@ -39,7 +39,17 @@ stay out of the way when `FIREWORKS_API_KEY` is unset.
 
 The Chat Completions client also reads one flag from `extras`: `streamUsage: false` stops it from sending
 `stream_options: {"include_usage": true}`, for a provider that rejects that field. Flags the client reads are never
-forwarded into the request body. None of the built-in profiles needs it.
+forwarded into the request body. No built-in profile sets it, but whether the vendor profiles need it is not known.
+`stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content` are verified
+only on Fireworks, Together and Moonshot's `api.moonshot.ai` (see [Provider findings](#provider-findings)). They are
+unverified on the Zhipu (`GLM-5.3`, the default), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor
+endpoints, because no keys for them exist, and on `api.moonshot.cn`, the built-in `Kimi K3` endpoint, which was not
+probed. With no keys for the Zhipu, DeepSeek and DashScope endpoints, everything else their profiles send is
+unverified there too: `preserve_thinking` (every vendor profile), `reasoning_effort: "high"` (sent by every vendor
+profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that rejects one of them fails every request that
+carries it, and `stream_options` and `reasoning_effort` are on every request of the profile. The flag covers only
+`stream_options`. The README's [Model profiles](../README.md#model-profiles) section shows the settings for the
+workaround.
 
 ## Provider findings
 

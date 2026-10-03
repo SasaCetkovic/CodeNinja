@@ -41,6 +41,129 @@ with `--profile <name>`; `codeninja profiles` lists them. Each model request is 
 session diagnostics log, with token and cached-token counts. See [docs/model-profiles.md](docs/model-profiles.md)
 for each profile's settings, the provider findings, the tuning runs and how to reproduce them.
 
+Three request features are verified only on Fireworks, Together and Moonshot's `api.moonshot.ai`:
+`stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content`. They are
+unverified on the Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints
+and on `api.moonshot.cn`, the built-in `Kimi K3` endpoint (see
+[provider findings](docs/model-profiles.md#provider-findings)). With no keys for those three vendor endpoints,
+everything else their profiles send is unverified there too: `preserve_thinking` (every vendor profile),
+`reasoning_effort: "high"` (sent by every vendor profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that
+rejects one of them fails every request that carries it. If the error names `stream_options`, add
+`"streamUsage": false` to the profile's `extras`: the client then sends no `stream_options` and does not forward the
+flag itself. The flag covers only `stream_options`, not a rejected `reasoning_effort` or replayed `reasoning_content`.
+In the override, leaving out `reasoningEffort` stops `reasoning_effort` and removing `preserve_thinking` from `extras`
+stops that field, but replayed `reasoning_content` cannot be turned off: it is stripped only when the model or
+protocol changes.
+
+A [settings](#settings) profile with a built-in name replaces the built-in profile as a whole, so it must repeat
+every field, not only `extras`. For the default profile:
+
+```json
+{
+  "profiles": {
+    "GLM-5.3": {
+      "modelId": "glm-5.3",
+      "provider": {
+        "endpoint": "https://open.bigmodel.cn/api/paas/v4/",
+        "apiKey": "${ZHIPU_API_KEY}"
+      },
+      "protocol": "chat-completions",
+      "sampling": { "temperature": 1.0 },
+      "reasoningEffort": "high",
+      "promptVariant": "glm",
+      "editFormat": "searchReplace",
+      "extras": { "preserve_thinking": true, "streamUsage": false }
+    }
+  }
+}
+```
+
+Profile names match case-insensitively, so this also covers `--profile glm-5.3`. `deepseek-flash` and `kimi-k3` are
+separate names, not other spellings: a `DeepSeek-V4.1-Flash` or `Kimi K3` override leaves them on the built-in
+profile unless you define them too. The fields of every built-in profile are in
+[docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
+lack token counts.
+
+## Settings
+
+Settings are JSON files. CodeNinja reads them once at startup (each REPL or one-shot run), so edits take effect in the
+next run. Layers, from lowest to highest precedence:
+
+1. Built-in defaults.
+2. User: `<config dir>/settings.json`, where `<config dir>` is `$XDG_CONFIG_HOME/codeninja` when `XDG_CONFIG_HOME` is
+   set to a nonblank value and `~/.config/codeninja` otherwise.
+3. Project: `.codeninja/settings.json` in the project root (the git repository root, or the current directory outside
+   a repository).
+4. Project local: `.codeninja/settings.local.json` in the project root.
+5. Command line: `--profile <name>` sets `defaultProfile`. No other flag sets a settings key.
+
+Claude Code's `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` contribute their
+`hooks` and nothing else: only the six events CodeNinja runs (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PostToolUse`, `Stop`, `SubagentStop`), so other events are ignored without a warning, and entries without a
+`command` are skipped. Each sits directly below its CodeNinja counterpart (user, project, project local), and
+`hooks.askDefault` and `hooks.maxStopContinuations` in them are ignored. A file that cannot be parsed prints
+`Warning: Failed to parse Claude settings file '<path>' (key 'hooks'): <reason>` and contributes no hooks, and
+CodeNinja carries on. Set `claude.hooks` to `false` to skip all three. The project's `.mcp.json` is applied after
+every layer; see [docs/mcp.md](docs/mcp.md).
+
+A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` inside `tools`, as in
+`{ "tools": { "maxResultChars": 20000 } }`. Layers merge as follows:
+
+- Objects merge key by key, so a higher layer overrides only the keys it sets. A user file that sets
+  `tools.maxIterations` and a project file that sets `tools.maxResultChars` together give both.
+- Scalars and lists replace. A higher `tools.bash.readOnlyPrefixes` replaces the lower list rather than extending it.
+- `profiles.<name>` and `mcp.servers.<name>` replace whole definitions by name, matched case-insensitively. No field
+  of the lower definition is kept.
+- Hook lists are the exception to list replacement. For each event they concatenate, the higher layer's entries
+  first, then the lower layers'.
+
+Every CodeNinja settings file is validated strictly. Invalid JSON, an unknown key, a wrong value type or an
+out-of-range value prints `Error in settings file '<path>': <message> (key '<key>')` to stderr, and CodeNinja exits
+with code 2.
+
+The keys this README names can be set in any of the three CodeNinja settings files, and the highest layer that sets
+one wins; `.claude` files cannot set them.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `defaultProfile` | `GLM-5.3` | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile (see [Model profiles](#model-profiles)). |
+| `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
+| `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
+| `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, `Bash` included, waits for its turn in the write sequencer. Only `Bash`'s own run (bounded by its `timeout` argument) and `Agent` are exempt. |
+| `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to. |
+| `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
+| `claude.hooks` | `true` | Read hooks from the three `.claude` settings files. |
+| `claude.skills` | `true` | Discover skills in project and user `.claude/skills` (see [Skills](#skills)). |
+| `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
+
+The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
+[docs/mcp.md](docs/mcp.md), and the `profiles.<name>` fields in [docs/model-profiles.md](docs/model-profiles.md).
+
+### Tool output truncation
+
+When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code units), the model gets its first
+`tools.maxResultChars` characters followed by this line:
+
+```text
+[output truncated: showing <max> of <total> characters; full output saved to <path>]
+```
+
+The full output is saved in the session folder,
+`<$XDG_STATE_HOME or ~/.local/state>/codeninja/sessions/<sanitized project root>-<hash12>` (see
+[docs/jev.md](docs/jev.md#decision-log) for the sanitizing), as `<sessionId>.spill/<callId>.txt`, or
+`<sessionId>.spill/<callId>-<uuid>.txt` when that name is taken. CodeNinja does not delete spill files. When the
+output cannot be saved, the line ends `full output could not be saved: <reason>]` instead. `Bash` keeps at most the
+first 1,000,000 characters of its output and appends `[output capped: further output discarded]`, so its spill file
+is not the complete output.
+
+The rule applies to the output a tool itself returns, including an `error:` result the tool returns, MCP tool results
+and the final answer an `Agent` child returns. Messages CodeNinja produces itself are never cut: invalid arguments,
+mode-gate and `PreToolUse` blocks, conflicting `updatedInput`, exceptions, timeouts and cancellation. A child's own
+tool calls spill under the child's session id. The one exception is a successful `Skill` activation, which returns
+the complete body (see [Skills](#skills)). Syntax-check feedback after `Write` or `Edit`, a `PostToolUse` block
+reason and hook additional context are appended after the cut, so they are never cut off. `PostToolUse` hooks
+receive the truncated result.
+
 ## Jev decisions
 
 > **Data sent to TypeSafe.** By default, exporting a nonblank `TYPESAFE_API_KEY` turns Jev on with no other setting, unless settings override the key or disable the decision points. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. To opt out, unset `TYPESAFE_API_KEY`, set `"jev": { "apiKey": "" }` in settings, or turn off individual points with `jev.<point>.enabled: false`; a higher settings layer can undo a settings opt-out. Unsetting `TYPESAFE_API_KEY` works when `jev.apiKey` retains its default; a project can instead select another variable or a literal key. Set `"jev": { "apiKey": "" }` in `.codeninja/settings.local.json` to opt out regardless of lower-layer keys.
@@ -82,11 +205,11 @@ The first line must be `---` (a leading byte order mark is allowed), and the fro
 
 Skill discovery skips any skill it cannot load and continues with the rest. A `SKILL.md` that cannot be read or fails validation (for example, missing YAML frontmatter, a blank `name` or `description`, or a `name` that does not match its folder name), a skill root that is a file rather than a directory, or a folder that cannot be listed prints `warning: cannot discover skill at <path>: <reason>` to stderr (and logs a `skill-warning` diagnostic to the session log, `<sessionId>.log.jsonl`) at startup and when a resume succeeds. A missing skill root is skipped silently, and so is any skill root or folder that is a symlink (even one pointing to a file, or a dangling one), since symlinked roots and folders are not followed.
 
-When `tools.maxResultChars` (default `10000`) is positive and an activated skill's body is longer, `Skill` warns `warning: skill '<name>' body has <N> characters, exceeding tools.maxResultChars (<max>); returning the complete body` and still returns the complete body; successful activations bypass the normal output truncation and spill rules. A root session prints the warning to stderr and logs a `skill-warning` diagnostic to the session log. A child session only logs it as a `skill-warning` diagnostic in the child session log (`<sessionId>.log.jsonl` with the child's id) and does not print it. Activating a skill that is already loaded in the conversation returns `Skill already loaded: "<name>"` without reading the file again, so it does not warn again.
+When `tools.maxResultChars` (default `10000`) is positive and an activated skill's body is longer, `Skill` warns `warning: skill '<name>' body has <N> characters, exceeding tools.maxResultChars (<max>); returning the complete body` and still returns the complete body; successful activations bypass the normal [output truncation and spill rules](#tool-output-truncation). A root session prints the warning to stderr and logs a `skill-warning` diagnostic to the session log. A child session only logs it as a `skill-warning` diagnostic in the child session log (`<sessionId>.log.jsonl` with the child's id) and does not print it. Activating a skill that is already loaded in the conversation returns `Skill already loaded: "<name>"` without reading the file again, so it does not warn again.
 
 ## Delegating to a sub-agent
 
-The model can call `Agent` to delegate a task. Supply `description` (a short status label) and `prompt` (the complete task). By default, a fresh child receives no parent conversation history. It uses the same turn loop and tools, project/user instructions, frozen skill catalog and repository map, with a git status snapshot in its task. Its final assistant text becomes the parent tool result and follows the normal output truncation and spill rules.
+The model can call `Agent` to delegate a task. Supply `description` (a short status label) and `prompt` (the complete task). By default, a fresh child receives no parent conversation history. It uses the same turn loop and tools, project/user instructions, frozen skill catalog and repository map, with a git status snapshot in its task. Its final assistant text becomes the parent tool result and follows the normal [output truncation and spill rules](#tool-output-truncation).
 
 Optional arguments:
 
