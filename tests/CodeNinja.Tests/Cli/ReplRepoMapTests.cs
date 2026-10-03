@@ -19,6 +19,7 @@ public sealed class ReplRepoMapTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repl-map-").FullName;
     private readonly string _project;
     private readonly string _sessions;
+    private readonly HermeticUserConfig _userConfig;
 
     public ReplRepoMapTests()
     {
@@ -44,9 +45,14 @@ public sealed class ReplRepoMapTests : IDisposable
             }
         }
         """);
+        _userConfig = new HermeticUserConfig(_root);
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose()
+    {
+        _userConfig.Dispose();
+        Directory.Delete(_root, recursive: true);
+    }
 
     private string Write(string name, string source)
     {
@@ -592,10 +598,14 @@ public sealed class ReplRepoMapTests : IDisposable
     {
         Write("source.py", "def Target(): pass\n");
         CancellationTokenSource? registeredCts = null;
+        string? homeInMain = null;
+        string? configHomeInMain = null;
 
         var terminal = new TestStartupCancelTerminal(cts =>
         {
             registeredCts = cts;
+            homeInMain = Environment.GetEnvironmentVariable("HOME");
+            configHomeInMain = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
             // Simulate Ctrl+C / turn cancellation occurring during the startup map build
             cts.Cancel();
         });
@@ -625,6 +635,9 @@ public sealed class ReplRepoMapTests : IDisposable
             Assert.True(registeredCts.IsCancellationRequested);
             Assert.DoesNotContain("Unhandled exception", stderr.ToString());
             Assert.DoesNotContain("OperationCanceledException", stderr.ToString());
+            // DW-154: this test calls Main directly, so the fixture is what keeps the developer's user files out.
+            Assert.Equal(_userConfig.Home, homeInMain);
+            Assert.Equal(_userConfig.ConfigHome, configHomeInMain);
         }
         finally
         {

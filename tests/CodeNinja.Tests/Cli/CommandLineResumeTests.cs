@@ -13,6 +13,7 @@ public sealed class CommandLineResumeTests : IDisposable
     private readonly string _projectRoot;
     private readonly string _stateHome;
     private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+    private readonly HermeticUserConfig _userConfig;
 
     public CommandLineResumeTests()
     {
@@ -29,12 +30,14 @@ public sealed class CommandLineResumeTests : IDisposable
         """);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _stateHome);
+        _userConfig = new HermeticUserConfig(_root);
     }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
+        _userConfig.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 

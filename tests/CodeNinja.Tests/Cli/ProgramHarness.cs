@@ -8,7 +8,14 @@ namespace CodeNinja.Tests.Cli;
 /// Virtual-terminal harness for <see cref="Program.Main"/> (DW-7, DW-20). It runs Main with stdin treated as a TTY and
 /// captured stdout/stderr. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
 /// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
-/// Every static it touches is restored afterwards, also when Main throws. Callers belong to the <c>SequentialCli</c> collection.
+/// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root through
+/// <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings or <c>~/.claude</c> (DW-154).
+/// This shadows a caller's own isolation during Run, so user files seeded at a fixture's
+/// <see cref="HermeticUserConfig.UserSettingsPath"/> or <see cref="HermeticUserConfig.Home"/> are read by direct Main
+/// calls only. When <c>XDG_STATE_HOME</c> is unset, sessions land under the run's temp HOME (<c>~/.local/state</c>) and
+/// are deleted with it, so callers that need sessions to outlive a run set <c>XDG_STATE_HOME</c>.
+/// Every static and both variables are restored afterwards, also when Main throws, and the temp root is then deleted.
+/// Callers belong to the <c>SequentialCli</c> collection.
 /// </summary>
 internal static class ProgramHarness
 {
@@ -31,6 +38,8 @@ internal static class ProgramHarness
         using var stdin = new StringReader(string.Empty);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
+        string userRoot = Directory.CreateTempSubdirectory("cn-harness-user-").FullName;
+        var userConfig = new HermeticUserConfig(userRoot);
 
         try
         {
@@ -69,6 +78,15 @@ internal static class ProgramHarness
             Console.SetIn(originalIn);
             Console.SetOut(originalOut);
             Console.SetError(originalErr);
+            userConfig.Dispose();
+            try
+            {
+                Directory.Delete(userRoot, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: every run uses a fresh root, so a leftover one does not affect later runs.
+            }
         }
     }
 }

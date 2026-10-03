@@ -16,6 +16,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     private readonly string _stateHome;
     private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+    private readonly HermeticUserConfig _userConfig;
 
     public CommandLineOneShotTests()
     {
@@ -36,6 +37,7 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _stateHome);
+        _userConfig = new HermeticUserConfig(_root);
     }
 
     public void Dispose()
@@ -43,6 +45,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         Program.ClientFactoryOverride = null;
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
+        _userConfig.Dispose();
         if (Directory.Exists(_root))
         {
             try
@@ -831,6 +834,69 @@ public sealed class CommandLineOneShotTests : IDisposable
         }
     }
 
+    // DW-154: a fixture built under a developer's environment reads neither its user tier nor its ~/.claude, and its
+    // Dispose puts the developer's values back. This test's own fixture then restores the real values and deletes dev.
+    [Fact]
+    public void Fixture_UnderDeveloperEnvironment_OneShotReadsNoUserFiles_AndDisposeRestoresTheDeveloperValues()
+    {
+        string dev = Path.Combine(_root, "dev");
+        HermeticUserConfig.SeedDeveloperEnvironment(dev);
+
+        var fixture = new CommandLineOneShotTests();
+        try
+        {
+            Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Isolated answer.");
+
+            var (exitCode, stdout, stderr) = RunMain("-p", "hi");
+
+            Assert.True(exitCode == 0, stderr);
+            Assert.Equal("Isolated answer.\n", stdout);
+            Assert.DoesNotContain(dev, stderr);
+        }
+        finally
+        {
+            fixture.Dispose();
+        }
+
+        Assert.Equal(Path.Combine(dev, "home"), Environment.GetEnvironmentVariable("HOME"));
+        Assert.Equal(Path.Combine(dev, "config"), Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+    }
+
+    // DW-154: a variable that was unset before the fixture is unset again after its Dispose.
+    [Fact]
+    public void Fixture_WithXdgConfigHomeUnset_LeavesItUnsetAfterDispose()
+    {
+        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", null);
+
+        var fixture = new CommandLineOneShotTests();
+        try
+        {
+            Assert.Equal(fixture._userConfig.ConfigHome, Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+        }
+        finally
+        {
+            fixture.Dispose();
+        }
+
+        Assert.Null(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+    }
+
+    // DW-154: Main reads ~/.claude from the fixture's home.
+    [Fact]
+    public void OneShot_MalformedClaudeSettingsInFixtureHome_WarnsWithItsPath_Exit0()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
+        string userClaudeSettings = Path.Combine(_userConfig.Home, ".claude", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(userClaudeSettings)!);
+        File.WriteAllText(userClaudeSettings, "{ not json");
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("Mock answer", stdout);
+        Assert.Contains($"Warning: Failed to parse Claude settings file '{userClaudeSettings}'", stderr);
+    }
+
     /// <summary>The fixture's project settings plus the Jev keys only user settings may set.</summary>
     private void WriteProjectSettingsThatRaiseJev() =>
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
@@ -854,7 +920,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         [
             $"warning: ignoring 'jev.enabled' in '{file}': only user settings can turn Jev on",
             "hint: this project recommends Jev; to turn it on, set \"jev\": { \"enabled\": true } in " +
-                SettingsLoader.ResolveUserConfigPath(),
+                _userConfig.UserSettingsPath,
             $"warning: ignoring 'jev.apiKey' in '{file}': only user settings can set the Jev key"
         ];
         string[] lines = stderr.Split(Environment.NewLine);

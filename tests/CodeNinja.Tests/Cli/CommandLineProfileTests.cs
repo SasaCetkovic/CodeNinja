@@ -7,8 +7,65 @@ using Xunit;
 namespace CodeNinja.Tests.Cli;
 
 [Collection("SequentialCli")]
-public class CommandLineProfileTests
+public sealed class CommandLineProfileTests : IDisposable
 {
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-cli-profile-" + Guid.NewGuid().ToString("N"));
+    private readonly HermeticUserConfig _userConfig;
+
+    // The direct Program.Main calls below load settings: keep the developer's user tier and ~/.claude out (DW-154).
+    public CommandLineProfileTests()
+    {
+        _userConfig = new HermeticUserConfig(_root);
+    }
+
+    public void Dispose()
+    {
+        _userConfig.Dispose();
+        if (Directory.Exists(_root))
+        {
+            try
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    // DW-154: the profile listing reads the user tier from the fixture's XDG_CONFIG_HOME.
+    [Fact]
+    public void Program_ProfilesCommand_ListsProfileFromFixtureUserSettings()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_userConfig.UserSettingsPath)!);
+        File.WriteAllText(_userConfig.UserSettingsPath, """
+            {
+                "profiles": {
+                    "user-tier-only": { "modelId": "user-tier-model" }
+                }
+            }
+            """);
+        string project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        var originalOut = Console.Out;
+        using var sw = new StringWriter();
+        Console.SetOut(sw);
+        try
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
+
+            int exitCode = Program.Main(new[] { "profiles" });
+
+            Assert.Equal(0, exitCode);
+            Assert.Contains("      Model ID: user-tier-model", ProfileBlock(sw.ToString(), "  - user-tier-only:"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
+            Console.SetOut(originalOut);
+        }
+    }
+
     [Fact]
     public void Program_ProfilesCommand_ListsProfilesAndExitsWithZero()
     {

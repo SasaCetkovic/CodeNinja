@@ -31,4 +31,71 @@ public class CommandLineTests
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("CodeNinja initialized for repository", result.Stdout);
     }
+
+    // DW-154: under a developer's environment (see HermeticUserConfig.SeedDeveloperEnvironment), a ProgramHarness run
+    // reads neither the user tier nor ~/.claude. The Jev hint names the run's own user settings file, whose root is
+    // gone once Run returns, and both variables are the developer's again.
+    [Fact]
+    public void ProgramHarness_UnderDeveloperEnvironment_ReadsNoUserFiles_AndRestoresBothVariables()
+    {
+        const string hintPrefix = "hint: this project recommends Jev; to turn it on, set \"jev\": { \"enabled\": true } in ";
+        string? originalHome = Environment.GetEnvironmentVariable("HOME");
+        string? originalConfigHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        string? devRoot = null;
+        string? projectRoot = null;
+        try
+        {
+            string dev = devRoot = Directory.CreateTempSubdirectory("cn-dev-env-").FullName;
+            string project = projectRoot = Directory.CreateTempSubdirectory("cn-harness-project-").FullName;
+            Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), """{"jev":{"enabled":true}}""");
+            HermeticUserConfig.SeedDeveloperEnvironment(dev);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
+
+            var result = ProgramHarness.Run(["profiles"]);
+
+            Assert.True(result.ExitCode == 0, result.Stderr);
+            Assert.Contains("GLM-5.3", result.Stdout);
+            Assert.Contains("DeepSeek-V4.1-Flash", result.Stdout);
+            Assert.DoesNotContain(dev, result.Stderr);
+            string hint = Assert.Single(
+                result.Stderr.Split('\n').Select(line => line.TrimEnd('\r')),
+                line => line.StartsWith("hint:", StringComparison.Ordinal));
+            Assert.StartsWith(hintPrefix, hint);
+            string userSettings = hint[hintPrefix.Length..];
+            Assert.EndsWith(Path.DirectorySeparatorChar + Path.Combine("codeninja", "settings.json"), userSettings);
+            string configHome = Path.GetDirectoryName(Path.GetDirectoryName(userSettings))!;
+            Assert.False(configHome == dev || configHome.StartsWith(dev + Path.DirectorySeparatorChar, StringComparison.Ordinal),
+                $"The hint names '{userSettings}', under the developer's '{dev}'.");
+            Assert.False(Directory.Exists(configHome), $"'{configHome}' still exists after Run.");
+            Assert.Equal(Path.Combine(dev, "home"), Environment.GetEnvironmentVariable("HOME"));
+            Assert.Equal(Path.Combine(dev, "config"), Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HOME", originalHome);
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", originalConfigHome);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
+            DeleteBestEffort(devRoot);
+            DeleteBestEffort(projectRoot);
+        }
+    }
+
+    // Deletes a temp directory if it was created; a failure must not mask the test's own result.
+    private static void DeleteBestEffort(string? directory)
+    {
+        if (directory == null)
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 }
