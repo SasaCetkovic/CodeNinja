@@ -177,7 +177,7 @@ public static class SettingsLoader
                 }
                 foreach (var server in property.Value.EnumerateObject())
                 {
-                    string key = $"mcpServers.{server.Name}";
+                    string key = $"mcpServers.{SafeMcpLabel(server.Name)}";
                     CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
                     string? unknown = server.Value.EnumerateObject().Select(p => p.Name)
                         .FirstOrDefault(name => !McpServerKeys.Contains(name));
@@ -217,7 +217,14 @@ public static class SettingsLoader
         return mcp with { Servers = servers };
     }
 
-    private static string SafeMcpLabel(string label) => label.ReplaceLineEndings(" ").Replace('\u001b', '_');
+    /// <summary>
+    /// Makes an MCP label safe to show in error keys, messages, warnings and diagnostics. Line endings, as
+    /// <see cref="string.ReplaceLineEndings(string)"/> defines them (including FF and NEL), become a space and every
+    /// other control character (C0, DEL, C1) becomes <c>_</c>, so distinct names can share a label. Printable and
+    /// format characters (e.g. bidi controls) are kept. Stored server names are never changed.
+    /// </summary>
+    private static string SafeMcpLabel(string label) =>
+        new(label.ReplaceLineEndings(" ").Select(c => char.IsControl(c) ? '_' : c).ToArray());
 
     /// <summary>
     /// Resolves the user XDG configuration path.
@@ -792,7 +799,7 @@ public static class SettingsLoader
                             throw new SettingsValidationException(filePath, $"{key}.{name}",
                                 $"Server name '{name}' differs only in letter case from '{SafeMcpLabel(spellings[server.Name])}'");
                         }
-                        string serverKey = $"{key}.{server.Name}";
+                        string serverKey = $"{key}.{SafeMcpLabel(server.Name)}";
                         CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
                         ValidateMcpServerObject(filePath, serverKey, server.Value);
                     }

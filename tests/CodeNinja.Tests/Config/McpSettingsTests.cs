@@ -230,6 +230,96 @@ public sealed class McpSettingsTests : IDisposable
         Assert.DoesNotContain('\u001b', ex.Message);
     }
 
+    // Quoted JSON server name: é, BEL (U+0007), b, C1 CSI (U+009B), c; its safe label is "é_b_c".
+    private const string ControlKey = "\"é\\u0007b\\u009bc\"";
+
+    private static void AssertNoControlChars(string text)
+    {
+        Assert.DoesNotContain('\u0007', text);
+        Assert.DoesNotContain('\u009b', text);
+        Assert.DoesNotContain(text, char.IsControl);
+    }
+
+    [Fact]
+    public void NativeSkipWarningAndDiagnosticsNeutralizeControlCharsInServerName()
+    {
+        Write("project/.mcp.json", "{\"mcpServers\":{" + ControlKey + ":{\"command\":\"x\",\"o\\u009bauth\":{}}}}");
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        var mcp = LoadProject(stderr: stderr, diagnostics: diagnostics).Mcp;
+        Assert.True(mcp?.Servers is null or { Count: 0 });
+        Assert.Contains("MCP server 'é_b_c'", stderr.ToString());
+        Assert.Contains("unknown key 'o_auth'", stderr.ToString());
+        AssertNoControlChars(stderr.ToString().TrimEnd('\r', '\n'));
+        Assert.Equal("mcp", Assert.Single(diagnostics.Kinds));
+        using var record = JsonDocument.Parse(diagnostics.Text);
+        Assert.Equal("é_b_c", record.RootElement.GetProperty("server").GetString());
+        Assert.Equal("o_auth", record.RootElement.GetProperty("key").GetString());
+    }
+
+    [Theory]
+    [InlineData("a\\r\\nb\\nc\\u2028d\\u0085e\\ff", "a b c d e f")]
+    [InlineData("a\\tb\\u007fc\\u0000d", "a_b_c_d")]
+    public void ServerLabelTurnsLineEndingsIntoSpacesAndOtherControlCharsIntoUnderscores(string jsonName, string label)
+    {
+        Write("project/.mcp.json", "{\"mcpServers\":{\"" + jsonName + "\":null}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers." + label, ex.Key);
+        AssertNoControlChars(ex.Message);
+    }
+
+    [Fact]
+    public void ValidServerNamesWithControlCharsAreStoredUnchanged()
+    {
+        Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":{\"a\\u0007b\":{\"command\":\"x\"}}}}");
+        Write("project/.mcp.json", "{\"mcpServers\":{\"c\\u009bd\":{\"command\":\"y\"}}}");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal(["a\u0007b", "c\u009bd"], servers.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("null", "")]
+    [InlineData("""{"command":4}""", ".command")]
+    public void NativeServerValidationErrorNeutralizesControlCharsInServerName(string value, string suffix)
+    {
+        string path = Write("project/.mcp.json", "{\"mcpServers\":{" + ControlKey + ":" + value + "}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers.é_b_c" + suffix, ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'mcpServers.é_b_c" + suffix + "'", ex.Message);
+        AssertNoControlChars(ex.Message);
+    }
+
+    [Theory]
+    [InlineData("null", "")]
+    [InlineData("""{"command":4}""", ".command")]
+    public void SettingsServerValidationErrorNeutralizesControlCharsInServerName(string value, string suffix)
+    {
+        string path = Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":{" + ControlKey + ":" + value + "}}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcp.servers.é_b_c" + suffix, ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'mcp.servers.é_b_c" + suffix + "'", ex.Message);
+        AssertNoControlChars(ex.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaseOnlyDuplicateErrorNeutralizesControlCharsInServerNames(bool native)
+    {
+        const string servers = """{"a\u0007b\u009bc":{"command":"x"},"A\u0007B\u009bC":{"command":"y"}}""";
+        string path = native
+            ? Write("project/.mcp.json", "{\"mcpServers\":" + servers + "}")
+            : Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":" + servers + "}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal(native ? "mcpServers.A_B_C" : "mcp.servers.A_B_C", ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'A_B_C'", ex.Message);
+        Assert.Contains("'a_b_c'", ex.Message);
+        AssertNoControlChars(ex.Message);
+    }
+
     [Fact]
     public void ExactDuplicateSettingsServerNameIsAcceptedAndLastWins()
     {
