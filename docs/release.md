@@ -55,14 +55,16 @@ From the repository root, run the tests, pack the release and check the package:
 tests/run-all.sh
 rm -rf nupkg
 dotnet pack src/CodeNinja -c Release -o ./nupkg
-python3 docs/verify-tree-sitter-package.py nupkg/codeninja.0.1.0.nupkg --test-missing-runtime-targets
+V="$PWD/e2e-out/r5-tmp"; rm -rf "$V"; mkdir -p "$V"   # gitignored TMPDIR, must exist: the check unpacks ~620 MB
+TMPDIR="$V" python3 docs/verify-tree-sitter-package.py nupkg/codeninja.0.1.0.nupkg --test-missing-runtime-targets
 unzip -p nupkg/codeninja.0.1.0.nupkg codeninja.nuspec
 ```
 
-The file name carries `Version` from the csproj (0.1.0 today). The package check extracts the package into a temporary
-folder; set `TMPDIR` to another folder if `/tmp` is a small tmpfs. The nuspec must show `<authors>` with the chosen
-value, `<license type="expression">` with the chosen license, a `url` on `<repository>`, and
-`<readme>README.md</readme>`.
+The file name carries `Version` from the csproj (0.1.0 today). The package check unpacks the ~620 MB tools payload under
+`TMPDIR`, so the block points it at the gitignored `e2e-out/r5-tmp` instead of `/tmp`, which can be a small tmpfs; that
+folder needs about 700 MB free. `TMPDIR` must name a folder that already exists, because Python's `tempfile` silently
+falls back to `/tmp` when it does not. The nuspec must show `<authors>` with the chosen value,
+`<license type="expression">` with the chosen license, a `url` on `<repository>`, and `<readme>README.md</readme>`.
 
 nuget.org never accepts the same ID and version twice, and a pushed version cannot be deleted, only unlisted. Check
 everything before pushing. For any later fix, raise `Version` in the csproj and in the other places that hard-code
