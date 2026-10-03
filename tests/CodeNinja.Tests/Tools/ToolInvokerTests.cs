@@ -382,9 +382,12 @@ public sealed class ToolInvokerTests : IDisposable
     // A failing then subschema is dropped too, so the if owner's summary is reported.
     [InlineData("""{"type":"object","properties":{"y":{"if":{"required":["a"]},"then":{"properties":{"b":{"type":"string"}}}}}}""", """{"y":{"a":1,"b":2}}""",
         "/y: The if condition passed, but the then schema did not")]
-    // The deeper else error is dropped like then's; this summary wording is JsonSchema.Net 9.4.0's own.
+    // The deeper else error is dropped like then's; the summary says the else schema failed (DW-140 override).
     [InlineData("""{"type":"object","properties":{"y":{"if":{"required":["a"]},"else":{"properties":{"b":{"type":"string"}}}}}}""", """{"y":{"b":2}}""",
-        "/y: The if subschema failed, but the else subschema passed")]
+        "/y: The if condition failed, and so did the else schema")]
+    // An else failure at the owner's own location reports the same summary.
+    [InlineData("""{"type":"object","properties":{"y":{"if":{"required":["a"]},"else":{"required":["b"]}}}}""", """{"y":{}}""",
+        "/y: The if condition failed, and so did the else schema")]
     // A passing item's valid branch must not drop another item's failed anyOf.
     [InlineData("""{"type":"object","properties":{"y":{"items":{"anyOf":[{"properties":{"k":{"enum":[1]}}},{"type":"string"}]}}}}""", """{"y":["s",{"k":2}]}""",
         "/y/1/k: Value should match one of [1]")]

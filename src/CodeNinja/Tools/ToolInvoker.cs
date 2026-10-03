@@ -35,6 +35,8 @@ public sealed class ToolInvoker
     {
         // The library's default enum message names no values; an enum failure must tell the model what is allowed.
         ErrorMessages.Enum = "Value should match one of [[values]]";
+        // The library's default else message says the else subschema passed; a failing else must say it failed.
+        ErrorMessages.Else = "The if condition failed, and so did the else schema";
     }
 
     public ToolInvoker(
