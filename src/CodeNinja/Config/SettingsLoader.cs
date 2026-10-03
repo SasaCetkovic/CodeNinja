@@ -1009,6 +1009,7 @@ public static class SettingsLoader
                         break;
                     case "extras":
                         CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
+                        CheckExtrasText(filePath, key, field.Value);
                         break;
                     default:
                         throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
@@ -1119,6 +1120,33 @@ public static class SettingsLoader
         catch (InvalidOperationException)
         {
             throw new SettingsValidationException(filePath, key, "Value contains an unpaired UTF-16 surrogate escape");
+        }
+    }
+
+    /// <summary>
+    /// Reads every key name and string value of a profile's free-form <c>extras</c> at any depth, in document order,
+    /// so an unpaired UTF-16 surrogate escape there is a settings error at load rather than a failure at request time.
+    /// An object's names go through <see cref="Properties"/> (the error names that object's key) and each child's key
+    /// is <c>&lt;key&gt;.&lt;name&gt;</c>; an array item's key is <c>&lt;key&gt;[&lt;i&gt;]</c>; a string goes through
+    /// <see cref="ReadString"/> (the error names the string's own key). Numbers, booleans and null are not read.
+    /// Recursion depth is bounded by <see cref="JsonDocument"/>'s maximum depth.
+    /// </summary>
+    private static void CheckExtrasText(string filePath, string key, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var property in Properties(filePath, key, element))
+                    CheckExtrasText(filePath, $"{key}.{property.Name}", property.Value);
+                break;
+            case JsonValueKind.Array:
+                int index = 0;
+                foreach (var item in element.EnumerateArray())
+                    CheckExtrasText(filePath, $"{key}[{index++}]", item);
+                break;
+            case JsonValueKind.String:
+                ReadString(filePath, key, element);
+                break;
         }
     }
 
@@ -1389,12 +1417,12 @@ public static class SettingsLoader
             {
                 string fullPath = Path.GetFullPath(claudeSettingsPath);
                 var err = stderr ?? Console.Error;
-                err.WriteLine($"Warning: Failed to parse Claude settings file '{claudeSettingsPath}' (key 'hooks'): {ex.Message}");
+                err.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
                 diagnostics?.Write("hook", new
                 {
-                    file = fullPath,
+                    file = DisplayText.Safe(fullPath),
                     key = "hooks",
-                    error = ex.Message
+                    error = DisplayText.Safe(ex.Message)
                 });
             }
             catch

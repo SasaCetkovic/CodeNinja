@@ -6,8 +6,13 @@ namespace CodeNinja.Config;
 /// <summary>
 /// The one display rule for settings text shown to the user: the file path, key and message of every
 /// <see cref="SettingsValidationException"/> (its constructor applies it), MCP names (server, <c>${VAR}</c>, env and
-/// header names, <c>tools</c> sub-keys and unknown MCP keys) in stderr warnings and diagnostics records, and the
-/// <c>.mcp.json</c> file path in its skip warning and that warning's <c>mcp</c> diagnostics record.
+/// header names, <c>tools</c> sub-keys and unknown MCP keys) in stderr warnings and diagnostics records, the
+/// <c>.mcp.json</c> file path in its skip warning and that warning's <c>mcp</c> diagnostics record, the file path and
+/// reason in the <c>.claude/settings*.json</c> hooks parse warning and that warning's <c>hook</c> diagnostics record
+/// (its <c>file</c> and <c>error</c>), the profile and variable names in the <c>Profile '&lt;name&gt;' not
+/// found in settings.</c> message and the <see cref="UnsetEnvironmentVariableException"/> message, and the profile
+/// names in the REPL's <c>/profile</c> failure and its <c>Available profiles:</c> list and in the <c>--resume</c>
+/// <c>profile '&lt;name&gt;' not found</c> and <c>Cannot use profile '&lt;name&gt;'</c> errors.
 /// </summary>
 internal static class DisplayText
 {

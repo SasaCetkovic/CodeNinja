@@ -77,4 +77,49 @@ public class ProfileResolutionAndEnvTests
             Environment.SetEnvironmentVariable(varName, null);
         }
     }
+
+    // DW-138: the not-found message labels the profile name (ESC and BEL become '_').
+    [Fact]
+    public void ResolveProfile_UnknownProfileName_MessageLabelsName()
+    {
+        var settings = new Settings(Profiles: new Dictionary<string, Profile> { ["p"] = new(ModelId: "m") });
+
+        var ex = Assert.Throws<KeyNotFoundException>(() =>
+            ProfileResolver.ResolveProfile(settings, "x\u001b]0;t\u0007"));
+
+        Assert.Equal("Profile 'x_]0;t_' not found in settings.", ex.Message);
+        McpSettingsTests.AssertSafeLabelText(ex.Message);
+    }
+
+    // DW-138: the unset-variable message labels the profile name; the exception's properties stay raw.
+    [Fact]
+    public void ResolveProfile_UnsetVariable_MessageLabelsProfileNameAndPropertiesStayRaw()
+    {
+        string unsetVarName = "UNSET_KEY_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(unsetVarName, null);
+        const string profileName = "p\u001b\u202e";
+        var settings = new Settings(Profiles: new Dictionary<string, Profile>
+        {
+            [profileName] = new(ModelId: "m", ApiKey: $"${{{unsetVarName}}}")
+        });
+
+        var ex = Assert.Throws<UnsetEnvironmentVariableException>(() =>
+            ProfileResolver.ResolveProfile(settings, profileName));
+
+        Assert.Equal($"Environment variable '{unsetVarName}' referenced in profile 'p__' is not set.", ex.Message);
+        Assert.Equal(unsetVarName, ex.VariableName);
+        Assert.Equal(profileName, ex.ProfileName);
+        McpSettingsTests.AssertSafeLabelText(ex.Message);
+    }
+
+    // DW-138: the message labels the variable name and falls back to 'unknown'; VariableName stays raw.
+    [Fact]
+    public void UnsetEnvironmentVariableException_LabelsVariableNameAndDefaultsProfileToUnknown()
+    {
+        var ex = new UnsetEnvironmentVariableException("V\u001b", null);
+
+        Assert.Equal("Environment variable 'V_' referenced in profile 'unknown' is not set.", ex.Message);
+        Assert.Equal("V\u001b", ex.VariableName);
+        Assert.Null(ex.ProfileName);
+    }
 }

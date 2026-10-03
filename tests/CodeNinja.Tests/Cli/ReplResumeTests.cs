@@ -5,6 +5,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Tests.Config;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -993,6 +994,29 @@ public sealed class ReplResumeTests : IDisposable
         store.Dispose();
         Assert.Equal("ds", loaded.ProfileName);
         Assert.DoesNotContain(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "profile");
+    }
+
+    // DW-138: the resume error labels the profile name, both in its own text and in the exception message.
+    [Fact]
+    public void Resume_UnsetEnvironmentVariable_LabelsProfileName()
+    {
+        string unsetVar = "DW138_UNSET_" + Guid.NewGuid().ToString("N");
+        const string profileName = "p\u001b\u202e";
+        var (id, _, _) = PersistToolSession();
+        var settings = CreateSettings();
+        settings.Profiles![profileName] = settings.Profiles["ds"] with { ApiKey = "${" + unsetVar + "}" };
+
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", new StringWriter(), stderr, settings);
+
+        Assert.False(repl.Resume(id, profileName));
+
+        string error = stderr.ToString();
+        Assert.Contains(
+            $"Cannot use profile 'p__': Environment variable '{unsetVar}' referenced in profile 'p__' is not set.",
+            error);
+        foreach (string line in error.Split('\n'))
+            McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
     }
 
     [Fact]

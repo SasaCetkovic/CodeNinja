@@ -176,7 +176,13 @@ out-of-range value prints `Error in settings file '<path>': <message> (key '<key
 with code 2. The path, message and key in that line have line endings replaced with a space and control and Unicode
 format characters replaced with `_`. An unpaired UTF-16 surrogate escape (such as `\ud800`) in a key name or string
 value that the settings loader reads is a settings error, and for a key name the error names the object that
-contains it.
+contains it. The loader reads every key name and string value at any depth of a profile's `extras`, so such an
+escape there fails at load rather than when a request is sent. The same replacement applies to the path and reason
+in the `.claude` hooks warning described above and to the `file` and `error` of that warning's `hook` diagnostics
+record. It also applies to the profile and variable names in profile errors: `Profile '<name>' not found in settings.`,
+`Environment variable '<variable>' referenced in profile '<name>' is not set.`, and the `--resume` and `/profile`
+messages that name a profile. A profile error exits with code 2 only when it stops startup; a failed `/profile`
+switch in the REPL keeps the current profile.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
@@ -308,8 +314,9 @@ Every run that is not cancelled is logged as a `hook` line in the session diagno
 in the session folder, or the child's `<agent_id>.log.jsonl` for a sub-agent's hooks), with `event`, `command`,
 `durationMs`, `outcome` (`success`, `allow`, `ask`, `blocked`, `error` or `timeout`), `exitCode`, `reason` and
 `stderr`. Reaching `hooks.maxStopContinuations` logs a `hook` line with `event`, `outcome` `cap_reached`, `reason`,
-`continuations` and `maxStopContinuations`, and a `SessionStart` runner failure logs one with only `event` and
-`error`. Hook errors are not shown on screen, so check this log when a hook seems to do nothing.
+`continuations` and `maxStopContinuations`, a `SessionStart` runner failure logs one with only `event` and
+`error`, and a `.claude` file that cannot be parsed logs one with `file`, `key` (`hooks`) and `error`. Hook errors
+are not shown on screen, so check this log when a hook seems to do nothing.
 
 When a command exits with code 0, its stdout is read as JSON only when it holds nothing but a JSON object, with
 optional surrounding whitespace. Any other output, such as a debug `echo` before the object, makes stdout plain text,

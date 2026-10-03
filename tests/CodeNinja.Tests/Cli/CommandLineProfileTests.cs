@@ -1,3 +1,4 @@
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Tests.Config;
 using Xunit;
@@ -171,6 +172,94 @@ public class CommandLineProfileTests
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    private sealed class AllPresentProcessRunner : IProcessRunner
+    {
+        public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null) =>
+            new(0, "ripgrep 15.0.0", string.Empty);
+    }
+
+    // Runs `--prompt hi` in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
+    private static ProgramHarness.Result RunPromptInProject(string settingsJson)
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_label_" + Guid.NewGuid().ToString("N"));
+        string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
+        Directory.CreateDirectory(codeNinjaDir);
+        var originalCheckerFactory = Program.EnvironmentCheckerFactoryOverride;
+
+        try
+        {
+            File.WriteAllText(Path.Combine(codeNinjaDir, "settings.json"), settingsJson);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
+            Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(
+                processRunner: new AllPresentProcessRunner(),
+                isWindows: () => false,
+                isMacOS: () => false);
+            return ProgramHarness.Run(["--prompt", "hi"],
+                clientFactory: _ => throw new InvalidOperationException("no network in test"));
+        }
+        finally
+        {
+            Program.EnvironmentCheckerFactoryOverride = originalCheckerFactory;
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, true);
+            }
+        }
+    }
+
+    private static void AssertSafeStderrLines(string stderr)
+    {
+        foreach (string line in stderr.Split('\n'))
+        {
+            McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
+        }
+    }
+
+    // DW-139: a lone surrogate in a profile's extras is a settings error at load, before any request.
+    [Fact]
+    public void Program_ExtrasWithLoneSurrogateValue_ExitsWithCode2AndNamesItsKey()
+    {
+        // File text: \ud800 is a JSON escape for an unpaired high surrogate.
+        var result = RunPromptInProject("""{"profiles":{"p":{"extras":{"x":"\ud800"}}}}""");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("(key 'profiles.p.extras.x')", result.Stderr);
+        AssertSafeStderrLines(result.Stderr);
+    }
+
+    // DW-138: a defaultProfile with terminal escapes is labelled in the not-found error.
+    [Fact]
+    public void Program_UnknownDefaultProfileWithEscapes_ExitsWithCode2AndLabelsName()
+    {
+        // File text: \u001b and \u0007 are JSON escapes for ESC and BEL.
+        var result = RunPromptInProject("""{"defaultProfile":"x\u001b]0;t\u0007"}""");
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("Profile 'x_]0;t_' not found in settings.", result.Stderr);
+        AssertSafeStderrLines(result.Stderr);
+    }
+
+    // DW-138: a profile name with control and format characters is labelled in the unset-variable error.
+    [Fact]
+    public void Program_DefaultProfileWithUnsetVariableAndEscapedName_ExitsWithCode2AndLabelsName()
+    {
+        string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(unsetVar, null);
+
+        // File text: \u001b and \u202e are JSON escapes for ESC and RLO.
+        var result = RunPromptInProject($$"""
+            {
+                "defaultProfile": "p\u001b\u202e",
+                "profiles": { "p\u001b\u202e": { "modelId": "m", "apiKey": "${{{unsetVar}}}" } }
+            }
+            """);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'p__' is not set.", result.Stderr);
+        AssertSafeStderrLines(result.Stderr);
     }
 
     [Fact]

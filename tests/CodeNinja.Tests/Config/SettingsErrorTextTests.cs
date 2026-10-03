@@ -4,9 +4,10 @@ using CodeNinja.Config;
 namespace CodeNinja.Tests.Config;
 
 /// <summary>
-/// Settings error text is printed safely (DW-130) and unpaired UTF-16 surrogate escapes in key names or string values
-/// are settings errors naming the containing key (DW-129). JSON in these tests is file text, so <c>\ud800</c>,
-/// <c>\u0007</c>, <c>\u001b</c> and <c>\u202e</c> are JSON escapes.
+/// Settings error text is printed safely (DW-130, DW-137) and unpaired UTF-16 surrogate escapes in key names or string
+/// values, including at any depth of a profile's <c>extras</c>, are settings errors naming the containing key (DW-129,
+/// DW-139). JSON in these tests is file text, so <c>\ud800</c>, <c>\u0007</c>, <c>\u001b</c> and <c>\u202e</c> are
+/// JSON escapes.
 /// </summary>
 public sealed class SettingsErrorTextTests : IDisposable
 {
@@ -212,19 +213,99 @@ public sealed class SettingsErrorTextTests : IDisposable
         Assert.Contains($" in '{label}' ", warning);
         McpSettingsTests.AssertSafeLabelText(warning);
 
-        var record = Assert.Single(diagnostics.Records);
+        var (kind, record) = Assert.Single(diagnostics.Records);
+        Assert.Equal("mcp", kind);
         Assert.Equal(label, record.GetProperty("file").GetString());
+        foreach (var field in record.EnumerateObject())
+            McpSettingsTests.AssertSafeLabelText(field.Value.GetString()!);
+    }
+
+    // DW-139: every key name and string value at any depth of a profile's extras is read at load.
+    [Theory]
+    [InlineData("""{"profiles":{"p":{"extras":{"x\ud800":1}}}}""", "profiles.p.extras", NameMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":"\ud800"}}}}""", "profiles.p.extras.x", ValueMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":{"y\ud800":1}}}}}""", "profiles.p.extras.x", NameMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":{"y":"\ud800"}}}}}""", "profiles.p.extras.x.y", ValueMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":["ok","\ud800"]}}}}""", "profiles.p.extras.x[1]", ValueMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":[{"y\ud800":1}]}}}}""", "profiles.p.extras.x[0]", NameMessage)]
+    [InlineData("""{"profiles":{"p":{"extras":{"x":[[{"y":"\ud800"}]]}}}}""", "profiles.p.extras.x[0][0].y",
+        ValueMessage)]
+    [InlineData("""{"profiles":{"p\u0007":{"extras":{"x\u001b":"\ud800"}}}}""", "profiles.p_.extras.x_", ValueMessage)]
+    [InlineData("""{"profiles":{"p":{"bogus":1,"extras":{"x":"\ud800"}}}}""", "profiles.p.bogus",
+        "Unknown key 'bogus'")]
+    public void ExtrasLoneSurrogateIsSettingsErrorNamingItsKey(string json, string key, string message)
+    {
+        string path = Write(".codeninja/settings.json", json);
+        AssertExactError(() => LoadProject(), path, key, message);
+    }
+
+    [Fact]
+    public void ValidExtrasLoadUnchanged()
+    {
+        Write(".codeninja/settings.json",
+            """{"profiles":{"p":{"extras":{"a\u0007":"b\u202e","n":[1,true,null,{"e":"\ud83d\ude00"}],"z":{}}}}}""");
+        var extras = LoadProject().Profiles!["p"].Extras!;
+        Assert.Equal(["a\u0007", "n", "z"], extras.Keys);
+        Assert.Equal("\"b\\u202e\"", ((JsonElement)extras["a\u0007"]!).GetRawText());
+        Assert.Equal("[1,true,null,{\"e\":\"\\ud83d\\ude00\"}]", ((JsonElement)extras["n"]!).GetRawText());
+        Assert.Equal("{}", ((JsonElement)extras["z"]!).GetRawText());
+    }
+
+    // DW-137: the .claude hooks parse warning and its hook record label the path and the reason.
+    [Fact]
+    public void ClaudeHooksWarningAndRecordLabelPathAndReason()
+    {
+        string projectRoot = Path.Combine(_root, UnsafeDir);
+        Write(".claude/settings.json", """{"hooks":[]}""", projectRoot);
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        LoadProject(projectRoot, stderr, diagnostics);
+
+        string label = Path.Combine(_root, UnsafeDirLabel, ".claude", "settings.json");
+        const string reason = "Property 'hooks' must be a JSON object.";
+        Assert.Equal($"Warning: Failed to parse Claude settings file '{label}' (key 'hooks'): {reason}",
+            stderr.ToString().TrimEnd('\r', '\n'));
+
+        var (kind, record) = Assert.Single(diagnostics.Records);
+        Assert.Equal("hook", kind);
+        Assert.Equal(label, record.GetProperty("file").GetString());
+        Assert.Equal("hooks", record.GetProperty("key").GetString());
+        Assert.Equal(reason, record.GetProperty("error").GetString());
+        foreach (var field in record.EnumerateObject())
+            McpSettingsTests.AssertSafeLabelText(field.Value.GetString()!);
+    }
+
+    [Fact]
+    public void ClaudeHooksWarningLabelsRawPathInExceptionMessage()
+    {
+        string projectRoot = Path.Combine(_root, UnsafeDir);
+        string claudeDir = Path.Combine(projectRoot, ".claude");
+        Directory.CreateDirectory(claudeDir);
+        // A dangling symlink exists for File.Exists, but reading it throws FileNotFoundException naming the raw path.
+        File.CreateSymbolicLink(Path.Combine(claudeDir, "settings.json"), Path.Combine(claudeDir, "missing.json"));
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        LoadProject(projectRoot, stderr, diagnostics);
+
+        string label = Path.Combine(_root, UnsafeDirLabel, ".claude", "settings.json");
+        string warning = stderr.ToString().TrimEnd('\r', '\n');
+        Assert.StartsWith($"Warning: Failed to parse Claude settings file '{label}' (key 'hooks'): ", warning);
+        string reason = warning[warning.IndexOf("(key 'hooks'): ", StringComparison.Ordinal)..];
+        Assert.Contains(label, reason);
+        McpSettingsTests.AssertSafeLabelText(warning);
+
+        var (kind, record) = Assert.Single(diagnostics.Records);
+        Assert.Equal("hook", kind);
+        Assert.Equal(label, record.GetProperty("file").GetString());
+        Assert.Contains(label, record.GetProperty("error").GetString());
         foreach (var field in record.EnumerateObject())
             McpSettingsTests.AssertSafeLabelText(field.Value.GetString()!);
     }
 
     private sealed class Sink : IHookDiagnostics
     {
-        public List<JsonElement> Records { get; } = [];
-        public void Write(string kind, object fields)
-        {
-            Assert.Equal("mcp", kind);
-            Records.Add(JsonSerializer.SerializeToElement(fields));
-        }
+        public List<(string Kind, JsonElement Fields)> Records { get; } = [];
+        public void Write(string kind, object fields) =>
+            Records.Add((kind, JsonSerializer.SerializeToElement(fields)));
     }
 }

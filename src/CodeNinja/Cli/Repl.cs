@@ -953,13 +953,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
         catch (Exception ex)
         {
             DisposeIfNotCurrent(newProvider);
-            _terminal.WriteError($"Cannot switch to profile '{profileName}': {ex.Message}");
+            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(profileName)}': {ex.Message}");
             _terminal.WriteLine("Available profiles:");
             if (_settings.Profiles != null)
             {
                 foreach (var name in _settings.Profiles.Keys)
                 {
-                    _terminal.WriteLine($"  - {name}");
+                    _terminal.WriteLine($"  - {DisplayText.Safe(name)}");
                 }
             }
             return;
@@ -1158,7 +1158,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             string requestedName = profileOverride ?? recordedName;
             if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
             {
-                _terminal.WriteError($"profile '{requestedName}' not found; available profiles: {string.Join(", ", _settings.Profiles?.Keys ?? Enumerable.Empty<string>())}");
+                _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles?.Keys ?? Enumerable.Empty<string>()).Select(DisplayText.Safe))}");
                 return false;
             }
 
@@ -1170,7 +1170,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
             catch (Exception ex)
             {
-                _terminal.WriteError($"Cannot use profile '{chosenName}': {ex.Message}");
+                _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
                 return false;
             }
 

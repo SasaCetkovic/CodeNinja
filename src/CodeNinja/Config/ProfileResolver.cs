@@ -17,7 +17,7 @@ public static class ProfileResolver
     {
         if (settings.Profiles == null || !settings.Profiles.TryGetValue(profileName, out var profile))
         {
-            throw new KeyNotFoundException($"Profile '{profileName}' not found in settings.");
+            throw new KeyNotFoundException($"Profile '{DisplayText.Safe(profileName)}' not found in settings.");
         }
 
         return ResolveProfile(profile, profileName);
