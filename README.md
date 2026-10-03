@@ -125,23 +125,73 @@ Every CodeNinja settings file is validated strictly. Invalid JSON, an unknown ke
 out-of-range value prints `Error in settings file '<path>': <message> (key '<key>')` to stderr, and CodeNinja exits
 with code 2.
 
-The keys this README names can be set in any of the three CodeNinja settings files, and the highest layer that sets
-one wins; `.claude` files cannot set them.
+The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
+below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
+sets one wins, with two exceptions. The `hooks.<Event>` lists concatenate. For `tools.maxIterations` and
+`tools.timeoutSeconds`, `0` counts as unset, so the lower layer's value applies, and a negative value wins but means
+the built-in default (`40` or `120`). The `.claude` files contribute only hook lists.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `defaultProfile` | `GLM-5.3` | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile (see [Model profiles](#model-profiles)). |
+| `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
 | `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, `Bash` included, waits for its turn in the write sequencer. Only `Bash`'s own run (bounded by its `timeout` argument) and `Agent` are exempt. |
+| `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
+| `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan modes; edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them, so with the defaults `git diff --output=<file>` writes a file and `rg --pre <program>` runs one. |
+| `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
+| `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt: the map text, heading included, stays below this many UTF-8 bytes; it is not a token count. Definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to. |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
+| `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
 | `claude.hooks` | `true` | Read hooks from the three `.claude` settings files. |
 | `claude.skills` | `true` | Discover skills in project and user `.claude/skills` (see [Skills](#skills)). |
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
 [docs/mcp.md](docs/mcp.md), and the `profiles.<name>` fields in [docs/model-profiles.md](docs/model-profiles.md).
+
+### Hook lists
+
+Each `hooks.<Event>` key holds a list of entries. An entry has an optional `matcher` and a `hooks` list of commands,
+and each command has a `command` and an optional `type` and `timeout`. This setting runs a script before every
+`Bash` call:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "bash .codeninja/hooks/check-bash.sh", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
+  `Bash`, `Grep`, `Glob`, `Search`, `Symbols`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see
+  [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
+  with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
+  entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
+  regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
+  that is not a valid regular expression matches only its own text, ignoring case.
+- `type`: accepted for compatibility with Claude Code and not read; every command is run as a shell command.
+- `command`: run with `bash -c` in the project root, with the event as JSON on stdin. A command that is missing or
+  blank is skipped. All the commands that match an event run in parallel.
+- `timeout`: an integer number of seconds; unset, `0` or negative means 60. A command still running at its timeout is
+  killed along with its child processes, and it contributes no decision, context or input change.
+
+Event and field names match case-insensitively. In a CodeNinja settings file, an unknown event, an unknown field or
+a value of the wrong type is a settings error and CodeNinja exits with code 2. The `.claude` files ignore unknown
+events and fields instead, but a value of the wrong type there (for example `"timeout": "30"`) makes that file
+contribute no hooks, with a warning (see [Settings](#settings)). Because hook lists concatenate, a project file adds
+its hooks to the user file's rather than replacing them: an empty list in a higher layer removes nothing, and a
+command defined in two layers, such as `.claude/settings.json` and `.codeninja/settings.json`, runs twice.
 
 ### Tool output truncation
 
