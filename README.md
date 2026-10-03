@@ -184,7 +184,10 @@ record. It also applies to the profile and variable names in profile errors: `Pr
 messages that name a profile. A profile error exits with code 2 only when it stops startup; a failed `/profile`
 switch in the REPL keeps the current profile. The same replacement applies to the settings text printed by the
 profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`), after secret
-redaction, and to the project root in the `CodeNinja initialized for repository:` startup line.
+redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the interactive
+REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner and the bare
+`/profile` reply, and to the profile name in that reply (`Current profile:`), in `Switched to profile` and in the
+`Resumed session` line.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that

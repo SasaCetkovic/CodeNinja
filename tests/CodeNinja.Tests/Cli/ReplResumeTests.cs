@@ -1019,6 +1019,28 @@ public sealed class ReplResumeTests : IDisposable
             McpSettingsTests.AssertSafeLabelText(line.TrimEnd('\r'));
     }
 
+    // DW-144: the Resumed session line labels the profile name; the REPL keeps the stored name.
+    [Fact]
+    public void Resume_EscapedProfileName_LabelsProfileNameInResumedLine()
+    {
+        const string profileName = "p\u001b\u202e";
+        var (id, _, _) = PersistToolSession();
+        var settings = CreateSettings();
+        settings.Profiles![profileName] = settings.Profiles["ds"] with { ModelId = "m\u001bid" };
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+
+        Assert.True(repl.Resume(id, profileName));
+
+        string[] outLines = stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Contains($"Resumed session {id} (4 messages, profile 'p__', mode 'ask').", outLines);
+        foreach (string line in outLines.Concat(stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r'))))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(profileName, repl.CurrentProfileName);
+    }
+
     [Fact]
     public void Resume_NonGuidId_FailsWithSessionNotFound()
     {

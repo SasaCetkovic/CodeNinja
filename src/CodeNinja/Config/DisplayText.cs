@@ -12,8 +12,10 @@ namespace CodeNinja.Config;
 /// (its <c>file</c> and <c>error</c>), the profile and variable names in the <c>Profile '&lt;name&gt;' not
 /// found in settings.</c> message and the <see cref="UnsetEnvironmentVariableException"/> message, and the profile
 /// names in the REPL's <c>/profile</c> failure and its <c>Available profiles:</c> list and in the <c>--resume</c>
-/// <c>profile '&lt;name&gt;' not found</c> and <c>Cannot use profile '&lt;name&gt;'</c> errors, and the settings text in
-/// the profile listing (<c>profiles</c>, <c>profiles list</c> and <c>--list-profiles</c>): profile names, model ids,
+/// <c>profile '&lt;name&gt;' not found</c> and <c>Cannot use profile '&lt;name&gt;'</c> errors, the profile text in
+/// these REPL lines: the model id in the session banner and the bare <c>/profile</c> reply, and the profile name in
+/// that reply, in <c>Switched to profile</c> and in the <c>Resumed session</c> line, and the settings text in the
+/// profile listing (<c>profiles</c>, <c>profiles list</c> and <c>--list-profiles</c>): profile names, model ids,
 /// endpoints, the other profile strings, and <c>extras</c> keys and values after secret redaction. Outside settings, it
 /// also applies to the project root in the <c>CodeNinja initialized for repository:</c> startup line.
 /// </summary>

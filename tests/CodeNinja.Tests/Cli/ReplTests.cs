@@ -1,5 +1,6 @@
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Tests.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
@@ -179,6 +180,83 @@ public sealed class ReplTests : IDisposable
         Assert.Equal(0, exitCode);
         Assert.Equal("kimi-k3", repl.CurrentProfile.ModelId);
         Assert.Contains("Switched to profile 'Kimi K3' for the next turn", outWriter.ToString());
+    }
+
+    // Splits captured terminal output into lines without their line terminators.
+    private static string[] Lines(string output) =>
+        output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+
+    // DW-144: the banner, the bare /profile reply and the switch line label the model id and profile name; the stored
+    // name and id stay unchanged.
+    [Fact]
+    public async Task Repl_ProfileText_LabelsModelIdAndProfileName()
+    {
+        const string first = "p\u001b\u202e";
+        const string second = "q\u0007";
+        var settings = CreateTestSettings();
+        settings.Profiles![first] = new Profile(
+            ModelId: "m\u001bid",
+            Provider: new ProviderSettings("https://p.example.com", "key-p"),
+            Protocol: "chat-completions",
+            PromptVariant: "glm");
+        settings.Profiles[second] = new Profile(
+            ModelId: "n\u0007id",
+            Provider: new ProviderSettings("https://q.example.com", "key-q"),
+            Protocol: "chat-completions",
+            PromptVariant: "qwen");
+
+        using var inReader = new StringReader($"/profile\n/profile {second}\n/profile\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles[first], terminal, p => client, sessionFolder: _sessionFolder);
+        int exitCode = await repl.RunAsync();
+
+        Assert.Equal(0, exitCode);
+        string[] stdout = Lines(outWriter.ToString());
+        // A prompt ("> ") precedes a reply on the same line, so each expected line is matched as a line suffix.
+        foreach (string expected in new[]
+        {
+            "CodeNinja interactive session started (m_id). Type /help for commands, Ctrl+D or /exit to quit.",
+            "Current profile: p__ (m_id)",
+            "Switched to profile 'q_' for the next turn.",
+            "Current profile: q_ (n_id)",
+        })
+        {
+            Assert.Contains(stdout, line => line.EndsWith(expected, StringComparison.Ordinal));
+        }
+        foreach (string line in stdout.Concat(Lines(errWriter.ToString())))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(second, repl.CurrentProfileName);
+        Assert.Equal("n\u0007id", repl.CurrentProfile.ModelId);
+    }
+
+    // DW-144: a profile without a model id still prints an empty id in the banner and the bare /profile reply.
+    [Fact]
+    public async Task Repl_ProfileWithoutModelId_PrintsEmptyModelId()
+    {
+        var settings = CreateTestSettings();
+        settings.Profiles!["nomodel"] = new Profile(
+            Provider: new ProviderSettings("https://n.example.com", "key-n"),
+            Protocol: "chat-completions",
+            PromptVariant: "glm");
+
+        using var inReader = new StringReader("/profile\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles["nomodel"], terminal, p => client, sessionFolder: _sessionFolder);
+        int exitCode = await repl.RunAsync();
+
+        Assert.Equal(0, exitCode);
+        string[] stdout = Lines(outWriter.ToString());
+        Assert.Contains(stdout, line => line.EndsWith(
+            "CodeNinja interactive session started (). Type /help for commands, Ctrl+D or /exit to quit.", StringComparison.Ordinal));
+        Assert.Contains(stdout, line => line.EndsWith("Current profile: nomodel ()", StringComparison.Ordinal));
     }
 
     [Fact]

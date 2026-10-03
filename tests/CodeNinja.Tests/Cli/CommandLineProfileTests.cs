@@ -470,7 +470,8 @@ public class CommandLineProfileTests
         string[] block = ProfileBlock(result.Stdout, "  - x_]0;t_:");
         Assert.Contains("      Model ID: m_id", block);
         Assert.Contains("      Provider Endpoint: https://e.test/_v1", block);
-        Assert.Contains("      Provider ApiKey: ${K} ", block);
+        // DW-145: ${K} followed by a line ending is not a pure reference, so it prints [redacted].
+        Assert.Contains("      Provider ApiKey: [redacted]", block);
         Assert.Contains("      Protocol: chat_", block);
         Assert.Contains("      Reasoning Effort: h_", block);
         Assert.Contains("      Prompt Variant: v_", block);
@@ -480,6 +481,34 @@ public class CommandLineProfileTests
         Assert.Contains("api_key_=[redacted]", extras);
         Assert.DoesNotContain("=s_", extras);
         AssertSafeLines(result.Stdout);
+    }
+
+    // DW-145: a ${NAME} reference followed by a line ending is not a pure reference, so the listing redacts it, both as
+    // the API key and as a secret-key extras value; a value that is exactly ${NAME} is still shown.
+    [Fact]
+    public void Program_ProfilesCommand_RedactsEnvReferenceFollowedByLineEnding()
+    {
+        // File text: \n is a JSON escape for a line feed.
+        var result = RunInProject("""
+            {
+                "profiles": {
+                    "nl": {
+                        "modelId": "nl-model",
+                        "apiKey": "${FOO}\n",
+                        "extras": { "header:X": "${BAR}\n", "token": "${BAZ}" }
+                    }
+                }
+            }
+            """, ["profiles"], out _);
+
+        Assert.Equal(0, result.ExitCode);
+        string[] block = ProfileBlock(result.Stdout, "  - nl:");
+        Assert.Contains("      Provider ApiKey: [redacted]", block);
+        string extras = Assert.Single(block, line => line.StartsWith("      Extras: ", StringComparison.Ordinal));
+        Assert.Contains("header:X=[redacted]", extras);
+        Assert.Contains("token=${BAZ}", extras);
+        Assert.DoesNotContain("${FOO}", result.Stdout);
+        Assert.DoesNotContain("${BAR}", result.Stdout);
     }
 
     // DW-142: the listing labels a profile name for output only; the loaded settings keep the stored name.

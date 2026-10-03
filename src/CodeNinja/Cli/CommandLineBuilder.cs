@@ -269,7 +269,7 @@ public static class CommandLineBuilder
 
     internal const string RedactedPlaceholder = "[redacted]";
 
-    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$", RegexOptions.Compiled);
+    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z", RegexOptions.Compiled);
 
     private static readonly string[] SecretKeyFragments =
         ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
@@ -283,8 +283,9 @@ public static class CommandLineBuilder
         || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference is shown
-    /// unchanged (it names a variable and holds no secret), anything else prints <see cref="RedactedPlaceholder"/>.
+    /// Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference, with
+    /// nothing before or after it, not even a line ending, is shown unchanged (it names a variable and holds no
+    /// secret), anything else prints <see cref="RedactedPlaceholder"/>.
     /// </summary>
     internal static string RedactSecret(string? value)
     {

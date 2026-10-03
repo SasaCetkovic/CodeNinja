@@ -464,7 +464,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
-        _terminal.WriteLine($"CodeNinja interactive session started ({_currentProfile.ModelId}). Type /help for commands, Ctrl+D or /exit to quit.");
+        _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(_currentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
@@ -998,7 +998,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             previousProvider.Dispose();
         }
 
-        _terminal.WriteLine($"Switched to profile '{profileName}' for the next turn.");
+        _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(profileName)}' for the next turn.");
     }
 
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
@@ -1038,7 +1038,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 if (string.IsNullOrEmpty(profileArg))
                 {
                     _terminal.WriteLine("Usage: /profile <name>");
-                    _terminal.WriteLine($"Current profile: {_profileName} ({_currentProfile.ModelId})");
+                    _terminal.WriteLine($"Current profile: {DisplayText.Safe(_profileName)} ({DisplayText.Safe(_currentProfile.ModelId ?? string.Empty)})");
                     return false;
                 }
 
@@ -1281,7 +1281,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _diagnostics.Write("cache", new { reason = "prefix changed", changed });
         }
 
-        _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{chosenName}', mode '{_requestedMode.ToWire()}').");
+        _terminal.WriteLine($"Resumed session {session.SessionId} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{_requestedMode.ToWire()}').");
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("resume", cancellationToken).ConfigureAwait(false);
