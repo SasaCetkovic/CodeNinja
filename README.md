@@ -88,6 +88,56 @@ profile unless you define them too. The fields of every built-in profile are in
 [docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
 lack token counts.
 
+### Modes
+
+A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
+`Symbols`, `Skill` and `Agent` are read tools, `Write` and `Edit` are write tools, and `Bash` is an exec tool. MCP
+tools get their access as [docs/mcp.md](docs/mcp.md) describes.
+
+| Mode | Read tools | `Write` and `Edit` | `Bash` |
+|---|---|---|---|
+| `ask` (the default) | Run. | Blocked. | Read-only commands only. |
+| `plan` | Run. | Only under `.agents/plans/` in the project root. | Read-only commands only. |
+| `edit` | Run. | Anywhere inside the project root. | Any command. |
+
+Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows (see [Settings](#settings)). Other exec tools run
+only in edit mode. Modes are a workflow guard, not a sandbox: read tools accept absolute paths outside the project
+root in every mode, edit mode does not confine `Bash`, and the write check compares path text without resolving
+symlinks, so a symlink under the root or under `.agents/plans/` can send a `Write` or `Edit` outside the root.
+
+A call the mode does not allow is not run. Its result is `tool call blocked: not available in <mode> mode`, and the
+turn goes on. For a rejected `Bash` command the result continues with
+`: Bash runs only read-only commands starting with one of: <prefixes> (without $(, backticks, or unquoted ; | & > < or newlines)`.
+In edit mode, a `Write` or `Edit` path outside the project root returns `error: <path> is outside the write scope`.
+
+Each tool call is checked in this order: its arguments are validated against the tool's schema, the mode gate decides
+it, and then `PreToolUse` hooks run. A call the gate blocks never reaches a `PreToolUse` or `PostToolUse` hook, so no
+hook sees it and no hook can let it through. When a `PreToolUse` hook replaces the arguments with `updatedInput`, the
+new arguments are validated and gated again (see [Hook input and output](#hook-input-and-output)).
+
+A new session starts in ask mode, or in the mode `--mode ask|plan|edit` picks, in any letter case. Any other value
+prints `Unknown mode '<value>'; must be ask, plan or edit` to stderr and exits with code 2, except with
+`--list-profiles`, which ignores `--mode`. In the interactive REPL, `/mode ask|plan|edit`, in any letter case,
+switches the mode from the next prompt; `/mode` with no argument or an unknown one prints
+`Usage: /mode ask|plan|edit` and the current mode and changes nothing.
+
+- One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
+- An interactive `--resume` uses `--mode` when it is given. Otherwise it restores the mode of the session's last turn,
+  or ask when the session recorded none.
+- `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded
+  none.
+
+When a plan-mode turn in the interactive REPL succeeds, is not cancelled and has run its `Stop` hooks, CodeNinja
+offers the last plan the root session wrote under `.agents/plans/` in that turn or its `Stop` continuations (not a
+sub-agent's plan, and not a write a `PostToolUse` hook denied) by asking
+`Implement in edit mode? [Y/n or type instructions]`. Enter, `y` or `yes`, in any letter case, switches to edit mode,
+for this and later prompts, and runs a turn with the prompt `Implement the plan.` and the plan's content. Any other
+text does the same with that text as the prompt. `n`, `no` or end of input declines and stays in plan mode, and an
+answer starting with `/` declines and runs as a command. The handoff prompt goes through `UserPromptSubmit` hooks with
+`permission_mode` `bypassPermissions`. The hook receives only the instruction in `prompt`; the plan content is added
+to the user message afterward. When a hook blocks the handoff, or the plan cannot be read
+(`cannot read plan <path>: <reason>`), nothing runs and the mode stays plan. One-shot runs never offer the handoff.
+
 ## Settings
 
 Settings are JSON files. CodeNinja reads them once at startup (each REPL or one-shot run), so edits take effect in the
@@ -142,10 +192,10 @@ the built-in default (`40` or `120`). The `.claude` files contribute only hook l
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
 | `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, `Bash` included, waits for its turn in the write sequencer. Only `Bash`'s own run (bounded by its `timeout` argument) and `Agent` are exempt. |
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
-| `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan modes; edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them, so with the defaults `git diff --output=<file>` writes a file and `rg --pre <program>` runs one. |
+| `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them, so with the defaults `git diff --output=<file>` writes a file and `rg --pre <program>` runs one. |
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt: the map text, heading included, stays below this many UTF-8 bytes; it is not a token count. Definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. |
-| `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to. |
+| `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
 | `claude.hooks` | `true` | Read hooks from the three `.claude` settings files. |
@@ -184,8 +234,9 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
   regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
   that is not a valid regular expression matches only its own text, ignoring case.
 - `type`: accepted for compatibility with Claude Code and not read; every command is run as a shell command.
-- `command`: run with `bash -c` in the project root, with the event as JSON on stdin. A command that is missing or
-  blank is skipped. All the commands that match an event run in parallel.
+- `command`: run with `bash -c` in the project root, with the event as JSON on stdin (see
+  [Hook input and output](#hook-input-and-output)). A command that is missing or blank is skipped. All the commands
+  that match an event run in parallel.
 - `timeout`: an integer number of seconds; unset, `0` or negative means 60. A command still running at its timeout is
   killed along with its child processes, and it contributes no decision, context or input change.
 
@@ -195,6 +246,105 @@ events and fields instead, but a value of the wrong type there (for example `"ti
 contribute no hooks, with a warning (see [Settings](#settings)). Because hook lists concatenate, a project file adds
 its hooks to the user file's rather than replacing them: an empty list in a higher layer removes nothing, and a
 command defined in two layers, such as `.claude/settings.json` and `.codeninja/settings.json`, runs twice.
+
+#### Hook input and output
+
+Each command gets the event as one line of JSON on stdin, followed by a line break, and stdin is then closed.
+Commands inherit CodeNinja's environment, but CodeNinja does not set `CLAUDE_PROJECT_DIR`, so unless the environment
+already has it, a command such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh` is not found and fails open; since
+commands run in the project root, use a project-relative path such as `.claude/hooks/x.sh` instead. Every event
+sends these fields:
+
+- `session_id`: the session id.
+- `transcript_path`: the session transcript, `<sessionId>.jsonl` in the
+  [session folder](#tool-output-truncation).
+- `cwd`: the project root.
+- `permission_mode`: `default` in ask mode, `plan` in plan mode and `bypassPermissions` in edit mode (see
+  [Modes](#modes)).
+- `hook_event_name`: the event, such as `PreToolUse`.
+
+For the `check-bash.sh` example above, in ask mode, stdin is this line (wrapped here):
+
+```json
+{"session_id":"<sessionId>","transcript_path":"<session folder>/<sessionId>.jsonl","cwd":"<project root>",
+ "permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}
+```
+
+The script finds the command in `tool_input.command`. It blocks the call by printing a reason to stderr and exiting
+with code 2, or by printing `{"decision":"deny","reason":"..."}` and exiting with code 0. Exiting with code 0 and
+printing nothing lets the call run.
+
+Each event adds its own fields and acts on a deny and on additional context as follows. Tool hooks in a sub-agent and
+`SubagentStop` are described in [Delegating to a sub-agent](#delegating-to-a-sub-agent).
+
+| Event | Extra fields | A deny | Additional context |
+|---|---|---|---|
+| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. | Ignored. | Added to the user message of the next prompt. |
+| `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt and the plan handoff prompt, not for slash commands or `Stop` continuations. | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
+| `PreToolUse` | `tool_name`; `tool_input`, the arguments as a JSON object. | The call does not run, and its result is `tool call blocked: <reason>`, or `tool call blocked: Hook execution blocked` without a reason. | Appended to the tool result. |
+| `PostToolUse` | `tool_name`; `tool_input`, the arguments that ran; `tool_response`, the result after truncation and syntax feedback, before hook additions, sent as JSON when the text is a JSON object or array. | The tool has already run. The reason, or `Hook execution blocked`, is appended to its result, and for a successful `Skill` activation the combined result then starts with `tool call blocked: `. | Appended to the tool result. |
+| `Stop` | `stop_hook_active`: `false`, or `true` when the turn was itself a `Stop` continuation. | The turn continues: the reason, or `Stop hook continuation`, is sent as the next user prompt, at most `hooks.maxStopContinuations` times per prompt. | Added to that continuation's user message. A `Stop` result that does not block has its context dropped. |
+
+A `UserPromptSubmit` or `PreToolUse` deny drops that event's context. A tool call that ends before its tool returns,
+through invalid arguments (an invalid `updatedInput` included), a gate block, a `PreToolUse` deny, an `updatedInput`
+conflict, a `tools.timeoutSeconds` timeout, an exception or cancellation, gets only its error or block message:
+`PostToolUse` does not run and the `PreToolUse` context is dropped (`Bash`'s own timeout is an ordinary `error:`
+result that still reaches `PostToolUse`). `tool_name` can also be `InvalidToolCall`, the read tool that answers a
+malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it.
+
+`Stop` runs only after a turn that succeeds and is not cancelled. Context added to a user message is a
+`<cn-context kind="hook">` block before the prompt. In a tool result the additions follow the output as plain lines,
+without a `cn-context` wrapper: a `PostToolUse` deny reason, then `PreToolUse` context, then `PostToolUse` context.
+
+A command's exit code decides how its result is read:
+
+- `0`: stdout is read as described below.
+- `2`: a deny. The reason is stderr, trimmed, or `Hook execution blocked` when stderr is blank. Stdout is ignored.
+- Any other code, a command that cannot be started, or a timeout (logged with `Hook timed out after <n> seconds`): an
+  error that does not block. The command contributes no decision, context or input change, and the event goes on as
+  if it had not run.
+
+Every run that is not cancelled is logged as a `hook` line in the session diagnostics log (`<sessionId>.log.jsonl`
+in the session folder, or the child's `<agent_id>.log.jsonl` for a sub-agent's hooks), with `event`, `command`,
+`durationMs`, `outcome` (`success`, `allow`, `ask`, `blocked`, `error` or `timeout`), `exitCode`, `reason` and
+`stderr`. Reaching `hooks.maxStopContinuations` logs a `hook` line with `event`, `outcome` `cap_reached`, `reason`,
+`continuations` and `maxStopContinuations`, and a `SessionStart` runner failure logs one with only `event` and
+`error`. Hook errors are not shown on screen, so check this log when a hook seems to do nothing.
+
+When a command exits with code 0, its stdout is read as JSON only when it holds nothing but a JSON object, with
+optional surrounding whitespace. Any other output, such as a debug `echo` before the object, makes stdout plain text,
+so for `PreToolUse` a JSON deny is ignored and the call runs. These fields of the object are read and others are
+ignored:
+
+- `decision`: `allow` (or `approve`), `deny` (or `block`), or `ask`.
+- `permissionDecision`: the same values, overriding `decision`. `defer` clears the decision.
+- `reason`, overridden by `permissionDecisionReason`.
+- `additionalContext`: a string.
+- `updatedInput`: an object. Only `PreToolUse` uses it, and it replaces the call's arguments as a whole, so it must
+  hold every argument the call needs.
+- `hookSpecificOutput`: an object whose decision (`permissionDecision` or `decision`, `defer` included), reason
+  (`permissionDecisionReason` or `reason`) and `updatedInput` override the top-level ones. Its `additionalContext`
+  overrides the top-level one only when its `hookEventName` is absent or names this event.
+
+Keys match case-insensitively, and the camelCase ones also have a snake_case spelling, such as
+`permission_decision`, `additional_context`, `updated_input` and `hook_specific_output`. Give each field once, in one
+spelling: only the first spelling found is read (camelCase before snake_case, or the first case-insensitive match),
+even when its value has the wrong type. Decision values are trimmed and match case-insensitively. An unknown decision
+value is ignored, and so is a decision, reason, context or input of the wrong JSON type. When stdout is anything else,
+such as plain text or a JSON array, its trimmed text is additional context for `SessionStart` and `UserPromptSubmit`
+and is ignored for the other events.
+
+The results of all the commands that ran for an event are merged in the order of the concatenated hook list (see
+[Settings](#settings)):
+
+- The decision is deny when any command denies, otherwise ask when any command asks, otherwise allow. The reason is
+  the first nonblank one among the commands with the winning deny or ask decision; allow reasons are discarded.
+- An ask then resolves to `hooks.askDefault`: `allow`, the default, or a deny with the ask reason, or with
+  `Default ask action is deny` when no command gave one. For `PreToolUse`, the
+  [Jev ask brake](docs/jev.md#hookaskbrake) can turn that allow into a deny.
+- Additional context from every command is trimmed, and the pieces are joined with line breaks.
+- `updatedInput` objects that are equal as JSON count as one. Different ones conflict, and the call returns
+  `error: conflicting updatedInput from hooks` unless the merged decision is a deny.
 
 ### Tool output truncation
 
@@ -276,7 +426,7 @@ Optional arguments:
 - `writeScope`: an array of project-relative globs, such as `["src/**", ".agents/plans/review.md"]`. Writes must satisfy the child and parent scopes, including in plan mode. An empty array permits no path-based writes.
 - `subagent_type`: a discovered reusable agent type name, advertised with its description in the Agent tool. Matching is exact and case-sensitive, unlike `model`: `Reviewer` does not select `reviewer`. Unknown names return an error before a child is allocated.
 
-Children inherit the parent's ask, plan or edit mode and cannot spawn further children. All tool schemas remain visible; the gate blocks recursive delegation. Path scopes apply to write tools and are workflow restrictions; shell commands are not confined by them. Child tasks and continuations do not run `UserPromptSubmit` or root `Stop` hooks; tool hooks still run and, like `SubagentStop`, receive the parent `session_id`/`transcript_path` plus the child `agent_id`/`agent_transcript_path`/`agent_type`. Root-session tool hooks omit the `agent_*` fields, so the presence of `agent_id` marks a child call (an unnamed child sends `agent_type: ""`). After each successful final child answer, `SubagentStop` runs with parent `session_id`/`transcript_path`, child `agent_id`/`agent_transcript_path`, `agent_type`, cwd and effective child permission mode. Matchers select the named type, or the empty string for unnamed children (for example, `^$` matches unnamed children). Blocking hooks continue only that child with their reason and hook additional context while preserving its mode, scopes and stable prefix. `stop_hook_active` is false initially and true on subsequent completions. `hooks.maxStopContinuations` bounds extra turns (default 3); reaching the cap logs a diagnostic and returns the latest final answer. Cancellation, failure and tool iteration exhaustion do not trigger child stop hooks.
+Children inherit the parent's [ask, plan or edit mode](#modes) and cannot spawn further children. All tool schemas remain visible; the gate blocks recursive delegation. Path scopes apply to write tools and are workflow restrictions; shell commands are not confined by them. Child tasks and continuations do not run `UserPromptSubmit` or root `Stop` hooks; tool hooks still run and, like `SubagentStop`, receive the parent `session_id`/`transcript_path` plus the child `agent_id`/`agent_transcript_path`/`agent_type`. Root-session tool hooks omit the `agent_*` fields, so the presence of `agent_id` marks a child call (an unnamed child sends `agent_type: ""`). After each successful final child answer, `SubagentStop` runs with parent `session_id`/`transcript_path`, child `agent_id`/`agent_transcript_path`, `agent_type`, cwd and effective child permission mode. Matchers select the named type, or the empty string for unnamed children (for example, `^$` matches unnamed children). Blocking hooks continue only that child with their reason and hook additional context while preserving its mode, scopes and stable prefix. `stop_hook_active` is false initially and true on subsequent completions. `hooks.maxStopContinuations` bounds extra turns (default 3); reaching the cap logs a diagnostic and returns the latest final answer. Cancellation, failure and tool iteration exhaustion do not trigger child stop hooks.
 
 Fork tasks announce the effective mode and the intersection of child, inherited and mode write scopes. Inherited exchanges are persisted before the child task in its own transcript; sibling forks share the same inherited history and keep their tasks and results isolated.
 
