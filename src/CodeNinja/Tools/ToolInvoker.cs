@@ -31,6 +31,12 @@ public sealed class ToolInvoker
     private readonly ISyntaxChecker _syntaxChecker;
     private readonly HookAgentIdentity? _agentIdentity;
 
+    static ToolInvoker()
+    {
+        // The library's default enum message names no values; an enum failure must tell the model what is allowed.
+        ErrorMessages.Enum = "Value should match one of [[values]]";
+    }
+
     public ToolInvoker(
         string sessionFolder,
         string sessionId,

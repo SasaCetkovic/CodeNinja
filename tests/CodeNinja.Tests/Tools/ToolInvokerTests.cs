@@ -299,6 +299,22 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task SchemaFailure_EnumMismatch_NamesAllowedValues()
+    {
+        bool invoked = false;
+        var probe = Tool("Probe", (_, _) => { invoked = true; return Task.FromResult("x"); },
+            """{"type":"object","properties":{"mode":{"type":"string","enum":["a","b"]}}}""");
+
+        var args = new Dictionary<string, object?> { ["mode"] = JsonSerializer.SerializeToElement("c") };
+        var result = await CreateInvoker().InvokeAsync(Context(probe, "c1", args), CancellationToken.None);
+
+        string text = Assert.IsType<string>(result);
+        Assert.Equal("error: invalid arguments for Probe: /mode: Value should match one of [\"a\",\"b\"]", text);
+        Assert.DoesNotContain("\n", text);
+        Assert.False(invoked);
+    }
+
+    [Fact]
     public async Task ValidArguments_AsJsonElements_InvokeTool()
     {
         string file = Path.GetTempFileName();

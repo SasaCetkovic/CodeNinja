@@ -34,7 +34,7 @@ public partial class Repl
           "description":{"type":"string","minLength":1},
           "prompt":{"type":"string","minLength":1},
           "subagent_type":{"type":"string"},
-          "context":{"type":"string"},
+          "context":{"type":"string","enum":["fresh","fork"],"description":"Omit or use fresh for independent history (a named type may set another default); fork inherits committed parent history."},
           "model":{"type":"string"},
           "effort":{"type":"string","minLength":1},
           "writeScope":{"type":"array","items":{"type":"string","minLength":1}}

@@ -133,6 +133,11 @@ public sealed class ReplToolPipelineTests : IDisposable
         Assert.Equal(["command"], bash.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
         Assert.Equal(0, bash.GetProperty("properties").GetProperty("timeout").GetProperty("exclusiveMinimum").GetInt32());
         Assert.False(bash.GetProperty("additionalProperties").GetBoolean());
+
+        var agentContext = byName["Agent"].GetProperty("properties").GetProperty("context");
+        Assert.Equal("string", agentContext.GetProperty("type").GetString());
+        Assert.Equal(["fresh", "fork"], agentContext.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(agentContext.GetProperty("description").GetString()));
     }
 
     [Fact]

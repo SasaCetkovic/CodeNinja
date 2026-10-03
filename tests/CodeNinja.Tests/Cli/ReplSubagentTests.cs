@@ -1022,15 +1022,26 @@ public sealed class ReplSubagentTests : IDisposable
     [Theory]
     [InlineData("type")]
     [InlineData("profile")]
-    [InlineData("unknown context")]
     public async Task UnsupportedOptionsFailWithoutRunningChild(string option)
     {
         var args = new Dictionary<string, object?> { ["description"] = "test", ["prompt"] = "task" };
-        args[option switch { "type" => "subagent_type", "profile" => "model", _ => "context" }] = option == "type" ? "unknown" : option == "profile" ? "unknown" : option;
+        args[option == "type" ? "subagent_type" : "model"] = "unknown";
         var parent = new Handler(Agent(args));
         using var repl = Create(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
+        Assert.Single(_clients);
+        Assert.Empty(ChildFiles(repl));
+    }
+
+    [Fact]
+    public async Task FreeTextContextFailsSchemaValidationNamingAllowedValues()
+    {
+        var parent = new Handler(Agent(new { description = "test", prompt = "task", context = "repository root, do not modify files" }));
+        using var repl = Create(parent, []);
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        Assert.Equal("error: invalid arguments for Agent: /context: Value should match one of [\"fresh\",\"fork\"]",
+            Result(parent.Requests[^1]));
         Assert.Single(_clients);
         Assert.Empty(ChildFiles(repl));
     }
