@@ -207,5 +207,18 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
   python3 harness/success_signal.py /out/glm-5.3 /out/deepseek-v4.1-flash /out/kimi-k3 /out/qwen3.8'
 ```
 
-**Owed (operator):** the container run. Docker was not available where these runs were made, so the in-container
-pass of the four scenarios and the verifier is still to be done by an operator. Its report should be added here.
+### Container run
+
+- **Date:** 2026-10-03.
+- **Image revision:** `codeninja-e2e` built from commit `b4a761f` (image `sha256:41c88b2dbf2d`), linux/arm64, Docker
+  29.4.0 on macOS. The image was also built for linux/amd64; the four scenarios ran on the arm64 image only.
+- **Command:** the container command above, run sequentially, output in `e2e-out/20261003-031159`.
+
+`success_signal.py` output over the four container runs (exit code 0):
+
+| profile | plan | accept | edit (skill+MCP) | hook | review (child profile) | protocol errors | resume | requests | repairs | retry rate | cache hit | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fireworks/glm-5.3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/glm-5.3) | ✓ 0 | ✓ | 25 | 0 | 0.0% | 85.9% | pass |
+| fireworks/deepseek-v4.1-flash | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/deepseek-v4.1-flash) | ✓ 0 | ✓ | 30 | 0 | 0.0% | 83.2% | pass |
+| fireworks/kimi-k3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/kimi-k3) | ✓ 0 | ✓ | 24 | 0 | 0.0% | 82.9% | pass |
+| fireworks/qwen3.8 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/qwen3.8) | ✓ 0 | ✓ | 29 | 0 | 0.0% | 82.7% | pass |
