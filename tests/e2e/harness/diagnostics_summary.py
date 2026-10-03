@@ -12,6 +12,11 @@ Each OUT_DIR is a `scenario.py run --out` folder: `result.json` plus `sessions/`
   tool calls              per tool name "calls/failed" from the session `msg` lines (a failed result starts with
                           "error:"; a call blocked by a hook or the mode is not a failure)
   hook denials            `hook` events with outcome "blocked"
+
+A non-blank line that is not a JSON object is skipped. `summarize` also returns `unparseable_lines`, {log file name:
+count} for each diagnostics log with skipped lines (transcripts are not counted). It is not a table column;
+success_signal.py fails its protocol check on it. A token value that int() cannot convert (such as "n/a", a list or
+Infinity) raises instead of being skipped.
 """
 import json
 import os
@@ -22,7 +27,9 @@ COLUMNS = ["profile", "ok", "requests", "errors", "retries", "retry rate", "inpu
 
 
 def read_jsonl(path):
-    records = []
+    """(records, skipped): the JSON-object lines of a JSONL file, and the number of non-blank lines that are not JSON or
+    not an object."""
+    records, skipped = [], 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
@@ -30,11 +37,13 @@ def read_jsonl(path):
                 continue
             try:
                 value = json.loads(line)
-            except ValueError:
-                continue
+            except (ValueError, RecursionError):  # RecursionError: a too deeply nested line
+                value = None
             if isinstance(value, dict):
                 records.append(value)
-    return records
+            else:
+                skipped += 1
+    return records, skipped
 
 
 def summarize(out_dir):
@@ -62,10 +71,14 @@ def summarize(out_dir):
         "cached_tokens": 0,
         "hook_denials": 0,
         "tools": {},
+        "unparseable_lines": {},
     }
 
     for path in logs:
-        for event in read_jsonl(path):
+        events, skipped = read_jsonl(path)
+        if skipped:
+            summary["unparseable_lines"][os.path.basename(path)] = skipped
+        for event in events:
             kind = event.get("kind")
             if kind == "provider":
                 summary["requests"] += 1
@@ -81,7 +94,7 @@ def summarize(out_dir):
 
     for path in transcripts:
         names_by_call = {}
-        for line in read_jsonl(path):
+        for line in read_jsonl(path)[0]:
             if line.get("t") != "msg" or not isinstance(line.get("msg"), dict):
                 continue
             for content in line["msg"].get("contents") or []:

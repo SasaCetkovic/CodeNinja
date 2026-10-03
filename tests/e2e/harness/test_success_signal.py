@@ -86,6 +86,7 @@ class Run:
                        "reason": STDERR.strip(), "stderr": STDERR}]
         self.providers = [provider(), provider(), {"kind": "retry", "reason": "empty"}, provider()]
         self.child_log = [provider(inp=500, cached=0)]
+        self.log_tail = ""  # raw text appended to the root diagnostics log
         self.steps = [{"name": n, "ok": True} for n in
                       ("startup", "plan-offer", "edit-turn", "exit", "session-file", "resume", "resume-turn",
                        "resume-exit")]
@@ -114,7 +115,11 @@ class Run:
         if self.write_session:
             write_jsonl(os.path.join(sessions, f"{SID}.jsonl"), first + self.resume)
         write_jsonl(os.path.join(sessions, f"{CHILD}.jsonl"), self.child)
-        write_jsonl(os.path.join(sessions, f"{SID}.log.jsonl"), self.providers + self.hooks)
+        root_log = os.path.join(sessions, f"{SID}.log.jsonl")
+        write_jsonl(root_log, self.providers + self.hooks)
+        if self.log_tail:
+            with open(root_log, "a", encoding="utf-8") as f:
+                f.write(self.log_tail)
         write_jsonl(os.path.join(sessions, f"{CHILD}.log.jsonl"), self.child_log)
         if self.write_result:
             with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
@@ -359,6 +364,89 @@ class SuccessSignalTests(unittest.TestCase):
         self.assertEqual(1, report["protocol_errors"])
         self.assertIn("✗ 1", success_signal.format_row(report))
 
+    def test_failed_diagnostics_summary_fails_protocol_with_unknown_numbers(self):
+        # the error event is not counted: the summary failed, so its failure is the only protocol problem
+        for name, tokens, error_type in (("text", "n/a", "ValueError"), ("list", [1], "TypeError"),
+                                         ("inf", float("inf"), "OverflowError")):
+            with self.subTest(tokens=tokens):
+                run = Run()
+                run.providers = [provider(outcome="error", error="HTTP 400: bad"), provider(inp=tokens)]
+                folder = run.build(self.root, name)
+                report = success_signal.check_run(folder)
+                self.assert_only_failure(report, "protocol", f"protocol: diagnostics summary failed ({error_type}: ")
+                self.assertTrue(report["reasons"][0].endswith(")"), report["reasons"])
+                self.assertNotIn("HTTP 400", report["reasons"][0])
+                for key in ("requests", "repairs", "retry_rate", "cache_hit", "protocol_errors"):
+                    self.assertIsNone(report[key], key)
+                self.assertEqual(
+                    "| fireworks/glm-5.3 | ✓ | ✓ | ✓ | ✓ | ✓ (fireworks/glm-5.3) | ✗ ? | ✓ | ? | ? | ? | ? | FAIL |",
+                    success_signal.format_row(report))
+
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    self.assertEqual(1, success_signal.main([folder]))
+                output = buffer.getvalue()
+                self.assertIn("Failures:", output)
+                self.assertIn(f"  - protocol: diagnostics summary failed ({error_type}: ", output)
+
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    self.assertEqual(1, success_signal.main(["--json", folder]))
+                printed = json.loads(buffer.getvalue())[0]
+                for key in ("requests", "repairs", "retry_rate", "cache_hit", "protocol_errors"):
+                    self.assertIsNone(printed[key], key)
+
+    def test_unreadable_diagnostics_log_fails_protocol(self):
+        run = Run()
+        folder = run.build(self.root)
+        os.makedirs(os.path.join(folder, "sessions", "extra.log.jsonl"))
+        report = success_signal.check_run(folder)
+        self.assert_only_failure(report, "protocol", "protocol: diagnostics summary failed (IsADirectoryError: ")
+        self.assertTrue(report["reasons"][0].startswith("protocol: diagnostics summary failed (IsADirectoryError: "),
+                        report["reasons"])
+        self.assertIsNone(report["requests"])
+
+    def test_no_provider_events_fails_protocol(self):
+        run = Run()
+        run.providers = []  # the hook event stays
+        run.child_log = []
+        report = self.check(run)
+        self.assert_only_failure(report, "protocol", "protocol: no provider events in the diagnostics logs")
+        self.assertEqual(["protocol: no provider events in the diagnostics logs"], report["reasons"])
+        self.assertEqual(0, report["requests"])
+        self.assertEqual(0, report["protocol_errors"])
+        self.assertIn("| ✗ 0 | ✓ | 0 | 0 | n/a | n/a | FAIL |", success_signal.format_row(report))
+
+    def test_unparseable_diagnostics_line_fails_protocol(self):
+        run = Run()
+        run.log_tail = '{"kind": "provi'  # a truncated last line
+        report = self.check(run)
+        self.assert_only_failure(report, "protocol", "unparseable")
+        self.assertEqual([f"protocol: 1 unparseable diagnostics line(s) ({SID}.log.jsonl: 1)"], report["reasons"])
+        self.assertTrue(report["checks"]["hook"])  # the parsable hook event is still used
+        self.assertEqual(4, report["requests"])  # the parsable events are still counted
+        self.assertEqual(0, report["protocol_errors"])
+
+    def test_unparseable_lines_in_several_logs_are_totalled_and_listed_by_log(self):
+        run = Run()
+        run.log_tail = "not json\n[1,2]\n"
+        folder = run.build(self.root)
+        with open(os.path.join(folder, "sessions", f"{CHILD}.log.jsonl"), "a", encoding="utf-8") as f:
+            f.write('{"kind": "provi')
+        report = success_signal.check_run(folder)
+        self.assert_only_failure(report, "protocol", "unparseable")
+        self.assertEqual([f"protocol: 3 unparseable diagnostics line(s) ({SID}.1.log.jsonl: 1, {SID}.log.jsonl: 2)"],
+                         report["reasons"])
+
+    def test_protocol_error_and_unparseable_line_share_one_reason(self):
+        run = Run()
+        run.child_log = [provider(outcome="error", error="HTTP 400: missing reasoning_content")]
+        run.log_tail = '{"kind": "provi'
+        report = self.check(run)
+        self.assert_only_failure(report, "protocol", "protocol: 1 protocol error(s)")
+        self.assertEqual([f"protocol: 1 protocol error(s): HTTP 400: missing reasoning_content; "
+                          f"1 unparseable diagnostics line(s) ({SID}.log.jsonl: 1)"], report["reasons"])
+
     def test_failed_resume_step_is_named(self):
         run = Run()
         run.steps[-2] = {"name": "resume-turn", "ok": False, "detail": "timeout: no prompt within 900s"}
@@ -424,7 +512,11 @@ class SuccessSignalTests(unittest.TestCase):
                             [{"kind": "provider", "outcome": "ok", "inputTokens": [1], "cachedInputTokens": {}}])
             report = success_signal.check_run(folder)
             self.assertFalse(report["pass"])
-            self.assertIn("missing artifacts", report["reasons"][0])
+            self.assertTrue(all(report["checks"][c] is False for c in success_signal.CHECKS))
+            # the failed summary (AttributeError / TypeError) is not reported: missing artifacts is the only reason
+            self.assertEqual(1, len(report["reasons"]), report["reasons"])
+            self.assertTrue(report["reasons"][0].startswith("missing artifacts: "), report["reasons"])
+            self.assertEqual(13, success_signal.format_row(report).count("|") - 1)
         empty = os.path.join(self.root, "empty")
         os.makedirs(empty)
         with open(os.path.join(empty, "result.json"), "w", encoding="utf-8") as f:

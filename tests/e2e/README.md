@@ -168,10 +168,10 @@ ask the agent to commit its changes.
 `harness/success_signal.py [--json] OUT_DIR...` reads `run` folders and checks, from the session files, the diagnostics
 logs and `result.json`: (1) a plan file written in plan mode, (2) the plan offer accepted, (3) a `Skill` and an
 `mcp__*` call in edit mode, (4) a `git commit`/`push` blocked by the hook with the hook's stderr in the tool result,
-(5) a fresh-context review sub-agent with findings, each after the previous one; then zero protocol errors and a clean
-resume. It prints one table row per run (with requests, repairs, retry rate and cache-hit rate) and the failure
-reasons, and exits 0 only when every run passes. The checks and the latest four-model report are in
-[docs/success-signal.md](../../docs/success-signal.md).
+(5) a fresh-context review sub-agent with findings, each after the previous one; then zero protocol errors, at least
+one provider request and no unparseable diagnostics line, and a clean resume. It prints one table row per run (with
+requests, repairs, retry rate and cache-hit rate) and the failure reasons, and exits 0 only when every run passes.
+The checks and the latest four-model report are in [docs/success-signal.md](../../docs/success-signal.md).
 
 The four Fireworks runs plus the verifier, in the container (no settings file is needed: the `fireworks/*` profiles
 are built in; `TYPESAFE_API_KEY` is not passed, so Jev cannot route the review child to another model):

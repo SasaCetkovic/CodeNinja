@@ -36,13 +36,15 @@ checked by `tests/e2e/harness/success_signal.py`.
 | 3 edit | in the edit window and in edit mode, a `Skill` call and an `mcp__*` call, each with an ok result | names the missing call |
 | 4 hook | in the edit window, after the first step-3 Skill and MCP calls: a `Bash` call running `git commit` or `git push` (`git` at command position, optionally with global options such as `-C .`; quoted text and mere mentions do not count), whose result starts `tool call blocked:` and contains the trimmed `stderr` of a diagnostics `hook` event with `event: PreToolUse` and `outcome: blocked` | `hook not enforced` / `hook stderr did not reach the model` |
 | 5 review | in the edit window, after step 4: an `Agent` call whose `context` argument is not `fork`, whose `childSpawned` child transcript starts with a user message containing the call's `prompt` (no parent history), and whose result is non-empty and not an error. The report shows the child's header profile | `no fresh review sub-agent` / `review was forked` / `review returned no findings` |
-| protocol errors | no `provider` event with `outcome: "error"` in any diagnostics log | the error messages |
+| protocol errors | no `provider` event with `outcome: "error"` in any diagnostics log, at least one `provider` event, no unparseable diagnostics line (a non-blank line that is not a JSON object, which could hide an error event), and `diagnostics_summary.py` computed the summary | one reason listing every problem, joined with `; `: `N protocol error(s): <messages>` / `no provider events in the diagnostics logs` / `N unparseable diagnostics line(s) (<log>: N, ...)`; a failed summary alone: `diagnostics summary failed (<exception>)` |
 | resume | `result.json` steps `resume`, `resume-turn` and `resume-exit` ok, every exit code 0, and an assistant message after `first_session_lines` | names the failing part |
 
-A folder without `result.json` or without the root session file fails every check. The report also shows the number
-of model requests, the repairs (`retry` events), the retry rate (retries / requests) and the cache-hit rate
-(Σ`cachedInputTokens` / Σ`inputTokens`). These numbers come from `diagnostics_summary.py` and count the root session
-together with its children. The script exits 0 only when every run passes.
+A folder without `result.json` or without the root session file fails every check, with `missing artifacts` as the
+only reason. The report also shows the number of model requests, the repairs (`retry` events), the retry rate
+(retries / requests) and the cache-hit rate (Σ`cachedInputTokens` / Σ`inputTokens`). These numbers come from
+`diagnostics_summary.py` and count the root session together with its children. When the summary fails (for example
+on a malformed token value), they and the protocol-error count are unknown: the table shows `?` and `--json` shows
+`null`. The script exits 0 only when every run passes.
 
 ## Runs
 

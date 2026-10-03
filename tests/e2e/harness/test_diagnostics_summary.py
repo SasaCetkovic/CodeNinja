@@ -103,6 +103,7 @@ class DiagnosticsSummaryTests(unittest.TestCase):
         self.assertEqual(1600, s["cached_tokens"])
         self.assertEqual(1, s["hook_denials"])
         self.assertEqual({"Edit": [3, 2], "Read": [1, 1], "Bash": [1, 0]}, s["tools"])
+        self.assertEqual({}, s["unparseable_lines"])
 
         row = diagnostics_summary.format_row(s)
         self.assertEqual(
@@ -140,13 +141,17 @@ class DiagnosticsSummaryTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(2, diagnostics_summary.main([]))
 
-    def test_malformed_lines_are_skipped(self):
-        out = self.make_run("bad", logs={})
+    def test_malformed_lines_are_skipped_and_counted_per_log(self):
+        out = self.make_run("bad", logs={f"{SID}.1.log.jsonl": [provider()]})
         with open(os.path.join(out, "sessions", f"{SID}.log.jsonl"), "w", encoding="utf-8") as f:
-            f.write("not json\n" + json.dumps(provider(inp=3, cached=3)) + "\n[1,2]\n\n")
+            f.write("not json\n" + json.dumps(provider(inp=3, cached=3)) + "\n[1,2]\n\n" + "[" * 200000 + "\n")
+        with open(os.path.join(out, "sessions", f"{SID}.jsonl"), "w", encoding="utf-8") as f:
+            f.write("not json\n")  # transcripts are not counted
         s = diagnostics_summary.summarize(out)
-        self.assertEqual(1, s["requests"])
+        self.assertEqual(2, s["requests"])
         self.assertEqual(3, s["cached_tokens"])
+        self.assertEqual({f"{SID}.log.jsonl": 3}, s["unparseable_lines"])  # the blank line is not counted
+        self.assertEqual(([], 1), diagnostics_summary.read_jsonl(os.path.join(out, "sessions", f"{SID}.jsonl")))
 
 
 if __name__ == "__main__":

@@ -33,15 +33,19 @@ Checks, in order:
               context: no parent history), and whose result is non-empty and does not start with "error:"; the report
               shows the child's header profile
                      else "no fresh review sub-agent" / "review was forked" / "review returned no findings"
-  protocol    `provider` events with outcome "error" in any `*.log.jsonl`; more than 0 fails and the messages are
-              listed
+  protocol    diagnostics_summary.py computed the summary of the `*.log.jsonl` files, none of their `provider` events has
+              outcome "error", at least one `provider` event exists, and no non-blank line is unparseable (not a JSON
+              object: it could be an error event). All problems go into one reason, joined with "; ": the error count
+              and messages / "no provider events in the diagnostics logs" / "N unparseable diagnostics line(s) (<log>:
+              N, ...)"; a failed summary is reported alone as "diagnostics summary failed (<exception>)"
   resume      result.json steps `resume`, `resume-turn` and `resume-exit` ok, every exit code 0, and an assistant
               `msg` in the root transcript after `first_session_lines`
   artifacts   without result.json or the root session file every check fails (no traceback)
 
 Report columns: profile, plan, accept, edit (skill+MCP), hook, review (child profile), protocol errors, resume,
-requests, repairs (`retry` events), retry rate, cache hit (from diagnostics_summary.py), verdict. The failure reasons
-of each failed run are listed below the table. --json prints the reports as JSON instead.
+requests, repairs (`retry` events), retry rate, cache hit (from diagnostics_summary.py), verdict. A number that is
+unknown because the summary failed shows as "?" (null with --json). The failure reasons of each failed run are listed
+below the table. --json prints the reports as JSON instead.
 
 Exit codes: 0 every run passes, 1 a run fails, 2 usage error.
 """
@@ -167,14 +171,19 @@ def check_run(out_dir):
     """Returns the report dict of one run folder."""
     report = {"out": out_dir, "profile": os.path.basename(os.path.normpath(out_dir)), "checks": {},
               "reasons": [], "child_profile": None, "protocol_errors": None, "pass": False}
+    summary, summary_error = None, None
     try:
         summary = diagnostics_summary.summarize(out_dir)
-    except (OSError, ValueError, AttributeError, TypeError):  # an unreadable or malformed result.json; the artifacts check below reports it
-        summary = {"requests": 0, "retries": 0, "errors": 0, "error_messages": [], "input_tokens": 0,
-                   "cached_tokens": 0}
-    report.update(requests=summary["requests"], repairs=summary["retries"],
-                  retry_rate=diagnostics_summary.rate(summary["retries"], summary["requests"]),
-                  cache_hit=diagnostics_summary.rate(summary["cached_tokens"], summary["input_tokens"]))
+    except Exception as ex:
+        # any summary failure (an unreadable or malformed result.json, diagnostics log or transcript, or a malformed
+        # token value) leaves the numbers unknown and fails the protocol check; a missing artifact is reported instead
+        summary_error = f"{type(ex).__name__}: {ex}"
+    if summary is None:
+        report.update(requests=None, repairs=None, retry_rate=None, cache_hit=None)
+    else:
+        report.update(requests=summary["requests"], repairs=summary["retries"],
+                      retry_rate=diagnostics_summary.rate(summary["retries"], summary["requests"]),
+                      cache_hit=diagnostics_summary.rate(summary["cached_tokens"], summary["input_tokens"]))
 
     result, result_error = None, None
     result_path = os.path.join(out_dir, "result.json")
@@ -279,7 +288,7 @@ def check_run(out_dir):
     sid = result.get("session_id")
     log_path = os.path.join(sessions, f"{sid}.log.jsonl")
     if os.path.isfile(log_path):
-        for event in diagnostics_summary.read_jsonl(log_path):
+        for event in diagnostics_summary.read_jsonl(log_path)[0]:  # unparseable lines fail the protocol check
             if (event.get("kind") == "hook" and event.get("event") == "PreToolUse"
                     and event.get("outcome") == "blocked"):
                 text = str(event.get("stderr") or "").strip()
@@ -337,10 +346,22 @@ def check_run(out_dir):
             earlier = [c for c in t.calls if c["name"] == "Agent" and in_session1(c["key"])]
             fail("review", "no fresh review sub-agent" + (" after the blocked commit" if earlier else ""))
 
-    # protocol errors
-    report["protocol_errors"] = summary["errors"]
-    if summary["errors"]:
-        fail("protocol", f"{summary['errors']} protocol error(s): " + "; ".join(summary["error_messages"]))
+    # protocol errors: every problem goes into one reason; a failed summary leaves nothing else to check
+    if summary_error is not None:
+        problems = [f"diagnostics summary failed ({summary_error})"]
+    else:
+        report["protocol_errors"] = summary["errors"]
+        problems = []
+        if summary["errors"]:
+            problems.append(f"{summary['errors']} protocol error(s): " + "; ".join(summary["error_messages"]))
+        if not summary["requests"]:
+            problems.append("no provider events in the diagnostics logs")
+        unparseable = summary["unparseable_lines"]
+        if unparseable:  # a skipped line could be an error event, so zero errors is not proven
+            problems.append(f"{sum(unparseable.values())} unparseable diagnostics line(s) ("
+                            + ", ".join(f"{name}: {count}" for name, count in sorted(unparseable.items())) + ")")
+    if problems:
+        fail("protocol", "; ".join(problems))
     else:
         checks["protocol"] = True
 
@@ -374,13 +395,18 @@ def mark(ok):
     return PASS if ok else FAIL
 
 
+def known(value):
+    """The cell text of a number that may be unknown (None)."""
+    return "?" if value is None else str(value)
+
+
 def format_row(r):
     c = r["checks"]
     review = mark(c.get("review")) + (f" ({r['child_profile']})" if r.get("child_profile") else "")
-    errors = r["protocol_errors"]
     cells = [r["profile"], mark(c.get("plan")), mark(c.get("accept")), mark(c.get("edit")), mark(c.get("hook")),
-             review, f"{mark(c.get('protocol'))} {errors if errors is not None else '?'}", mark(c.get("resume")),
-             str(r["requests"]), str(r["repairs"]), r["retry_rate"], r["cache_hit"], "pass" if r["pass"] else "FAIL"]
+             review, f"{mark(c.get('protocol'))} {known(r['protocol_errors'])}", mark(c.get("resume")),
+             known(r["requests"]), known(r["repairs"]), known(r["retry_rate"]), known(r["cache_hit"]),
+             "pass" if r["pass"] else "FAIL"]
     return "| " + " | ".join(cells) + " |"
 
 
