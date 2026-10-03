@@ -43,7 +43,8 @@ forwarded into the request body. None of the built-in profiles needs it.
 
 ## Provider findings
 
-These findings resolve risk R6 (replayed `reasoning_content` on third-party serving stacks).
+These findings resolve risk R6 (replayed `reasoning_content` on third-party serving stacks) and check the
+`InvalidToolCall` replay (DW-4).
 
 Planning probes (2026-10-02, raw Chat Completions, one tool round trip per model):
 
@@ -70,6 +71,37 @@ and no provider rejected it.
 So R6 is resolved on Fireworks. Replay is accepted and used on all four models, and the provider quirks are
 request-parameter rejections handled per profile. Provider rejections are now diagnosable: a non-success response
 raises an error carrying the HTTP status and the first 1000 characters of the body, and each request is logged.
+
+`InvalidToolCall` replay probe (DW-4, 2026-10-03, revision `99cbd59`, one live request per target). When repairs run
+out, the repair decorator rewrites a malformed call to the reserved `InvalidToolCall {name, raw}` tool, and the
+function-invoking client answers it from its additional tools. The next request replays that assistant `tool_calls`
+entry and its tool result, while `tools` does not list `InvalidToolCall`. A strict provider could reject the call to
+an undeclared tool.
+
+Method: every body was CodeNinja's own serialization, not hand-built JSON. For each target, `codeninja --prompt` ran
+in a throwaway repository against the offline `fake_provider.py`. It used a capture profile that copies the built-in
+profile field for field and changes only the endpoint and key. The fake provider answered three times with reasoning
+plus a call to the unknown tool `read_file`. With the default `providers.maxRepairs` of 2, the third attempt was
+rewritten to `InvalidToolCall`, and the fourth request carried the replay. That request held the assistant message
+with `reasoning_content`, `content: null` and the `InvalidToolCall` call (`{"name":"read_file","raw":…}`), the
+`role: tool` result `error: unknown tool 'read_file'; available tools: …` and the session's ten tools. The probe
+checked that each captured `tools` list (those ten tools) did not contain `InvalidToolCall`. Each captured body was
+sent to the live endpoint as the same JSON value, re-encoded compactly (the fake provider stores the parsed body, so
+the bytes differ from CodeNinja's), and its stream was read to `[DONE]`:
+
+- `fireworks/glm-5.3`: accepted (HTTP 200, `finish_reason` `tool_calls`, 3038 prompt tokens).
+- `fireworks/deepseek-v4.1-flash`: accepted (HTTP 200, `finish_reason` `tool_calls`, 3280 prompt tokens).
+- `fireworks/kimi-k3`: accepted (HTTP 200, `finish_reason` `tool_calls`, 2882 prompt tokens).
+- `fireworks/qwen3.8`: accepted (HTTP 200, `finish_reason` `tool_calls`, 3346 prompt tokens).
+- Moonshot `kimi-k3` (the built-in `Kimi K3` profile): accepted (HTTP 200, `finish_reason` `tool_calls`, 2879 prompt
+  tokens). The probe used `https://api.moonshot.ai/v1`, not the built-in `api.moonshot.cn`, because the available
+  key authenticates only on `api.moonshot.ai`.
+
+No request needed a resend, and every response ended with a tool call (`finish_reason` `tool_calls`). So Fireworks
+(all four models) and Moonshot's `api.moonshot.ai` endpoint accept the replay, and the reserved-tool rule needs no
+change for them. The built-in `Kimi K3` endpoint `api.moonshot.cn` was not probed, so it stays unverified for this
+replay. The Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints also stay
+unverified, because no keys for them exist.
 
 ## Diagnostics used for tuning
 
