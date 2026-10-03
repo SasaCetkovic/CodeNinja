@@ -6,6 +6,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 using CodeNinja.Providers;
+using CodeNinja.Search;
 using CodeNinja.Tests.Search;
 
 namespace CodeNinja.Tests.Cli;
@@ -166,6 +167,86 @@ public sealed class ReplSearchRerankTests : IDisposable
         Assert.Equal(Path.Combine(Project, "kept.txt") + ":1:rerankTarget kept", ChildSearchResult(child));
     }
 
+    /// <summary>A gitignored <c>.env</c> holding a secret next to two ordinary hits (Story 9.2).</summary>
+    private void WriteSensitiveFixture()
+    {
+        Directory.CreateDirectory(Project);
+        using (var git = Process.Start(new ProcessStartInfo("git", ["init", "-q"])
+               { WorkingDirectory = Project, RedirectStandardOutput = true, RedirectStandardError = true })!)
+            git.WaitForExit();
+        File.WriteAllText(Path.Combine(Project, ".gitignore"), ".env\n");
+        File.WriteAllText(Path.Combine(Project, ".env"), "rerankTarget=postgres://u:pw@h/db\n");
+        File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
+        File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
+    }
+
+    /// <summary>A confident rerank answer over two hits, recorded; other points get it too and fall back.</summary>
+    private static RecordingJevClient RerankClient() => RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9,
+        choice: "h2", confidence: 0.9, new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
+
+    private static string RerankState(RecordingJevClient client) =>
+        Assert.Single(client.Requests, r => r.Questions.Any(q => q.Id == SearchRerankPoint.RankQuestionId)).State;
+
+    private void AssertOnlyKeptHits(string state)
+    {
+        Assert.DoesNotContain(".env", state);
+        Assert.DoesNotContain("postgres", state);
+        Assert.DoesNotContain("creds", state);
+        using var doc = JsonDocument.Parse(state);
+        Assert.Equal(["a.txt:1", "b.txt:1"],
+            doc.RootElement.GetProperty("hits").EnumerateArray().Select(h => h.GetProperty("at").GetString()));
+    }
+
+    [Fact]
+    public async Task SearchCall_OptedIn_RerankStateHasNoWithheldHit_AndResultStartsWithTheNotice()
+    {
+        WriteSensitiveFixture();
+        var client = RerankClient();
+        var settings = new Settings(
+            DefaultProfile: "p",
+            Profiles: new(StringComparer.OrdinalIgnoreCase)
+            {
+                ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
+            },
+            Jev: new JevSettings(ApiKey: "", Enabled: true));
+        var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
+        using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+            sessionClientFactory: (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
+                disposeHttpClient: true),
+            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home, jevClient: client);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+
+        AssertOnlyKeptHits(RerankState(client));
+        string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
+            .Last(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;
+        Assert.Equal(string.Join('\n', "[1 match in sensitive files withheld]",
+            Path.Combine(Project, "b.txt") + ":1:rerankTarget b",
+            Path.Combine(Project, "a.txt") + ":1:rerankTarget a"), toolResult);
+        var jev = Assert.Single(JevEvents(repl.Session.SessionId), e => e.GetProperty("point").GetString() == "search.rerank");
+        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.DoesNotContain("postgres", File.ReadAllText(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl")));
+    }
+
+    [Fact]
+    public async Task ChildSearchCall_OptedIn_UsesTheConfiguredDenylist_AndRerankSeesOnlyKeptHits()
+    {
+        WriteSensitiveFixture();
+        File.WriteAllText(Path.Combine(Project, "creds.secret"), "rerankTarget=hunter2\n");
+        var client = RerankClient();
+        var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
+        var settings = ChildSettings(new SearchSettings(SensitiveFiles: ["*.secret"])) with { Jev = new JevSettings(ApiKey: "", Enabled: true) };
+        using var repl = CreateChildRepl(settings, child, client);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
+
+        AssertOnlyKeptHits(RerankState(client));
+        string result = ChildSearchResult(child);
+        Assert.StartsWith("[2 matches in sensitive files withheld]\n", result);
+        Assert.DoesNotContain("hunter2", result);
+        Assert.DoesNotContain("postgres", result);
+    }
+
     /// <summary>Two profiles, so the parent's subagent.route decision is made (and logged with no-key) before the child exists.</summary>
     private static Settings ChildSettings(SearchSettings? search = null) => new(
         DefaultProfile: "p",
@@ -178,7 +259,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         Jev: new JevSettings(ApiKey: "${CN_JEV_UNSET_" + Guid.NewGuid().ToString("N") + "}", Enabled: true));
 
     /// <summary>A Repl whose parent spawns one <c>Agent</c>; the child's rounds come from <paramref name="child"/>.</summary>
-    private Repl CreateChildRepl(Settings settings, Handler child)
+    private Repl CreateChildRepl(Settings settings, Handler child, IJevClient? jev = null)
     {
         var parent = new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done"));
         var queue = new Queue<Handler>([parent, child]);
@@ -188,7 +269,7 @@ public sealed class ReplSearchRerankTests : IDisposable
                 lock (queue)
                     return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home);
+            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home, jevClient: jev);
     }
 
     private static string ChildSearchResult(Handler child)

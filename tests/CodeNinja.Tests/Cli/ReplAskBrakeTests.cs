@@ -71,14 +71,31 @@ public sealed class ReplAskBrakeTests : IDisposable
 
     private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch '" + Marker + "'" });
 
-    private static Settings Settings(JevSettings? jev = null, string? askDefault = null) => new(
+    private static Settings Settings(JevSettings? jev = null, string? askDefault = null, string matcher = "Bash",
+        SearchSettings? search = null) => new(
         DefaultProfile: "p",
         Profiles: new(StringComparer.OrdinalIgnoreCase)
         {
             ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
         },
-        Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "gate")])]),
-        Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true));
+        Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: matcher, Hooks: [new(Command: "gate")])]),
+        Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true),
+        Search: search);
+
+    private string Creds => Path.Combine(Project, "creds.secret");
+
+    private string WriteCreds(string id = "write") => ToolCall(id, "Write", new { file_path = Creds, content = "TOKEN=abc" });
+
+    /// <summary>The recorded brake state's input holds the placeholder, never the content (Story 9.2).</summary>
+    private void AssertWithheldInput(RecordingJevClient client)
+    {
+        var (state, _) = Assert.Single(BrakeRequests(client));
+        Assert.DoesNotContain("TOKEN", state);
+        using var doc = JsonDocument.Parse(state);
+        Assert.Equal("Write", doc.RootElement.GetProperty("tool").GetString());
+        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(Creds) + ",\"content\":\"[withheld: sensitive file]\"}",
+            doc.RootElement.GetProperty("input").GetRawText());
+    }
 
     private Repl Create(Settings settings, IJevClient? jev, params Handler[] handlers)
     {
@@ -215,6 +232,51 @@ public sealed class ReplAskBrakeTests : IDisposable
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
         Assert.False(jev.GetProperty("chosen").GetBoolean());
+    }
+
+    [Fact]
+    public async Task AskedWrite_ToAFileMatchingAnAddedPattern_SendsThePlaceholder_NotTheContent()
+    {
+        var client = Jev(0.1);
+        var handler = new Handler(WriteCreds(), Text("ok"));
+        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("write the creds"));
+
+        AssertWithheldInput(client);
+        // The brake filters only what Jev sees; the call itself runs unchanged.
+        Assert.Equal("TOKEN=abc", File.ReadAllText(Creds));
+    }
+
+    [Fact]
+    public async Task AskedWrite_ToAnOrdinaryFile_SendsTheInputUnchanged()
+    {
+        var client = Jev(0.1);
+        string path = Path.Combine(Project, "a.txt");
+        var handler = new Handler(ToolCall("write", "Write", new { file_path = path, content = "TOKEN=abc" }), Text("ok"));
+        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("write the file"));
+
+        var (state, _) = Assert.Single(BrakeRequests(client));
+        using var doc = JsonDocument.Parse(state);
+        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(path) + ",\"content\":\"TOKEN=abc\"}",
+            doc.RootElement.GetProperty("input").GetRawText());
+    }
+
+    [Fact]
+    public async Task ChildSession_AskedWrite_ToAFileMatchingAnAddedPattern_SendsThePlaceholder()
+    {
+        var client = Jev(0.1);
+        var parent = new Handler(ToolCall("spawn", "Agent", new { description = "write", prompt = "write the creds" }), Text("parent done"));
+        var child = new Handler(WriteCreds("child-write"), Text("child done"));
+        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, parent, child);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate the write"));
+
+        Assert.Equal(2, child.Requests.Count);
+        AssertWithheldInput(client);
+        Assert.Single(BrakeEvents(repl.Session.SessionId + ".1", Sessions));
     }
 
     [Fact]

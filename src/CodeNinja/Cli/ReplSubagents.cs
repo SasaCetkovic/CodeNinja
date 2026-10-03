@@ -158,7 +158,7 @@ public partial class Repl
         // DW-81: the child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
         var childJev = _jevDecisions.WithDiagnostics(diagnostics);
         var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics,
-            askBrake: new JevAskBrake(childJev));
+            askBrake: new JevAskBrake(childJev, _sensitiveFiles));
         var hookIdentity = new HookAgentIdentity(
             SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
             AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");

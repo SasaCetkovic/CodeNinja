@@ -393,6 +393,118 @@ public sealed class JevAskBrakeTests
         Assert.True(Encoding.UTF8.GetByteCount(cut) <= AskBrakePoint.MaxInputStringBytes);
     }
 
+    private static readonly string Root = Path.Combine(Path.GetTempPath(), "cn-ask-brake-root");
+
+    private static string RootPath(string relative) => Path.Combine(Root, relative);
+
+    private static AskBrakePoint Point(params string[] extra) => new(new SensitiveFiles(Root, extra));
+
+    private static string InputJson(AskBrakePoint point, string tool, object? input)
+    {
+        using var doc = JsonDocument.Parse(point.BuildRequest(new AskBrakeInput(tool, "r", input)).State);
+        return doc.RootElement.GetProperty("input").GetRawText();
+    }
+
+    [Fact]
+    public void SensitiveFilePath_WithholdsEveryOtherTopLevelValue_KeepingNamesAndOrder()
+    {
+        string env = RootPath(".env");
+        var request = Point().BuildRequest(new AskBrakeInput("Write", "r", Args(("file_path", env), ("content", "SECRET=x"))));
+
+        Assert.Equal(
+            "{\"tool\":\"Write\",\"hookReason\":\"r\",\"input\":{\"file_path\":" + JsonSerializer.Serialize(env) +
+            ",\"content\":\"[withheld: sensitive file]\"}}",
+            request.State);
+        Assert.DoesNotContain("SECRET", request.State);
+
+        string edit = InputJson(Point(), "Edit", Args(("old_string", "A=1"), ("file_path", env), ("new_string", "A=2"),
+            ("replace_all", true), ("nested", new { deep = "SECRET" }), ("none", null)));
+        Assert.Equal(
+            "{\"old_string\":\"[withheld: sensitive file]\",\"file_path\":" + JsonSerializer.Serialize(env) +
+            ",\"new_string\":\"[withheld: sensitive file]\",\"replace_all\":\"[withheld: sensitive file]\"," +
+            "\"nested\":\"[withheld: sensitive file]\",\"none\":\"[withheld: sensitive file]\"}",
+            edit);
+        Assert.Equal(AskBrakePoint.SensitiveFileWithheld, "[withheld: sensitive file]");
+    }
+
+    [Theory]
+    [InlineData(".env", new string[0])]
+    [InlineData("config/.env.local", new string[0])]
+    [InlineData("deploy/id_rsa", new string[0])]
+    [InlineData("creds.secret", new[] { "*.secret" })]
+    [InlineData("notes/local.md", new[] { "notes/*" })]
+    [InlineData(".env.example", new[] { ".env.example" })]
+    public void SensitiveFilePath_AbsoluteOrRelative_DefaultOrAddedPattern(string relative, string[] extra)
+    {
+        string expected = "{\"file_path\":%PATH%,\"content\":\"[withheld: sensitive file]\"}";
+        foreach (string path in new[] { RootPath(relative), relative })
+        {
+            Assert.Equal(expected.Replace("%PATH%", JsonSerializer.Serialize(path)),
+                InputJson(Point(extra), "Write", Args(("file_path", path), ("content", "SECRET=x"))));
+        }
+    }
+
+    [Fact]
+    public void Placeholder_IsAppliedBeforeStringCapping()
+    {
+        string env = RootPath(".env");
+        string input = InputJson(Point(), "Write", Args(("file_path", env), ("content", new string('x', 200_000))));
+        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(env) + ",\"content\":\"[withheld: sensitive file]\"}", input);
+    }
+
+    [Fact]
+    public void JsonStringInput_IsParsedThenFiltered()
+    {
+        string env = RootPath(".env");
+        string raw = JsonSerializer.Serialize(new Dictionary<string, string> { ["file_path"] = env, ["content"] = "SECRET=x" });
+        Assert.DoesNotContain("SECRET", InputJson(Point(), "Write", raw));
+    }
+
+    public static TheoryData<string, object?> Unchanged => new()
+    {
+        { "non-sensitive path", Args(("file_path", RootPath("a.txt")), ("content", "SECRET=x")) },
+        { "env template", Args(("file_path", RootPath(".env.example")), ("content", "SECRET=x")) },
+        { "no file_path", Args(("command", "cat .env"), ("content", "SECRET=x")) },
+        { "file_path not a string", Args(("file_path", 3), ("content", "SECRET=x")) },
+        { "file_path not top-level", Args(("nested", new Dictionary<string, string> { ["file_path"] = ".env" }), ("content", "SECRET=x")) },
+        { "file_path in another case", Args(("File_Path", RootPath(".env")), ("content", "SECRET=x")) },
+        { "array", JsonSerializer.SerializeToElement(new[] { new Dictionary<string, string> { ["file_path"] = ".env", ["content"] = "SECRET=x" } }) },
+        { "plain string", "SECRET=x in .env" },
+        { "null", null }
+    };
+
+    [Theory]
+    [MemberData(nameof(Unchanged))]
+    public void OtherInputs_AreUnchanged(string scenario, object? input)
+    {
+        string state = Point("*.secret").BuildRequest(new AskBrakeInput("Write", "r", input)).State;
+        Assert.DoesNotContain("withheld", state);
+        if (scenario != "null") Assert.Contains("SECRET=x", state);
+    }
+
+    [Fact]
+    public void NoMatcherPassed_AppliesTheDefaults()
+    {
+        var request = new AskBrakePoint().BuildRequest(new AskBrakeInput("Write", "r", Args(("file_path", "/anywhere/.env"), ("content", "SECRET=x"))));
+        Assert.DoesNotContain("SECRET", request.State);
+        Assert.Contains("[withheld: sensitive file]", request.State);
+    }
+
+    [Fact]
+    public async Task Brake_SendsTheWithheldInput_WithTheConfiguredMatcher()
+    {
+        var client = RecordingJevClient.Answering(Result(0.1));
+        var (decisions, _) = Runner(client);
+        var brake = new JevAskBrake(decisions, new SensitiveFiles(Root, ["*.secret"]));
+
+        Assert.Null(await brake.DenyReasonAsync(new AskBrakeInput("Write", "Confirm write",
+            Args(("file_path", RootPath("creds.secret")), ("content", "TOKEN=abc"))), default));
+
+        var (state, _) = Assert.Single(client.Requests);
+        Assert.DoesNotContain("TOKEN", state);
+        Assert.Contains("\"content\":\"[withheld: sensitive file]\"", state);
+    }
+
     [Fact]
     public void DenyReason_IsTheExactVerdict_WithAndWithoutTheHookReason()
     {

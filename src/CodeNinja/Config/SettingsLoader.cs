@@ -444,9 +444,7 @@ public static class SettingsLoader
 
         return settings with
         {
-            Search = new SearchSettings(
-                RespectIgnore: hasRespectIgnore ? settings.Search.RespectIgnore : null
-            )
+            Search = settings.Search with { RespectIgnore = hasRespectIgnore ? settings.Search.RespectIgnore : null }
         };
     }
 
@@ -765,6 +763,18 @@ public static class SettingsLoader
             {
                 case "respectignore":
                     CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                case "sensitivefiles":
+                    if (property.Value.ValueKind != JsonValueKind.Array ||
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
+                    }
+                    if (property.Value.EnumerateArray().Any(item => item.GetString()!.StartsWith('!')))
+                    {
+                        throw new SettingsValidationException(filePath, key,
+                            $"A pattern in '{key}' starts with '!'; patterns can only be added, never removed");
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -1395,8 +1405,19 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         return new SearchSettings(
-            RespectIgnore: higher.RespectIgnore ?? lower.RespectIgnore
+            RespectIgnore: higher.RespectIgnore ?? lower.RespectIgnore,
+            SensitiveFiles: UnionPatterns(lower.SensitiveFiles, higher.SensitiveFiles)
         );
+    }
+
+    /// <summary>
+    /// <c>search.sensitiveFiles</c> is the exception to list replacement: layers merge by ordinal union, the lower
+    /// layer's patterns first and duplicates dropped, so no layer can remove a lower layer's pattern (NFR16).
+    /// </summary>
+    private static IReadOnlyList<string>? UnionPatterns(IReadOnlyList<string>? lower, IReadOnlyList<string>? higher)
+    {
+        if (lower == null && higher == null) return null;
+        return (lower ?? []).Concat(higher ?? []).Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static ClaudeSettings? MergeClaude(ClaudeSettings? lower, ClaudeSettings? higher)

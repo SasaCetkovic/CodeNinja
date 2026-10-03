@@ -1,11 +1,13 @@
 namespace CodeNinja.Search;
 
 /// <summary>
-/// Result of ranking search candidates.
+/// Result of ranking search candidates. <c>Withheld</c> counts the deduplicated shortlist entries dropped because they
+/// come from sensitive files; the search engine sets it after ranking, and rankers never set it.
 /// </summary>
 public sealed record SearchRankingResult(
     IReadOnlyList<SearchHit> Hits,
-    bool NoRelevantHits = false);
+    bool NoRelevantHits = false,
+    int Withheld = 0);
 
 /// <summary>
 /// Ranking seam for search candidate results (FR10).

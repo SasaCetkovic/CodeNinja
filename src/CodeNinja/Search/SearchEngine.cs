@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 
 namespace CodeNinja.Search;
 
@@ -18,21 +19,29 @@ public sealed class SearchEngine
     private readonly ISearchRanker _ranker;
     private readonly SymbolIndex _symbolIndex;
     private readonly bool _respectIgnoreDefault;
+    private readonly SensitiveFiles _sensitiveFiles;
 
+    /// <param name="sensitiveFiles">The sensitive-file denylist; null applies the defaults with this project root.</param>
     public SearchEngine(
         string projectRoot,
         ISearchRanker? ranker = null,
         SymbolIndex? symbolIndex = null,
-        bool respectIgnoreDefault = false)
+        bool respectIgnoreDefault = false,
+        SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
         _ranker = ranker ?? FallbackSearchRanker.Instance;
         _symbolIndex = symbolIndex ?? new SymbolIndex();
         _respectIgnoreDefault = respectIgnoreDefault;
+        _sensitiveFiles = sensitiveFiles ?? new SensitiveFiles(_projectRoot);
     }
 
-    /// <summary>Retrieves, deduplicates and caps candidates in Grep order, then dispatches to the ranking seam.</summary>
+    /// <summary>
+    /// Retrieves and deduplicates candidates, drops those from sensitive files (counting them in
+    /// <see cref="SearchRankingResult.Withheld"/>), caps the rest in Grep order, then dispatches to the ranking seam, so
+    /// the ranker never sees a withheld hit.
+    /// </summary>
     public async Task<SearchRankingResult> SearchAsync(
         string query,
         string? path = null,
@@ -73,10 +82,20 @@ public sealed class SearchEngine
             byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
         }
 
-        var candidates = FallbackSearchRanker.GrepOrder(byFile.Values.SelectMany(byLine => byLine.Values))
+        // Withheld entries are counted before the cap and never reach the ranker (Story 9.2).
+        int withheld = 0;
+        var kept = new List<SearchHit>();
+        foreach (var (filePath, byLine) in byFile)
+        {
+            if (_sensitiveFiles.IsSensitive(filePath)) withheld += byLine.Count;
+            else kept.AddRange(byLine.Values);
+        }
+
+        var candidates = FallbackSearchRanker.GrepOrder(kept)
             .Take(MaxShortlistEntries)
             .ToList();
-        return await _ranker.RankAsync(query, candidates, cancellationToken).ConfigureAwait(false);
+        var ranking = await _ranker.RankAsync(query, candidates, cancellationToken).ConfigureAwait(false);
+        return (ranking ?? new SearchRankingResult([])) with { Withheld = withheld };
     }
 
     private string ResolvePath(string? path) => string.IsNullOrWhiteSpace(path) ? _projectRoot

@@ -170,6 +170,8 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
   of the lower definition is kept.
 - Hook lists are the exception to list replacement. For each event they concatenate, the higher layer's entries
   first, then the lower layers'.
+- `search.sensitiveFiles` is the other exception. The lists of all layers are joined, the lower layer's patterns
+  first and duplicates dropped, so a project can add [sensitive-file](#sensitive-files) patterns but never remove one.
 - Project layers can only turn [Jev](#jev-decisions) off. A project file's `jev.enabled: true`,
   `jev.<point>.enabled: true` and non-empty `jev.apiKey` are ignored with a warning, so only user settings can turn
   Jev or a decision point on or choose its key.
@@ -197,9 +199,10 @@ the sub-agent `Agent <id>: started:` status line on stderr.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
-sets one wins, with two exceptions. The `hooks.<Event>` lists concatenate. For `tools.maxIterations` and
-`tools.timeoutSeconds`, `0` counts as unset, so the lower layer's value applies, and a negative value wins but means
-the built-in default (`40` or `120`). The `.claude` files contribute only hook lists.
+sets one wins, with three exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
+joined, so no layer can remove a pattern. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
+so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
+`.claude` files contribute only hook lists.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -211,6 +214,7 @@ the built-in default (`40` or `120`). The `.claude` files contribute only hook l
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
 | `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them, so with the defaults `git diff --output=<file>` writes a file and `rg --pre <program>` runs one. |
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
+| `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt: the map text, heading included, stays below this many UTF-8 bytes; it is not a token count. Definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
@@ -389,9 +393,70 @@ the complete body (see [Skills](#skills)). Syntax-check feedback after `Write` o
 reason and hook additional context are appended after the cut, so they are never cut off. `PostToolUse` hooks
 receive the truncated result.
 
+### Sensitive files
+
+`Search`, `Grep` and `Glob` leave out sensitive files, so a search for a variable name does not put `.env` lines or
+private keys in front of the model or into a Jev request. A file is sensitive when its name matches one of these
+built-in patterns:
+
+```text
+.env*  *.pem  *.key  *.pfx  id_*  .npmrc  secrets.*
+```
+
+The env templates `.env.example`, `.env.sample` and `.env.template` are exempt from `.env*`, so they are still found.
+Other gitignored files, such as local notes, stay searchable, as `search.respectIgnore` describes.
+
+`search.sensitiveFiles` adds patterns. Any CodeNinja settings file can add some, and the lists of all layers are
+joined, so a project can add patterns but can never remove a default or a pattern from your user settings; there is
+no syntax that removes one, and a pattern starting with `!` is a settings error.
+
+```json
+{ "search": { "sensitiveFiles": ["*.secret", "config/credentials/**"] } }
+```
+
+Patterns match like this:
+
+- `*` matches any run of characters, `/` included, and `?` matches one character. `\` makes the next character
+  literal, so `\*` matches a `*`. Every other character is literal; `[` and `{` have no special meaning.
+- A pattern without `/` matches the file name, in any directory. A pattern with `/` matches the path relative to the
+  project root, written with `/` and optionally starting with `/`. A file outside the project root is checked only
+  against the patterns without `/`.
+- Matching is case-sensitive, except on Windows.
+- Only files match. To withhold a directory's files, use `dir/**` or `dir/*`; a bare `dir` matches only files named
+  `dir`.
+- A pattern you add also applies to the env templates: `".env.example"` withholds that file.
+- Patterns are not gitignore patterns: they are used exactly as written. `**/name` does not match `name` at the
+  root, so write `name` to match it in any directory, and a pattern that ends in `/`, starts with `./` or uses `\` as
+  a separator matches nothing.
+
+When a tool leaves something out, the first line of its result says how many matches it withheld, and the usual
+result follows: the hits, `No matches found`, `No files found`, the `no relevant hits` line or an `error:` line.
+The exception is a `Grep` binary-file notice or warning that names a sensitive file: it is dropped and not counted.
+
+```text
+[2 matches in sensitive files withheld]
+/repo/.env.example:1:DATABASE_URL=
+/repo/notes/local.md:3:see DATABASE_URL
+```
+
+A match is one result the tool would otherwise have returned: a file for `Glob` and for `Grep` with
+`files_with_matches`, the matching lines a `count` line reports for `Grep` with `count`, a matching line for `Grep` with `content` (context
+lines do not count), and a deduplicated entry for `Search`, counted before its 255-entry cap. `head_limit` counts
+only the lines that are kept. The paths and content of withheld files never appear in the result, and the filter
+applies however the files were reached, including an explicit `path` that names a sensitive file and the `glob` and
+`type` arguments. When nothing is withheld, the output is exactly what it would be without the denylist.
+
+Nothing withheld reaches Jev either. `search.rerank` ranks only the kept hits, and when a tool input's `file_path`
+names a sensitive file, the `hook.askBrake` state replaces every other top-level value of that input with
+`[withheld: sensitive file]` (see [docs/jev.md](docs/jev.md#hookaskbrake)).
+
+The denylist is hygiene, not a security boundary. `Read` with a sensitive file's exact path, `Bash` (for example
+`cat .env`), `Write`, `Edit`, `Symbols` and the repository map work as before, so a sensitive file's content can
+still reach the model through them.
+
 ## Jev decisions
 
-> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
+> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
 
 Jev, the TypeSafe System One model, makes four small fail-open decisions. When Jev is off, slow, failing or not confident enough, each one does what CodeNinja does without it:
 

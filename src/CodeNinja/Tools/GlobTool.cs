@@ -1,3 +1,4 @@
+using CodeNinja.Config;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
@@ -13,7 +14,8 @@ public sealed class GlobTool
     private const string Description =
         "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". " +
         "Returns matching file paths as absolute paths in path order. Gitignored files are included unless respectIgnore is true. " +
-        "Use this tool when you need to find files by name patterns.";
+        "Use this tool when you need to find files by name patterns. " +
+        "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
 
     private const string Schema = """
         {
@@ -30,12 +32,15 @@ public sealed class GlobTool
 
     private readonly string _projectRoot;
     private readonly bool _respectIgnoreDefault;
+    private readonly SensitiveFiles _sensitiveFiles;
 
-    public GlobTool(string projectRoot, bool respectIgnoreDefault)
+    /// <param name="sensitiveFiles">The sensitive-file denylist; null applies the defaults with this project root.</param>
+    public GlobTool(string projectRoot, bool respectIgnoreDefault, SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = projectRoot;
         _respectIgnoreDefault = respectIgnoreDefault;
+        _sensitiveFiles = sensitiveFiles ?? new SensitiveFiles(projectRoot);
     }
 
     public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);
@@ -57,7 +62,9 @@ public sealed class GlobTool
     {
         var argv = BuildArguments(args);
         var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken).ConfigureAwait(false);
-        return SearchPaths.FormatHits(result, "No files found", headLimit: null);
+        // Filtered here rather than in RunAsync, whose unfiltered listing Grep's listed-file search also uses.
+        var (output, withheld) = SearchPaths.WithoutSensitiveLines(result.StandardOutput, _sensitiveFiles, line => line);
+        return SearchPaths.FormatHits(result with { StandardOutput = output }, "No files found", headLimit: null, withheld);
     }
 
     /// <summary>

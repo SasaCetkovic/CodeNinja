@@ -103,10 +103,12 @@ public record BashToolSettings(
 }
 
 /// <summary>
-/// Search configuration (AD-11).
+/// Search configuration (AD-11). <c>SensitiveFiles</c> (<c>search.sensitiveFiles</c>) adds patterns to the built-in
+/// sensitive-file denylist (<see cref="Config.SensitiveFiles"/>); layers merge by union, so patterns only accumulate.
 /// </summary>
 public record SearchSettings(
-    [property: JsonPropertyName("respectIgnore")] bool? RespectIgnore = false
+    [property: JsonPropertyName("respectIgnore")] bool? RespectIgnore = false,
+    [property: JsonPropertyName("sensitiveFiles")] IReadOnlyList<string>? SensitiveFiles = null
 );
 
 /// <summary>

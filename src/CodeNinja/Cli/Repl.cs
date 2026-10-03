@@ -30,6 +30,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly JevDecisions _jevDecisions;
     private readonly JevSkillHinter _skillHinter;
     private readonly JevAskBrake _askBrake;
+    // The sensitive-file denylist (defaults plus search.sensitiveFiles) every ask brake filters its state with.
+    private readonly SensitiveFiles _sensitiveFiles;
     // Shared by the session's Search and Symbols tools and by each child's Search tool (one definition cache).
     private readonly SymbolIndex _symbolIndex = new();
 
@@ -252,7 +254,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             : JevDecisions.Create(_settings, _mcpDiagnostics);
         _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings);
         _skillHinter = new JevSkillHinter(_jevDecisions);
-        _askBrake = new JevAskBrake(_jevDecisions);
+        _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
+        _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
 

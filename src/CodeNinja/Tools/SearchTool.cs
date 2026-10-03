@@ -1,4 +1,5 @@
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
@@ -12,7 +13,8 @@ public sealed class SearchTool
         "Searches file contents and symbol definitions with a case-sensitive regular expression. " +
         "Escape regex metacharacters for literal matching. Returns at most 255 deduplicated entries " +
         "with absolute paths and one-based line numbers, in path and line order by default. " +
-        "Text includes gitignored files unless respectIgnore is true; symbol discovery always honors repository ignore rules.";
+        "Text includes gitignored files unless respectIgnore is true; symbol discovery always honors repository ignore rules. " +
+        "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
 
     private const string Schema = """
         {
@@ -31,12 +33,14 @@ public sealed class SearchTool
     private readonly SearchEngine _engine;
     private readonly bool _respectIgnoreDefault;
 
+    /// <param name="sensitiveFiles">The sensitive-file denylist for the engine this tool creates; null applies the
+    /// defaults with this project root. Ignored when <paramref name="engine"/> is given.</param>
     public SearchTool(string projectRoot, bool respectIgnoreDefault = false, SearchEngine? engine = null,
-        ISearchRanker? ranker = null, SymbolIndex? symbolIndex = null)
+        ISearchRanker? ranker = null, SymbolIndex? symbolIndex = null, SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _respectIgnoreDefault = respectIgnoreDefault;
-        _engine = engine ?? new SearchEngine(projectRoot, ranker, symbolIndex, respectIgnoreDefault);
+        _engine = engine ?? new SearchEngine(projectRoot, ranker, symbolIndex, respectIgnoreDefault, sensitiveFiles);
     }
 
     public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);
@@ -50,11 +54,13 @@ public sealed class SearchTool
         {
             var ranking = await _engine.SearchAsync(query, ToolArgs.GetString(args, "path"),
                 ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault, cancellationToken).ConfigureAwait(false);
-            if (ranking?.Hits is not { Count: > 0 } hits) return "No matches found";
+            // The withheld line comes first, before "no relevant hits" and before "No matches found" (Story 9.2).
+            string notice = ranking?.Withheld is > 0 ? SensitiveFiles.WithheldNotice(ranking.Withheld) + "\n" : string.Empty;
+            if (ranking?.Hits is not { Count: > 0 } hits) return notice + "No matches found";
             int? limit = ToolArgs.GetInt(args, "head_limit");
             var selected = limit is > 0 ? hits.Take(limit.Value) : hits;
             string output = string.Join('\n', selected);
-            return ranking.NoRelevantHits ? "no relevant hits\n" + output : output;
+            return notice + (ranking.NoRelevantHits ? "no relevant hits\n" + output : output);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
