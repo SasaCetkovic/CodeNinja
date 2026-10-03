@@ -67,7 +67,7 @@ value, `<license type="expression">` with the chosen license, a `url` on `<repos
 nuget.org never accepts the same ID and version twice, and a pushed version cannot be deleted, only unlisted. Check
 everything before pushing. For any later fix, raise `Version` in the csproj and in the other places that hard-code
 0.1.0: `.github/workflows/tree-sitter-contract.yml:39` (verifier path), `src/CodeNinja/Mcp/McpConnections.cs:183` (MCP
-`ClientInfo` version), `docs/tree-sitter-grammars.md:46`, the comment at `tests/run-all.sh:89`, and this checklist's
+`ClientInfo` version), `docs/tree-sitter-grammars.md:47`, the comment at `tests/run-all.sh:89`, and this checklist's
 file names. Set `NUGET_API_KEY` to the step 3 key, then push:
 
 ```bash

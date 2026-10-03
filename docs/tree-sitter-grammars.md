@@ -42,8 +42,9 @@ From the repository root with .NET 10 installed:
 ```sh
 dotnet test CodeNinja.slnx --filter FullyQualifiedName~TreeSitterContractTests
 dotnet test CodeNinja.slnx
-dotnet pack src/CodeNinja/CodeNinja.csproj -c Release -o /tmp/codeninja-r5-package
-python3 docs/verify-tree-sitter-package.py /tmp/codeninja-r5-package/codeninja.0.1.0.nupkg --test-missing-runtime-targets
+P="$PWD/e2e-out/r5-package"; rm -rf "$P"   # gitignored; not /tmp: /tmp can be a small tmpfs and the nupkg is ~50 MB
+dotnet pack src/CodeNinja/CodeNinja.csproj -c Release -o "$P"
+python3 docs/verify-tree-sitter-package.py "$P/codeninja.0.1.0.nupkg" --test-missing-runtime-targets
 git diff --check
 ```
 
