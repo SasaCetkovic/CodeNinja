@@ -42,9 +42,15 @@ public sealed class ReplRepairPipelineTests : IDisposable
     private static string Content(string text) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
 
+    private static string Reasoning(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } });
+
     private static string FooCall(string id) =>
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"" + id +
         "\",\"type\":\"function\",\"function\":{\"name\":\"Foo\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+
+    private static IEnumerable<string> Keys(JsonElement element) =>
+        element.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal);
 
     private static Settings CreateSettings(int? maxRepairs = null) => new(
         DefaultProfile: "p",
@@ -102,25 +108,61 @@ public sealed class ReplRepairPipelineTests : IDisposable
     [Fact]
     public async Task RepairsExhausted_InvalidToolCallAnsweredThroughChokePoint()
     {
+        // Distinct constants: the replayed entry must carry exactly the surviving attempt's reasoning, with nothing from
+        // the discarded attempt joined on.
+        const string discardedReasoning = "Foo looks like the right tool.";
+        const string reasoningText = "Foo should answer this.";
         var handler = new ScriptedHandler(
-            [FooCall("call_a")],
-            [FooCall("call_b")],
+            [Reasoning(discardedReasoning), FooCall("call_a")],
+            [Reasoning(reasoningText), ToolCall("call_b", "Foo", new { path = "README.md" })],
             [Content("ok")]);
         var repl = CreateRepl(handler, CreateSettings(maxRepairs: 1), new StringWriter());
 
         await repl.RunAsync();
 
         Assert.Equal(3, handler.Bodies.Count);
+        Assert.DoesNotContain(discardedReasoning, handler.Bodies[2]);
 
         using var third = JsonDocument.Parse(handler.Bodies[2]);
         var messages = third.RootElement.GetProperty("messages").EnumerateArray().ToList();
 
         var tool = Assert.Single(messages, m => m.GetProperty("role").GetString() == "tool");
         Assert.StartsWith("error: unknown tool 'Foo'", tool.GetProperty("content").GetString());
+        Assert.Equal(["content", "role", "tool_call_id"], Keys(tool));
+        Assert.Equal("call_b", tool.GetProperty("tool_call_id").GetString());
 
         // Only the surviving attempt's assistant message is replayed; the discarded one (call_a) is not.
         var assistant = Assert.Single(messages, m => m.GetProperty("role").GetString() == "assistant");
         Assert.DoesNotContain("call_a", assistant.GetRawText());
+
+        // The tool result directly follows the assistant entry that carries its call.
+        Assert.Equal(messages.FindIndex(m => m.GetProperty("role").GetString() == "assistant") + 1,
+            messages.FindIndex(m => m.GetProperty("role").GetString() == "tool"));
+
+        // The replayed assistant entry keeps the shape the DW-4 live probe saw accepted on five targets across two
+        // providers (four Fireworks models and Moonshot's api.moonshot.ai); see docs/model-profiles.md (Provider
+        // findings). A deliberate change to this shape needs a fresh live probe before this test is updated.
+        Assert.Equal(["content", "reasoning_content", "role", "tool_calls"], Keys(assistant));
+        Assert.Equal(JsonValueKind.Null, assistant.GetProperty("content").ValueKind);
+        Assert.Equal(reasoningText, assistant.GetProperty("reasoning_content").GetString());
+
+        var call = Assert.Single(assistant.GetProperty("tool_calls").EnumerateArray());
+        Assert.Equal(["function", "id", "type"], Keys(call));
+        Assert.Equal("call_b", call.GetProperty("id").GetString());
+        Assert.Equal("function", call.GetProperty("type").GetString());
+
+        var function = call.GetProperty("function");
+        Assert.Equal(["arguments", "name"], Keys(function));
+        Assert.Equal("InvalidToolCall", function.GetProperty("name").GetString());
+
+        // Parsed, not compared as text: the serializer writes each quote inside raw as \u0022, as the DW-4 captures show.
+        var argumentsElement = function.GetProperty("arguments");
+        Assert.Equal(JsonValueKind.String, argumentsElement.ValueKind);
+        using var arguments = JsonDocument.Parse(argumentsElement.GetString()!);
+        Assert.Equal(JsonValueKind.Object, arguments.RootElement.ValueKind);
+        Assert.Equal(["name", "raw"], Keys(arguments.RootElement));
+        Assert.Equal("Foo", arguments.RootElement.GetProperty("name").GetString());
+        Assert.Equal("{\"path\":\"README.md\"}", arguments.RootElement.GetProperty("raw").GetString());
 
         var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
