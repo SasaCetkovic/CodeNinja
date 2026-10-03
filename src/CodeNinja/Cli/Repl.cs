@@ -998,7 +998,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             previousProvider.Dispose();
         }
 
-        _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(profileName)}' for the next turn.");
+        _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }
 
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)

@@ -182,6 +182,43 @@ public sealed class ReplTests : IDisposable
         Assert.Contains("Switched to profile 'Kimi K3' for the next turn", outWriter.ToString());
     }
 
+    // DW-148: a name typed in a different case than the settings key switches to that key, and the switch line prints
+    // the stored key, like the bare /profile reply, rather than the typed text.
+    [Fact]
+    public async Task Repl_SlashProfile_MixedCaseName_PrintsStoredSettingsKey()
+    {
+        var settings = CreateTestSettings();
+        var profiles = new Dictionary<string, Profile>(settings.Profiles!, StringComparer.OrdinalIgnoreCase)
+        {
+            ["Kimi K3"] = new Profile(
+                ModelId: "kimi-k3",
+                Provider: new ProviderSettings("https://kimi.example.com", "key3"),
+                Protocol: "chat-completions",
+                PromptVariant: "kimi"
+            )
+        };
+        var settingsWithKimi = settings with { Profiles = profiles };
+
+        using var inReader = new StringReader("/profile kimi k3\n/profile\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        using var repl = new Repl(_projectRoot, settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        int exitCode = await repl.RunAsync();
+
+        Assert.Equal(0, exitCode);
+        string output = outWriter.ToString();
+        string[] stdout = Lines(output);
+        // A prompt ("> ") precedes a reply on the same line, so each expected line is matched as a line suffix.
+        Assert.Contains(stdout, line => line.EndsWith("Switched to profile 'Kimi K3' for the next turn.", StringComparison.Ordinal));
+        Assert.Contains(stdout, line => line.EndsWith("Current profile: Kimi K3 (kimi-k3)", StringComparison.Ordinal));
+        Assert.DoesNotContain("Switched to profile 'kimi k3'", output, StringComparison.Ordinal);
+        Assert.Equal("Kimi K3", repl.CurrentProfileName);
+        Assert.Equal("kimi-k3", repl.CurrentProfile.ModelId);
+    }
+
     // Splits captured terminal output into lines without their line terminators.
     private static string[] Lines(string output) =>
         output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
