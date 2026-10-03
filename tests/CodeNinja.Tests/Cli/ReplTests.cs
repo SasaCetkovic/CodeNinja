@@ -1,5 +1,6 @@
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Session;
 using CodeNinja.Tests.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -222,6 +223,109 @@ public sealed class ReplTests : IDisposable
     // Splits captured terminal output into lines without their line terminators.
     private static string[] Lines(string output) =>
         output.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+
+    // The test settings plus a "Kimi K3" profile (model kimi-k3) whose provider API key is apiKey.
+    private static Settings CreateSettingsWithKimi(string apiKey)
+    {
+        var settings = CreateTestSettings();
+        var profiles = new Dictionary<string, Profile>(settings.Profiles!, StringComparer.OrdinalIgnoreCase)
+        {
+            ["Kimi K3"] = new Profile(
+                ModelId: "kimi-k3",
+                Provider: new ProviderSettings("https://kimi.example.com", apiKey),
+                Protocol: "chat-completions",
+                PromptVariant: "kimi"
+            )
+        };
+        return settings with { Profiles = profiles };
+    }
+
+    // DW-152: a failed switch to a name typed in a different case than the settings key names the stored key, both in
+    // the failure line and in the unset-variable text; an unknown name still prints the typed text.
+    [Fact]
+    public async Task Repl_SlashProfile_MixedCaseName_UnsetKeyVariable_FailureNamesStoredSettingsKey()
+    {
+        string unsetVar = "DW152_UNSET_" + Guid.NewGuid().ToString("N");
+        var settings = CreateSettingsWithKimi("${" + unsetVar + "}");
+
+        using var inReader = new StringReader("/profile kimi k3\n/profile NoSuch\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        int exitCode = await repl.RunAsync();
+
+        Assert.Equal(0, exitCode);
+        string errors = errWriter.ToString();
+        string[] stderr = Lines(errors);
+        Assert.Contains($"Cannot switch to profile 'Kimi K3': Environment variable '{unsetVar}' referenced in profile 'Kimi K3' is not set.", stderr);
+        Assert.Contains("Cannot switch to profile 'NoSuch': Profile 'NoSuch' not found in settings.", stderr);
+        Assert.DoesNotContain("'kimi k3'", errors, StringComparison.Ordinal);
+        string output = outWriter.ToString();
+        string[] stdout = Lines(output);
+        // A prompt ("> ") precedes a reply on the same line, so each expected line is matched as a line suffix.
+        Assert.Contains(stdout, line => line.EndsWith("Available profiles:", StringComparison.Ordinal));
+        Assert.Contains(stdout, line => line.EndsWith("  - Kimi K3", StringComparison.Ordinal));
+        Assert.DoesNotContain("Switched", output, StringComparison.Ordinal);
+        Assert.Equal("test-profile-1", repl.CurrentProfileName);
+        Assert.Equal("test-model-1", repl.CurrentProfile.ModelId);
+    }
+
+    // DW-152: a client factory failure for a name typed in a different case names the stored settings key.
+    [Fact]
+    public async Task Repl_SlashProfile_MixedCaseName_FactoryThrows_FailureNamesStoredSettingsKey()
+    {
+        var settings = CreateSettingsWithKimi("key3");
+
+        using var inReader = new StringReader("/profile kimi k3\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal,
+            p => p.ModelId == "kimi-k3" ? throw new InvalidOperationException("factory boom") : client,
+            sessionFolder: _sessionFolder);
+        int exitCode = await repl.RunAsync();
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("Cannot switch to profile 'Kimi K3': factory boom", Lines(errWriter.ToString()));
+        Assert.DoesNotContain("Switched", outWriter.ToString(), StringComparison.Ordinal);
+        Assert.Equal("test-profile-1", repl.CurrentProfileName);
+        Assert.Equal("test-model-1", repl.CurrentProfile.ModelId);
+    }
+
+    // DW-153: a startup profile name typed in a different case than the settings key is stored as that key, so the
+    // bare /profile reply and the session header name the key.
+    [Fact]
+    public async Task Repl_StartupProfileName_MixedCase_StoresSettingsKey()
+    {
+        var settings = CreateSettingsWithKimi("key3");
+
+        using var inReader = new StringReader("hello\n/profile\n/exit\n");
+        using var outWriter = new StringWriter();
+        using var errWriter = new StringWriter();
+        var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
+        var client = new MockChatClient();
+
+        string path;
+        using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["Kimi K3"], terminal, p => client,
+            sessionFolder: _sessionFolder, profileName: "kimi k3"))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            path = repl.SessionFilePath;
+
+            string output = outWriter.ToString();
+            Assert.Contains(Lines(output), line => line.EndsWith("Current profile: Kimi K3 (kimi-k3)", StringComparison.Ordinal));
+            Assert.DoesNotContain("Current profile: kimi k3", output, StringComparison.Ordinal);
+            Assert.Equal("Kimi K3", repl.CurrentProfileName);
+        }
+
+        var (store, loaded) = SessionStore.Open(path);
+        using (store) Assert.Equal("Kimi K3", loaded.Header.Profile);
+    }
 
     // DW-144: the banner, the bare /profile reply and the switch line label the model id and profile name; the stored
     // name and id stay unchanged.

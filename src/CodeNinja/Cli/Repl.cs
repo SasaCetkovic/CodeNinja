@@ -242,7 +242,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
-        _profileName = profileName ?? FindProfileName(initialProfile);
+        // DW-153: a given name is stored as its settings key, like the switch line and resume.
+        _profileName = profileName != null ? CanonicalProfileName(profileName) : FindProfileName(initialProfile);
         _hookExecutor = hookExecutor;
         _customHookRunner = hookRunner;
         _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
@@ -942,14 +943,14 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         IChatClient? newProvider = null;
         Profile resolved;
-        string canonicalName;
+        // DW-152: the settings key (or the typed text when none matches) names the profile in success and failure.
+        string canonicalName = CanonicalProfileName(profileName);
         PrefixParts parts;
         ChatMessage prefix;
         IChatClient pipeline;
         try
         {
-            resolved = ProfileResolver.ResolveProfile(_settings, profileName);
-            canonicalName = CanonicalProfileName(profileName);
+            resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text);
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
@@ -957,7 +958,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         catch (Exception ex)
         {
             DisposeIfNotCurrent(newProvider);
-            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(profileName)}': {ex.Message}");
+            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {ex.Message}");
             _terminal.WriteLine("Available profiles:");
             if (_settings.Profiles != null)
             {
