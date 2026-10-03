@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
@@ -233,28 +234,21 @@ public sealed class McpSettingsTests : IDisposable
     // Quoted JSON server name: é, BEL (U+0007), b, C1 CSI (U+009B), c; its safe label is "é_b_c".
     private const string ControlKey = "\"é\\u0007b\\u009bc\"";
 
-    private static void AssertNoControlChars(string text)
-    {
-        Assert.DoesNotContain('\u0007', text);
-        Assert.DoesNotContain('\u009b', text);
-        Assert.DoesNotContain(text, char.IsControl);
-    }
-
     [Fact]
     public void NativeSkipWarningAndDiagnosticsNeutralizeControlCharsInServerName()
     {
-        Write("project/.mcp.json", "{\"mcpServers\":{" + ControlKey + ":{\"command\":\"x\",\"o\\u009bauth\":{}}}}");
+        Write("project/.mcp.json", "{\"mcpServers\":{" + ControlKey + ":{\"command\":\"x\",\"o\\u009b\\u202eauth\":{}}}}");
         var stderr = new StringWriter();
         var diagnostics = new Sink();
         var mcp = LoadProject(stderr: stderr, diagnostics: diagnostics).Mcp;
         Assert.True(mcp?.Servers is null or { Count: 0 });
         Assert.Contains("MCP server 'é_b_c'", stderr.ToString());
-        Assert.Contains("unknown key 'o_auth'", stderr.ToString());
-        AssertNoControlChars(stderr.ToString().TrimEnd('\r', '\n'));
+        Assert.Contains("unknown key 'o__auth'", stderr.ToString());
+        AssertSafeLabelText(stderr.ToString().TrimEnd('\r', '\n'));
         Assert.Equal("mcp", Assert.Single(diagnostics.Kinds));
         using var record = JsonDocument.Parse(diagnostics.Text);
         Assert.Equal("é_b_c", record.RootElement.GetProperty("server").GetString());
-        Assert.Equal("o_auth", record.RootElement.GetProperty("key").GetString());
+        Assert.Equal("o__auth", record.RootElement.GetProperty("key").GetString());
     }
 
     [Theory]
@@ -265,7 +259,7 @@ public sealed class McpSettingsTests : IDisposable
         Write("project/.mcp.json", "{\"mcpServers\":{\"" + jsonName + "\":null}}");
         var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
         Assert.Equal("mcpServers." + label, ex.Key);
-        AssertNoControlChars(ex.Message);
+        AssertSafeLabelText(ex.Message);
     }
 
     [Fact]
@@ -287,7 +281,7 @@ public sealed class McpSettingsTests : IDisposable
         Assert.Equal("mcpServers.é_b_c" + suffix, ex.Key);
         Assert.Equal(path, ex.FilePath);
         Assert.Contains("'mcpServers.é_b_c" + suffix + "'", ex.Message);
-        AssertNoControlChars(ex.Message);
+        AssertSafeLabelText(ex.Message);
     }
 
     [Theory]
@@ -300,7 +294,7 @@ public sealed class McpSettingsTests : IDisposable
         Assert.Equal("mcp.servers.é_b_c" + suffix, ex.Key);
         Assert.Equal(path, ex.FilePath);
         Assert.Contains("'mcp.servers.é_b_c" + suffix + "'", ex.Message);
-        AssertNoControlChars(ex.Message);
+        AssertSafeLabelText(ex.Message);
     }
 
     [Theory]
@@ -308,16 +302,151 @@ public sealed class McpSettingsTests : IDisposable
     [InlineData(false)]
     public void CaseOnlyDuplicateErrorNeutralizesControlCharsInServerNames(bool native)
     {
-        const string servers = """{"a\u0007b\u009bc":{"command":"x"},"A\u0007B\u009bC":{"command":"y"}}""";
+        const string servers = """{"a\u0007b\u009bc\u202ed":{"command":"x"},"A\u0007B\u009bC\u202eD":{"command":"y"}}""";
         string path = native
             ? Write("project/.mcp.json", "{\"mcpServers\":" + servers + "}")
             : Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":" + servers + "}}");
         var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
-        Assert.Equal(native ? "mcpServers.A_B_C" : "mcp.servers.A_B_C", ex.Key);
+        Assert.Equal(native ? "mcpServers.A_B_C_D" : "mcp.servers.A_B_C_D", ex.Key);
         Assert.Equal(path, ex.FilePath);
-        Assert.Contains("'A_B_C'", ex.Message);
-        Assert.Contains("'a_b_c'", ex.Message);
-        AssertNoControlChars(ex.Message);
+        Assert.Contains("'A_B_C_D'", ex.Message);
+        Assert.Contains("'a_b_c_d'", ex.Message);
+        AssertSafeLabelText(ex.Message);
+    }
+
+    // Quoted JSON name: x, BEL (U+0007), C1 CSI (U+009B), RLO (U+202E), y; its safe label is "x___y".
+    private const string UnsafeKey = "\"x\\u0007\\u009b\\u202ey\"";
+    private const string UnsafeLabel = "x___y";
+
+    // Rejects every control (Cc) and format (Cf) scalar, including supplementary ones such as tag characters.
+    internal static void AssertSafeLabelText(string text)
+    {
+        for (int i = 0; i < text.Length; i += char.IsSurrogatePair(text, i) ? 2 : 1)
+        {
+            var category = CharUnicodeInfo.GetUnicodeCategory(text, i);
+            if (category is UnicodeCategory.Control or UnicodeCategory.Format)
+                Assert.Fail($"{category} character U+{char.ConvertToUtf32(text, i):X4} at index {i}");
+        }
+    }
+
+    private string WriteServer(bool native, string name, string value) => native
+        ? Write("project/.mcp.json", "{\"mcpServers\":{" + name + ":" + value + "}}")
+        : Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":{" + name + ":" + value + "}}}");
+
+    private SettingsValidationException AssertSafeLabelError(string path, string key)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal(key, ex.Key);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Contains("'" + key + "'", ex.Message);
+        AssertSafeLabelText(ex.Message);
+        return ex;
+    }
+
+    [Theory]
+    [InlineData(true, "env")]
+    [InlineData(true, "headers")]
+    [InlineData(false, "env")]
+    [InlineData(false, "headers")]
+    public void EnvAndHeaderNameErrorsUseSafeLabel(bool native, string field)
+    {
+        string path = WriteServer(native, "\"s\"", "{\"" + field + "\":{" + UnsafeKey + ":1}}");
+        AssertSafeLabelError(path, (native ? "mcpServers.s." : "mcp.servers.s.") + field + "." + UnsafeLabel);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ToolsSubKeyErrorUsesSafeLabel(bool native)
+    {
+        string path = WriteServer(native, "\"s\"", "{\"tools\":{" + UnsafeKey + ":[]}}");
+        var ex = AssertSafeLabelError(path, (native ? "mcpServers.s" : "mcp.servers.s") + ".tools." + UnsafeLabel);
+        Assert.Contains("Unknown key '" + UnsafeLabel + "'", ex.Message);
+    }
+
+    [Fact]
+    public void SettingsUnknownServerFieldErrorUsesSafeLabel()
+    {
+        string path = WriteServer(false, "\"s\"", "{\"command\":\"c\"," + UnsafeKey + ":1}");
+        var ex = AssertSafeLabelError(path, "mcp.servers.s." + UnsafeLabel);
+        Assert.Contains("Unknown key '" + UnsafeLabel + "'", ex.Message);
+    }
+
+    [Fact]
+    public void SettingsMcpUnknownKeyErrorUsesSafeLabel()
+    {
+        string path = Write("project/.codeninja/settings.json", "{\"mcp\":{" + UnsafeKey + ":1}}");
+        var ex = AssertSafeLabelError(path, "mcp." + UnsafeLabel);
+        Assert.Contains("Unknown key '" + UnsafeLabel + "'", ex.Message);
+    }
+
+    [Fact]
+    public void NativeRootUnknownKeyErrorUsesSafeLabel()
+    {
+        string path = Write("project/.mcp.json", "{" + UnsafeKey + ":{}}");
+        var ex = AssertSafeLabelError(path, UnsafeLabel);
+        Assert.Contains("Unknown key '" + UnsafeLabel + "'", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ServerNameErrorUsesSafeLabelForControlAndFormatChars(bool native)
+    {
+        string path = WriteServer(native, UnsafeKey, "null");
+        AssertSafeLabelError(path, (native ? "mcpServers." : "mcp.servers.") + UnsafeLabel);
+    }
+
+    [Fact]
+    public void NativeSkipWarningAndDiagnosticsUseSafeLabelForControlAndFormatChars()
+    {
+        Write("project/.mcp.json", "{\"mcpServers\":{" + UnsafeKey + ":{\"command\":\"x\",\"oauth\":{}}}}");
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        var mcp = LoadProject(stderr: stderr, diagnostics: diagnostics).Mcp;
+        Assert.True(mcp?.Servers is null or { Count: 0 });
+        Assert.Contains("MCP server '" + UnsafeLabel + "'", stderr.ToString());
+        AssertSafeLabelText(stderr.ToString().TrimEnd('\r', '\n'));
+        Assert.Equal("mcp", Assert.Single(diagnostics.Kinds));
+        using var record = JsonDocument.Parse(diagnostics.Text);
+        Assert.Equal(UnsafeLabel, record.RootElement.GetProperty("server").GetString());
+    }
+
+    [Theory]
+    [InlineData("a\\u202eb\\u2066c\\u2069d", "a_b_c_d")] // RLO, LRI, PDI
+    [InlineData("a\\u200bb\\u200dc\\ufeffd", "a_b_c_d")] // zero-width space, zero-width joiner, BOM
+    [InlineData("a\\udb40\\udc41b", "a_b")] // tag LATIN CAPITAL LETTER A (U+E0041): one scalar, one underscore
+    public void ServerLabelReplacesEachFormatScalarWithOneUnderscore(string jsonName, string label)
+    {
+        Write("project/.mcp.json", "{\"mcpServers\":{\"" + jsonName + "\":null}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers." + label, ex.Key);
+        AssertSafeLabelText(ex.Message);
+    }
+
+    [Fact]
+    public void ServerLabelKeepsPrintableNonAsciiEmojiAndCombiningMarks()
+    {
+        // é, U+1F600 (emoji, surrogate pair), U+0301 (combining acute), x.
+        Write("project/.mcp.json", "{\"mcpServers\":{\"\u00e9\\ud83d\\ude00\\u0301x\":null}}");
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadProject());
+        Assert.Equal("mcpServers.\u00e9\U0001F600\u0301x", ex.Key);
+    }
+
+    [Fact]
+    public void ValidNamesWithControlAndFormatCharsAreStoredUnchanged()
+    {
+        const string json = "\\u0007\\u009b\\u202e", raw = "\u0007\u009b\u202e"; // BEL, C1 CSI, RLO
+        Write("project/.codeninja/settings.json", "{\"mcp\":{\"servers\":{\"a" + json + "b\":{\"command\":\"x\"," +
+            "\"env\":{\"E" + json + "\":\"v\"},\"headers\":{\"H" + json + "\":\"v\"}}}}}");
+        Write("project/.mcp.json", "{\"mcpServers\":{\"c" + json + "d\":{\"command\":\"y\"," +
+            "\"env\":{\"F" + json + "\":\"v\"},\"headers\":{\"G" + json + "\":\"v\"}}}}");
+        var servers = LoadProject().Mcp!.Servers!;
+        Assert.Equal(["a" + raw + "b", "c" + raw + "d"], servers.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("E" + raw, Assert.Single(servers["a" + raw + "b"].Env!).Key);
+        Assert.Equal("H" + raw, Assert.Single(servers["a" + raw + "b"].Headers!).Key);
+        Assert.Equal("F" + raw, Assert.Single(servers["c" + raw + "d"].Env!).Key);
+        Assert.Equal("G" + raw, Assert.Single(servers["c" + raw + "d"].Headers!).Key);
     }
 
     [Fact]

@@ -12,7 +12,10 @@ public sealed record McpToolDescriptor(string Server, string RawName, string Nam
     JsonElement InputSchema, string Access,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
-/// <summary>Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.</summary>
+/// <summary>
+/// Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
+/// <see cref="Server"/> is the server's display label (see <c>McpLabel</c>), not its stored name.
+/// </summary>
 public sealed record McpStderrDiagnostic(string Server)
 {
     public string Reason => "server-stderr";
@@ -133,6 +136,7 @@ public sealed class McpConnections : IAsyncDisposable
         TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics,
         Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
+        string label = McpLabel.Safe(server);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(timeout);
         McpClient? client = null;
@@ -155,7 +159,7 @@ public sealed class McpConnections : IAsyncDisposable
                     WorkingDirectory = Path.GetFullPath(root),
                     ShutdownTimeout = ShutdownGrace,
                     // Untrusted stderr may contain secrets. Record its presence, never its payload.
-                    StandardErrorLines = _ => diagnostics?.Write("mcp", new McpStderrDiagnostic(server))
+                    StandardErrorLines = _ => diagnostics?.Write("mcp", new McpStderrDiagnostic(label))
                 });
             }
             else if (type == "http")
@@ -203,8 +207,8 @@ public sealed class McpConnections : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             string reason = ex is MissingVariableException variable ? $"missing environment variable '{variable.Variable}'"
                 : budget.IsCancellationRequested ? "startup timed out" : "connection or tool discovery failed";
-            warning?.Invoke($"warning: MCP server '{SafeLabel(server)}': {reason}; continuing without its tools");
-            diagnostics?.Write("mcp", new { server = SafeLabel(server), reason });
+            warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
+            diagnostics?.Write("mcp", new { server = label, reason });
             return null;
         }
         finally { abortHttp.Dispose(); }
@@ -216,8 +220,7 @@ public sealed class McpConnections : IAsyncDisposable
     }
 
     private static string Expand(string value) => Regex.Replace(value, @"\$\{([^}]+)\}", match =>
-        Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(SafeLabel(match.Groups[1].Value)));
-    private static string SafeLabel(string label) => label.ReplaceLineEndings(" ").Replace('\u001b', '_');
+        Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(McpLabel.Safe(match.Groups[1].Value)));
 
     // JsonNode canonicalization rejects duplicate object keys. Validate recursively while failures
     // are still isolated to this server; MCP must not depend on the Tools canonicalizer.

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
+using CodeNinja.Tests.Config;
 using CodeNinja.Tools;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -215,6 +216,57 @@ public sealed class McpConnectionsTests
         await WaitForAsync(() => !slow.Running && !failed.Running);
     }
 
+    // x, BEL (U+0007), C1 CSI (U+009B), RLO (U+202E), y: a server name whose display label is "x___y".
+    private const string UnsafeName = "x\u0007\u009b\u202ey";
+
+    [Theory]
+    [InlineData(false, "connection or tool discovery failed")]
+    [InlineData(true, "missing environment variable 'V___W'")]
+    public async Task FailedServerWarningAndRecordUseSafeLabels(bool missingVariable, string reason)
+    {
+        var warnings = new List<string>();
+        var sink = new Sink();
+        var server = missingVariable
+            ? new McpServerSettings(Command: "${V\u0007\u009b\u202eW}")
+            : new McpServerSettings(Type: "secret-invalid-transport");
+        await using var catalog = await McpConnections.ConnectAsync(".", Settings((UnsafeName, server)),
+            message => { lock (warnings) warnings.Add(message); }, sink);
+        Assert.Empty(catalog.Tools);
+        string warning = Assert.Single(warnings);
+        Assert.Equal($"warning: MCP server 'x___y': {reason}; continuing without its tools", warning);
+        McpSettingsTests.AssertSafeLabelText(warning);
+        var (kind, fields) = Assert.Single(sink.Records);
+        Assert.Equal("mcp", kind);
+        var record = JsonSerializer.SerializeToElement(fields);
+        Assert.Equal("x___y", record.GetProperty("server").GetString());
+        Assert.Equal(reason, record.GetProperty("reason").GetString());
+        McpSettingsTests.AssertSafeLabelText(record.GetProperty("reason").GetString()!);
+    }
+
+    [Fact]
+    public async Task StderrRecordUsesSafeLabelWhileToolKeepsRawServerNameAndAlias()
+    {
+        // x, BEL, C1 CSI, RLO, tag A (U+E0041), y: the label turns the tag's surrogate pair into one '_' but the alias
+        // into two, so the raw name's alias (five '_') differs from the label's alias (four '_').
+        const string name = "x\u0007\u009b\u202e\U000E0041y", label = "x____y";
+        using var fixture = new StdioMcpFixture();
+        var sink = new Sink();
+        await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings((name, fixture.Settings)),
+            diagnostics: sink);
+        var tool = Assert.Single(catalog.Tools);
+        Assert.Equal(name, tool.Server);
+        Assert.Equal("echo", tool.RawName);
+        Assert.Equal(McpToolNames.Create([(name, "echo")])[(name, "echo")], tool.Name);
+        Assert.NotEqual(McpToolNames.Create([(label, "echo")])[(label, "echo")], tool.Name);
+        // The stderr callback is asynchronous; the fixture writes to stderr at startup.
+        await WaitForAsync(() => sink.Records.Any(r => r.Fields is McpStderrDiagnostic));
+        Assert.All(sink.Records, r =>
+        {
+            Assert.Equal("mcp", r.Kind);
+            Assert.Equal(label, Assert.IsType<McpStderrDiagnostic>(r.Fields).Server);
+        });
+    }
+
     [Fact]
     public async Task CallerCancellationPropagatesAndReleasesHealthyAndStartingClients()
     {
@@ -401,7 +453,16 @@ public sealed class McpConnectionsTests
     private sealed class Sink : IHookDiagnostics
     {
         private readonly List<string> _events = [];
+        private readonly List<(string Kind, object Fields)> _records = [];
         public string Text { get { lock (_events) return string.Join("\n", _events); } }
-        public void Write(string kind, object fields) { lock (_events) _events.Add(kind + JsonSerializer.Serialize(fields)); }
+        public (string Kind, object Fields)[] Records { get { lock (_events) return [.. _records]; } }
+        public void Write(string kind, object fields)
+        {
+            lock (_events)
+            {
+                _events.Add(kind + JsonSerializer.Serialize(fields));
+                _records.Add((kind, fields));
+            }
+        }
     }
 }

@@ -159,7 +159,10 @@ public static class SettingsLoader
             foreach (var property in document.RootElement.EnumerateObject())
             {
                 if (property.Name != "mcpServers")
-                    throw new SettingsValidationException(filePath, property.Name, $"Unknown key '{property.Name}'");
+                {
+                    string label = McpLabel.Safe(property.Name);
+                    throw new SettingsValidationException(filePath, label, $"Unknown key '{label}'");
+                }
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
                 servers = new Dictionary<string, McpServerSettings>();
                 skipped.Clear();
@@ -170,20 +173,20 @@ public static class SettingsLoader
                 {
                     if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
                     {
-                        string name = SafeMcpLabel(server.Name);
+                        string name = McpLabel.Safe(server.Name);
                         throw new SettingsValidationException(filePath, $"mcpServers.{name}",
-                            $"Server name '{name}' differs only in letter case from '{SafeMcpLabel(spellings[server.Name])}'");
+                            $"Server name '{name}' differs only in letter case from '{McpLabel.Safe(spellings[server.Name])}'");
                     }
                 }
                 foreach (var server in property.Value.EnumerateObject())
                 {
-                    string key = $"mcpServers.{SafeMcpLabel(server.Name)}";
+                    string key = $"mcpServers.{McpLabel.Safe(server.Name)}";
                     CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
                     string? unknown = server.Value.EnumerateObject().Select(p => p.Name)
                         .FirstOrDefault(name => !McpServerKeys.Contains(name));
                     if (unknown is not null)
                     {
-                        string name = SafeMcpLabel(server.Name), field = SafeMcpLabel(unknown);
+                        string name = McpLabel.Safe(server.Name), field = McpLabel.Safe(unknown);
                         (stderr ?? Console.Error).WriteLine(
                             $"warning: MCP server '{name}' in '{filePath}' has unknown key '{field}'; continuing without it");
                         diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file = filePath });
@@ -216,15 +219,6 @@ public static class SettingsLoader
         }
         return mcp with { Servers = servers };
     }
-
-    /// <summary>
-    /// Makes an MCP label safe to show in error keys, messages, warnings and diagnostics. Line endings, as
-    /// <see cref="string.ReplaceLineEndings(string)"/> defines them (including FF and NEL), become a space and every
-    /// other control character (C0, DEL, C1) becomes <c>_</c>, so distinct names can share a label. Printable and
-    /// format characters (e.g. bidi controls) are kept. Stored server names are never changed.
-    /// </summary>
-    private static string SafeMcpLabel(string label) =>
-        new(label.ReplaceLineEndings(" ").Select(c => char.IsControl(c) ? '_' : c).ToArray());
 
     /// <summary>
     /// Resolves the user XDG configuration path.
@@ -778,7 +772,8 @@ public static class SettingsLoader
     {
         foreach (var property in element.EnumerateObject())
         {
-            string key = $"mcp.{property.Name}";
+            string label = McpLabel.Safe(property.Name);
+            string key = $"mcp.{label}";
             switch (property.Name.ToLowerInvariant())
             {
                 case "connecttimeout":
@@ -795,17 +790,17 @@ public static class SettingsLoader
                     {
                         if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
                         {
-                            string name = SafeMcpLabel(server.Name);
+                            string name = McpLabel.Safe(server.Name);
                             throw new SettingsValidationException(filePath, $"{key}.{name}",
-                                $"Server name '{name}' differs only in letter case from '{SafeMcpLabel(spellings[server.Name])}'");
+                                $"Server name '{name}' differs only in letter case from '{McpLabel.Safe(spellings[server.Name])}'");
                         }
-                        string serverKey = $"{key}.{SafeMcpLabel(server.Name)}";
+                        string serverKey = $"{key}.{McpLabel.Safe(server.Name)}";
                         CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
                         ValidateMcpServerObject(filePath, serverKey, server.Value);
                     }
                     break;
                 default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
             }
         }
     }
@@ -814,7 +809,8 @@ public static class SettingsLoader
     {
         foreach (var property in element.EnumerateObject())
         {
-            string key = $"{parentKey}.{property.Name}";
+            string label = McpLabel.Safe(property.Name);
+            string key = $"{parentKey}.{label}";
             switch (property.Name.ToLowerInvariant())
             {
                 case "command":
@@ -831,7 +827,7 @@ public static class SettingsLoader
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
                     foreach (var envVar in property.Value.EnumerateObject())
                     {
-                        CheckValueKind(filePath, $"{key}.{envVar.Name}", envVar.Value, JsonValueKind.String);
+                        CheckValueKind(filePath, $"{key}.{McpLabel.Safe(envVar.Name)}", envVar.Value, JsonValueKind.String);
                     }
                     break;
                 case "readonlyhint":
@@ -842,7 +838,7 @@ public static class SettingsLoader
                     ValidateMcpToolsObject(filePath, key, property.Value);
                     break;
                 default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
             }
         }
     }
@@ -851,7 +847,8 @@ public static class SettingsLoader
     {
         foreach (var property in element.EnumerateObject())
         {
-            string key = $"{parentKey}.{property.Name}";
+            string label = McpLabel.Safe(property.Name);
+            string key = $"{parentKey}.{label}";
             switch (property.Name.ToLowerInvariant())
             {
                 case "allow":
@@ -859,7 +856,7 @@ public static class SettingsLoader
                     CheckStringArray(filePath, key, property.Value);
                     break;
                 default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
             }
         }
     }
