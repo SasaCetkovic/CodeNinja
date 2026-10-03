@@ -314,6 +314,59 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.False(invoked);
     }
 
+    [Theory]
+    // Same node fails type and enum: the enum wins.
+    [InlineData("""{"type":"object","properties":{"x":{"type":"string","enum":["a","b"]}}}""", """{"x":null}""",
+        "/x: Value should match one of [\"a\",\"b\"]")]
+    // Enum inside a failed anyOf/oneOf branch beats the applicator summary.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"type":"string","enum":["p","q"]},{"type":"integer"}]}}}""", """{"y":"z"}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    [InlineData("""{"type":"object","properties":{"y":{"oneOf":[{"type":"string","enum":["p","q"]},{"type":"integer"}]}}}""", """{"y":"z"}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    // The pydantic Optional[Enum] shape: the enum sits behind a $ref inside a failed anyOf.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"$ref":"#/$defs/M"},{"type":"null"}]}},"$defs":{"M":{"type":"string","enum":["p","q"]}}}""", """{"y":"z"}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    // Enum inside a failed allOf branch, directly or behind a $ref (the pydantic v1 enum wrapper).
+    [InlineData("""{"type":"object","properties":{"y":{"allOf":[{"type":"string","enum":["p","q"]}]}}}""", """{"y":"z"}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    [InlineData("""{"type":"object","properties":{"y":{"allOf":[{"$ref":"#/$defs/M"}]}},"$defs":{"M":{"type":"string","enum":["p","q"]}}}""", """{"y":"z"}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    // The enum behind a $ref beats the parent's own type error.
+    [InlineData("""{"type":"object","properties":{"y":{"$ref":"#/$defs/M","type":"string"}},"$defs":{"M":{"type":"string","enum":["p","q"]}}}""", """{"y":null}""",
+        "/y: Value should match one of [\"p\",\"q\"]")]
+    // Same node: the enum beats an anyOf summary that sorts before it after canonicalization.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"type":"string"},{"type":"null"}],"enum":["p","q",null]}}}""", """{"y":5}""",
+        "/y: Value should match one of [\"p\",\"q\",null]")]
+    // Unchanged: no enum anywhere.
+    [InlineData("""{"type":"object","properties":{"x":{"type":"string"}}}""", """{"x":1}""",
+        "/x: Value is \"integer\" but should be \"string\"")]
+    // Unchanged: the failing enum branch of a passing anyOf did not cause the failure.
+    [InlineData("""{"type":"object","properties":{"y":{"anyOf":[{"enum":["p"]},{"type":"integer"}],"minimum":10}}}""", """{"y":5}""",
+        "/y: 5 should be at least 10")]
+    // Unchanged: a oneOf that matched too many branches.
+    [InlineData("""{"type":"object","properties":{"y":{"oneOf":[{"type":"string"},{"minLength":1},{"enum":["p"]}]}}}""", """{"y":"z"}""",
+        "/y: Expected 1 matching subschema but found 2")]
+    // Unchanged: an enum under not names a forbidden value and must never be suggested.
+    [InlineData("""{"type":"object","properties":{"y":{"type":"integer","not":{"enum":[1]}}}}""", """{"y":"s"}""",
+        "/y: Value is \"string\" but should be \"integer\"")]
+    // Unchanged: an enum at a sibling location of the same depth does not move the reported location.
+    [InlineData("""{"type":"object","properties":{"a":{"type":"string"},"b":{"enum":["p"]}}}""", """{"a":1,"b":"z"}""",
+        "/a: Value is \"integer\" but should be \"string\"")]
+    public async Task SchemaFailure_EnumPrecedence_ReportsEnumOnlyWhenItCausedTheFailure(string schema, string argumentsJson, string expected)
+    {
+        bool invoked = false;
+        var probe = Tool("Probe", (_, _) => { invoked = true; return Task.FromResult("x"); }, schema);
+
+        var args = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(argumentsJson)!
+            .ToDictionary(pair => pair.Key, pair => (object?)pair.Value);
+        var result = await CreateInvoker().InvokeAsync(Context(probe, "c1", args), CancellationToken.None);
+
+        string text = Assert.IsType<string>(result);
+        Assert.Equal("error: invalid arguments for Probe: " + expected, text);
+        Assert.DoesNotContain("\n", text);
+        Assert.False(invoked);
+    }
+
     [Fact]
     public async Task ValidArguments_AsJsonElements_InvokeTool()
     {

@@ -384,19 +384,88 @@ public sealed class ToolInvoker
     private static string? FirstError(EvaluationResults results)
     {
         // Applicators (e.g. "properties") report a generic summary at a shallower location than the
-        // keyword that actually failed, so the error at the deepest instance location wins.
-        var best = Flatten(results)
+        // keyword that actually failed, so the deepest instance location picks the node; its message prefers an enum
+        // (see EnumError) and falls back to the node's first error.
+        var all = Flatten(results).ToList();
+        var best = all
             .Where(node => node.Errors is { Count: > 0 })
-            .Select(node => (Location: node.InstanceLocation.ToString(), Message: node.Errors!.Values.First()))
+            .Select(node => (Node: node, Location: node.InstanceLocation.ToString()))
             .OrderByDescending(e => e.Location.Count(c => c == '/'))
             .FirstOrDefault();
 
-        if (best.Message == null)
+        if (best.Node == null)
         {
             return null;
         }
 
-        return string.IsNullOrEmpty(best.Location) || best.Location == "#" ? best.Message : $"{best.Location}: {best.Message}";
+        string message = EnumError(best.Node, all) ?? best.Node.Errors!.Values.First();
+        return string.IsNullOrEmpty(best.Location) || best.Location == "#" ? message : $"{best.Location}: {message}";
+    }
+
+    /// <summary>
+    /// Finds the <c>enum</c> error of <paramref name="node"/>, or of a subschema whose failure made it fail, at the same
+    /// instance location; null when there is none.
+    /// </summary>
+    private static string? EnumError(EvaluationResults node, IReadOnlyList<EvaluationResults> all)
+    {
+        // The enum message names the allowed values (DW-108), so it beats a sibling keyword's message ("type") or an
+        // applicator summary ("anyOf"). The list output also keeps errors of subschemas that did not decide the result
+        // (a failing branch of a passing anyOf, a not/if subschema), so only edges where a failing child always fails
+        // the parent are followed: $ref, allOf/<i>, and anyOf/<i> or oneOf/<i> when every branch failed.
+        if (node.Errors != null && node.Errors.TryGetValue("enum", out string? own))
+        {
+            return own;
+        }
+
+        string parentPath = node.EvaluationPath.ToString();
+        string location = node.InstanceLocation.ToString();
+        var children = all
+            .Where(child => child.InstanceLocation.ToString() == location)
+            .Select(child => (Node: child, Keyword: ChildEdge(parentPath, child.EvaluationPath.ToString())))
+            .Where(child => child.Keyword != null)
+            .ToList();
+
+        foreach (var (child, keyword) in children)
+        {
+            if (child.IsValid ||
+                (keyword is "anyOf" or "oneOf" && children.Any(sibling => sibling.Keyword == keyword && sibling.Node.IsValid)))
+            {
+                continue;
+            }
+
+            if (EnumError(child, all) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Returns the keyword of a direct <c>$ref</c>, <c>allOf/&lt;i&gt;</c>, <c>anyOf/&lt;i&gt;</c> or <c>oneOf/&lt;i&gt;</c>
+    /// child path of <paramref name="parentPath"/>, or null for any other path.
+    /// </summary>
+    private static string? ChildEdge(string parentPath, string childPath)
+    {
+        // "~1" escaping keeps a "/" inside a property name from looking like a path separator.
+        if (childPath.Length <= parentPath.Length + 1 ||
+            !childPath.StartsWith(parentPath, StringComparison.Ordinal) ||
+            childPath[parentPath.Length] != '/')
+        {
+            return null;
+        }
+
+        string[] rest = childPath[(parentPath.Length + 1)..].Split('/');
+        if (rest is ["$ref"])
+        {
+            return "$ref";
+        }
+
+        return rest is [var keyword, var index] && keyword is "allOf" or "anyOf" or "oneOf" &&
+               index.Length > 0 && index.All(char.IsAsciiDigit)
+            ? keyword
+            : null;
     }
 
     private static IEnumerable<EvaluationResults> Flatten(EvaluationResults results)
