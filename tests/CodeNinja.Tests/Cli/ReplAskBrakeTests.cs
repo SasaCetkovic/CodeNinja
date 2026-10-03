@@ -78,7 +78,7 @@ public sealed class ReplAskBrakeTests : IDisposable
             ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
         },
         Hooks: new HookSettings(AskDefault: askDefault, PreToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "gate")])]),
-        Jev: jev ?? new JevSettings(ApiKey: ""));
+        Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true));
 
     private Repl Create(Settings settings, IJevClient? jev, params Handler[] handlers)
     {
@@ -108,13 +108,16 @@ public sealed class ReplAskBrakeTests : IDisposable
 
     private static List<JsonElement> BrakeEvents(Repl repl, string sessions) => BrakeEvents(repl.Session.SessionId, sessions);
 
-    private static List<JsonElement> BrakeEvents(string sessionId, string sessions)
+    private static List<JsonElement> BrakeEvents(string sessionId, string sessions) =>
+        JevEvents(sessionId, sessions).Where(e => e.GetProperty("point").GetString() == "hook.askBrake").ToList();
+
+    private static List<JsonElement> JevEvents(string sessionId, string sessions)
     {
         string path = Path.Combine(sessions, sessionId + ".log.jsonl");
         return File.Exists(path)
             ? File.ReadLines(path)
                 .Select(line => JsonDocument.Parse(line).RootElement.Clone())
-                .Where(e => e.GetProperty("kind").GetString() == "jev" && e.GetProperty("point").GetString() == "hook.askBrake")
+                .Where(e => e.GetProperty("kind").GetString() == "jev")
                 .ToList()
             : [];
     }
@@ -185,7 +188,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}")), null, handler);
+        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), null, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -193,6 +196,25 @@ public sealed class ReplAskBrakeTests : IDisposable
         var jev = Assert.Single(BrakeEvents(repl, Sessions));
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
+    }
+
+    [Fact]
+    public async Task NotOptedIn_RunsTheTool_WithoutAskingJev_AndLogsOneDisabledDecision()
+    {
+        // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
+        var client = Jev(0.95);
+        var handler = new Handler(Deploy(), Text("ok"));
+        using var repl = Create(Settings(new JevSettings(), askDefault: "allow"), client, handler);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
+
+        Assert.True(File.Exists(Marker));
+        Assert.Empty(client.Requests);
+        var jev = Assert.Single(JevEvents(repl.Session.SessionId, Sessions));
+        Assert.Equal("hook.askBrake", jev.GetProperty("point").GetString());
+        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
+        Assert.False(jev.GetProperty("chosen").GetBoolean());
     }
 
     [Fact]

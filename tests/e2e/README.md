@@ -51,7 +51,8 @@ docker run --rm codeninja-e2e sh -c 'rg --version && git --version && bash --ver
 Pass API keys with `-e`, mount an output folder with `-v`, and give the harness a settings file with the profile to
 use (it is copied to the isolated user settings, `$XDG_CONFIG_HOME/codeninja/settings.json`; `${VAR}` references are
 expanded from the container environment). The settings file is copied into `<out>/home`, so reference keys as
-`${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"`) rather than writing literal keys into it:
+`${VAR}` (e.g. `"apiKey": "${FIREWORKS_API_KEY}"`) rather than writing literal keys into it. Jev runs only when that
+file also sets `"jev": { "enabled": true }`; passing `TYPESAFE_API_KEY` alone sends nothing to Jev:
 
 ```sh
 mkdir -p e2e-out

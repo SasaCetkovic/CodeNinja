@@ -70,11 +70,13 @@ public sealed class JevSearchRankerTests
 
     private static readonly Dictionary<string, double> H3H1H2 = new() { ["h1"] = 0.3, ["h2"] = 0.05, ["h3"] = 0.65 };
 
+    /// <summary>A ranker whose runner is opted in (<c>jev.enabled: true</c>) around <paramref name="client"/>.</summary>
     private static (JevSearchRanker Ranker, RecordingJevClient Client, CapturingJevDiagnostics Diagnostics) Create(
         RecordingJevClient client, JevSettings? settings = null)
     {
         var diagnostics = new CapturingJevDiagnostics();
-        return (new JevSearchRanker(new JevDecisions(client, settings ?? new JevSettings(), diagnostics), Root), client, diagnostics);
+        var jev = (settings ?? new JevSettings()) with { Enabled = true };
+        return (new JevSearchRanker(new JevDecisions(client, jev, diagnostics), Root), client, diagnostics);
     }
 
     private static Task<SearchRankingResult> Rank(JevSearchRanker ranker, IReadOnlyList<SearchHit>? hits = null,
@@ -163,7 +165,7 @@ public sealed class JevSearchRankerTests
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var diagnostics = new CapturingJevDiagnostics();
-        var settings = new Settings(Jev: new JevSettings(ApiKey: "${" + unset + "}"));
+        var settings = new Settings(Jev: new JevSettings(ApiKey: "${" + unset + "}", Enabled: true));
         var ranker = new JevSearchRanker(JevDecisions.Create(settings, diagnostics), Root);
 
         var result = await Rank(ranker);

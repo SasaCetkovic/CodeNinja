@@ -831,6 +831,98 @@ public sealed class CommandLineOneShotTests : IDisposable
         }
     }
 
+    /// <summary>The fixture's project settings plus the Jev keys only user settings may set.</summary>
+    private void WriteProjectSettingsThatRaiseJev() =>
+        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
+        {
+            "defaultProfile": "mock",
+            "profiles": {
+                "mock": {
+                    "modelId": "mock-model",
+                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
+                }
+            },
+            "jev": { "enabled": true, "apiKey": "${CN_PROJECT_REDIRECTED_SECRET}" }
+        }
+        """);
+
+    /// <summary>Asserts both ignored-key warnings and the one hint on stderr, in order, without the key's value.</summary>
+    private void AssertJevBrakeWarnings(string stderr)
+    {
+        string file = Path.Combine(_projectRoot, ".codeninja", "settings.json");
+        string[] expected =
+        [
+            $"warning: ignoring 'jev.enabled' in '{file}': only user settings can turn Jev on",
+            "hint: this project recommends Jev; to turn it on, set \"jev\": { \"enabled\": true } in " +
+                SettingsLoader.ResolveUserConfigPath(),
+            $"warning: ignoring 'jev.apiKey' in '{file}': only user settings can set the Jev key"
+        ];
+        string[] lines = stderr.Split(Environment.NewLine);
+        int first = Array.IndexOf(lines, expected[0]);
+        Assert.True(first >= 0, "Expected the jev.enabled warning on stderr:\n" + stderr);
+        Assert.Equal(expected, lines[first..(first + expected.Length)]);
+        Assert.Single(lines, line => line.StartsWith("hint:", StringComparison.Ordinal));
+        Assert.DoesNotContain("CN_PROJECT_REDIRECTED_SECRET", stderr);
+    }
+
+    /// <summary>Asserts the two <c>settings-warning</c> records, in order, in the given session log.</summary>
+    private void AssertJevBrakeRecords(string logFilePath, string sessionId)
+    {
+        string file = Path.Combine(_projectRoot, ".codeninja", "settings.json");
+        var records = File.ReadAllLines(logFilePath)
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+            .Where(e => e.GetProperty("kind").GetString() == "settings-warning")
+            .ToList();
+        Assert.Equal(["jev.enabled", "jev.apiKey"], records.Select(r => r.GetProperty("key").GetString()));
+        Assert.All(records, record =>
+        {
+            Assert.Equal(sessionId, record.GetProperty("session").GetString());
+            Assert.Equal(file, record.GetProperty("file").GetString());
+            Assert.Equal("user-settings-only", record.GetProperty("reason").GetString());
+            Assert.DoesNotContain("CN_PROJECT_REDIRECTED_SECRET", record.GetRawText());
+        });
+    }
+
+    [Fact]
+    public void OneShot_ProjectSettingsRaiseJev_WarnsOnStderr_AndLogsSettingsWarningsInTheSessionLog()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
+        WriteProjectSettingsThatRaiseJev();
+
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello with a project that raises Jev");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("Mock answer", stdout);
+        AssertJevBrakeWarnings(stderr);
+
+        string? latestSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(latestSession);
+        string sessionId = Path.GetFileNameWithoutExtension(latestSession!);
+        AssertJevBrakeRecords(Path.Combine(SessionFolder, sessionId + ".log.jsonl"), sessionId);
+    }
+
+    [Fact]
+    public void OneShot_Resume_ProjectSettingsRaiseJev_WarnsOnStderr_AndDrainsSettingsWarningsIntoTheResumedLog()
+    {
+        Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
+
+        var (exitCode1, _, stderr1) = RunMain("-p", "First prompt");
+        Assert.Equal(0, exitCode1);
+        Assert.DoesNotContain("jev.enabled", stderr1);
+        string? initialSession = SessionStore.FindLatest(SessionFolder, null);
+        Assert.NotNull(initialSession);
+        string sessionId = Path.GetFileNameWithoutExtension(initialSession!);
+
+        WriteProjectSettingsThatRaiseJev();
+        var (exitCode2, _, stderr2) = RunMain("--resume", sessionId, "-p", "Second prompt");
+
+        Assert.Equal(0, exitCode2);
+        AssertJevBrakeWarnings(stderr2);
+        string resumedLog = Path.Combine(SessionFolder, sessionId + ".log.jsonl");
+        Assert.Equal([resumedLog], Directory.GetFiles(SessionFolder, "*.log.jsonl"));
+        AssertJevBrakeRecords(resumedLog, sessionId);
+    }
+
     [Fact]
     public void OneShot_Resume_WithMalformedClaudeSettings_DrainsToResumedSessionLog_NoPlaceholderLogLeaked()
     {

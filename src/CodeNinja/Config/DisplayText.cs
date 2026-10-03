@@ -9,17 +9,20 @@ namespace CodeNinja.Config;
 /// header names, <c>tools</c> sub-keys and unknown MCP keys) in stderr warnings and diagnostics records, the
 /// <c>.mcp.json</c> file path in its skip warning and that warning's <c>mcp</c> diagnostics record, the file path and
 /// reason in the <c>.claude/settings*.json</c> hooks parse warning and that warning's <c>hook</c> diagnostics record
-/// (its <c>file</c> and <c>error</c>), the profile and variable names in the <c>Profile '&lt;name&gt;' not
-/// found in settings.</c> message and the <see cref="UnsetEnvironmentVariableException"/> message, and the profile
-/// names in the REPL's <c>/profile</c> failure and its <c>Available profiles:</c> list and in the <c>--resume</c>
-/// <c>profile '&lt;name&gt;' not found</c> and <c>Cannot use profile '&lt;name&gt;'</c> errors, the profile text in
-/// these REPL lines: the model id in the session banner and the bare <c>/profile</c> reply, and the profile name in
-/// that reply, in <c>Switched to profile</c> and in the <c>Resumed session</c> line; the child's profile name in the
-/// sub-agent <c>Agent &lt;id&gt;: started:</c> status line, in the REPL and in one-shot runs; and the settings text in
-/// the profile listing (<c>profiles</c>, <c>profiles list</c> and <c>--list-profiles</c>): profile names, model ids,
-/// endpoints, the other profile strings, and <c>extras</c> keys and values after secret redaction. Outside settings, it
-/// also applies to the project root in the <c>CodeNinja initialized for repository:</c> startup line and to the session
-/// id, read from the session file's header, in the <c>Resumed session</c> line.
+/// (its <c>file</c> and <c>error</c>), the file path in the <c>warning: ignoring '&lt;key&gt;' in '&lt;file&gt;'</c>
+/// line for a Jev key a project settings file may not set and that warning's <c>settings-warning</c> diagnostics record
+/// (its <c>file</c>), the user settings path in the <c>hint: this project recommends Jev</c> line, the profile and
+/// variable names in the <c>Profile '&lt;name&gt;' not found in settings.</c> message and the
+/// <see cref="UnsetEnvironmentVariableException"/> message, and the profile names in the REPL's <c>/profile</c> failure
+/// and its <c>Available profiles:</c> list and in the <c>--resume</c> <c>profile '&lt;name&gt;' not found</c> and
+/// <c>Cannot use profile '&lt;name&gt;'</c> errors, the profile text in these REPL lines: the model id in the session
+/// banner and the bare <c>/profile</c> reply, and the profile name in that reply, in <c>Switched to profile</c> and in
+/// the <c>Resumed session</c> line; the child's profile name in the sub-agent <c>Agent &lt;id&gt;: started:</c> status
+/// line, in the REPL and in one-shot runs; and the settings text in the profile listing (<c>profiles</c>, <c>profiles
+/// list</c> and <c>--list-profiles</c>): profile names, model ids, endpoints, the other profile strings, and
+/// <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the project root in the
+/// <c>CodeNinja initialized for repository:</c> startup line and to the session id, read from the session file's
+/// header, in the <c>Resumed session</c> line.
 /// </summary>
 internal static class DisplayText
 {

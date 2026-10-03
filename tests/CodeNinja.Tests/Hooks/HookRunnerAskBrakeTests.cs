@@ -40,7 +40,7 @@ public sealed class HookRunnerAskBrakeTests
     {
         client ??= RecordingJevClient.Answering(JevAskBrakeTests.Result(0.9));
         var diagnostics = new CapturingJevDiagnostics();
-        var brake = new JevAskBrake(new JevDecisions(client, new JevSettings(ApiKey: ""), diagnostics));
+        var brake = new JevAskBrake(new JevDecisions(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics));
         return (new HookRunner(settings, new Executor(stdout), askBrake: brake), client, diagnostics);
     }
 

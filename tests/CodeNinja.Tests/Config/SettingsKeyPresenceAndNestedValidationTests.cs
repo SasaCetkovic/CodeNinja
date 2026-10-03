@@ -27,7 +27,8 @@ public class SettingsKeyPresenceAndNestedValidationTests
                 File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), projectJson);
             }
 
-            return SettingsLoader.Load(projectDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir);
+            return SettingsLoader.Load(projectDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir,
+                stderr: TextWriter.Null);
         }
         finally
         {
@@ -239,13 +240,24 @@ public class SettingsKeyPresenceAndNestedValidationTests
     }
 
     [Fact]
-    public void Load_HigherLayerEnabledOverridesLowerEnabled()
+    public void Load_ProjectEnabledTrue_DoesNotOverrideUserEnabledFalse()
     {
+        // Project layers may only turn a Jev point off (Story 9.1): a project true is ignored with a warning.
         var loaded = LoadLayers(
             """{ "jev": { "search": { "rerank": { "enabled": false } } } }""",
             """{ "jev": { "search": { "rerank": { "enabled": true } } } }""");
 
-        Assert.True(loaded.Jev?.Search?.Rerank?.Enabled);
+        Assert.False(loaded.Jev?.Search?.Rerank?.Enabled);
+    }
+
+    [Fact]
+    public void Load_ProjectEnabledFalse_OverridesUserEnabledTrue()
+    {
+        var loaded = LoadLayers(
+            """{ "jev": { "search": { "rerank": { "enabled": true } } } }""",
+            """{ "jev": { "search": { "rerank": { "enabled": false } } } }""");
+
+        Assert.False(loaded.Jev?.Search?.Rerank?.Enabled);
     }
 
     [Theory]

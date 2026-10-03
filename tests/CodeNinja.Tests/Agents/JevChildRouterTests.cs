@@ -34,7 +34,9 @@ public sealed class JevChildRouterTests
         RecordingJevClient client, JevSettings? jev = null, Settings? settings = null)
     {
         var diagnostics = new CapturingJevDiagnostics();
-        return (new JevChildRouter(new JevDecisions(client, jev ?? new JevSettings(), diagnostics), settings ?? TestSettings()),
+        // Opted in (jev.enabled: true) so the router asks the injected client.
+        var optedIn = (jev ?? new JevSettings()) with { Enabled = true };
+        return (new JevChildRouter(new JevDecisions(client, optedIn, diagnostics), settings ?? TestSettings()),
             client, diagnostics);
     }
 
@@ -123,7 +125,7 @@ public sealed class JevChildRouterTests
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var diagnostics = new CapturingJevDiagnostics();
-        var settings = TestSettings() with { Jev = new JevSettings(ApiKey: "${" + unset + "}") };
+        var settings = TestSettings() with { Jev = new JevSettings(ApiKey: "${" + unset + "}", Enabled: true) };
         var router = new JevChildRouter(JevDecisions.Create(settings, diagnostics), settings);
 
         Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));

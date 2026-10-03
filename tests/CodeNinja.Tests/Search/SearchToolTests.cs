@@ -633,7 +633,7 @@ public sealed class SearchToolTests : IDisposable
 
     private async Task<(string Output, RecordingJevClient Client)> JevSearchAsync(RecordingJevClient client, int? limit = null)
     {
-        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(), null), _root);
+        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), null), _root);
         var tool = new SearchTool(_root, ranker: ranker).Create();
         string output = (string)(await tool.InvokeAsync(Args(("query", "needle in"), ("head_limit", limit))))!;
         return (output, client);

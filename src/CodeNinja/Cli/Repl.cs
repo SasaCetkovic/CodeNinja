@@ -153,7 +153,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <param name="childRouter">Optional child router for subagent profile/effort routing.</param>
     /// <param name="mcpConnections">Optional pre-connected MCP connections (DW-65).</param>
     /// <param name="jevClient">Optional Jev client (test seam): when set, every Jev decision point uses it instead of the
-    /// client built from <c>jev.apiKey</c>.</param>
+    /// client built from <c>jev.apiKey</c>. <c>jev.enabled</c> still gates it: decisions fall back with <c>disabled</c>
+    /// unless <c>_settings.Jev.Enabled</c> is <c>true</c>.</param>
     public Repl(
         string projectRoot,
         Settings settings,

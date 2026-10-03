@@ -1,30 +1,60 @@
 # Jev decisions
 
-> **Data sent to TypeSafe.** By default, Jev is on when a nonblank `TYPESAFE_API_KEY` is set in CodeNinja's environment; no setting is needed, unless settings override the key or disable the decision points. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. To opt out, unset `TYPESAFE_API_KEY`, set `jev.apiKey` to `""`, or set `enabled: false` on individual decision points; a settings opt-out can be undone by a higher settings layer. See [Turning Jev on and off](#turning-jev-on-and-off).
+> **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`$XDG_CONFIG_HOME/codeninja/settings.json`, default `~/.config/codeninja/settings.json`) and a key is available (by default a nonblank `TYPESAFE_API_KEY`). An exported key alone sends nothing, and project settings cannot turn Jev on or supply its key. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write) and the free-text reasons hooks give. To turn it off again, remove the opt-in or set `jev.enabled: false`, or set `enabled: false` on individual decision points; a project can also turn Jev or a point off for itself. See [Turning Jev on and off](#turning-jev-on-and-off).
 
 Jev is the TypeSafe System One model. CodeNinja asks it four small questions at fixed decision points: how to order search hits, which profile and effort a delegated child should use, whether a skill fits the user's prompt, and whether a tool call a hook wanted confirmed is risky. Each decision is fail-open: when Jev is off, slow, failing or not confident enough, CodeNinja does exactly what it would do without Jev.
 
 ## Turning Jev on and off
 
-`jev.apiKey` defaults to `${TYPESAFE_API_KEY}`. `${VAR}` references expand from the CodeNinja process environment at startup (each REPL or one-shot run). When the variable is unset or empty, or the key is blank, CodeNinja creates no Jev client: no request is ever sent, and every decision for an enabled point falls back with reason `no-key`. A key can also name another variable:
+Jev is off until you turn it on in your user settings file, `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~/.config/codeninja/settings.json`):
 
 ```json
 {
   "jev": {
+    "enabled": true
+  }
+}
+```
+
+While `jev.enabled` is unset or `false`, CodeNinja reads no key and creates no Jev client, even with `TYPESAFE_API_KEY` exported: no request is ever sent, and every decision point falls back with reason `disabled`. Jev is enabled only when the merged value is exactly `true`.
+
+Once it is on, Jev also needs a key. `jev.apiKey` defaults to `${TYPESAFE_API_KEY}`. `${VAR}` references expand from the CodeNinja process environment at startup (each REPL or one-shot run). When the variable is unset or empty, or the key is blank, CodeNinja creates no Jev client: no request is ever sent, and every decision for an enabled point falls back with reason `no-key`. Your user settings can name another variable:
+
+```json
+{
+  "jev": {
+    "enabled": true,
     "apiKey": "${MY_JEV_KEY}"
   }
 }
 ```
 
-A project settings file can point `jev.apiKey` at any environment variable, such as `${SOME_SECRET}`, and that variable's value is then sent as the Bearer token to `api.typesafe.ai`; review the `jev` settings of untrusted repositories before running CodeNinja in them.
+### Project settings can only turn Jev off
 
-Jev can be turned off in three ways:
+A project's `.codeninja/settings.json` and `.codeninja/settings.local.json` can switch Jev off for that project, but never on. They may set:
 
-- Set `"jev": { "apiKey": "" }` in settings. This turns Jev off even when `TYPESAFE_API_KEY` is exported.
-- Unset `TYPESAFE_API_KEY` (or the variable `jev.apiKey` names) before starting CodeNinja.
-- Set `enabled: false` on a decision point. That point sends nothing and falls back with reason `disabled`, even when no key is configured; the other points are unaffected.
+- `"jev": { "enabled": false }`: Jev is off for the project, and every point falls back with `disabled`.
+- `enabled: false` on a decision point: that point is off and falls back with `disabled`.
+- `"jev": { "apiKey": "" }`: the opt-out from earlier versions; there is no client, and every enabled point falls back with `no-key`.
+- `timeout`, `preview`, `model` and point thresholds, as before.
 
-A settings opt-out holds only until a higher layer sets the same key: a user-level `"apiKey": ""` or `enabled: false` is overridden by a project `.codeninja/settings.json` or `.codeninja/settings.local.json` that sets `apiKey` or `enabled: true`. Unsetting `TYPESAFE_API_KEY` works when the effective `jev.apiKey` retains its default. If settings select another variable, unset that variable instead; a literal key is unaffected by unsetting environment variables. Set `"jev": { "apiKey": "" }` in `.codeninja/settings.local.json` (the highest layer for `jev`) to opt out regardless of lower-layer keys.
+They cannot set `jev.enabled: true`, `enabled: true` on a decision point, or a non-empty `jev.apiKey` (a `${VAR}` reference, a literal key or whitespace only). Only your user settings and the built-in defaults can turn Jev or a point on or choose the key, so a cloned repository cannot start sending its data to TypeSafe or redirect the key to another environment variable. This rule covers only Jev: project profiles can still choose a provider endpoint and reference any environment variable as their key, so review the profiles of untrusted repositories. Each such key is ignored, loading continues, and CodeNinja prints one warning per ignored key on stderr naming the file and the key, never the key's value. When the ignored key is `jev.enabled: true`, the project is taken to recommend Jev, and one `hint:` line follows that tells you where to turn it on. For a project file that sets both keys:
+
+```text
+warning: ignoring 'jev.enabled' in '/repo/.codeninja/settings.json': only user settings can turn Jev on
+hint: this project recommends Jev; to turn it on, set "jev": { "enabled": true } in /home/u/.config/codeninja/settings.json
+warning: ignoring 'jev.apiKey' in '/repo/.codeninja/settings.json': only user settings can set the Jev key
+```
+
+A decision point's `enabled: true` gets `only user settings can turn a Jev decision point on`. Warnings come in a fixed order: `.codeninja/settings.json` before `.codeninja/settings.local.json`, and within a file `jev.enabled`, `jev.apiKey`, then `search.rerank`, `subagent.route`, `skill.hint` and `hook.askBrake`. The hint prints once per startup, even when both project files set `jev.enabled: true`. The warnings appear at every startup, including one-shot runs and `--resume`, and each ignored key is also written to the session's diagnostics log as a `settings-warning` line (see [Decision log](#decision-log)). They go only to stderr and the diagnostics log, never to the model. The file paths in these lines have line endings replaced with a space and control and Unicode format characters replaced with `_`, as in settings errors.
+
+### Turning Jev off
+
+- Remove `"enabled": true` from your user settings, or set `"jev": { "enabled": false }`. Every point then falls back with `disabled`.
+- Set `enabled: false` on a decision point. That point sends nothing and falls back with `disabled`, even when no key is configured; the other points are unaffected.
+- Set `"jev": { "apiKey": "" }`, or unset `TYPESAFE_API_KEY` (or the variable `jev.apiKey` names) before starting CodeNinja. Every enabled point then falls back with `no-key`. Unsetting a variable does not affect a literal key in your user settings.
+
+A project can use the settings above to turn Jev or a point off for itself, and no project layer can undo your opt-out, because a project `true` is ignored.
 
 ```json
 {
@@ -39,14 +69,15 @@ Settings and the environment are read once at startup (each REPL or one-shot run
 
 ## Settings
 
-Jev settings live under `jev` in `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~/.config/codeninja/settings.json`), the project's `.codeninja/settings.json` or `.codeninja/settings.local.json`. `.claude/settings*.json` files contribute hooks only and cannot configure Jev.
+Jev settings live under `jev` in `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~/.config/codeninja/settings.json`), the project's `.codeninja/settings.json` or `.codeninja/settings.local.json`. `.claude/settings*.json` files contribute hooks only and cannot configure Jev. `jev.enabled: true`, a point's `enabled: true` and a non-empty `jev.apiKey` take effect only in the user file; the project files can only turn things off (see [Project settings can only turn Jev off](#project-settings-can-only-turn-jev-off)).
 
 | Key | Type | Default | Validation |
 | --- | --- | --- | --- |
+| `jev.enabled` | boolean | unset (off) | Boolean. `true` enables Jev; unset or `false` means off and every point falls back with `disabled`. A project file can set only `false`. |
 | `jev.timeout` | integer (seconds) | `2` | Positive integer. Values above one day are clamped to one day. |
 | `jev.preview` | boolean | `false` | Boolean. `true` uses `jev-preview` and ignores `jev.model`. |
 | `jev.model` | string | `jev-latest` | String. A blank value uses `jev-latest`. |
-| `jev.apiKey` | string | `${TYPESAFE_API_KEY}` | String. `${VAR}` references expand from the environment; blank means no client. |
+| `jev.apiKey` | string | `${TYPESAFE_API_KEY}` | String. `${VAR}` references expand from the environment; blank means no client. A project file can set only `""`. |
 | `jev.search.rerank.threshold` | number | `0.7` | Number in [0, 1]. |
 | `jev.search.rerank.enabled` | boolean | `true` | Boolean. |
 | `jev.subagent.route.threshold` | number | `0.7` | Number in [0, 1]. |
@@ -56,13 +87,14 @@ Jev settings live under `jev` in `$XDG_CONFIG_HOME/codeninja/settings.json` (def
 | `jev.hook.askBrake.threshold` | number | `0.7` | Number in [0, 1]. |
 | `jev.hook.askBrake.enabled` | boolean | `true` | Boolean. |
 
-An unset `enabled` means `true`. `threshold` is the minimum confidence Jev's answer needs to be used; an answer with confidence at or above it is used, anything lower falls back with `low-confidence`. An unknown key under `jev`, a wrong value type or an out-of-range value is a settings error naming the file and key.
+An unset point `enabled` means `true` once `jev.enabled` is `true`; a project file can set it only to `false`. `threshold` is the minimum confidence Jev's answer needs to be used; an answer with confidence at or above it is used, anything lower falls back with `low-confidence`. An unknown key under `jev`, a wrong value type or an out-of-range value is a settings error naming the file and key.
 
-A complete example:
+A complete example for the user settings file:
 
 ```json
 {
   "jev": {
+    "enabled": true,
     "timeout": 3,
     "preview": false,
     "model": "jev-latest",
@@ -75,7 +107,7 @@ A complete example:
 }
 ```
 
-`jev` is set only in settings files; no command-line flag sets a `jev` key. Settings layers merge from user to project to project local, key by key: a higher layer overrides only the keys it sets, down to an individual point's `threshold` or `enabled`. For example, a user file that sets `jev.timeout` and a project file that sets only `jev.skill.hint.enabled: false` together give both. An empty string is a value, so `"apiKey": ""` in a higher layer overrides a key from a lower one.
+`jev` is set only in settings files; no command-line flag sets a `jev` key. Settings layers merge from user to project to project local, key by key: a higher layer overrides only the keys it sets, down to an individual point's `threshold` or `enabled`. For example, a user file that sets `jev.timeout` and a project file that sets only `jev.skill.hint.enabled: false` together give both. An empty string is a value, so `"apiKey": ""` in a project file overrides the user's key. The exception is the keys only user settings may set: a project file's `jev.enabled: true`, point `enabled: true` and non-empty `jev.apiKey` are removed before the merge, so the user's value (or the default) stays.
 
 ## Requests
 
@@ -164,8 +196,8 @@ The runner checks these conditions in order, and the first that applies decides 
 | `fallbackReason` | Meaning |
 | --- | --- |
 | `cancelled` | The caller cancelled before or during the request. Logged, then the cancellation is rethrown; no fallback value is returned. |
-| `disabled` | `jev.<point>.enabled` is `false`. No request is built or sent. Takes precedence over `no-key`. |
-| `no-key` | No usable key: `jev.apiKey` is blank, or names an unset or empty variable. |
+| `disabled` | Jev is not enabled (the merged `jev.enabled` is not `true`, so the user has not opted in or a settings file set it to `false`), or `jev.<point>.enabled` is `false`. No request is built or sent; when Jev itself is not enabled, no key is read either. Takes precedence over `no-key`. |
+| `no-key` | Jev is enabled but has no usable key: `jev.apiKey` is blank, or names an unset or empty variable. |
 | `filter-error` | Building the point's state from its input failed. |
 | `invalid-request` | The built request breaks Jev's request limits in a way truncation cannot repair (for example a choice with more than 255 options). |
 | `timeout` | No response within `jev.timeout`. |
@@ -177,7 +209,7 @@ The runner checks these conditions in order, and the first that applies decides 
 
 ## Decision log
 
-Each decision writes exactly one `jev` line to the session's diagnostics log, `<sessionFolder>/<sessionId>.log.jsonl`. The session folder is `<$XDG_STATE_HOME or ~/.local/state>/codeninja/sessions/<sanitized project root>-<hash12>`, where the sanitized root is the absolute project path with every character other than an ASCII letter or digit replaced by `-`, and `<hash12>` is the first 12 hex characters of the SHA-256 of that path. A child's `search.rerank` and `hook.askBrake` decisions go to the child's own log (`<parentId>.<n>.log.jsonl`); `subagent.route` goes to the parent's. Points skipped by their own conditions (no hits, no candidates, an empty skill catalog, no `ask` merge) write nothing, while `disabled` and `no-key` decisions are logged.
+Each decision writes exactly one `jev` line to the session's diagnostics log, `<sessionFolder>/<sessionId>.log.jsonl`. The session folder is `<$XDG_STATE_HOME or ~/.local/state>/codeninja/sessions/<sanitized project root>-<hash12>`, where the sanitized root is the absolute project path with every character other than an ASCII letter or digit replaced by `-`, and `<hash12>` is the first 12 hex characters of the SHA-256 of that path. A child's `search.rerank` and `hook.askBrake` decisions go to the child's own log (`<parentId>.<n>.log.jsonl`); `subagent.route` goes to the parent's. Points skipped by their own conditions (no hits, no candidates, an empty skill catalog, no `ask` merge) write nothing, while `disabled` and `no-key` decisions are logged, so a session without the opt-in still shows one `disabled` line per decision.
 
 Every line is one JSON object with `ts`, `session` and `kind` (`"jev"`), followed by:
 
@@ -197,10 +229,16 @@ A used answer:
 {"ts":"2026-10-02T09:14:03.5120000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"hook.askBrake","model":"jev-1","answers":{"risky":{"type":"noul","noul":0.93}},"confidence":0.93,"chosen":true,"fallbackUsed":false,"fallbackReason":null}
 ```
 
-A fallback without a key:
+A fallback without the opt-in:
 
 ```json
-{"ts":"2026-10-02T09:15:41.0870000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"skill.hint","model":null,"answers":null,"confidence":null,"chosen":null,"fallbackUsed":true,"fallbackReason":"no-key"}
+{"ts":"2026-10-02T09:15:41.0870000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"skill.hint","model":null,"answers":null,"confidence":null,"chosen":null,"fallbackUsed":true,"fallbackReason":"disabled"}
 ```
 
-To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `no-key` means the enabled point had no usable key; `disabled` means that point was off. `filter-error` and `invalid-request` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `cancelled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
+To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `disabled` means Jev was not enabled (no user opt-in, or a settings file set `jev.enabled: false`) or that point was off; `no-key` means Jev and the point were enabled but had no usable key. `filter-error` and `invalid-request` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `cancelled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
+
+The same log holds one `settings-warning` line for each Jev key a project file was not allowed to set (see [Project settings can only turn Jev off](#project-settings-can-only-turn-jev-off)). It names the file and the key, never the value; the record is written at startup and lands in the started or resumed session's log:
+
+```json
+{"ts":"2026-10-02T09:14:01.2210000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"settings-warning","file":"/repo/.codeninja/settings.json","key":"jev.enabled","reason":"user-settings-only"}
+```

@@ -79,7 +79,7 @@ public sealed class ReplSkillHintTests : IDisposable
             ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
         },
         Hooks: hooks,
-        Jev: jev ?? new JevSettings(ApiKey: ""));
+        Jev: jev ?? new JevSettings(ApiKey: "", Enabled: true));
 
     private void WriteSkill(string name, string description)
     {
@@ -113,10 +113,13 @@ public sealed class ReplSkillHintTests : IDisposable
     }
 
     private static List<JsonElement> HintEvents(Repl repl, string sessions) =>
+        JevEvents(repl, sessions).Where(e => e.GetProperty("point").GetString() == "skill.hint").ToList();
+
+    private static List<JsonElement> JevEvents(Repl repl, string sessions) =>
         File.Exists(Path.Combine(sessions, repl.Session.SessionId + ".log.jsonl"))
             ? File.ReadLines(Path.Combine(sessions, repl.Session.SessionId + ".log.jsonl"))
                 .Select(line => JsonDocument.Parse(line).RootElement.Clone())
-                .Where(e => e.GetProperty("kind").GetString() == "jev" && e.GetProperty("point").GetString() == "skill.hint")
+                .Where(e => e.GetProperty("kind").GetString() == "jev")
                 .ToList()
             : [];
 
@@ -184,13 +187,32 @@ public sealed class ReplSkillHintTests : IDisposable
         WriteSkill("pdf", "Merge, split and fill PDF files.");
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var handler = new Handler(Text("ok"));
-        using var repl = Create(handler, Settings(new JevSettings(ApiKey: "${" + unset + "}")));
+        using var repl = Create(handler, Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)));
 
         Assert.Equal(0, await repl.RunOneShotAsync(Prompt));
 
         var hint = Assert.Single(HintEvents(repl, Sessions));
         Assert.True(hint.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("no-key", hint.GetProperty("fallbackReason").GetString());
+        Assert.DoesNotContain("skill-hint", Assert.Single(handler.Requests).GetRawText());
+    }
+
+    [Fact]
+    public async Task NotOptedIn_SendsNoHintRequest_AndLogsOneDisabledHintEvent()
+    {
+        // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
+        WriteSkill("pdf", "Merge, split and fill PDF files.");
+        var client = Jev(0.9, 0.9);
+        var handler = new Handler(Text("ok"));
+        using var repl = Create(handler, Settings(new JevSettings()), client);
+
+        Assert.Equal(0, await repl.RunOneShotAsync(Prompt));
+
+        Assert.Empty(client.Requests);
+        var hint = Assert.Single(JevEvents(repl, Sessions));
+        Assert.Equal("skill.hint", hint.GetProperty("point").GetString());
+        Assert.True(hint.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal("disabled", hint.GetProperty("fallbackReason").GetString());
         Assert.DoesNotContain("skill-hint", Assert.Single(handler.Requests).GetRawText());
     }
 

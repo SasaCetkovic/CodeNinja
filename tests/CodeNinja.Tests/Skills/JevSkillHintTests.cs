@@ -38,7 +38,8 @@ public sealed class JevSkillHintTests : IDisposable
     private static (JevDecisions Decisions, CapturingJevDiagnostics Diagnostics) Runner(IJevClient client, double? threshold = null)
     {
         var diagnostics = new CapturingJevDiagnostics();
-        var settings = new JevSettings(ApiKey: "", Skill: threshold is { } t ? new JevSkillSettings(new JevDecisionPointSettings(t)) : null);
+        var settings = new JevSettings(ApiKey: "", Skill: threshold is { } t ? new JevSkillSettings(new JevDecisionPointSettings(t)) : null,
+            Enabled: true);
         return (new JevDecisions(client, settings, diagnostics), diagnostics);
     }
 
@@ -168,7 +169,7 @@ public sealed class JevSkillHintTests : IDisposable
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var diagnostics = new CapturingJevDiagnostics();
-        var decisions = JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "${" + unset + "}")), diagnostics);
+        var decisions = JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), diagnostics);
 
         Assert.Null(await new JevSkillHinter(decisions).HintBlockAsync("merge PDFs", Catalog(("pdf", "PDF.")), default));
 

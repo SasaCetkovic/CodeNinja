@@ -33,7 +33,10 @@ public static class JevFallbackReasons
 {
     public const string NoKey = "no-key";
 
-    /// <summary>Logged when <c>jev.&lt;point&gt;.enabled</c> is false; no request is built or sent.</summary>
+    /// <summary>
+    /// Logged when Jev is not enabled (the merged <c>jev.enabled</c> is not <c>true</c>) or <c>jev.&lt;point&gt;.enabled</c>
+    /// is false; no request is built or sent.
+    /// </summary>
     public const string Disabled = "disabled";
 
     public const string Timeout = "timeout";
@@ -50,8 +53,10 @@ public static class JevFallbackReasons
 }
 
 /// <summary>
-/// The fail-open runner (AD-10): applies disabled-point, key, filter, limit, timeout, error and threshold fallbacks
-/// around one Jev request and logs exactly one <c>jev</c> event per decision. Only the caller's own cancellation escapes.
+/// The fail-open runner (AD-10): applies disabled (Jev not enabled or point off), key, filter, limit, timeout, error and
+/// threshold fallbacks around one Jev request and logs exactly one <c>jev</c> event per decision. Only the caller's own
+/// cancellation escapes. Jev is off unless the user opted in with <c>jev.enabled: true</c>; the gate is checked here, not
+/// only in <see cref="Create"/>, so a runner built around an injected <see cref="IJevClient"/> fails closed too.
 /// </summary>
 public sealed class JevDecisions
 {
@@ -81,10 +86,14 @@ public sealed class JevDecisions
     public JevDecisions WithDiagnostics(IHookDiagnostics? diagnostics) => new(_client, _settings, diagnostics);
 
     /// <summary>
-    /// True when a client is configured. It does not reflect <c>jev.&lt;point&gt;.enabled</c>; without a client every
-    /// decision for an enabled point falls back with <c>no-key</c>.
+    /// True when Jev is enabled (<c>jev.enabled</c> is <c>true</c>) and a client is configured. It does not reflect
+    /// <c>jev.&lt;point&gt;.enabled</c>. When Jev is not enabled every decision falls back with <c>disabled</c>; when it is
+    /// enabled but has no client, every decision for an enabled point falls back with <c>no-key</c>.
     /// </summary>
-    public bool IsEnabled => _client != null;
+    public bool IsEnabled => IsOptedIn && _client != null;
+
+    /// <summary>Fail closed: Jev is on only when the merged <c>jev.enabled</c> is exactly <c>true</c>.</summary>
+    private bool IsOptedIn => _settings?.Enabled == true;
 
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
     public static readonly TimeSpan MaxTimeout = TimeSpan.FromDays(1);
@@ -100,14 +109,15 @@ public sealed class JevDecisions
     }
 
     /// <summary>
-    /// Builds the runner from resolved settings: expands <c>jev.apiKey</c> (default <c>${TYPESAFE_API_KEY}</c>) and picks
-    /// the model. With no usable key the runner has no client and every decision falls back.
+    /// Builds the runner from resolved settings: when <c>jev.enabled</c> is <c>true</c>, expands <c>jev.apiKey</c> (default
+    /// <c>${TYPESAFE_API_KEY}</c>) and picks the model. When Jev is not enabled no key is read and no client is built; with
+    /// no usable key the runner has no client either, and every decision falls back.
     /// </summary>
     public static JevDecisions Create(Settings settings, IHookDiagnostics? diagnostics, HttpClient? httpClient = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var jev = settings.Jev ?? new JevSettings();
-        string? apiKey = ResolveApiKey(jev);
+        string? apiKey = jev.Enabled == true ? ResolveApiKey(jev) : null;
         IJevClient? client = string.IsNullOrWhiteSpace(apiKey)
             ? null
             : new JevClient(httpClient ?? SharedHttp.Value, apiKey, ResolveModel(jev));
@@ -141,14 +151,22 @@ public sealed class JevDecisions
     public double ThresholdFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point) =>
         point.Point.ConfiguredThreshold(_settings) ?? point.DefaultThreshold;
 
-    /// <summary>Whether <paramref name="point"/> may ask Jev: <c>jev.&lt;point&gt;.enabled</c>, else true.</summary>
-    public bool EnabledFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point) =>
-        point.Point.ConfiguredEnabled(_settings) ?? true;
+    /// <summary>
+    /// Whether <paramref name="point"/> may ask Jev: false when Jev is not enabled (<c>jev.enabled</c> is not
+    /// <c>true</c>), else <c>jev.&lt;point&gt;.enabled</c>, else true.
+    /// </summary>
+    public bool EnabledFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point)
+    {
+        ArgumentNullException.ThrowIfNull(point);
+        return IsOptedIn && (point.Point.ConfiguredEnabled(_settings) ?? true);
+    }
 
     /// <summary>
     /// Runs one decision. Never throws for Jev failures; only <paramref name="cancellationToken"/> cancellation
-    /// propagates as <see cref="OperationCanceledException"/>. A point with <c>jev.&lt;point&gt;.enabled: false</c>
-    /// returns its fallback with reason <c>disabled</c> without building or sending a request, even with no key.
+    /// propagates as <see cref="OperationCanceledException"/>. When Jev is not enabled, or the point has
+    /// <c>jev.&lt;point&gt;.enabled: false</c>, it returns the fallback with reason <c>disabled</c> without building or
+    /// sending a request, even with no key or with an injected client. Precedence: <c>cancelled</c>, <c>disabled</c>,
+    /// <c>no-key</c>, then the request-time reasons.
     /// </summary>
     public async Task<JevDecision<TResult>> RunAsync<TInput, TResult>(
         JevDecisionPoint<TInput, TResult> point,

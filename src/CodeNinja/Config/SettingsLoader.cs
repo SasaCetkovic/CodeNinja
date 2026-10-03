@@ -16,6 +16,8 @@ public static class SettingsLoader
     /// Loads the resolved settings for a project repository.
     /// Precedence: CLI flags > project local > project > user XDG > defaults.
     /// Concatenates hooks in precedence order, positioning each .claude layer directly below its CodeNinja counterpart.
+    /// Project layers may only turn Jev off: their <c>jev.enabled: true</c>, <c>jev.&lt;point&gt;.enabled: true</c> and
+    /// non-empty <c>jev.apiKey</c> are ignored with a stderr warning and a <c>settings-warning</c> diagnostics record.
     /// </summary>
     public static Settings Load(
         string projectRoot,
@@ -43,6 +45,20 @@ public static class SettingsLoader
         Settings? localSettings = File.Exists(localConfigPath)
             ? LoadAndValidateSettingsFile(localConfigPath)
             : null;
+
+        // Project layers may only lower Jev's enablement, never raise it or supply its key (AD-13, Story 9.1).
+        bool jevHintShown = false;
+        if (projectSettings != null)
+        {
+            projectSettings = WithProjectJevBraked(projectSettings, projectConfigPath, userConfigPath,
+                ref jevHintShown, stderr, diagnostics);
+        }
+
+        if (localSettings != null)
+        {
+            localSettings = WithProjectJevBraked(localSettings, localConfigPath, userConfigPath,
+                ref jevHintShown, stderr, diagnostics);
+        }
 
         // Determine effective claude.hooks toggle across CodeNinja tiers & CLI
         bool claudeHooksEnabled = settings.Claude?.Hooks ?? true;
@@ -126,6 +142,103 @@ public static class SettingsLoader
         }
 
         return current;
+    }
+
+    /// <summary>The <c>diagnostics</c> kind of an ignored project settings key.</summary>
+    private const string SettingsWarningKind = "settings-warning";
+
+    /// <summary>The <c>reason</c> of a <see cref="SettingsWarningKind"/> record for a key only user settings may set.</summary>
+    private const string UserSettingsOnlyReason = "user-settings-only";
+
+    /// <summary>
+    /// The brake-only rule for a project layer (<c>.codeninja/settings.json</c> or <c>.codeninja/settings.local.json</c>):
+    /// removes <c>jev.enabled: true</c>, every <c>jev.&lt;point&gt;.enabled: true</c> and a non-empty <c>jev.apiKey</c>,
+    /// so only user settings and the built-in defaults can turn Jev or a point on or supply the key. Each file is
+    /// normalized by presence, so a set value here means this file set it. Each removed key gets one stderr warning and one
+    /// <see cref="SettingsWarningKind"/> record, in the order <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the
+    /// first ignored <c>jev.enabled: true</c> of a load also prints a hint naming the user settings file. Disabling values
+    /// (<c>false</c>, <c>"apiKey": ""</c>) pass through. The key's value is never shown.
+    /// </summary>
+    private static Settings WithProjectJevBraked(Settings settings, string filePath, string userConfigPath,
+        ref bool hintShown, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    {
+        var jev = settings.Jev;
+        if (jev == null)
+        {
+            return settings;
+        }
+
+        if (jev.Enabled == true)
+        {
+            jev = jev with { Enabled = null };
+            WarnIgnoredJevKey(filePath, "jev.enabled", "turn Jev on", stderr, diagnostics);
+            if (!hintShown)
+            {
+                hintShown = true;
+                WriteDisplayLine(stderr, "hint: this project recommends Jev; to turn it on, set \"jev\": { \"enabled\": true } in " +
+                    DisplayText.Safe(userConfigPath));
+            }
+        }
+
+        if (!string.IsNullOrEmpty(jev.ApiKey))
+        {
+            jev = jev with { ApiKey = null };
+            WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, diagnostics);
+        }
+
+        // Points in JevPoint order: search.rerank, subagent.route, skill.hint, hook.askBrake.
+        if (jev.Search?.Rerank?.Enabled == true)
+        {
+            jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.search.rerank.enabled", "turn a Jev decision point on", stderr, diagnostics);
+        }
+
+        if (jev.Subagent?.Route?.Enabled == true)
+        {
+            jev = jev with { Subagent = jev.Subagent with { Route = jev.Subagent.Route with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.subagent.route.enabled", "turn a Jev decision point on", stderr, diagnostics);
+        }
+
+        if (jev.Skill?.Hint?.Enabled == true)
+        {
+            jev = jev with { Skill = jev.Skill with { Hint = jev.Skill.Hint with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.skill.hint.enabled", "turn a Jev decision point on", stderr, diagnostics);
+        }
+
+        if (jev.Hook?.AskBrake?.Enabled == true)
+        {
+            jev = jev with { Hook = jev.Hook with { AskBrake = jev.Hook.AskBrake with { Enabled = null } } };
+            WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, diagnostics);
+        }
+
+        return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
+    }
+
+    private static void WarnIgnoredJevKey(string filePath, string key, string action, TextWriter? stderr,
+        IHookDiagnostics? diagnostics)
+    {
+        string file = DisplayText.Safe(filePath);
+        WriteDisplayLine(stderr, $"warning: ignoring '{key}' in '{file}': only user settings can {action}");
+        try
+        {
+            diagnostics?.Write(SettingsWarningKind, new { file, key, reason = UserSettingsOnlyReason });
+        }
+        catch
+        {
+            // Defensive: logging failures must never break non-fatal loading
+        }
+    }
+
+    private static void WriteDisplayLine(TextWriter? stderr, string line)
+    {
+        try
+        {
+            (stderr ?? Console.Error).WriteLine(line);
+        }
+        catch
+        {
+            // Defensive: logging failures must never break non-fatal loading
+        }
     }
 
     private static readonly HashSet<string> McpServerKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -708,6 +821,7 @@ public static class SettingsLoader
                         throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
                     }
                     break;
+                case "enabled":
                 case "preview":
                     CheckBooleanValue(filePath, key, property.Value);
                     break;
@@ -1310,6 +1424,7 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         return new JevSettings(
+            Enabled: higher.Enabled ?? lower.Enabled,
             Timeout: higher.Timeout ?? lower.Timeout,
             Preview: higher.Preview ?? lower.Preview,
             Model: higher.Model ?? lower.Model,

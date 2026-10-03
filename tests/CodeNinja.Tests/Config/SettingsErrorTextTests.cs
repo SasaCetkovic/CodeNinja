@@ -275,6 +275,35 @@ public sealed class SettingsErrorTextTests : IDisposable
             McpSettingsTests.AssertSafeLabelText(field.Value.GetString()!);
     }
 
+    // Story 9.1: the ignored project Jev key's warning, its settings-warning record and the hint label their paths.
+    [Fact]
+    public void JevBrakeWarningHintAndRecordLabelPaths()
+    {
+        string projectRoot = Path.Combine(_root, UnsafeDir);
+        Write(".codeninja/settings.json", """{"jev":{"enabled":true}}""", projectRoot);
+        var stderr = new StringWriter();
+        var diagnostics = new Sink();
+        SettingsLoader.Load(projectRoot, xdgConfigHomeOverride: Path.Combine(_root, "xdg", UnsafeDir),
+            userHomeOverride: Path.Combine(_root, "home"), stderr: stderr, diagnostics: diagnostics);
+
+        string label = Path.Combine(_root, UnsafeDirLabel, ".codeninja", "settings.json");
+        string userLabel = Path.Combine(_root, "xdg", UnsafeDirLabel, "codeninja", "settings.json");
+        string[] lines = stderr.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(
+            [
+                $"warning: ignoring 'jev.enabled' in '{label}': only user settings can turn Jev on",
+                $"hint: this project recommends Jev; to turn it on, set \"jev\": {{ \"enabled\": true }} in {userLabel}"
+            ],
+            lines);
+        foreach (string line in lines)
+            McpSettingsTests.AssertSafeLabelText(line);
+
+        var (kind, record) = Assert.Single(diagnostics.Records);
+        Assert.Equal("settings-warning", kind);
+        Assert.Equal(label, record.GetProperty("file").GetString());
+        McpSettingsTests.AssertSafeLabelText(record.GetProperty("file").GetString()!);
+    }
+
     [Fact]
     public void ClaudeHooksWarningLabelsRawPathInExceptionMessage()
     {

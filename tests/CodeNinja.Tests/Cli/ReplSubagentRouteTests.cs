@@ -58,7 +58,8 @@ public sealed class ReplSubagentRouteTests : IDisposable
         },
         Jev: jev);
 
-    private Repl Create(Settings settings, Handler parent, Handler child, IChildRouter? router = null)
+    private Repl Create(Settings settings, Handler parent, Handler child, IChildRouter? router = null,
+        IJevClient? jevClient = null)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
@@ -68,7 +69,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
                 lock (handlers)
                     return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "parent", userHomeOverride: Home, childRouter: router);
+            sessionFolder: Sessions, profileName: "parent", userHomeOverride: Home, childRouter: router, jevClient: jevClient);
     }
 
     private static List<JsonElement> Events(string path, string kind) => File.ReadLines(path)
@@ -82,7 +83,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}")), parent, child);
+        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), parent, child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -103,6 +104,36 @@ public sealed class ReplSubagentRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultRouter_NotOptedIn_SendsNothing_LogsOneDisabledRouteDecision_AndChildUsesParentProfile()
+    {
+        // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
+        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
+        {
+            ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
+            ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
+        };
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        var parent = new Handler(Spawn(), Text("parent done"));
+        var child = new Handler(Text("child done"));
+        using var repl = Create(Settings(new JevSettings()), parent, child, jevClient: client);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+
+        Assert.Empty(client.Requests);
+        var request = Assert.Single(child.Requests);
+        Assert.Equal("parent-model", request.GetProperty("model").GetString());
+
+        var jev = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"), "jev"));
+        Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
+        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
+
+        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
+        Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());
+    }
+
+    [Fact]
     public async Task JevRouter_ConfidentAnswer_RoutesChildProfileAndEffort()
     {
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
@@ -113,7 +144,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
         var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
         var diagnostics = new CapturingJevDiagnostics();
-        var settings = Settings(new JevSettings(ApiKey: ""));
+        var settings = Settings(new JevSettings(ApiKey: "", Enabled: true));
         var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
@@ -164,7 +195,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
                 ["plain"] = new(ModelId: "plain-model", Provider: provider, PromptVariant: "glm"),
                 ["reasoner"] = new(ModelId: "reasoner-model", Provider: provider, PromptVariant: "glm", ReasoningEffort: "medium")
             },
-            Jev: new JevSettings(ApiKey: ""));
+            Jev: new JevSettings(ApiKey: "", Enabled: true));
         var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
         var parent = new Handler(Spawn(model: "plain"), Text("parent done"));
         var child = new Handler(Text("child done"));

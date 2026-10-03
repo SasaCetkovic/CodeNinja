@@ -258,7 +258,8 @@ export CODENINJA_CMD="'$T/bin/codeninja'"   # quoted: the harness splits it with
 
 OUT=e2e-out/$(date +%Y%m%d-%H%M%S)   # a fresh folder per invocation; each run goes to $OUT/runs/<profile>
 
-# One run per Fireworks profile (needs FIREWORKS_API_KEY; TYPESAFE_API_KEY is optional and turns on Jev)
+# One run per Fireworks profile (needs FIREWORKS_API_KEY; Jev is optional and runs only with "jev": { "enabled": true }
+# in the user settings (pass them with --settings) and TYPESAFE_API_KEY exported)
 for p in glm-5.3 deepseek-v4.1-flash kimi-k3 qwen3.8; do
   python3 tests/e2e/harness/scenario.py run --profile "fireworks/$p" --out "$OUT/runs/$p" \
     --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then plan the change, its xunit tests and the changelog entry." \
