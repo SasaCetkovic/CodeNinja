@@ -164,7 +164,7 @@ public partial class Repl
             SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
             AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
-            agentIdentity: hookIdentity);
+            agentIdentity: hookIdentity, displayReads: _displayReads);
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.MaxResultChars,

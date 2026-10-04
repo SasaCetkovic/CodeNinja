@@ -31,6 +31,7 @@ public class SettingsPrecedenceAndMergeTests
         var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
         var project = Path.Combine(root, "project");
         var xdg = Path.Combine(root, "xdg");
+        var home = Path.Combine(root, "home");
         Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
         Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
         try
@@ -39,7 +40,7 @@ public class SettingsPrecedenceAndMergeTests
                 $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
             File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), "{\"CODEINTEL\":{}}");
             File.WriteAllText(Path.Combine(project, ".codeninja", "settings.local.json"), "{\"codeIntel\":{}}");
-            Assert.Equal(budget, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+            Assert.Equal(budget, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -52,20 +53,21 @@ public class SettingsPrecedenceAndMergeTests
         var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
         var project = Path.Combine(root, "project");
         var xdg = Path.Combine(root, "xdg");
+        var home = Path.Combine(root, "home");
         Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
         Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
         try
         {
-            Assert.Equal(4096, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+            Assert.Equal(4096, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
             var layers = new[] { Path.Combine(xdg, "codeninja", "settings.json"),
                 Path.Combine(project, ".codeninja", "settings.json"), Path.Combine(project, ".codeninja", "settings.local.json") };
             foreach (var layer in layers)
             {
                 File.WriteAllText(layer, $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
-                Assert.Equal(budget, SettingsLoader.Load(project, null, xdg).CodeIntel!.RepoMapTokens);
+                Assert.Equal(budget, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
                 File.WriteAllText(layer, "{\"codeIntel\":{\"repoMapTokens\":4096}}");
             }
-            Assert.Equal(budget, SettingsLoader.Load(project, new Settings(CodeIntel: new CodeIntelSettings(budget)), xdg).CodeIntel!.RepoMapTokens);
+            Assert.Equal(budget, SettingsLoader.Load(project, new Settings(CodeIntel: new CodeIntelSettings(budget)), xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -77,6 +79,7 @@ public class SettingsPrecedenceAndMergeTests
         string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_test_" + Guid.NewGuid().ToString("N"));
         string xdgDir = Path.Combine(tempDir, "xdg");
         string projectDir = Path.Combine(tempDir, "project");
+        string homeDir = Path.Combine(tempDir, "home");
 
         Directory.CreateDirectory(Path.Combine(xdgDir, "codeninja"));
         Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
@@ -117,14 +120,14 @@ public class SettingsPrecedenceAndMergeTests
             """);
 
             // 1. Without flags: local-profile wins, tools.maxResultChars comes from project (30000), search.respectIgnore comes from user (true)
-            var loaded = SettingsLoader.Load(projectDir, null, xdgDir);
+            var loaded = SettingsLoader.Load(projectDir, null, xdgDir, userHomeOverride: homeDir);
             Assert.Equal("local-profile", loaded.DefaultProfile);
             Assert.Equal(30000, loaded.Tools?.MaxResultChars);
             Assert.True(loaded.Search?.RespectIgnore);
 
             // 2. With CLI flag override: flags win
             var cliOverrides = new Settings(DefaultProfile: "cli-flag-profile");
-            var loadedWithFlags = SettingsLoader.Load(projectDir, cliOverrides, xdgDir);
+            var loadedWithFlags = SettingsLoader.Load(projectDir, cliOverrides, xdgDir, userHomeOverride: homeDir);
             Assert.Equal("cli-flag-profile", loadedWithFlags.DefaultProfile);
             Assert.Equal(30000, loadedWithFlags.Tools?.MaxResultChars);
             Assert.True(loadedWithFlags.Search?.RespectIgnore);

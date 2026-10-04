@@ -98,17 +98,18 @@ public sealed class ReplToolActivityTests : IDisposable
         Jev: new JevSettings(ApiKey: ""));
 
     private Repl CreateRepl(Func<Profile, IChatClient> clients, ITerminal terminal, AgentMode mode, Settings? settings = null,
-        IHookProcessExecutor? executor = null)
+        IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null)
     {
         settings ??= CreateSettings();
         return new Repl(Project, settings, settings.Profiles!["p"], terminal, clients, sessionFolder: Sessions,
             profileName: "p", initialMode: mode, hookExecutor: executor,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"));
+            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"),
+            displayReads: displayReads);
     }
 
     private Repl CreateRepl(ScriptedHandler handler, ITerminal terminal, AgentMode mode, Settings? settings = null,
-        IHookProcessExecutor? executor = null) =>
-        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), terminal, mode, settings, executor);
+        IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null) =>
+        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), terminal, mode, settings, executor, displayReads);
 
     private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 200);
 
@@ -372,8 +373,9 @@ public sealed class ReplToolActivityTests : IDisposable
             ToolResults(handler.Bodies[1]));
     }
 
-    // DW-168: a Write to a FIFO waits out the shared budget's 5 s display read, which its own write then releases, and the
-    // turn goes on.
+    // DW-168: a Write to a FIFO waits out the budget's 5 s display read, which its own write then releases, and the
+    // turn goes on. DW-180: the budget is this test's own, so the wait takes no slot of DisplayReadBudget.Shared, which
+    // the tests running in parallel need for their live diffs.
     [Fact]
     public async Task WriteToAFifoStillRunsAndALaterEditShowsItsDiff()
     {
@@ -384,7 +386,8 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("w1", "Write", new { file_path = fifo, content = "through the pipe\n" })],
             [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit);
+        var budget = new DisplayReadBudget();
+        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit, displayReads: budget);
 
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
 
@@ -393,6 +396,28 @@ public sealed class ReplToolActivityTests : IDisposable
         Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
         Assert.Equal($"The file {fifo} has been updated successfully.", ToolResults(handler.Bodies[1])["w1"]);
         Assert.Equal($"The file {small} has been updated (1 replacement).", ToolResults(handler.Bodies[2])["e1"]);
+        // The write released the abandoned read, which gives its slot back.
+        await TestFifo.WaitForOutstandingAsync(budget, 0);
+    }
+
+    // DW-180: the budget given to the REPL is the one its tool invoker reads within. One with no slots refuses every
+    // display read, so the Edit runs and prints its line, with no diff under it.
+    [Fact]
+    public async Task ReplGivenABudgetWithNoSlotsRunsTheEditAndPrintsItsLineWithoutADiff()
+    {
+        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
+        var handler = new ScriptedHandler(
+            [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
+            [Content("Done.")]);
+        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit,
+            displayReads: new DisplayReadBudget(maxOutstanding: 0));
+
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
+
+        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^Edit |^  ")).ToArray();
+        Assert.Equal(["Edit small.txt"], activity);
+        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
+        Assert.Equal($"The file {small} has been updated (1 replacement).", ToolResults(handler.Bodies[1])["e1"]);
     }
 
     [Fact]

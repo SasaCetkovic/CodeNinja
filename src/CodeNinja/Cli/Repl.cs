@@ -54,6 +54,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly string? _xdgConfigHomeOverride;
     // Resolves the prompt variant at every prefix build: startup, /profile, resume and fresh children.
     private readonly PromptLibrary _prompts;
+    /// <summary>The display-read budget given to every tool invoker this REPL builds; null means <see cref="DisplayReadBudget.Shared"/>.</summary>
+    private readonly DisplayReadBudget? _displayReads;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
@@ -216,6 +218,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// and resume, <c>/profile</c>, child resolution and the sub-agent route candidates check it
     /// (<see cref="SignInProblem(Profile)"/>). Null means <see cref="ChatGptSignIn.CreateDefault"/>, made when the first
     /// profile that needs it is used, with its warnings on the terminal's error output.</param>
+    /// <param name="displayReads">The budget given to every tool invoker this REPL builds. The session's invoker reads
+    /// Write/Edit targets within it for the live diff; a child's invoker is unobserved, so it makes no display reads.
+    /// Null means <see cref="DisplayReadBudget.Shared"/>.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -240,7 +245,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         IJevClient? jevClient = null,
         PromptLibrary? prompts = null,
         ChatGptSignIn? chatGptSignIn = null,
-        bool backgroundLoad = false)
+        bool backgroundLoad = false,
+        DisplayReadBudget? displayReads = null)
         : this(
             projectRoot,
             settings,
@@ -268,7 +274,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             ownsMcpConnections: mcpConnections == null,
             jevClient: jevClient,
             prompts: prompts,
-            chatGptSignIn: chatGptSignIn)
+            chatGptSignIn: chatGptSignIn,
+            displayReads: displayReads)
     {
     }
 
@@ -299,7 +306,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         bool ownsMcpConnections,
         IJevClient? jevClient,
         PromptLibrary? prompts,
-        ChatGptSignIn? chatGptSignIn)
+        ChatGptSignIn? chatGptSignIn,
+        DisplayReadBudget? displayReads)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -330,6 +338,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
         _prompts = prompts ?? PromptLibrary.BuiltIn;
+        _displayReads = displayReads;
 
         // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
         // for every sign-in check. Unless the caller passed one, it is made when the first profile that needs it is
@@ -553,7 +562,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 ownsMcpConnections: ownsConnections,
                 jevClient: jevClient,
                 prompts: prompts,
-                chatGptSignIn: chatGptSignIn);
+                chatGptSignIn: chatGptSignIn,
+                displayReads: null);
         }
         catch (Exception ex)
         {
@@ -1850,7 +1860,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
-        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
+        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner,
+            displayReads: _displayReads);
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, _promptTokens.Record);
