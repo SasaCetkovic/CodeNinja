@@ -36,10 +36,15 @@ public sealed class ReplContextTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    /// <summary>Serves request <c>i</c> the SSE chunks <c>responses[i]</c>; a request past the script gets a plain answer.</summary>
+    /// <summary>
+    /// Serves request <c>i</c> the SSE chunks <c>responses[i]</c>; a request past the script gets a plain answer.
+    /// <see cref="OnRequest"/>, when set, runs with each request's index before it is answered.
+    /// </summary>
     private sealed class Handler(params string[][] responses) : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
+
+        public Action<int>? OnRequest { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -50,6 +55,7 @@ public sealed class ReplContextTests : IDisposable
                 Bodies.Add(body);
                 index = Bodies.Count - 1;
             }
+            OnRequest?.Invoke(index);
             var chunks = index < responses.Length ? responses[index] : [Content("extra")];
             string sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -99,6 +105,9 @@ public sealed class ReplContextTests : IDisposable
     private static string Content(string text) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
 
+    private static string Reasoning(string text) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } });
+
     private static string Usage(long promptTokens) =>
         JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } });
 
@@ -124,20 +133,39 @@ public sealed class ReplContextTests : IDisposable
             }
         });
 
-    private static Settings CreateSettings(int? window = 128_000, int? warnPercent = null, HookSettings? hooks = null) => new(
-        DefaultProfile: "p",
-        Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// Profiles <c>p</c> (the default, with <paramref name="window"/>) and <c>q</c> (256,000), plus each of
+    /// <paramref name="extraProfiles"/> with its own window (none when null) and its name as the model id.
+    /// </summary>
+    private static Settings CreateSettings(int? window = 128_000, int? warnPercent = null, HookSettings? hooks = null,
+        (string Name, int? Window)[]? extraProfiles = null)
+    {
+        var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
             ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm",
                 ContextWindow: window),
             ["q"] = new Profile(ModelId: "m2", Provider: new ProviderSettings("https://q.example.com", "k"), PromptVariant: "glm",
                 ContextWindow: 256_000)
-        },
-        Tools: new ToolSettings(MaxIterations: 10),
-        Hooks: hooks,
-        // Hermetic: an empty key keeps Jev offline even when TYPESAFE_API_KEY is set.
-        Jev: new JevSettings(ApiKey: ""),
-        Context: warnPercent is int percent ? new ContextSettings(percent) : null);
+        };
+        foreach (var (name, extraWindow) in extraProfiles ?? [])
+        {
+            profiles[name] = new Profile(ModelId: name, Provider: new ProviderSettings("https://p.example.com", "k"),
+                PromptVariant: "glm", ContextWindow: extraWindow);
+        }
+
+        return new Settings(
+            DefaultProfile: "p",
+            Profiles: profiles,
+            Tools: new ToolSettings(MaxIterations: 10),
+            Hooks: hooks,
+            // Hermetic: an empty key keeps Jev offline even when TYPESAFE_API_KEY is set.
+            Jev: new JevSettings(ApiKey: ""),
+            Context: warnPercent is int percent ? new ContextSettings(percent) : null);
+    }
+
+    /// <summary>The DW-170 setting: <c>p</c> has a 100,000-token window, <c>context.warnPercent</c> is 60, plus <paramref name="profiles"/>.</summary>
+    private static Settings SwitchSettings(params (string Name, int? Window)[] profiles) =>
+        CreateSettings(window: 100_000, warnPercent: 60, extraProfiles: profiles);
 
     private Repl CreateRepl(Func<Profile, IChatClient> clients, TextReader input, Settings settings,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null) =>
@@ -198,6 +226,57 @@ public sealed class ReplContextTests : IDisposable
     }
 
     private static long Tokens(string count) => long.Parse(count.TrimStart('~').Replace(",", ""), System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>The count column of each <c>history</c> row printed on stdout, in order.</summary>
+    private string[] HistoryCounts => StdoutLines
+        .Where(line => line.StartsWith(ContextUsage.HistoryLabel + " ", StringComparison.Ordinal))
+        .Select(line => Row(line).Count)
+        .ToArray();
+
+    /// <summary>The messages of a captured request body other than the system message.</summary>
+    private static JsonElement[] NonSystemWireMessages(string requestBody)
+    {
+        using var request = JsonDocument.Parse(requestBody);
+        return request.RootElement.GetProperty("messages").EnumerateArray()
+            .Where(message => message.GetProperty("role").GetString() != "system")
+            .Select(message => message.Clone())
+            .ToArray();
+    }
+
+    /// <summary>
+    /// DW-173 (Epic 11 retro F4): the history count derived from what the provider received, independently of the
+    /// transcript and of <see cref="ContextUsage"/>. It is the shared estimate of every non-system message of the last
+    /// request body plus <paramref name="finalAnswer"/>, which joined the history after that request. A message counts
+    /// its <c>content</c>, its <c>reasoning_content</c> and each tool call's function name and arguments, the wire
+    /// fields <c>ContextUsageTests.HistoryEstimate_MirrorsTheWireMessages</c> pins.
+    /// </summary>
+    private static long WireHistoryTokens(string lastRequestBody, string finalAnswer)
+    {
+        long tokens = TokenEstimator.Estimate(finalAnswer);
+        foreach (var message in NonSystemWireMessages(lastRequestBody))
+        {
+            foreach (string field in new[] { "content", "reasoning_content" })
+            {
+                if (message.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String)
+                {
+                    tokens += TokenEstimator.Estimate(value.GetString());
+                }
+            }
+            if (message.TryGetProperty("tool_calls", out var calls))
+            {
+                foreach (var call in calls.EnumerateArray())
+                {
+                    var function = call.GetProperty("function");
+                    tokens += TokenEstimator.Estimate(function.GetProperty("name").GetString()) +
+                        TokenEstimator.Estimate(function.GetProperty("arguments").GetString());
+                }
+            }
+        }
+        return tokens;
+    }
+
+    /// <summary>How <c>/context</c> prints an estimated count: <c>~</c> and invariant <c>N0</c>.</summary>
+    private static string EstimatedCount(long tokens) => "~" + tokens.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]
     public async Task ProviderFill_ShowsTheReportedTokensAgainstTheWindow()
@@ -358,6 +437,186 @@ public sealed class ReplContextTests : IDisposable
     }
 
     [Fact]
+    public async Task ProfileSwitch_ThatDropsTheFillBelowWarnPercent_RearmsTheWarning()
+    {
+        // DW-170 (Epic 11 retro F1): 70% warns on 100k; /profile to 200k puts the fill at 35%, so the next 75% warns.
+        var handler = new Handler(Answer("one", 70_000), Answer("two", 150_000));
+        using var repl = CreateRepl(handler, "one\n/profile wide\n/context\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        // Every stderr line: the switch and /context print no meter and no warning of their own.
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 75% · 150k / 200k",
+            "warning: the context is 75% full (context.warnPercent is 60)"
+        ], StderrLines);
+        var listing = LastListing();
+        Assert.Equal("Context window of profile 'wide': 200,000 tokens", listing[0]);
+        Assert.Equal(("total", "70,000", "35.0%", ContextUsage.ProviderNote), Row(listing[^2]));
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_ThatKeepsTheFillAtOrAboveWarnPercent_DoesNotRearm()
+    {
+        // 70% warns on 100k; on 110k the fill is still 63%, so the next 72% does not warn again.
+        var handler = new Handler(Answer("one", 70_000), Answer("two", 80_000));
+        using var repl = CreateRepl(handler, "one\n/profile near\ntwo\n/exit\n", SwitchSettings(("near", 110_000)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 72% · 80k / 110k"
+        ], StderrLines);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_ThatRaisesTheFill_NeitherWarnsNorDisarms()
+    {
+        // 50% on 100k leaves the warning armed; /profile to 60k puts the fill at 83% but prints nothing, and the next
+        // turn warns.
+        var handler = new Handler(Answer("one", 50_000), Answer("two", 50_000));
+        using var repl = CreateRepl(handler, "one\n/profile small\ntwo\n/exit\n", SwitchSettings(("small", 60_000)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(
+        [
+            "context 50% · 50k / 100k",
+            "context 83% · 50k / 60k",
+            "warning: the context is 83% full (context.warnPercent is 60)"
+        ], StderrLines);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_ToAProfileWithoutAWindow_LeavesTheLatchUntouched()
+    {
+        // 70% warns on 100k. Without a window there is no percent, so neither the switch nor the 75k turn re-arms;
+        // back on 100k the fill is 75%, so the 80% turn does not warn again.
+        var handler = new Handler(Answer("one", 70_000), Answer("two", 75_000), Answer("three", 80_000));
+        using var repl = CreateRepl(handler, "one\n/profile none\ntwo\n/profile p\nthree\n/exit\n", SwitchSettings(("none", null)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 75k",
+            "context 80% · 80k / 100k"
+        ], StderrLines);
+    }
+
+    [Theory]
+    [InlineData("nope")]
+    [InlineData("broken")]
+    public async Task FailedProfileSwitch_LeavesTheLatchUntouched(string target)
+    {
+        // 'nope' is no profile; 'broken' resolves to a 200k window (35%) but its client cannot be built. Either way the
+        // switch fails, the profile stays p, and the second 70% turn does not warn again.
+        var handler = new Handler(Answer("one", 70_000), Answer("two", 70_000));
+        IChatClient Clients(Profile profile) => profile.ModelId == "broken"
+            ? throw new InvalidOperationException("no client for this profile")
+            : new ChatCompletionsClient(new HttpClient(handler), profile);
+        using var repl = CreateRepl(Clients, new StringReader($"one\n/profile {target}\ntwo\n/exit\n"), SwitchSettings(("broken", 200_000)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal("p", repl.CurrentProfileName);
+        Assert.Contains(StderrLines, line => line.StartsWith($"Cannot switch to profile '{target}': ", StringComparison.Ordinal));
+        Assert.Contains("Available profiles:", StdoutLines);
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 70% · 70k / 100k"
+        ], ContextLines);
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_RearmsAgainstTheConfiguredWarnPercent()
+    {
+        // warnPercent 80: 85% warns on 100k; on 125k the fill is 68%, below 80 (though not below the default 60), so the
+        // next 84% warns again.
+        var settings = CreateSettings(window: 100_000, warnPercent: 80, extraProfiles: [("mid", 125_000)]);
+        var handler = new Handler(Answer("one", 85_000), Answer("two", 105_000));
+        using var repl = CreateRepl(handler, "one\n/profile mid\ntwo\n/exit\n", settings);
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(
+        [
+            "context 85% · 85k / 100k",
+            "warning: the context is 85% full (context.warnPercent is 80)",
+            "context 84% · 105k / 125k",
+            "warning: the context is 84% full (context.warnPercent is 80)"
+        ], StderrLines);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_ThatLandsExactlyOnWarnPercent_DoesNotRearm()
+    {
+        // 72% warns on 100k; on 120k the fill is exactly 60%, which is not below the threshold, so 65% does not warn.
+        var handler = new Handler(Answer("one", 72_000), Answer("two", 78_000));
+        using var repl = CreateRepl(handler, "one\n/profile exact\ntwo\n/exit\n", SwitchSettings(("exact", 120_000)));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(
+        [
+            "context 72% · 72k / 100k",
+            "warning: the context is 72% full (context.warnPercent is 60)",
+            "context 65% · 78k / 120k"
+        ], StderrLines);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_ThatCannotBeRecorded_LeavesTheLatchUntouched()
+    {
+        // 70% warns on 100k; the switch to 200k (35%) fails at the session file, so the profile stays p and the second
+        // 70% turn does not warn again.
+        var handler = new Handler(Answer("one", 70_000), Answer("two", 70_000));
+        using var repl = CreateRepl(handler, "one\n/profile wide\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
+        // By the first request the store holds the file (created by the first turn's mode event).
+        handler.OnRequest = index =>
+        {
+            if (index == 0)
+            {
+                SessionStoreFaults.FailWrites(repl.Session.Store!, l => l.Contains("\"kind\":\"profile\""),
+                    () => new IOException("disk full"));
+            }
+        };
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal("p", repl.CurrentProfileName);
+        Assert.Contains($"cannot record profile switch in {repl.SessionFilePath}: disk full", StderrLines);
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 70% · 70k / 100k"
+        ], ContextLines);
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
+    [Fact]
+    public async Task ProfileSwitch_RearmsOnAnEstimatedFill()
+    {
+        // No request reports usage, so the fill is the estimate. On a 1,000-token window it warns; /profile to a
+        // 1,000,000-token window puts it below 60% and re-arms; back on p, the next turn warns again.
+        var settings = CreateSettings(window: 1_000, warnPercent: 60, extraProfiles: [("big", 1_000_000)]);
+        var handler = new Handler(Answer("one"), Answer("two"));
+        using var repl = CreateRepl(handler, "one\n/profile big\n/profile p\ntwo\n/exit\n", settings);
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal("p", repl.CurrentProfileName);
+        var lines = ContextLines;
+        Assert.Equal(4, lines.Length);
+        Assert.All(new[] { lines[0], lines[2] }, meter => Assert.Matches(@"^context ~\d+% · ~[\d.]+[kM]? / 1k \(estimate\)$", meter));
+        Assert.All(new[] { lines[1], lines[3] }, warning =>
+            Assert.Matches(@"^warning: the context is \d+% full \(context\.warnPercent is 60\)$", warning));
+    }
+
+    [Fact]
     public async Task Resume_ResetsTheReportedTokens_AndRearmsTheWarning()
     {
         var settings = CreateSettings(window: 100_000);
@@ -387,6 +646,69 @@ public sealed class ReplContextTests : IDisposable
             "context 70% · 70k / 100k",
             "warning: the context is 70% full (context.warnPercent is 60)"
         ], ContextLines);
+    }
+
+    [Fact]
+    public async Task History_AfterAConversation_IsWhatTheProviderReceived()
+    {
+        // DW-173 (Epic 11 retro F4): the history row against a count derived from the wire, not from the transcript.
+        string notes = Path.Combine(Project, "notes.txt");
+        File.WriteAllText(notes, "alpha line\nbeta line\ngamma line\n");
+        const string finalAnswer = "The notes list alpha, beta and gamma, one per line.";
+        var handler = new Handler(
+            [ToolCall("r1", "Read", new { file_path = notes })],
+            Answer("I read the notes."),
+            Answer(finalAnswer));
+        using var repl = CreateRepl(handler, "read the notes\nsummarize them in one sentence\n/context\n/exit\n");
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(3, handler.Bodies.Count);
+        var messages = NonSystemWireMessages(handler.Bodies[^1]);
+        // The last request carries both turns: the tool call, its result and the answers before the second prompt.
+        Assert.Equal(["user", "assistant", "tool", "assistant", "user"], messages.Select(m => m.GetProperty("role").GetString()));
+        Assert.Contains("alpha line", messages[2].GetProperty("content").GetString());
+        long expected = WireHistoryTokens(handler.Bodies[^1], finalAnswer);
+        long lastPrompt = TokenEstimator.Estimate(messages[^1].GetProperty("content").GetString());
+        Assert.True(expected > lastPrompt, $"{expected} <= {lastPrompt}");
+
+        Assert.Equal([EstimatedCount(expected)], HistoryCounts);
+    }
+
+    [Fact]
+    public async Task History_AfterResume_IsTheResumedSessionsWireHistory()
+    {
+        // DW-173 (Epic 11 retro F4): after /resume the history row counts the resumed session, not the replaced one.
+        string notes = Path.Combine(Project, "notes.txt");
+        File.WriteAllText(notes, "alpha line\nbeta line\ngamma line\n");
+        const string earlierAnswer = "The notes list alpha, beta and gamma.";
+        // The tool-call reply streams reasoning, so the expected count includes the replayed reasoning_content.
+        var earlierHandler = new Handler(
+            [Reasoning("I should read the notes before answering."), ToolCall("r1", "Read", new { file_path = notes })],
+            Answer(earlierAnswer));
+        string earlier;
+        using (var first = CreateRepl(earlierHandler, "read the notes\n/exit\n"))
+        {
+            Assert.Equal(0, await first.RunAsync());
+            earlier = first.Session.SessionId;
+        }
+        Assert.Equal(2, earlierHandler.Bodies.Count);
+        var toolCallMessage = Assert.Single(NonSystemWireMessages(earlierHandler.Bodies[^1]), m => m.TryGetProperty("tool_calls", out _));
+        Assert.Equal("I should read the notes before answering.", toolCallMessage.GetProperty("reasoning_content").GetString());
+        long expected = WireHistoryTokens(earlierHandler.Bodies[^1], earlierAnswer);
+        _stdout.GetStringBuilder().Clear();
+        _stderr.GetStringBuilder().Clear();
+
+        const string currentAnswer = "hi";
+        var handler = new Handler(Answer(currentAnswer));
+        using var repl = CreateRepl(handler, $"hello\n/context\n/resume {earlier}\n/context\n/exit\n");
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(earlier, repl.Session.SessionId);
+        Assert.Single(handler.Bodies);
+        long replaced = WireHistoryTokens(handler.Bodies[^1], currentAnswer);
+        // A stale handoff (the replaced session's history after the resume) cannot pass.
+        Assert.NotEqual(expected, replaced);
+        Assert.Equal([EstimatedCount(replaced), EstimatedCount(expected)], HistoryCounts);
     }
 
     [Fact]

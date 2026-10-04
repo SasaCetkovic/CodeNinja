@@ -77,7 +77,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
     // FR26: the root session's last provider-reported prompt tokens. Only pipelines built by BindSession and
     // SwitchProfile record into it, never a child's; a /profile switch keeps it and a committed resume resets it.
     private readonly PromptTokenTracker _promptTokens = new();
-    // Armed for each new or resumed session; warns once each time the fill crosses context.warnPercent.
+    // Armed for each new or resumed session; warns once each time the fill crosses context.warnPercent. It re-arms when
+    // the fill falls below the threshold after a prompt, or right after a /profile switch that puts it there, through the
+    // new profile's window or, for an estimated fill, its prompt (DW-170).
     private readonly ContextWarningLatch _contextWarning = new();
 
     public Session.Session Session => _session;
@@ -580,6 +582,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private IReadOnlyList<ContextPart> MeasureContextParts() =>
         ContextUsage.MeasureParts(_prefixParts, _tools, _mcpConnections.Tools, _session.Transcript);
 
+    /// <summary>The effective <c>context.warnPercent</c>: the setting, or its default.</summary>
+    private int WarnPercent => _settings.Context?.WarnPercent ?? ContextSettings.DefaultWarnPercent;
+
     /// <summary>
     /// FR26: after an interactive prompt's post-turn path, one meter line on stderr and, with a window, the warning when
     /// the fill crosses <c>context.warnPercent</c>. Display-only (NFR18): never in the transcript, the session file, a
@@ -589,7 +594,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         var fill = CurrentContextFill();
         _terminal.WriteError(ContextMeter.MeterLine(fill));
-        int warnPercent = _settings.Context?.WarnPercent ?? ContextSettings.DefaultWarnPercent;
+        int warnPercent = WarnPercent;
         if (fill.Percent is long percent && _contextWarning.ShouldWarn(percent, warnPercent))
         {
             _terminal.WriteError(ContextMeter.WarningLine(percent, warnPercent));
@@ -1012,7 +1017,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary>
     /// <c>/profile &lt;name&gt;</c> (AD-14): builds the new profile, prefix and provider into locals, persists the
     /// <c>profile</c> (and, if the prefix changed, <c>prefix</c>) event in one append when the session file exists,
-    /// and only then commits and disposes the replaced provider. Any failure keeps the current profile.
+    /// and only then commits and disposes the replaced provider. Any failure keeps the current profile. A committed
+    /// switch re-arms the context warning when it puts the fill below <c>context.warnPercent</c> (DW-170).
     /// </summary>
     private void SwitchProfile(string profileName)
     {
@@ -1077,6 +1083,15 @@ public partial class Repl : IDisposable, IAsyncDisposable
         if (!ReferenceEquals(previousProvider, newProvider))
         {
             previousProvider.Dispose();
+        }
+
+        // DW-170: a switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
+        // estimated fill, the new prompt), so evaluate the committed profile's fill as the meter does and re-arm then. A
+        // switch only re-arms: it never disarms and prints nothing, and a window-less profile (no percent) leaves the
+        // latch as it is. Only a disarmed latch needs the measurement.
+        if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent)
+        {
+            _contextWarning.Rearm();
         }
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");

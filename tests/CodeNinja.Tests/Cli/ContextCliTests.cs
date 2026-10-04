@@ -81,18 +81,29 @@ public sealed class ContextCliTests : IDisposable
         }
     }
 
-    private void WriteSettings(int? contextWindow, int? warnPercent = null)
+    /// <summary>
+    /// Project settings with the default profile <c>t</c> and, when <paramref name="second"/> is given, a second profile
+    /// with its own window to <c>/profile</c> to.
+    /// </summary>
+    private void WriteSettings(int? contextWindow, int? warnPercent = null, (string Name, int ContextWindow)? second = null)
     {
-        var profile = new Dictionary<string, object>
+        static Dictionary<string, object> Profile(int? contextWindow)
         {
-            ["modelId"] = "tm",
-            ["provider"] = new { endpoint = "https://t.example.com", apiKey = "k" }
-        };
-        if (contextWindow is int window) profile["contextWindow"] = window;
+            var profile = new Dictionary<string, object>
+            {
+                ["modelId"] = "tm",
+                ["provider"] = new { endpoint = "https://t.example.com", apiKey = "k" }
+            };
+            if (contextWindow is int window) profile["contextWindow"] = window;
+            return profile;
+        }
+
+        var profiles = new Dictionary<string, object> { ["t"] = Profile(contextWindow) };
+        if (second is { } extra) profiles[extra.Name] = Profile(extra.ContextWindow);
         var settings = new Dictionary<string, object>
         {
             ["defaultProfile"] = "t",
-            ["profiles"] = new Dictionary<string, object> { ["t"] = profile }
+            ["profiles"] = profiles
         };
         if (warnPercent is int percent) settings["context"] = new { warnPercent = percent };
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
@@ -159,6 +170,31 @@ public sealed class ContextCliTests : IDisposable
             "context 41% · 41k / 100k",
             "warning: the context is 41% full (context.warnPercent is 40)"
         ], ContextLines(result.Stderr));
+    }
+
+    [Fact]
+    public void ProfileSwitchToALargerWindow_RearmsTheWarning()
+    {
+        // DW-170 (Epic 11 retro F1): 70% warns on 100k; /profile to 200k drops the fill to 35%, which re-arms the
+        // warning, so the next turn's 75% warns again.
+        WriteSettings(contextWindow: 100_000, warnPercent: 60, second: ("wide", 200_000));
+        Report(70_000, 150_000);
+
+        var result = Run("one", "/profile wide", "/context", "two", "/exit");
+
+        Assert.Equal(
+        [
+            "context 70% · 70k / 100k",
+            "warning: the context is 70% full (context.warnPercent is 60)",
+            "context 75% · 150k / 200k",
+            "warning: the context is 75% full (context.warnPercent is 60)"
+        ], ContextLines(result.Stderr));
+        var stdout = Lines(result.Stdout);
+        Assert.Contains("Switched to profile 'wide' for the next turn.", stdout);
+        Assert.Contains("Context window of profile 'wide': 200,000 tokens", stdout);
+        string total = Assert.Single(stdout, line => line.StartsWith("total ", StringComparison.Ordinal));
+        Assert.Matches(@"^total\s+70,000\s+35\.0%\s+\(provider-reported prompt tokens of the last request\)$", total);
+        Assert.Equal(2, _client.RequestsReceived.Count);
     }
 
     [Fact]
