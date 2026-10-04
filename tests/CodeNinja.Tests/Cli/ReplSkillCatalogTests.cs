@@ -113,7 +113,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
     }
 
     [Fact]
-    public async Task DisabledClaudeAndInvalidMetadataWarnOnStderrAndStillSendTheRequest()
+    public async Task DisabledClaudeAndInvalidMetadataWarnInTheSessionLogOnlyAndStillSendTheRequest()
     {
         string invalid = Write(Native, "invalid", "description");
         File.WriteAllText(invalid, "missing frontmatter");
@@ -130,12 +130,16 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Assert.DoesNotContain("claude-only", prefix);
         Assert.DoesNotContain("user-claude", prefix);
         Assert.DoesNotContain("warning:", prefix);
-        Assert.Contains(invalid, errors.ToString());
-        Assert.Single(errors.ToString().Split('\n'), line => line.StartsWith("warning:"));
+        Assert.DoesNotContain("warning:", errors.ToString());
+        string logged = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl")),
+            line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "skill-warning")
+            .GetProperty("message").GetString()!;
+        Assert.StartsWith("warning: cannot discover skill at", logged);
+        Assert.Contains(invalid, logged);
     }
 
     [Fact]
-    public async Task StartupSkillDiscoveryWarningsReachStderrAndTheNewSessionLog()
+    public async Task StartupSkillDiscoveryWarningsReachTheNewSessionLogOnly()
     {
         string invalid = Write(Native, "broken", "description");
         File.WriteAllText(invalid, "missing frontmatter");
@@ -144,13 +148,13 @@ public sealed class ReplSkillCatalogTests : IDisposable
         var handler = new Handler();
         using var repl = Create(handler, errors: errors);
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
-        string warning = Assert.Single(errors.ToString().Split('\n'),
-            line => line.StartsWith("warning: cannot discover skill at")).TrimEnd('\r');
-        Assert.Contains(invalid, warning);
+        Assert.DoesNotContain("cannot discover", errors.ToString());
         var logged = Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
             .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "skill-warning")
             .Select(line => line.GetProperty("message").GetString()!).ToArray();
-        Assert.Equal(warning, Assert.Single(logged));
+        string warning = Assert.Single(logged);
+        Assert.StartsWith("warning: cannot discover skill at", warning);
+        Assert.Contains(invalid, warning);
     }
 
     [Fact]
@@ -294,15 +298,12 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Assert.Empty(SkillWarnings(outgoingId));
 
         Assert.True(await repl.ResumeAsync(id, null));
-        string[] stderr = errors.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
-        int skillLine = Array.FindIndex(stderr, line => line.Contains("cannot discover skill"));
-        string warning = Assert.Single(stderr, line => line.Contains("cannot discover skill"));
+        // DW-187: after the commit point the warnings are in the resumed session's log only, skill before agent.
+        Assert.DoesNotContain("cannot discover skill", errors.ToString());
+        Assert.DoesNotContain("unknown skill", errors.ToString());
+        string warning = Assert.Single(SkillWarnings(id));
         Assert.StartsWith("warning: cannot discover skill at", warning);
         Assert.Contains(invalid, warning);
-        Assert.Equal(warning, Assert.Single(SkillWarnings(id)));
-        int agentLine = Array.FindIndex(stderr, line => line.Contains("unknown skill 'broken'"));
-        Assert.Single(stderr, line => line.Contains("unknown skill 'broken'"));
-        Assert.True(skillLine < agentLine, "skill warnings must precede agent warnings on stderr");
         var logged = Warnings(id, "skill-warning", "agent-warning");
         Assert.Equal(2, logged.Length);
         Assert.StartsWith("skill-warning: ", logged[0]);

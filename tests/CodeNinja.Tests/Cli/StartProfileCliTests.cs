@@ -8,10 +8,11 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The profile a new session starts with when none is chosen, through <see cref="Program.Main"/>: <c>GLM-5.3</c> when
-/// its key is set, else the first usable built-in profile with a note, else exit 2 with one line that says what each
-/// needs. A chosen profile keeps its unset-variable error. Every built-in key variable is unset for each test and put
-/// back afterwards; a test sets fixture values only. The provider is a fake client and the user folders are isolated
-/// (<see cref="ProgramHarness"/>), so no request leaves the process and no real sign-in is read.
+/// its key is set, else the first usable built-in profile with a note in the session log only, else exit 2 with one
+/// line that says what each needs. A chosen profile keeps its unset-variable error. Every built-in key variable is
+/// unset for each test and put back afterwards; a test sets fixture values only. The provider is a fake client and the
+/// user folders are isolated (<see cref="ProgramHarness"/>), so no request leaves the process and no real sign-in is
+/// read.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class StartProfileCliTests : IDisposable
@@ -85,6 +86,34 @@ public sealed class StartProfileCliTests : IDisposable
     private string[] SessionFiles() =>
         Directory.Exists(SessionFolder) ? Directory.GetFiles(SessionFolder, "*", SearchOption.AllDirectories) : [];
 
+    /// <summary>
+    /// The <c>message</c> of every record of <paramref name="kind"/> in the diagnostics log of this project's one
+    /// session, in order; empty without a log.
+    /// </summary>
+    private string[] LogMessages(string kind)
+    {
+        string? log = SessionFiles().SingleOrDefault(f => f.EndsWith(".log.jsonl", StringComparison.Ordinal));
+        if (log is null) return [];
+        var messages = new List<string>();
+        foreach (string line in File.ReadLines(log))
+        {
+            using var record = JsonDocument.Parse(line);
+            if (record.RootElement.TryGetProperty("kind", out var recordKind) && recordKind.GetString() == kind)
+                messages.Add(record.RootElement.GetProperty("message").GetString()!);
+        }
+        return [.. messages];
+    }
+
+    private string[] StartupNotes() => LogMessages("startup-note");
+
+    /// <summary>The note is in the session log once and not on the terminal (DW-187).</summary>
+    private void AssertNoteInLogOnly(string note, ProgramHarness.Result result)
+    {
+        Assert.DoesNotContain("note:", result.Stderr);
+        Assert.DoesNotContain("note:", result.Stdout);
+        Assert.Equal(note, Assert.Single(StartupNotes()));
+    }
+
     /// <summary>The profile name the one session of this project was recorded under (its header line).</summary>
     private string RecordedProfile()
     {
@@ -127,6 +156,7 @@ public sealed class StartProfileCliTests : IDisposable
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("note:", result.Stderr);
+        Assert.Empty(StartupNotes());
         Assert.Equal(("glm-5.3", "fixture-zhipu-key"), Assert.Single(_requests));
         Assert.Equal("GLM-5.3", RecordedProfile());
     }
@@ -141,11 +171,39 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "fireworks/glm-5.3"),
-            Assert.Single(Lines(result.Stderr), l => l.StartsWith("note:", StringComparison.Ordinal)));
+        AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "fireworks/glm-5.3"), result);
         Assert.Equal(("accounts/fireworks/models/glm-5p3", "fixture-fireworks-key"), Assert.Single(_requests));
         Assert.Equal("fireworks/glm-5.3", RecordedProfile());
         if (!interactive) Assert.Contains("OK", result.Stdout);
+    }
+
+    // DW-187: neither the fallback note nor a discovery warning reaches the terminal; both are in the session log.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FallbackProfile_WithABrokenSkillAndAgent_KeepsTheNoteAndTheWarningsOffTheTerminal(bool interactive)
+    {
+        Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
+        string broken = Path.Combine(Project, ".agents", "skills", "broken", "SKILL.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(broken)!);
+        File.WriteAllText(broken, "missing frontmatter");
+        string brokenAgent = Path.Combine(Project, ".agents", "agents", "broken.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(brokenAgent)!);
+        File.WriteAllText(brokenAgent, "no frontmatter here");
+
+        var result = Run(interactive);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.DoesNotContain("cannot discover", result.Stderr);
+        Assert.DoesNotContain("cannot discover", result.Stdout);
+        AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "fireworks/glm-5.3"), result);
+        string warning = Assert.Single(LogMessages("skill-warning"));
+        Assert.StartsWith("warning: cannot discover skill at", warning);
+        Assert.Contains(broken, warning);
+        string agentWarning = Assert.Single(LogMessages("agent-warning"));
+        Assert.StartsWith("warning: cannot discover agent at", agentWarning);
+        Assert.Contains(brokenAgent, agentWarning);
+        Assert.Single(_requests);
     }
 
     // The candidates are tried in order: the vendor profiles come before the Fireworks ones.
@@ -161,7 +219,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", profile), Lines(result.Stderr));
+        AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", profile), result);
         Assert.Equal((model, "fixture-key"), Assert.Single(_requests));
         Assert.Equal(profile, RecordedProfile());
     }
@@ -176,7 +234,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), Lines(result.Stderr));
+        AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), result);
         Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
         Assert.Equal("chatgpt/gpt-6.1-sol", RecordedProfile());
     }
@@ -195,7 +253,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), Lines(result.Stderr));
+        AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), result);
         Assert.Single(Lines(result.Stderr),
             l => l.Contains("warning:", StringComparison.Ordinal) && l.Contains(AuthFile, StringComparison.Ordinal));
         Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
@@ -261,6 +319,7 @@ public sealed class StartProfileCliTests : IDisposable
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("note:", result.Stderr);
+        Assert.Empty(StartupNotes());
         Assert.Equal(("glm-override", "literal-key"), Assert.Single(_requests));
         Assert.Equal("GLM-5.3", RecordedProfile());
     }
@@ -282,7 +341,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains(Note("CN_START_FIXTURE_UNSET is not set for 'GLM-5.3'", "fireworks/glm-5.3"), Lines(result.Stderr));
+        AssertNoteInLogOnly(Note("CN_START_FIXTURE_UNSET is not set for 'GLM-5.3'", "fireworks/glm-5.3"), result);
     }
 
     // A replaced GLM-5.3 that needs the ChatGPT sign-in, with none to try, gives the sign-in form of the note's reason.
@@ -301,8 +360,7 @@ public sealed class StartProfileCliTests : IDisposable
         var result = Run(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("note: no profile chosen and there is no usable ChatGPT sign-in for 'GLM-5.3'; using 'fireworks/glm-5.3'",
-            Lines(result.Stderr));
+        AssertNoteInLogOnly(Note("there is no usable ChatGPT sign-in for 'GLM-5.3'", "fireworks/glm-5.3"), result);
         Assert.Equal(("accounts/fireworks/models/glm-5p3", "fixture-fireworks-key"), Assert.Single(_requests));
     }
 }

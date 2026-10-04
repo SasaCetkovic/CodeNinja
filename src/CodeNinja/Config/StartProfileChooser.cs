@@ -9,7 +9,7 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class StartProfileChooser
 {
-    /// <summary>The chosen profile: its settings key, the resolved profile and the note for stderr (null for the default).</summary>
+    /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>
     public sealed record Choice(string Name, Profile Profile, string? Note);
 
     private const string SignInNeed = "codeninja login chatgpt";

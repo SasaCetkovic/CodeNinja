@@ -122,7 +122,9 @@ public class Program
     /// <summary>
     /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
     /// always has, so an unset <c>${VAR}</c> still throws. Otherwise <see cref="StartProfileChooser"/> picks the first
-    /// usable built-in profile and its note goes to stderr; when none is usable, its one line goes to stderr instead.
+    /// usable built-in profile; its note stays off the terminal and is buffered as a <c>startup-note</c> record, which
+    /// the REPL drains into the new session's diagnostics log (DW-187). When none is usable, its one line goes to
+    /// stderr.
     /// </summary>
     /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
     private static bool TryGetStartProfile(CliRequest request, Settings settings, SessionSignIn session,
@@ -142,7 +144,7 @@ public class Program
             return false;
         }
 
-        if (choice.Note != null) Console.Error.WriteLine(choice.Note);
+        if (choice.Note is { } message) request.DiagnosticsBuffer?.Write("startup-note", new { message });
         profileName = choice.Name;
         profile = choice.Profile;
         return true;

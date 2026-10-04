@@ -381,9 +381,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
                 : placeholders ? (RepoMapSnapshot.Empty, null)
                 : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
-            // DW-96: startup skill warnings go to stderr and are buffered with the startup agent warnings, so they
-            // drain into the new session log when _mcpDiagnostics binds.
-            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningSink(_earlyDiagnostics));
+            // DW-96/DW-187: startup skill warnings stay off the terminal; they are buffered with the startup agent
+            // warnings, so they drain into the new session log when _mcpDiagnostics binds.
+            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(_earlyDiagnostics));
             if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
                 prompts: _prompts);
@@ -1693,8 +1693,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _contextWarning.Rearm();
             committed = true;
             // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
-            // session's log; skill warnings replay before agent warnings, matching discovery order.
-            LogDeferredWarnings(deferred, SkillWarningSink(_diagnostics), AgentWarningSink(_diagnostics));
+            // session's log only (DW-187); skill warnings replay before agent warnings, matching discovery order.
+            LogDeferredWarnings(deferred);
 
             _mcpDiagnostics.Bind(_diagnostics);
 
@@ -1910,7 +1910,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
     }
 
-    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) => DiscoverAgents(AgentWarningSink(diagnostics));
+    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) => DiscoverAgents(AgentWarningLog(diagnostics));
 
     private AgentTypeCatalog DiscoverAgents(Action<string> warning) =>
         AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, warning);
@@ -1919,18 +1919,20 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools,
         SkillCatalog skills, IHookDiagnostics? diagnostics) =>
         agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name),
-            AgentWarningSink(diagnostics));
+            AgentWarningLog(diagnostics));
 
-    private Action<string> AgentWarningSink(IHookDiagnostics? diagnostics) => message =>
-    {
-        _terminal.WriteError(message);
+    // DW-187: discovery and reference warnings are written to the session log only, never to the terminal.
+    private static Action<string> AgentWarningLog(IHookDiagnostics? diagnostics) => message =>
         diagnostics?.Write("agent-warning", new { message });
-    };
+
+    private static Action<string> SkillWarningLog(IHookDiagnostics? diagnostics) => message =>
+        diagnostics?.Write("skill-warning", new { message });
 
     private SkillCatalog DiscoverSkills(Action<string> warning) =>
         SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, warning);
 
-    // A Skill call can warn while sibling calls run, so the warning takes the tool activity lock (FR21).
+    // The Skill tool's body-size warning only: it is printed and logged. A Skill call can warn while sibling calls
+    // run, so the warning takes the tool activity lock (FR21).
     private Action<string> SkillWarningSink(IHookDiagnostics? diagnostics) => message =>
     {
         _toolActivity.WriteStatus(message);
@@ -1990,17 +1992,17 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Records the adopted parts' warnings in the current session's log: the map failure first, then skill warnings,
-    /// then agent and reference warnings, matching discovery order. The sinks default to log-only (the background load
-    /// must not write to the terminal); a resume passes the terminal-and-log sinks.
+    /// then agent and reference warnings, matching discovery order. Nothing is written to the terminal, for the
+    /// background load and for a resume alike (DW-187).
     /// </summary>
-    private void LogDeferredWarnings(DeferredParts parts, Action<string>? skillWarning = null, Action<string>? agentWarning = null)
+    private void LogDeferredWarnings(DeferredParts parts)
     {
         if (parts.RepoMapFailure is not null)
         {
             WriteRepoMapFailure(_diagnostics, parts.RepoMapFailure);
         }
-        skillWarning ??= message => _diagnostics.Write("skill-warning", new { message });
-        agentWarning ??= message => _diagnostics.Write("agent-warning", new { message });
+        var skillWarning = SkillWarningLog(_diagnostics);
+        var agentWarning = AgentWarningLog(_diagnostics);
         foreach (string warning in parts.SkillWarnings) skillWarning(warning);
         foreach (string warning in parts.AgentWarnings) agentWarning(warning);
     }

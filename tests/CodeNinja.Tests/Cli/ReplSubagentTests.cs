@@ -1997,12 +1997,11 @@ public sealed class ReplSubagentTests : IDisposable
         using var repl = Create(parent, [child], AgentMode.Edit);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("parent-model", child.Requests[0].GetProperty("model").GetString());
-        Assert.Contains("unknown model profile 'sonnet'", _stderr.ToString());
+        Assert.DoesNotContain("unknown model profile", _stderr.ToString());
         Assert.True(File.Exists(Path.Combine(Project, ".agents", "plans", "plan.md")));
         Assert.False(File.Exists(Path.Combine(Project, "outside.txt")));
         Assert.Contains("plan mode", Result(child.Requests[1]));
-        string log = File.ReadAllText(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"));
-        Assert.Contains("agent-warning", log);
+        Assert.Contains("unknown model profile 'sonnet'", Assert.Single(AgentWarnings(repl.Session.SessionId)));
     }
 
     [Theory]
@@ -2033,24 +2032,24 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(new { description = "broken", prompt = "task", subagent_type = "broken" }));
         var child = new Handler(Text("child done"));
         using var repl = Create(parent, [child], AgentMode.Edit);
-        string stderr = _stderr.ToString();
-        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown tool 'Bash(git:*)'"));
-        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown tool 'read'"));
-        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown skill 'missing'"));
-        Assert.DoesNotContain("agent type 'valid'", stderr);
-        Assert.DoesNotContain("'Read'", stderr);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        // DW-187: reference warnings are in the session log only.
+        string stderr = _stderr.ToString();
+        Assert.DoesNotContain("unknown tool", stderr);
+        Assert.DoesNotContain("unknown skill", stderr);
         Assert.Single(child.Requests);
         Assert.Contains("CUSTOM TYPE BODY", Prefix(child.Requests[0]));
-        var warnings = Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
-            .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
-            .Select(line => line.GetProperty("message").GetString()!).ToArray();
+        var warnings = AgentWarnings(repl.Session.SessionId);
         Assert.Equal(3, warnings.Length);
-        Assert.Contains(warnings, message => message.Contains("unknown skill 'missing'"));
+        Assert.Single(warnings, message => message.Contains("unknown tool 'Bash(git:*)'"));
+        Assert.Single(warnings, message => message.Contains("unknown tool 'read'"));
+        Assert.Single(warnings, message => message.Contains("unknown skill 'missing'"));
+        Assert.DoesNotContain(warnings, message => message.Contains("agent type 'valid'"));
+        Assert.DoesNotContain(warnings, message => message.Contains("'Read'"));
     }
 
     [Fact]
-    public async Task UnknownTypeReferencesWarnOnResumeOfADeferredRepl()
+    public async Task UnknownTypeReferencesAreLoggedOnResumeOfADeferredRepl()
     {
         string id;
         using (var first = Create(new Handler(Text("first")), []))
@@ -2060,15 +2059,13 @@ public sealed class ReplSubagentTests : IDisposable
         }
         WriteAgentType("broken", "tools: [Nope, Nope]\nskills: [missing]\n");
         using var resumed = Create(new Handler(), [new Handler()], defer: true);
-        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.Empty(AgentWarnings(id));
         Assert.True(await resumed.ResumeAsync(id, null));
-        string stderr = _stderr.ToString();
-        Assert.Single(stderr.Split('\n'), line => line.Contains("agent type 'broken'") && line.Contains("unknown tool 'Nope'"));
-        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown skill 'missing'"));
-        var warnings = Lines(Path.Combine(Sessions, id + ".log.jsonl"))
-            .Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
-            .Select(line => line.GetProperty("message").GetString()!).ToArray();
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.DoesNotContain("unknown skill", _stderr.ToString());
+        var warnings = AgentWarnings(id);
         Assert.Equal(2, warnings.Length);
+        Assert.Contains("agent type 'broken'", warnings[0]);
         Assert.Contains("unknown tool 'Nope'", warnings[0]);
         Assert.Contains("unknown skill 'missing'", warnings[1]);
     }
@@ -2141,8 +2138,10 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Contains("ORIGINAL BODY", Prefix(oldChild.Requests[0]));
         Assert.Contains("Original metadata", parent.Requests[0].GetProperty("tools").GetRawText());
         Assert.True(await repl.ResumeAsync(id, null));
-        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains("unknown tool 'Nope'"));
-        Assert.Single(_stderr.ToString().Split('\n'), line => line.Contains("unknown skill 'missing'"));
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
+        Assert.DoesNotContain("unknown skill", _stderr.ToString());
+        Assert.Single(AgentWarnings(id), message => message.Contains("unknown tool 'Nope'"));
+        Assert.Single(AgentWarnings(id), message => message.Contains("unknown skill 'missing'"));
         Assert.NotEqual(originalTools, PrefixHashes.Compute(repl.Tools, "", "").Tools);
         Assert.Equal(0, await repl.RunOneShotAsync("new"));
         Assert.Contains("UPDATED BODY", Prefix(newChild.Requests[0]));
@@ -2161,14 +2160,6 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("outgoing"));
         string outgoingId = repl.Session.SessionId;
         WriteAgentType("ghostly", "model: ghost\ntools: [Nope]\n");
-        string[] AgentWarnings(string sessionId)
-        {
-            string logPath = Path.Combine(Sessions, sessionId + ".log.jsonl");
-            return File.Exists(logPath)
-                ? Lines(logPath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
-                    .Select(line => line.GetProperty("message").GetString()!).ToArray()
-                : [];
-        }
         // DW-89: fail after discovery, before the commit point.
         var factoryField = typeof(Repl).GetField("_clientFactory", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var originalFactory = factoryField.GetValue(repl);
@@ -2182,14 +2173,25 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Empty(AgentWarnings(outgoingId));
         factoryField.SetValue(repl, originalFactory);
         Assert.True(await repl.ResumeAsync(id, null));
-        string stderr = _stderr.ToString();
-        Assert.Single(stderr.Split('\n'), line => line.Contains("unknown model profile 'ghost'"));
-        Assert.Single(stderr.Split('\n'), line => line.Contains("agent type 'ghostly'") && line.Contains("unknown tool 'Nope'"));
+        // DW-187: after the commit point the warnings are in the resumed session's log only.
+        Assert.DoesNotContain("unknown model profile", _stderr.ToString());
+        Assert.DoesNotContain("unknown tool", _stderr.ToString());
         var warnings = AgentWarnings(id);
         Assert.Equal(2, warnings.Length);
         Assert.Contains("unknown model profile 'ghost'", warnings[0]);
+        Assert.Contains("agent type 'ghostly'", warnings[1]);
         Assert.Contains("unknown tool 'Nope'", warnings[1]);
         Assert.Empty(AgentWarnings(outgoingId));
+    }
+
+    /// <summary>The <c>agent-warning</c> messages in a session's diagnostics log, in order; empty without a log.</summary>
+    private string[] AgentWarnings(string sessionId)
+    {
+        string logPath = Path.Combine(Sessions, sessionId + ".log.jsonl");
+        return File.Exists(logPath)
+            ? Lines(logPath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "agent-warning")
+                .Select(line => line.GetProperty("message").GetString()!).ToArray()
+            : [];
     }
 
     private sealed class CallbackExecutor(Func<string, JsonElement, CancellationToken, Task> callback, string output = "{}") : IHookProcessExecutor

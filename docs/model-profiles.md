@@ -18,7 +18,8 @@ is needed only when that profile is used. With no profile chosen (no `--profile`
 settings file), a new session uses `GLM-5.3`, the default, when `ZHIPU_API_KEY` is set. Otherwise it uses the first
 usable profile of `GLM-5.3`, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`,
 `fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8` and `chatgpt/gpt-6.1-sol`, in that order,
-and prints `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` on stderr (or
+and writes `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` as the `message` field of
+a `startup-note` record in the session diagnostics log (`<sessionId>.log.jsonl`), not to the terminal (or
 `there is no usable ChatGPT sign-in for 'GLM-5.3'` in place of `<VAR> is not set for 'GLM-5.3'` when a settings file
 replaces `GLM-5.3` with a `provider.auth: "chatgpt"` profile and there is no sign-in). Usable means every `${VAR}` the
 profile references is set and, for a `provider.auth: "chatgpt"` profile, there is a ChatGPT sign-in to try; it is
