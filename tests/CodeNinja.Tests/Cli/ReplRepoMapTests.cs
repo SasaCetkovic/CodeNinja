@@ -140,7 +140,7 @@ public sealed class ReplRepoMapTests : IDisposable
         Assert.Contains("Project instruction", prefix);
         Assert.Contains($"{kind} {name}\n", repl.Session.RepoMap.Text);
         Assert.EndsWith("\n\n" + repl.Session.RepoMap.Text, prefix);
-        Assert.InRange(repl.Session.RepoMap.TokenUpperBound, 1, 4096);
+        Assert.InRange(repl.Session.RepoMap.EstimatedTokens, 1, 4096);
         repl.Dispose();
         var header = Lines(repl.SessionFilePath)[0];
         Assert.Equal(PrefixHashes.Hash(repl.Session.RepoMap.Text), header.GetProperty("prefix").GetProperty("repoMap").GetString());

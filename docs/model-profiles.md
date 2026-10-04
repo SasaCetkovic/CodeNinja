@@ -10,6 +10,10 @@ built-in tuning unless it is overridden too.
 Pick a profile with `--profile <name>` or `defaultProfile` (the default stays `GLM-5.3`). `codeninja profiles` lists
 them. A settings file that defines a profile with the same name replaces the built-in one as a whole.
 
+A profile holds the fields of one model on one provider. Settings outside `profiles` apply to every profile. One
+example is `codeIntel.repoMapTokens`, the size of the repository map in tokens by CodeNinja's estimate (default `4096`,
+`0` or less turns the map off). See the [settings table](../README.md#settings) in the README.
+
 ## Profiles
 
 Model-level tuning, shared by both profiles of a model:

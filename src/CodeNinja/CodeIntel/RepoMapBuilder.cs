@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeNinja.Config;
 
 namespace CodeNinja.CodeIntel;
 
@@ -10,6 +11,7 @@ namespace CodeNinja.CodeIntel;
 /// Each node's outgoing weight is normalized by its resolved reference count, so mass removed by down-weighting
 /// returns to teleportation instead of being re-concentrated on the remaining edges (DW-48).
 /// PageRank uses damping 0.85, personalized teleportation and dangling redistribution de-prioritizing test files.
+/// The rendered map is sized in estimated tokens (<see cref="TokenEstimator"/>), not bytes.
 /// </summary>
 public sealed class RepoMapBuilder
 {
@@ -22,6 +24,13 @@ public sealed class RepoMapBuilder
         _parser = parser ?? new CodeParser();
     }
 
+    /// <summary>
+    /// Renders the ranked map within <paramref name="tokenBudget"/> estimated tokens (<see cref="TokenEstimator"/>):
+    /// the heading plus every included line never exceeds it. Lines go in rank order; a line that does not fit is
+    /// skipped, and later, shorter lines may still fit. The blank line that joins the map to the system message is not
+    /// part of its size. A budget of 0 or less reads no file; it, and a map where no line fits, give
+    /// <see cref="RepoMapSnapshot.Empty"/>.
+    /// </summary>
     public async Task<RepoMapSnapshot> BuildAsync(string projectRoot, IEnumerable<string> files,
         int tokenBudget, CancellationToken cancellationToken = default)
     {
@@ -134,7 +143,7 @@ public sealed class RepoMapBuilder
 
         const string heading = "Repository map (one-based line:column):\n";
         var text = new StringBuilder(heading);
-        var bytes = Encoding.UTF8.GetByteCount(heading) + 2;
+        long bytes = Encoding.UTF8.GetByteCount(heading);
         var included = new List<RepoMapEntry>();
         foreach (var entry in entries)
         {
@@ -143,7 +152,7 @@ public sealed class RepoMapBuilder
             var line = string.Create(CultureInfo.InvariantCulture,
                 $"{Escape(entry.RelativePath)}:{definition.NameLine}:{definition.NameRange.Start.Column + 1}: {Escape(definition.Kind)} {Escape(definition.Name)}\n");
             var lineBytes = Encoding.UTF8.GetByteCount(line);
-            if ((long)bytes + lineBytes > tokenBudget) continue;
+            if (TokenEstimator.FromUtf8ByteCount(bytes + lineBytes) > tokenBudget) continue;
             text.Append(line);
             bytes += lineBytes;
             included.Add(entry);

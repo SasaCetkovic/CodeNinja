@@ -107,7 +107,8 @@ public static class JevLimits
 
     /// <summary>
     /// Budget for the state plus the longest serialized question, in UTF-8 bytes. Bytes are a conservative upper bound
-    /// for tokens (the same proxy <c>RepoMapBuilder</c> uses), so this keeps well inside Jev's 32k-token limit.
+    /// for tokens, so this keeps well inside Jev's 32k-token limit. This hard request limit deliberately counts bytes, a
+    /// stricter bound than <c>TokenEstimator</c>.
     /// </summary>
     public const int MaxStateAndQuestionBytes = 32_000;
 

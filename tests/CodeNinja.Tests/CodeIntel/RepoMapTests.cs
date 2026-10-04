@@ -1,5 +1,6 @@
 using System.Text;
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 
 namespace CodeNinja.Tests.CodeIntel;
 
@@ -39,7 +40,7 @@ public sealed class RepoMapTests : IDisposable
         var entry = Assert.Single(map.Entries, e => e.Definition.Name == name);
         Assert.Contains($"source{extension}:{entry.Definition.NameLine}:{entry.Definition.NameRange.Start.Column + 1}:", map.Text);
         Assert.DoesNotContain(_root, map.Text);
-        Assert.InRange(map.TokenUpperBound, 1, 1024);
+        Assert.InRange(map.EstimatedTokens, 1, 1024);
         Assert.True(map.Text.EndsWith('\n'));
     }
 
@@ -101,7 +102,7 @@ public sealed class RepoMapTests : IDisposable
         Assert.Equal(["Target", "Inner", "Outer"], map.Entries.Select(e => e.Definition.Name));
         Assert.True(map.Entries[0].Rank > map.Entries[1].Rank);
         var lines = map.Text.Split('\n');
-        var firstEntryBudget = Encoding.UTF8.GetByteCount(lines[0] + "\n" + lines[1] + "\n") + 2;
+        var firstEntryBudget = TokenEstimator.Estimate(lines[0] + "\n" + lines[1] + "\n");
         var trimmed = await builder.BuildAsync(_root, [path], firstEntryBudget);
         Assert.Equal("Target", Assert.Single(trimmed.Entries).Definition.Name);
     }
@@ -134,17 +135,19 @@ public sealed class RepoMapTests : IDisposable
     }
 
     [Fact]
-    public async Task UnicodeAndAllFormattingFitTheConservativeBoundWithOnlyCompleteEntries()
+    public async Task UnicodeAndAllFormattingFitTheTokenBudgetWithOnlyCompleteEntries()
     {
         var path = Write("目录/é.py", "# 😀\r\ndef café(): pass\r\ndef other(): café()\r\n");
         var builder = new RepoMapBuilder();
         var full = await builder.BuildAsync(_root, [path], 10000);
         Assert.Contains("目录/é.py:2:5: function café\n", full.Text);
-        Assert.Equal(Encoding.UTF8.GetByteCount(full.Text) + 2, full.TokenUpperBound);
-        for (var budget = 0; budget <= full.TokenUpperBound + 1; budget++)
+        // UTF-8 bytes, not chars: 目 and 录 count 3 bytes each and é counts 2.
+        Assert.Equal((Encoding.UTF8.GetByteCount(full.Text) + 3) / 4, full.EstimatedTokens);
+        Assert.Equal(TokenEstimator.Estimate(full.Text), full.EstimatedTokens);
+        for (var budget = 0; budget <= full.EstimatedTokens + 1; budget++)
         {
             var map = await builder.BuildAsync(_root, [path], budget);
-            Assert.InRange(map.TokenUpperBound, 0, budget);
+            Assert.InRange(map.EstimatedTokens, 0, budget);
             if (map.Entries.Count == 0) Assert.Equal(string.Empty, map.Text);
             else
             {
@@ -154,9 +157,51 @@ public sealed class RepoMapTests : IDisposable
                 Assert.All(map.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries), line => Assert.Contains(line + "\n", full.Text));
             }
         }
-        Assert.Equal(full.Text, (await builder.BuildAsync(_root, [path], full.TokenUpperBound)).Text);
-        Assert.NotEmpty((await builder.BuildAsync(_root, [path], full.TokenUpperBound - 1)).Entries);
-        Assert.True((await builder.BuildAsync(_root, [path], full.TokenUpperBound - 1)).Entries.Count < full.Entries.Count);
+        Assert.Equal(full.Text, (await builder.BuildAsync(_root, [path], full.EstimatedTokens)).Text);
+        var tighter = await builder.BuildAsync(_root, [path], full.EstimatedTokens - 1);
+        Assert.NotEmpty(tighter.Entries);
+        Assert.True(tighter.Entries.Count < full.Entries.Count);
+    }
+
+    [Fact]
+    public async Task BudgetCountsEstimatedTokensNotBytes()
+    {
+        var path = Write("source.py", "def Alpha(): pass\ndef Beta(): pass\ndef Gamma(): Alpha(); Beta()\n");
+        var builder = new RepoMapBuilder();
+        var full = await builder.BuildAsync(_root, [path], 10000);
+        Assert.Equal(3, full.Entries.Count);
+        var map = await builder.BuildAsync(_root, [path], full.EstimatedTokens);
+        Assert.Equal(full.Text, map.Text);
+        // A byte budget this size would not even fit the heading.
+        Assert.True(Encoding.UTF8.GetByteCount(map.Text) > full.EstimatedTokens);
+        Assert.InRange(Encoding.UTF8.GetByteCount(map.Text), 4 * full.EstimatedTokens - 3, 4 * full.EstimatedTokens);
+    }
+
+    [Fact]
+    public async Task AHigherRankedLineThatDoesNotFitIsSkippedForALaterShorterOne()
+    {
+        var path = Write("source.py", "def LongCentralDefinitionName(): pass\ndef S(): LongCentralDefinitionName()\n");
+        var builder = new RepoMapBuilder();
+        var full = await builder.BuildAsync(_root, [path], 10000);
+        Assert.Equal(["LongCentralDefinitionName", "S"], full.Entries.Select(e => e.Definition.Name));
+        var lines = full.Text.Split('\n');
+        var budget = TokenEstimator.Estimate(lines[0] + "\n" + lines[2] + "\n");
+        Assert.True(TokenEstimator.Estimate(lines[0] + "\n" + lines[1] + "\n") > budget);
+        var map = await builder.BuildAsync(_root, [path], budget);
+        Assert.Equal("S", Assert.Single(map.Entries).Definition.Name);
+        Assert.DoesNotContain("LongCentralDefinitionName", map.Text);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    [InlineData(10)]
+    public async Task BudgetsThatFitNoEntryProduceAnEmptyMap(int budget)
+    {
+        // The heading is 40 bytes, 10 tokens: 1..9 cannot hold it, and 10 holds it but no entry line.
+        Assert.Equal(10, TokenEstimator.Estimate("Repository map (one-based line:column):\n"));
+        var path = Write("source.py", "def Target(): pass\n");
+        Assert.Same(RepoMapSnapshot.Empty, await new RepoMapBuilder().BuildAsync(_root, [path], budget));
     }
 
     [Theory]
