@@ -149,7 +149,6 @@ public sealed class ChatGptProfileCliTests : IDisposable
                 "  - chatgpt/gpt-6.1-sol:",
                 "      Model ID: gpt-6.1-sol",
                 "      Provider Endpoint: https://chatgpt.com/backend-api/codex",
-                "      Provider ApiKey: ",
                 "      Provider Auth: chatgpt",
                 "      Needs: codeninja login chatgpt",
                 "      Protocol: responses",

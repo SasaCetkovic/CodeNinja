@@ -269,7 +269,11 @@ public static class CommandLineBuilder
             WriteLabelled($"  - {name}:");
             WriteLabelled($"      Model ID: {profile.ModelId}");
             WriteLabelled($"      Provider Endpoint: {profile.Provider?.Endpoint}");
-            WriteLabelled($"      Provider ApiKey: {RedactSecret(profile.Provider?.ApiKey ?? profile.ApiKey)}");
+            // A profile with no key (every chatgpt-auth profile) gets no line rather than a blank one.
+            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
+            {
+                WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
+            }
             if (profile.Provider?.Auth is { } auth)
             {
                 WriteLabelled($"      Provider Auth: {auth}");

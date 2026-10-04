@@ -474,7 +474,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfilesCommand_ProfileWithoutKeyPrintsEmptyApiKey()
+    public void Program_ProfilesCommand_ProfileWithoutKeyOmitsApiKeyLine()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_nokey_" + Guid.NewGuid().ToString("N"));
         string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
@@ -501,8 +501,14 @@ public sealed class CommandLineProfileTests : IDisposable
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
-            string noKeyBlock = output[output.IndexOf("no-key:", StringComparison.Ordinal)..];
-            Assert.Contains("Provider ApiKey: " + Environment.NewLine, noKeyBlock);
+            // Built-in profiles are listed too, so cut the block at the next profile header.
+            const string header = "  - no-key:";
+            int start = output.IndexOf(header, StringComparison.Ordinal);
+            Assert.True(start >= 0, output);
+            int next = output.IndexOf(Environment.NewLine + "  - ", start + header.Length, StringComparison.Ordinal);
+            string noKeyBlock = next < 0 ? output[start..] : output[start..next];
+            Assert.Contains("Model ID: no-key-model", noKeyBlock);
+            Assert.DoesNotContain("Provider ApiKey", noKeyBlock);
         }
         finally
         {
