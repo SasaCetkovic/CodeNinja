@@ -179,6 +179,79 @@ public class SettingsPrecedenceAndMergeTests
         Assert.True(merged.Profiles.ContainsKey("Qwen3.8"));
     }
 
+    private static Settings ProfileSettings(params (string Name, string ModelId)[] profiles) =>
+        new(Profiles: profiles.ToDictionary(p => p.Name, p => new Profile(ModelId: p.ModelId)));
+
+    // DW-177: a case-only override takes the higher tier's spelling as well as its value.
+    [Fact]
+    public void MergeSettings_CaseOnlyProfileOverride_KeepsTheHigherTiersSpelling()
+    {
+        var merged = SettingsLoader.MergeSettings(
+            ProfileSettings(("Kimi K3", "lower")),
+            ProfileSettings(("KIMI K3", "higher")));
+
+        var entry = Assert.Single(merged.Profiles!);
+        Assert.Equal("KIMI K3", entry.Key);
+        Assert.Equal("higher", entry.Value.ModelId);
+        Assert.Equal("higher", merged.Profiles!["kimi k3"].ModelId);
+        Assert.Equal("higher", merged.Profiles["Kimi K3"].ModelId);
+    }
+
+    // DW-177: across three tiers, merged lowest first, the top tier decides the spelling.
+    [Fact]
+    public void MergeSettings_CaseOnlyProfileOverrideAcrossThreeTiers_KeepsTheTopTiersSpelling()
+    {
+        var merged = SettingsLoader.MergeSettings(
+            SettingsLoader.MergeSettings(
+                ProfileSettings(("Kimi K3", "lower")),
+                ProfileSettings(("KIMI K3", "middle"))),
+            ProfileSettings(("kimi k3", "top")));
+
+        var entry = Assert.Single(merged.Profiles!);
+        Assert.Equal("kimi k3", entry.Key);
+        Assert.Equal("top", entry.Value.ModelId);
+        Assert.Equal("top", merged.Profiles!["KIMI K3"].ModelId);
+    }
+
+    // DW-177: the same spelling in both tiers stays one entry with the higher value.
+    [Fact]
+    public void MergeSettings_SameSpellingProfileOverride_KeepsTheSpellingAndTakesTheHigherValue()
+    {
+        var merged = SettingsLoader.MergeSettings(
+            ProfileSettings(("GLM-5.3", "lower")),
+            ProfileSettings(("GLM-5.3", "higher")));
+
+        var entry = Assert.Single(merged.Profiles!);
+        Assert.Equal("GLM-5.3", entry.Key);
+        Assert.Equal("higher", entry.Value.ModelId);
+    }
+
+    // DW-177: a profile only the lower tier defines keeps its spelling and value.
+    [Fact]
+    public void MergeSettings_ProfileOnlyInLowerTier_KeepsTheLowerTiersSpelling()
+    {
+        var merged = SettingsLoader.MergeSettings(
+            ProfileSettings(("Kimi K3", "lower")),
+            ProfileSettings(("GLM-5.3", "other")));
+
+        Assert.Equal(2, merged.Profiles!.Count);
+        Assert.Contains("Kimi K3", merged.Profiles.Keys);
+        Assert.Contains("GLM-5.3", merged.Profiles.Keys);
+        Assert.Equal("lower", merged.Profiles["kimi k3"].ModelId);
+        Assert.Equal("other", merged.Profiles["glm-5.3"].ModelId);
+    }
+
+    // DW-177: taking the higher tier's spelling does not move the profile; listings and Jev candidates follow this order.
+    [Fact]
+    public void MergeSettings_CaseOnlyProfileOverride_KeepsTheProfilesPosition()
+    {
+        var merged = SettingsLoader.MergeSettings(
+            ProfileSettings(("GLM-5.3", "a"), ("Kimi K3", "lower"), ("Qwen3.8", "c")),
+            ProfileSettings(("KIMI K3", "higher")));
+
+        Assert.Equal(["GLM-5.3", "KIMI K3", "Qwen3.8"], merged.Profiles!.Keys);
+    }
+
     [Fact]
     public void ComponentReadsTypedSlice_WithoutSecondParser()
     {

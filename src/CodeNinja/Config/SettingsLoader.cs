@@ -1390,7 +1390,8 @@ public static class SettingsLoader
 
     /// <summary>
     /// Merges high-precedence settings over low-precedence settings according to AD-13.
-    /// Objects merge key by key, lists replace, and a profile replaces as a whole by name.
+    /// Objects merge key by key, lists replace, and a profile replaces as a whole by name. Profile names match
+    /// case-insensitively, and the merged name takes the higher tier's spelling.
     /// </summary>
     public static Settings MergeSettings(Settings lower, Settings higher)
     {
@@ -1459,7 +1460,10 @@ public static class SettingsLoader
         {
             foreach (var kvp in higher)
             {
-                // Profile replaces as a whole by name (AD-13)
+                // Profile replaces as a whole by name (AD-13). Names match case-insensitively, and the higher tier's
+                // spelling wins: the indexer alone would replace the value but keep the lower tier's key, so the
+                // existing entry is removed first.
+                result.Remove(kvp.Key);
                 result[kvp.Key] = kvp.Value;
             }
         }

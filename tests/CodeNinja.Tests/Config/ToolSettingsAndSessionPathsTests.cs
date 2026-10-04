@@ -256,6 +256,19 @@ public class ToolSettingsAndSessionPathsTests
         Assert.Equal("/home/u/.local/state/codeninja/sessions/-r-6588117f7b51", folder);
     }
 
+    // DW-181: a relative XDG_STATE_HOME is ignored (the XDG spec), so sessions never land under the current folder.
+    [Theory]
+    [InlineData("relative/state")]
+    [InlineData("./state")]
+    [InlineData("state")]
+    [InlineData("~/state")]
+    [InlineData(" ")]
+    public void SessionFolder_RelativeOrBlankXdgStateHome_FallsBackToLocalState(string xdgStateHome)
+    {
+        string folder = SessionPaths.GetSessionFolder("/r", xdgStateHome: xdgStateHome, home: "/home/u");
+        Assert.Equal("/home/u/.local/state/codeninja/sessions/-r-6588117f7b51", folder);
+    }
+
     [Theory]
     [InlineData("/home/u/my.repo", "/home/u/my-repo")]
     [InlineData("/a/b-c", "/a/b/c")]

@@ -472,7 +472,9 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
   `tools.maxIterations` and a project file that sets `tools.maxResultChars` together give both.
 - Scalars and lists replace. A higher `tools.bash.readOnlyPrefixes` replaces the lower list rather than extending it.
 - `profiles.<name>` and `mcp.servers.<name>` replace whole definitions by name, matched case-insensitively. No field
-  of the lower definition is kept.
+  of the lower definition is kept. A profile whose name differs only in case from a lower layer's takes the highest
+  layer's spelling, so a project `KIMI K3` over the built-in `Kimi K3` is listed and named in messages as `KIMI K3`.
+  An MCP server keeps the lowest layer's spelling instead (see [docs/mcp.md](docs/mcp.md)).
 - Hook lists are the exception to list replacement. For each event they concatenate, the higher layer's entries
   first, then the lower layers'.
 - `search.sensitiveFiles` is the other exception. The lists of all layers are joined, the lower layer's patterns
@@ -893,7 +895,8 @@ When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code
 
 The full output is saved in the session folder,
 `<$XDG_STATE_HOME or ~/.local/state>/codeninja/sessions/<sanitized project root>-<hash12>` (see
-[docs/jev.md](docs/jev.md#decision-log) for the sanitizing), as `<sessionId>.spill/<callId>.txt`, or
+[docs/jev.md](docs/jev.md#decision-log) for the sanitizing; `~/.local/state` is used when `XDG_STATE_HOME` is unset,
+blank or a relative path), as `<sessionId>.spill/<callId>.txt`, or
 `<sessionId>.spill/<callId>-<uuid>.txt` when that name is taken. CodeNinja does not delete spill files. When the
 output cannot be saved, the line ends `full output could not be saved: <reason>]` instead. `Bash` keeps at most the
 first 1,000,000 characters of its output and appends `[output capped: further output discarded]`, so its spill file

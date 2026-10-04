@@ -744,6 +744,38 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.DoesNotContain("'kimi k3'", result.Stderr);
     }
 
+    // DW-177: a project profile keyed in a different case than the built-in it replaces is named with the project's
+    // spelling, not the built-in's.
+    [Fact]
+    public void Program_ProjectProfileInDifferentCaseThanBuiltIn_NamesProjectSpelling()
+    {
+        string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(unsetVar, null);
+        string settingsJson = KimiK3WithUnsetKeySettings(unsetVar).Replace("\"Kimi K3\"", "\"KIMI K3\"");
+
+        var result = RunInProject(settingsJson, ["--profile", "kimi k3", "--prompt", "hi"], out _);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'KIMI K3' is not set.", result.Stderr);
+        Assert.DoesNotContain("'Kimi K3'", result.Stderr);
+        Assert.DoesNotContain("'kimi k3'", result.Stderr);
+    }
+
+    // DW-177: the listing shows a case-only project override once, under the project's spelling.
+    [Fact]
+    public void Program_ListProfiles_ProjectProfileInDifferentCaseThanBuiltIn_ListsProjectSpellingOnce()
+    {
+        string settingsJson = """{ "profiles": { "KIMI K3": { "modelId": "project-kimi" } } }""";
+
+        var result = RunInProject(settingsJson, ["--list-profiles"], out _);
+
+        Assert.Equal(0, result.ExitCode);
+        var lines = Lines(result.Stdout);
+        Assert.Single(lines, line => line == "  - KIMI K3:");
+        Assert.DoesNotContain("  - Kimi K3:", lines);
+        Assert.Contains("      Model ID: project-kimi", lines);
+    }
+
     // DW-160: a defaultProfile in a different case than its settings key names the key in the unset-variable error,
     // on the one-shot and the interactive startup path.
     [Theory]

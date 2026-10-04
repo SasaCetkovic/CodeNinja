@@ -6,6 +6,9 @@ namespace CodeNinja.Config;
 /// <summary>
 /// Resolves where session data for a project lives (AD-13):
 /// <c>&lt;$XDG_STATE_HOME or ~/.local/state&gt;/codeninja/sessions/&lt;sanitized project root&gt;-&lt;hash12&gt;</c>.
+/// <c>~/.local/state</c> is used when <c>XDG_STATE_HOME</c> is unset, blank or not an absolute path (the XDG spec says
+/// a relative value is ignored, and it would otherwise put session files under the current folder), the same rule as
+/// <see cref="AuthPaths.CodeNinjaAuthFile"/>.
 /// The hash suffix keeps distinct roots that sanitize to the same string in separate folders.
 /// </summary>
 public static class SessionPaths
@@ -15,7 +18,7 @@ public static class SessionPaths
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
 
         string? stateHome = xdgStateHome ?? Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        if (string.IsNullOrWhiteSpace(stateHome))
+        if (string.IsNullOrWhiteSpace(stateHome) || !Path.IsPathFullyQualified(stateHome))
         {
             string userHome = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             stateHome = Path.Combine(userHome, ".local", "state");
