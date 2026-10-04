@@ -28,6 +28,7 @@ public sealed class PromptCommandTests : IDisposable
     private string Project => Path.Combine(_root, "project");
     // The space checks that paths reach the editor, and every other consumer, as one argument.
     private string UserRoot => Path.Combine(_root, "user root");
+    private string StateHome => Path.Combine(_root, "state");
     private string UserPrompts => Path.Combine(UserRoot, "config", "codeninja", "prompts");
     private string ProjectPrompts => Path.Combine(Project, ".codeninja", "prompts");
 
@@ -36,7 +37,7 @@ public sealed class PromptCommandTests : IDisposable
         Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
         WriteSettings(promptVariant: null);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", Path.Combine(_root, "state"));
+        Environment.SetEnvironmentVariable("XDG_STATE_HOME", StateHome);
         Environment.SetEnvironmentVariable("VISUAL", null);
         Environment.SetEnvironmentVariable("EDITOR", null);
     }
@@ -78,7 +79,8 @@ public sealed class PromptCommandTests : IDisposable
     private ProgramHarness.Result Run(params string[] args) => ProgramHarness.Run(args, userRoot: UserRoot);
 
     private ProgramHarness.Result RunSession(List<string> systemMessages, string[] args, IReadOnlyList<string>? typedLines = null) =>
-        ProgramHarness.Run(args, typedLines, _ => new CapturingClient(systemMessages), userRoot: UserRoot);
+        ProgramHarness.Run(args, typedLines, _ => new CapturingClient(systemMessages), userRoot: UserRoot,
+            stateHome: StateHome);
 
     private string Script(string name, string body)
     {

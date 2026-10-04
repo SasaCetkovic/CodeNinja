@@ -67,7 +67,7 @@ public sealed class ProgramInteractiveTests : IDisposable
     private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
 
     private ProgramHarness.Result Run(string[] args, params string[] typedLines) =>
-        ProgramHarness.Run(args, typedLines, _ => _client);
+        ProgramHarness.Run(args, typedLines, _ => _client, stateHome: _stateHome);
 
     private string SeedSession(string mode)
     {
@@ -245,7 +245,7 @@ public sealed class ProgramInteractiveTests : IDisposable
 
         string id = SeedSession("ask");
 
-        var result = ProgramHarness.Run(["--resume", id]);
+        var result = ProgramHarness.Run(["--resume", id], stateHome: _stateHome);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains($"Resumed session {id}", result.Stdout);
@@ -282,6 +282,7 @@ public sealed class ProgramInteractiveTests : IDisposable
             Assert.Same(originalIn, Console.In);
             Assert.Same(originalOut, Console.Out);
             Assert.Same(originalErr, Console.Error);
+            Assert.Equal(_stateHome, Environment.GetEnvironmentVariable("XDG_STATE_HOME"));
         }
         finally
         {

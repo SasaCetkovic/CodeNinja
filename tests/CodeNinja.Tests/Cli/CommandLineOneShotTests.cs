@@ -480,7 +480,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         }
 
         // Test resume via codeninja --resume
-        var (resumeExit, resumeStdout, resumeStderr) = ProgramHarness.Run(["--resume"]);
+        var (resumeExit, resumeStdout, resumeStderr) = ProgramHarness.Run(["--resume"], stateHome: _stateHome);
         Assert.True(resumeExit == 0, resumeStderr);
     }
 

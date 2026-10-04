@@ -12,13 +12,18 @@ namespace CodeNinja.Tests.Cli;
 /// <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings or <c>~/.claude</c> (DW-154).
 /// This shadows a caller's own isolation during Run, so user files seeded at a fixture's
 /// <see cref="HermeticUserConfig.UserSettingsPath"/> or <see cref="HermeticUserConfig.Home"/> are read by direct Main
-/// calls only. When <c>XDG_STATE_HOME</c> is unset, sessions land under the run's temp HOME (<c>~/.local/state</c>) and
-/// are deleted with it, so callers that need sessions to outlive a run set <c>XDG_STATE_HOME</c>.
+/// calls only. Each run also points <c>XDG_STATE_HOME</c> at its root's <c>state</c> directory, so sessions never land in
+/// a state folder the developer exported (DW-163). The harness cannot tell a fixture's <c>XDG_STATE_HOME</c> from the
+/// developer's, so it overrides both: a caller that needs sessions to outlive a run passes its state folder as
+/// <c>stateHome</c>, and the run uses that instead (read it back through <see cref="SessionPaths.GetSessionFolder"/>).
 /// A caller that needs user files to outlive a run (the prompt folder, for example) passes <c>userRoot</c>: the run then
-/// isolates to that root's <c>home</c> and <c>config</c> directories and leaves the root in place.
+/// isolates to that root's <c>home</c>, <c>config</c> and <c>state</c> directories and leaves the root in place.
+/// The harness leaves <c>CODENINJA_PROJECT_ROOT</c> to the caller, who sets it to a temp project: otherwise Main resolves
+/// this checkout through git and loads its project tier and <c>.claude</c> hooks (DW-161).
 /// The raw bytes <c>prompt show</c> writes (through <see cref="Program.StandardOutputOverride"/>) are captured in
 /// <see cref="Result.RawStdout"/>, apart from the text in <see cref="Result.Stdout"/>.
-/// Every static and both variables are restored afterwards, also when Main throws, and the temp root is then deleted.
+/// Every static and all three variables are restored afterwards (an unset one is unset again), also when Main throws,
+/// and the temp root is then deleted.
 /// Callers belong to the <c>SequentialCli</c> collection.
 /// </summary>
 internal static class ProgramHarness
@@ -34,7 +39,8 @@ internal static class ProgramHarness
         IReadOnlyList<string>? typedLines = null,
         Func<Profile, IChatClient>? clientFactory = null,
         CancellationToken cancellationToken = default,
-        string? userRoot = null)
+        string? userRoot = null,
+        string? stateHome = null)
     {
         var originalIn = Console.In;
         var originalOut = Console.Out;
@@ -44,6 +50,7 @@ internal static class ProgramHarness
         var originalClientFactory = Program.ClientFactoryOverride;
         var originalCancellationTokenOverride = Program.CancellationTokenOverride;
         var originalStandardOutputOverride = Program.StandardOutputOverride;
+        var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
 
         using var stdin = new StringReader(string.Empty);
         using var stdout = new StringWriter();
@@ -55,6 +62,7 @@ internal static class ProgramHarness
 
         try
         {
+            Environment.SetEnvironmentVariable("XDG_STATE_HOME", stateHome ?? Path.Combine(userRoot, "state"));
             Console.SetIn(stdin);
             Console.SetOut(stdout);
             Console.SetError(stderr);
@@ -93,6 +101,7 @@ internal static class ProgramHarness
             Console.SetOut(originalOut);
             Console.SetError(originalErr);
             userConfig.Dispose();
+            Environment.SetEnvironmentVariable("XDG_STATE_HOME", originalStateHome);
             try
             {
                 if (ownsUserRoot) Directory.Delete(userRoot, recursive: true);

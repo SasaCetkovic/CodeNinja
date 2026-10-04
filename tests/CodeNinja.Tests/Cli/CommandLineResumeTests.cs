@@ -13,6 +13,7 @@ public sealed class CommandLineResumeTests : IDisposable
     private readonly string _projectRoot;
     private readonly string _stateHome;
     private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
+    private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
     private readonly HermeticUserConfig _userConfig;
 
     public CommandLineResumeTests()
@@ -35,7 +36,7 @@ public sealed class CommandLineResumeTests : IDisposable
 
     public void Dispose()
     {
-        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
         Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
         _userConfig.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
@@ -53,9 +54,9 @@ public sealed class CommandLineResumeTests : IDisposable
     }
 
     // TTY stdin and no terminal: the resume path validates, then skips the REPL because stdout is redirected.
-    private static (int ExitCode, string Stderr) RunMain(params string[] args)
+    private (int ExitCode, string Stderr) RunMain(params string[] args)
     {
-        var result = ProgramHarness.Run(args);
+        var result = ProgramHarness.Run(args, stateHome: _stateHome);
         return (result.ExitCode, result.Stderr);
     }
 

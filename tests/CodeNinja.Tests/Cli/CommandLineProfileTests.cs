@@ -10,16 +10,30 @@ namespace CodeNinja.Tests.Cli;
 public sealed class CommandLineProfileTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-cli-profile-" + Guid.NewGuid().ToString("N"));
+    private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
     private readonly HermeticUserConfig _userConfig;
 
     // The direct Program.Main calls below load settings: keep the developer's user tier and ~/.claude out (DW-154).
+    // A test that sets no project root of its own runs in the fixture's temp project, whose marker profile
+    // fixture-project-only shows that the listing read it rather than the checkout's project tier (DW-161).
     public CommandLineProfileTests()
     {
+        string project = Path.Combine(_root, "project");
+        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+        File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), """
+            {
+                "profiles": {
+                    "fixture-project-only": { "modelId": "fixture-project-model" }
+                }
+            }
+            """);
         _userConfig = new HermeticUserConfig(_root);
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
     }
 
     public void Dispose()
     {
+        Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
         _userConfig.Dispose();
         if (Directory.Exists(_root))
         {
@@ -45,15 +59,11 @@ public sealed class CommandLineProfileTests : IDisposable
                 }
             }
             """);
-        string project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
-        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         var originalOut = Console.Out;
         using var sw = new StringWriter();
         Console.SetOut(sw);
         try
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
-
             int exitCode = Program.Main(new[] { "profiles" });
 
             Assert.Equal(0, exitCode);
@@ -61,7 +71,6 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetOut(originalOut);
         }
     }
@@ -82,6 +91,7 @@ public sealed class CommandLineProfileTests : IDisposable
             Assert.Contains("DeepSeek-V4.1-Flash", output);
             Assert.Contains("Kimi K3", output);
             Assert.Contains("Qwen3.8", output);
+            Assert.Contains("  - fixture-project-only:", Lines(output));
         }
         finally
         {
@@ -103,6 +113,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Assert.Contains("GLM-5.3", output);
             Assert.Contains("DeepSeek-V4.1-Flash", output);
+            Assert.Contains("  - fixture-project-only:", Lines(output));
         }
         finally
         {
@@ -121,6 +132,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Directory.CreateDirectory(codeNinjaDir);
 
         var originalErr = Console.Error;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         using var swErr = new StringWriter();
         Console.SetError(swErr);
 
@@ -147,7 +159,7 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetError(originalErr);
             if (Directory.Exists(tempDir))
             {
@@ -164,6 +176,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Directory.CreateDirectory(codeNinjaDir);
 
         var originalErr = Console.Error;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         using var swErr = new StringWriter();
         Console.SetError(swErr);
 
@@ -187,7 +200,7 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetError(originalErr);
             if (Directory.Exists(tempDir))
             {
@@ -203,6 +216,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Directory.CreateDirectory(tempDir);
 
         var originalErr = Console.Error;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         using var swErr = new StringWriter();
         Console.SetError(swErr);
 
@@ -223,7 +237,7 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetError(originalErr);
             if (Directory.Exists(tempDir))
             {
@@ -257,6 +271,7 @@ public sealed class CommandLineProfileTests : IDisposable
         string codeNinjaDir = Path.Combine(projectRoot, ".codeninja");
         Directory.CreateDirectory(codeNinjaDir);
         var originalCheckerFactory = Program.EnvironmentCheckerFactoryOverride;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
 
         try
         {
@@ -272,7 +287,7 @@ public sealed class CommandLineProfileTests : IDisposable
         finally
         {
             Program.EnvironmentCheckerFactoryOverride = originalCheckerFactory;
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             if (Directory.Exists(tempDir))
             {
                 Directory.Delete(tempDir, true);
@@ -359,6 +374,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Directory.CreateDirectory(codeNinjaDir);
 
         var originalOut = Console.Out;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         using var sw = new StringWriter();
         Console.SetOut(sw);
 
@@ -425,7 +441,7 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetOut(originalOut);
             if (Directory.Exists(tempDir))
             {
@@ -449,6 +465,7 @@ public sealed class CommandLineProfileTests : IDisposable
             Assert.Contains("Provider ApiKey: ${ZHIPU_API_KEY}", output);
             Assert.Contains("preserve_thinking=True", output);
             Assert.DoesNotContain("[redacted]", output);
+            Assert.Contains("  - fixture-project-only:", Lines(output));
         }
         finally
         {
@@ -464,6 +481,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Directory.CreateDirectory(codeNinjaDir);
 
         var originalOut = Console.Out;
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         using var sw = new StringWriter();
         Console.SetOut(sw);
 
@@ -488,7 +506,7 @@ public sealed class CommandLineProfileTests : IDisposable
         }
         finally
         {
-            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", null);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             Console.SetOut(originalOut);
             if (Directory.Exists(tempDir))
             {

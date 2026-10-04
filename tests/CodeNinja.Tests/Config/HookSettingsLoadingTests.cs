@@ -287,6 +287,8 @@ public class HookSettingsLoadingTests
     public void Load_InvalidJsonInCodeNinjaSettings_ThrowsSettingsValidationException()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
+        string homeDir = Path.Combine(tempDir, "user_home");
+        string xdgDir = Path.Combine(tempDir, "xdg_config");
         string projectDir = Path.Combine(tempDir, "project");
 
         try
@@ -294,8 +296,10 @@ public class HookSettingsLoadingTests
             Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
             File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), "{ invalid-json-syntax }");
 
-            Assert.Throws<SettingsValidationException>(() =>
-                SettingsLoader.Load(projectRoot: projectDir));
+            var ex = Assert.Throws<SettingsValidationException>(() =>
+                SettingsLoader.Load(projectRoot: projectDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir));
+            Assert.Equal(Path.Combine(projectDir, ".codeninja", "settings.json"), ex.FilePath);
+            Assert.Equal("syntax", ex.Key);
         }
         finally
         {
@@ -310,6 +314,8 @@ public class HookSettingsLoadingTests
     public void Load_HookScalars_PreservedWhenHigherTierOmitsThem()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
+        string homeDir = Path.Combine(tempDir, "user_home");
+        string xdgDir = Path.Combine(tempDir, "xdg_config");
         string projectDir = Path.Combine(tempDir, "project");
 
         try
@@ -335,7 +341,10 @@ public class HookSettingsLoadingTests
             }
             """);
 
-            var loaded = SettingsLoader.Load(projectRoot: projectDir);
+            var loaded = SettingsLoader.Load(
+                projectRoot: projectDir,
+                xdgConfigHomeOverride: xdgDir,
+                userHomeOverride: homeDir);
 
             Assert.Equal("deny", loaded.Hooks?.AskDefault);
             Assert.Equal(5, loaded.Hooks?.MaxStopContinuations);
@@ -374,6 +383,8 @@ public class HookSettingsLoadingTests
     public void Load_PreservesExplicitZeroForMaxStopContinuations()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "test_zero_" + Guid.NewGuid().ToString("N"));
+        string homeDir = Path.Combine(tempDir, "user_home");
+        string xdgDir = Path.Combine(tempDir, "xdg_config");
         try
         {
             Directory.CreateDirectory(Path.Combine(tempDir, ".codeninja"));
@@ -385,7 +396,7 @@ public class HookSettingsLoadingTests
             }
             """);
 
-            var loaded = SettingsLoader.Load(tempDir);
+            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir);
             Assert.Equal(0, loaded.Hooks?.MaxStopContinuations);
         }
         finally
@@ -398,6 +409,8 @@ public class HookSettingsLoadingTests
     public void Load_ClaudeHooks_CaseInsensitiveKeySupported()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "test_case_" + Guid.NewGuid().ToString("N"));
+        string homeDir = Path.Combine(tempDir, "user_home");
+        string xdgDir = Path.Combine(tempDir, "xdg_config");
         try
         {
             Directory.CreateDirectory(Path.Combine(tempDir, ".claude"));
@@ -409,7 +422,7 @@ public class HookSettingsLoadingTests
             }
             """);
 
-            var loaded = SettingsLoader.Load(tempDir);
+            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir);
             Assert.NotNull(loaded.Hooks?.PreToolUse);
             Assert.Equal("echo uppercase-hooks", loaded.Hooks!.PreToolUse![0].Hooks![0].Command);
         }

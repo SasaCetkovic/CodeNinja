@@ -100,7 +100,7 @@ public sealed class ContextCliTests : IDisposable
 
     private ProgramHarness.Result Run(params string[] typedLines)
     {
-        var result = ProgramHarness.Run([], typedLines, _ => _client);
+        var result = ProgramHarness.Run([], typedLines, _ => _client, stateHome: StateHome);
         Assert.True(result.ExitCode == 0, result.Stderr);
         return result;
     }

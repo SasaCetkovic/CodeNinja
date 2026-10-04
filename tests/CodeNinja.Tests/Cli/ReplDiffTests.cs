@@ -541,6 +541,8 @@ public sealed class ProgramDiffTests : IDisposable
     private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
 
+    private string StateHome => Path.Combine(_root, "state");
+
     public ProgramDiffTests()
     {
         _projectRoot = Path.Combine(_root, "project");
@@ -557,7 +559,7 @@ public sealed class ProgramDiffTests : IDisposable
         TestGit.Run(_projectRoot, "init", "-q");
         TestGit.Commit(_projectRoot);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", Path.Combine(_root, "state"));
+        Environment.SetEnvironmentVariable("XDG_STATE_HOME", StateHome);
     }
 
     public void Dispose()
@@ -575,13 +577,14 @@ public sealed class ProgramDiffTests : IDisposable
             [ReplDiffTests.ToolCall("e1", "Edit", new { file_path = file, old_string = "one", new_string = "ONE" })],
             [ReplDiffTests.Content("done")]);
         var first = ProgramHarness.Run(["--mode", "edit"], ["edit it", "/diff", "/exit"],
-            profile => new ChatCompletionsClient(new HttpClient(handler), profile));
+            profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
         Assert.True(first.ExitCode == 0, first.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
         Assert.Contains("+ONE", first.Stdout.Split('\n'));
 
         var resumed = ProgramHarness.Run(["--resume"], ["/diff", "/exit"],
-            profile => new ChatCompletionsClient(new HttpClient(new ReplDiffTests.ScriptedHandler()), profile));
+            profile => new ChatCompletionsClient(new HttpClient(new ReplDiffTests.ScriptedHandler()), profile),
+            stateHome: StateHome);
 
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);
         var lines = resumed.Stdout.Split('\n').Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
