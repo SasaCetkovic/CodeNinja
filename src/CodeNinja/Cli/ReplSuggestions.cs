@@ -1,0 +1,266 @@
+using System.Globalization;
+using CodeNinja.Config;
+using CodeNinja.Search;
+using CodeNinja.Session;
+using CodeNinja.Skills;
+
+namespace CodeNinja.Cli;
+
+/// <summary>
+/// The REPL's suggestions for the <see cref="LineEditor"/>: built-in commands then skills for a <c>/word</c> at the
+/// start of the line; the argument of <c>/profile</c>, <c>/mode</c>, <c>/reasoning</c> and <c>/resume</c>; and project
+/// files for a word starting with <c>@</c>. Items match case-insensitively by prefix; files by substring of the relative
+/// path, ordered by a match at a path-segment start, then length, then ordinal. Every match is returned (files up to
+/// 200, sessions the 8 most recent); the editor shows them 8 rows at a time.
+/// </summary>
+/// <remarks>
+/// Profiles are resolved, sessions listed and files discovered at most once per prompt, when their list first opens.
+/// A failure to list sessions or files, or a file listing that takes over 2 seconds, shows no suggestions and no error.
+/// </remarks>
+public sealed class ReplSuggestions : ISuggestionSource
+{
+    /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order.</summary>
+    public static IReadOnlyList<Suggestion> Commands { get; } =
+    [
+        new("/profile", "Switch model profile for the next turn"),
+        new("/mode", "Switch mode from the next prompt"),
+        new("/resume", "Resume a saved session"),
+        new("/diff", "Show every change since the session started"),
+        new("/context", "Show what fills the model's context"),
+        new("/reasoning", "Toggle reasoning display"),
+        new("/help", "Show the commands"),
+        new("/exit", "Exit the session")
+    ];
+
+    private static readonly IReadOnlyList<Suggestion> Modes =
+        [new("ask", "read-only"), new("plan", "plans under .agents/plans/"), new("edit", "everything")];
+
+    private static readonly IReadOnlyList<Suggestion> ReasoningValues =
+        [new("on", "show reasoning"), new("off", "hide reasoning")];
+
+    private const string SignInNeed = "codeninja login chatgpt";
+
+    // The most file matches offered, which bounds sorting and rendering in a large repository.
+    private const int MaxFileSuggestions = 200;
+
+    // How long the first '@' of a prompt waits for the file listing before showing no file suggestions.
+    private static readonly TimeSpan FileDiscoveryTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly string _projectRoot;
+    private readonly Settings _settings;
+    private readonly Func<SkillCatalog> _skills;
+    private readonly Func<Profile, bool> _hasSignIn;
+    private readonly string _sessionFolder;
+    private readonly Func<string?> _currentSessionId;
+    private readonly SensitiveFiles _sensitiveFiles;
+    private readonly Func<CancellationToken, Task<List<string>>> _discoverFiles;
+
+    private IReadOnlyList<Suggestion>? _profiles;
+    private IReadOnlyList<Suggestion>? _sessions;
+    private IReadOnlyList<string>? _files;
+
+    /// <param name="projectRoot">The project root that file suggestions are relative to.</param>
+    /// <param name="settings">The merged settings whose profiles <c>/profile</c> offers.</param>
+    /// <param name="skills">The session's current skill catalog.</param>
+    /// <param name="hasSignIn">Whether a resolved profile's ChatGPT sign-in is usable; true for one that needs none.</param>
+    /// <param name="sessionFolder">This project's session folder.</param>
+    /// <param name="currentSessionId">The open session's id, which <c>/resume</c> does not offer.</param>
+    /// <param name="sensitiveFiles">The denylist file suggestions leave out.</param>
+    /// <param name="discoverFiles">Lists the project's files as absolute paths; <see cref="RepositoryFiles.DiscoverAsync"/>
+    /// over the whole project when null.</param>
+    public ReplSuggestions(string projectRoot, Settings settings, Func<SkillCatalog> skills, Func<Profile, bool> hasSignIn,
+        string sessionFolder, Func<string?> currentSessionId, SensitiveFiles sensitiveFiles,
+        Func<CancellationToken, Task<List<string>>>? discoverFiles = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        _projectRoot = Path.GetFullPath(projectRoot);
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _skills = skills ?? throw new ArgumentNullException(nameof(skills));
+        _hasSignIn = hasSignIn ?? throw new ArgumentNullException(nameof(hasSignIn));
+        _sessionFolder = sessionFolder ?? throw new ArgumentNullException(nameof(sessionFolder));
+        _currentSessionId = currentSessionId ?? throw new ArgumentNullException(nameof(currentSessionId));
+        _sensitiveFiles = sensitiveFiles ?? throw new ArgumentNullException(nameof(sensitiveFiles));
+        _discoverFiles = discoverFiles ?? (ct => RepositoryFiles.DiscoverAsync(_projectRoot, null, ct));
+    }
+
+    /// <summary>Whether <paramref name="word"/> names a built-in command (including <c>/quit</c>), ignoring case.</summary>
+    public static bool IsBuiltInCommand(string word) =>
+        string.Equals(word, "/quit", StringComparison.OrdinalIgnoreCase) ||
+        Commands.Any(c => string.Equals(c.Item, word, StringComparison.OrdinalIgnoreCase));
+
+    public void BeginPrompt()
+    {
+        _profiles = null;
+        _sessions = null;
+        _files = null;
+    }
+
+    public SuggestionList? Suggest(string line, int cursor)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        if (cursor < 0 || cursor > line.Length) return null;
+
+        int firstStart = 0;
+        while (firstStart < line.Length && line[firstStart] == ' ') firstStart++;
+        int firstEnd = firstStart;
+        while (firstEnd < line.Length && line[firstEnd] != ' ') firstEnd++;
+        string first = line[firstStart..firstEnd];
+
+        if (cursor >= firstStart && cursor <= firstEnd && first.StartsWith('/'))
+        {
+            return List(firstStart, firstEnd, Filter(CommandItems(), first), appendSpace: true);
+        }
+
+        int start = cursor;
+        while (start > 0 && line[start - 1] != ' ') start--;
+        int end = cursor;
+        while (end < line.Length && line[end] != ' ') end++;
+        if (line[start..end].StartsWith('@'))
+        {
+            return List(start, end, MatchFiles(line[(start + 1)..end]), appendSpace: false);
+        }
+
+        if (cursor > firstEnd && ArgumentItems(first.ToLowerInvariant()) is { } arguments)
+        {
+            // The argument is the rest of the line, as the command reads it, so a profile name may contain spaces.
+            int argumentStart = firstEnd;
+            while (argumentStart < line.Length && line[argumentStart] == ' ') argumentStart++;
+            argumentStart = Math.Min(argumentStart, cursor);
+            return List(argumentStart, line.Length, Filter(arguments(), line[argumentStart..]), appendSpace: true);
+        }
+
+        return null;
+    }
+
+    private static SuggestionList? List(int start, int end, IReadOnlyList<Suggestion> items, bool appendSpace) =>
+        items.Count == 0 ? null : new SuggestionList(start, end, items, appendSpace);
+
+    private static IReadOnlyList<Suggestion> Filter(IEnumerable<Suggestion> items, string prefix) =>
+        items.Where(s => s.Item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    /// <summary>The built-in commands, then a <c>/&lt;name&gt;</c> for each skill no built-in shadows.</summary>
+    private IEnumerable<Suggestion> CommandItems() => Commands.Concat(_skills().Entries
+        .Where(skill => !IsBuiltInCommand("/" + skill.Name))
+        .Select(skill => new Suggestion("/" + skill.Name, skill.Description)));
+
+    private Func<IReadOnlyList<Suggestion>>? ArgumentItems(string command) => command switch
+    {
+        "/profile" => () => _profiles ??= ProfileItems(),
+        "/mode" => () => Modes,
+        "/reasoning" => () => ReasoningValues,
+        "/resume" => () => _sessions ??= SessionItems(),
+        _ => null
+    };
+
+    /// <summary>Every profile in settings order: its model id, or what it needs to be usable.</summary>
+    private IReadOnlyList<Suggestion> ProfileItems()
+    {
+        var items = new List<Suggestion>();
+        foreach (string name in _settings.Profiles?.Keys ?? Enumerable.Empty<string>())
+        {
+            string description;
+            try
+            {
+                var profile = ProfileResolver.ResolveProfile(_settings, name);
+                description = _hasSignIn(profile) ? profile.ModelId ?? string.Empty : "needs " + SignInNeed;
+            }
+            catch (UnsetEnvironmentVariableException ex)
+            {
+                description = "needs " + ex.VariableName;
+            }
+            catch (Exception ex)
+            {
+                description = ex.Message;
+            }
+            items.Add(new Suggestion(name, description));
+        }
+        return items;
+    }
+
+    /// <summary>This project's most recent sessions except the open one, newest first, with their last-write time.</summary>
+    private IReadOnlyList<Suggestion> SessionItems()
+    {
+        try
+        {
+            return SessionStore.ListRecent(_sessionFolder, _currentSessionId(), LineEditor.MaxRows)
+                .Select(s => new Suggestion(s.SessionId,
+                    s.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)))
+                .ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// The project files whose relative path contains <paramref name="query"/> (ignoring case; one leading <c>./</c> is
+    /// dropped), best first. A query with <c>/</c> that is not a substring also matches a path with path segments
+    /// starting with its pieces, in order (<c>src/Repl</c> matches <c>src/CodeNinja/Cli/Repl.cs</c>); such a match counts
+    /// as a segment-start match. A path with a space is inserted in double quotes.
+    /// </summary>
+    private IReadOnlyList<Suggestion> MatchFiles(string query)
+    {
+        var files = _files ??= ListFiles();
+        if (query.StartsWith("./", StringComparison.Ordinal)) query = query[2..];
+        string[] pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return files
+            .Select(path => (Path: path, SegmentStart: Match(path, query, pieces)))
+            .Where(m => m.SegmentStart is not null)
+            .OrderByDescending(m => m.SegmentStart!.Value)
+            .ThenBy(m => m.Path.Length)
+            .ThenBy(m => m.Path, StringComparer.Ordinal)
+            .Take(MaxFileSuggestions)
+            .Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path))
+            .ToArray();
+    }
+
+    /// <summary>Null when <paramref name="path"/> does not match; otherwise whether a match starts a path segment.</summary>
+    private static bool? Match(string path, string query, string[] pieces)
+    {
+        bool found = false;
+        for (int at = path.IndexOf(query, StringComparison.OrdinalIgnoreCase); at >= 0;
+             at = at + 1 <= path.Length ? path.IndexOf(query, at + 1, StringComparison.OrdinalIgnoreCase) : -1)
+        {
+            if (IsSegmentStart(path, at)) return true;
+            found = true;
+            if (query.Length == 0) break;
+        }
+        if (found) return false;
+        if (pieces.Length < 2 || !query.Contains('/')) return null;
+
+        int from = 0;
+        foreach (string piece in pieces)
+        {
+            int at = path.IndexOf(piece, from, StringComparison.OrdinalIgnoreCase);
+            while (at >= 0 && !IsSegmentStart(path, at))
+            {
+                at = path.IndexOf(piece, at + 1, StringComparison.OrdinalIgnoreCase);
+            }
+            if (at < 0) return null;
+            from = at + piece.Length;
+        }
+        return true;
+    }
+
+    private static bool IsSegmentStart(string path, int index) => index == 0 || path[index - 1] == '/';
+
+    /// <summary>The project's files relative to the root with <c>/</c> separators, without sensitive ones; empty on failure.</summary>
+    private IReadOnlyList<string> ListFiles()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(FileDiscoveryTimeout);
+            return _discoverFiles(timeout.Token).WaitAsync(timeout.Token).GetAwaiter().GetResult()
+                .Where(path => !_sensitiveFiles.IsSensitive(path))
+                .Select(path => Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
+                .Where(path => !path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path))
+                .ToArray();
+        }
+        catch (Exception)
+        {
+            // A failure or timeout shows no file suggestions and no error.
+            return [];
+        }
+    }
+}

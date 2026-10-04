@@ -36,6 +36,40 @@ Check version:
 codeninja --version
 ```
 
+### Interactive input
+
+When stdin and stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
+plan offer) with a small line editor; otherwise, for example with piped input, it reads plain lines as before. The
+input stays on one row and scrolls sideways when it is wider than the terminal.
+
+| Key | Effect |
+|---|---|
+| Printable characters | Insert at the cursor. |
+| Backspace, Delete | Delete before or at the cursor. |
+| ←, →, Home, End, Ctrl+A, Ctrl+E | Move the cursor. |
+| Enter | Submit the line. |
+| Ctrl+D | End the session, on an empty line. |
+| Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
+
+While you type, a list of suggestions (`<item>  <description>`, the highlighted one in inverse) opens under the input,
+filtered as you type (by prefix, ignoring case), and closes when nothing matches. It shows up to 8 rows at a time and
+scrolls to keep the highlight visible:
+
+- a `/word` at the start of the line lists the built-in commands, then the [skill commands](#skills);
+- the argument of `/profile` lists every profile with its model id, or what it still needs (`needs ZHIPU_API_KEY`,
+  `needs codeninja login chatgpt`); of `/mode`, `ask`, `plan` and `edit`; of `/reasoning`, `on` and `off`; and of
+  `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time;
+- a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
+  also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
+  matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
+  Files are listed once per prompt with the repository's ignore files respected, and
+  [sensitive files](#sensitive-files) are left out. When listing fails or takes over 2 seconds, no file is suggested.
+
+With the list open, ↑ and ↓ move the highlight (wrapping from the last item to the first and back), Tab accepts it,
+and Enter accepts it too, unless the word already equals the highlighted item, in which case Enter submits. Esc hides
+the list until you change the word. Accepting a command or argument replaces the word and adds a space; accepting a
+file replaces `@<text>` with the file's path relative to the project root, in double quotes when it contains a space.
+
 ### Model profiles
 
 CodeNinja ships built-in profiles for GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API
@@ -969,6 +1003,8 @@ The first line must be `---` (a leading byte order mark is allowed), and the fro
 Skill discovery skips any skill it cannot load and continues with the rest. A `SKILL.md` that cannot be read or fails validation (for example, missing YAML frontmatter, a blank `name` or `description`, or a `name` that does not match its folder name), a skill root that is a file rather than a directory, or a folder that cannot be listed prints `warning: cannot discover skill at <path>: <reason>` to stderr (and logs a `skill-warning` diagnostic to the session log, `<sessionId>.log.jsonl`) at startup and when a resume succeeds. A missing skill root is skipped silently, and so is any skill root or folder that is a symlink (even one pointing to a file, or a dangling one), since symlinked roots and folders are not followed.
 
 When `tools.maxResultChars` (default `10000`) is positive and an activated skill's body is longer, `Skill` warns `warning: skill '<name>' body has <N> characters, exceeding tools.maxResultChars (<max>); returning the complete body` and still returns the complete body; successful activations bypass the normal [output truncation and spill rules](#tool-output-truncation). A root session prints the warning to stderr and logs a `skill-warning` diagnostic to the session log. A child session only logs it as a `skill-warning` diagnostic in the child session log (`<sessionId>.log.jsonl` with the child's id) and does not print it. Activating a skill that is already loaded in the conversation returns `Skill already loaded: "<name>"` without reading the file again, so it does not warn again.
+
+In the interactive REPL you can run a skill yourself with `/<skill-name> [text]` (Tab after `/` lists the skills). The prompt sent to the model is `text`, or `Use the <skill-name> skill.` when there is none. Before the model is called, the conversation gets a `Skill` call for that skill and its result, exactly as if the model had made the call (so a second run gets `Skill already loaded: "<name>"`, and a resumed session knows the skill is loaded); the call is shown as tool activity and runs no `PreToolUse` or `PostToolUse` hook. When the skill cannot be activated (for example, its `SKILL.md` was deleted after startup), `error: …` goes to stderr and nothing is sent. A built-in command wins over a skill with the same name, and a `/word` that is neither still prints `Unknown command:`. The plan offer accepts a skill command too: the plan is declined, and the skill command runs next.
 
 ## Delegating to a sub-agent
 

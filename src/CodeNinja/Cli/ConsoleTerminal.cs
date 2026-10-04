@@ -6,6 +6,9 @@ namespace CodeNinja.Cli;
 /// and dual Ctrl+C handling (turn cancel first, exit 1 second) (AC).
 /// Tool activity goes to stdout; the terminal tracks whether the cursor is at the start of a line, so a block of tool
 /// activity never continues a line of streamed text.
+/// On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine"/>
+/// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>; there, Ctrl+C at the prompt is a key (it
+/// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line.
 /// </summary>
 public class ConsoleTerminal : ITerminal, IDisposable
 {
@@ -13,6 +16,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly TextWriter _out;
     private readonly TextWriter _error;
     private readonly bool _isRealConsole;
+    private readonly bool _useLineEditor;
+    private readonly Func<ConsoleKeyInfo>? _readKey;
 
     private readonly Action<int> _onExit;
     private readonly object _cancellationLock = new();
@@ -22,17 +27,27 @@ public class ConsoleTerminal : ITerminal, IDisposable
     // Guards the writers and _atLineStart, so tool activity from concurrent calls sees the cursor position it follows.
     private readonly object _writeLock = new();
     private bool _atLineStart = true;
+    // With the line editor in use, the end of stdout's current line (the prompt it redraws); empty at a line start.
+    private string _currentLine = string.Empty;
+    private const int MaxCurrentLine = 1024;
 
     public bool ReasoningVisible { get; set; } = true;
 
+    /// <summary>The suggestions the line editor shows while the user types; none when null.</summary>
+    public ISuggestionSource? Suggestions { get; set; }
+
     /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
     /// otherwise 80.</param>
+    /// <param name="readKey">Test seam: when set, <see cref="ReadLine"/> reads with the line editor, taking its keys from
+    /// this function and writing to the output writer, whether or not a console is attached; the console's Ctrl+C mode
+    /// is left alone unless this is a real console. Unset in production.</param>
     public ConsoleTerminal(
         TextReader? inReader = null,
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
         Action<int>? onExit = null,
-        int? width = null)
+        int? width = null,
+        Func<ConsoleKeyInfo>? readKey = null)
     {
         _in = inReader ?? Console.In;
         _out = outWriter ?? Console.Out;
@@ -40,6 +55,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
         _onExit = onExit ?? (code => Environment.Exit(code));
         _isRealConsole = inReader == null && outWriter == null;
         _width = width;
+        _readKey = readKey;
+        _useLineEditor = readKey != null || (_isRealConsole && IsInteractiveTerminal());
 
         if (_isRealConsole)
         {
@@ -56,6 +73,19 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
 
+    private static bool IsInteractiveTerminal()
+    {
+        try
+        {
+            return !Console.IsInputRedirected && !Console.IsOutputRedirected &&
+                !string.Equals(Environment.GetEnvironmentVariable("TERM"), "dumb", StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void Write(string text)
     {
         lock (_writeLock)
@@ -63,6 +93,12 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _out.Write(text);
             _out.Flush();
             if (!string.IsNullOrEmpty(text)) _atLineStart = text[^1] == '\n';
+            if (_useLineEditor)
+            {
+                int lineBreak = text.LastIndexOf('\n');
+                string line = lineBreak >= 0 ? text[(lineBreak + 1)..] : _currentLine + text;
+                _currentLine = line.Length > MaxCurrentLine ? line[^MaxCurrentLine..] : line;
+            }
         }
     }
 
@@ -80,6 +116,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             }
             _out.Flush();
             _atLineStart = true;
+            _currentLine = string.Empty;
         }
     }
 
@@ -97,6 +134,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _out.Write($"\u001b[2m{delta}\u001b[0m");
             _out.Flush();
             _atLineStart = delta[^1] == '\n';
+            _currentLine = string.Empty;
         }
     }
 
@@ -116,6 +154,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _out.WriteLine($"\u001b[2mthought for {seconds}s\u001b[0m");
             _out.Flush();
             _atLineStart = true;
+            _currentLine = string.Empty;
         }
     }
 
@@ -126,6 +165,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _out.WriteLine($"↻ retrying: {reason}");
             _out.Flush();
             _atLineStart = true;
+            _currentLine = string.Empty;
         }
     }
 
@@ -137,6 +177,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _error.Flush();
             // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
             _atLineStart = true;
+            _currentLine = string.Empty;
         }
     }
 
@@ -159,15 +200,72 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _out.Write(lines);
             _out.Flush();
             _atLineStart = lines[^1] == '\n';
+            _currentLine = string.Empty;
         }
     }
 
     public string? ReadLine()
     {
-        string? line = _in.ReadLine();
+        string? line = _useLineEditor ? ReadEditedLine() : _in.ReadLine();
         // The user's Enter (or the REPL's own line break at end of input) ends the prompt line.
-        lock (_writeLock) _atLineStart = true;
+        lock (_writeLock)
+        {
+            _atLineStart = true;
+            _currentLine = string.Empty;
+        }
         return line;
+    }
+
+    /// <summary>
+    /// Reads the line with a <see cref="LineEditor"/> after the prompt already on the current line. Ctrl+C reaches the
+    /// editor as a key while it reads; on an empty line it exits with code 1, as Ctrl+C at the prompt always has.
+    /// </summary>
+    private string? ReadEditedLine()
+    {
+        string prompt;
+        lock (_writeLock) prompt = _currentLine;
+        var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(intercept: true)), WriteEditorOutput, () => Width,
+            Suggestions);
+
+        bool treatControlCAsInput = false;
+        if (_isRealConsole)
+        {
+            try { treatControlCAsInput = Console.TreatControlCAsInput; Console.TreatControlCAsInput = true; }
+            catch { }
+        }
+        (LineEditorOutcome Outcome, string? Line) result;
+        try
+        {
+            result = editor.ReadLine(prompt);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            // The terminal went away (stdin closed, hang-up): end of input, as for a plain read.
+            return null;
+        }
+        finally
+        {
+            if (_isRealConsole)
+            {
+                try { Console.TreatControlCAsInput = treatControlCAsInput; }
+                catch { }
+            }
+        }
+
+        if (result.Outcome == LineEditorOutcome.Interrupted)
+        {
+            _onExit(1);
+        }
+        return result.Line;
+    }
+
+    private void WriteEditorOutput(string text)
+    {
+        lock (_writeLock)
+        {
+            _out.Write(text);
+            _out.Flush();
+        }
     }
 
     public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)

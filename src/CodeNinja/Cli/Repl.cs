@@ -11,6 +11,7 @@ using CodeNinja.Session;
 using CodeNinja.Search;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
@@ -378,6 +379,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }, baselineTree);
             _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store, snapshot);
             _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
+            if (_terminal is ConsoleTerminal console)
+            {
+                console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
+                    p => SignInProblem(p) is null, _sessionFolder, () => _session?.SessionId, _sensitiveFiles);
+            }
             var bound = BindSession(_session, _currentProfile, _sessionCallIds);
             _diagnostics = bound.Diagnostics;
             _hookRunner = bound.HookRunner;
@@ -548,10 +554,21 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
+        // A skill command answered at the plan offer runs as the next input, once the turn it answered has finished.
+        string? pending = null;
         while (!cancellationToken.IsCancellationRequested)
         {
-            _terminal.Write("> ");
-            string? line = _terminal.ReadLine();
+            string? line;
+            if (pending != null)
+            {
+                line = pending;
+                pending = null;
+            }
+            else
+            {
+                _terminal.Write("> ");
+                line = _terminal.ReadLine();
+            }
 
             // Null input indicates EOF / Ctrl+D (AC)
             if (line == null)
@@ -566,29 +583,50 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 continue;
             }
 
+            string prompt = trimmed;
+            string? skillName = null;
             if (trimmed.StartsWith("/"))
             {
-                bool shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
-                if (shouldExit)
+                if (!TryParseSkillCommand(trimmed, out skillName, out string? skillPrompt))
                 {
-                    break;
+                    bool shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
+                    if (shouldExit)
+                    {
+                        break;
+                    }
+                    continue;
                 }
-                continue;
+                prompt = skillPrompt;
             }
 
             // UserPromptSubmit hook
-            var promptHookResult = await RunUserPromptSubmitHookAsync(trimmed, cancellationToken).ConfigureAwait(false);
+            var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
             if (promptHookResult.IsBlocked)
             {
                 continue;
             }
 
+            // A skill command activates its skill only once the prompt may go ahead.
+            AssistantExchangeUnit? skillUnit = null;
+            if (skillName != null)
+            {
+                skillUnit = await ActivateSkillAsync(skillName, cancellationToken).ConfigureAwait(false);
+                if (skillUnit == null)
+                {
+                    continue;
+                }
+            }
+
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            string? skillHint = await SkillHintAsync(trimmed, cancellationToken).ConfigureAwait(false);
+            string? skillHint = await SkillHintAsync(prompt, cancellationToken).ConfigureAwait(false);
             var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
+            if (skillUnit != null)
+            {
+                ShowSkillCall(skillUnit);
+            }
             var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
-            var result = await turnLoop.RunTurnAsync(trimmed, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+            var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit).ConfigureAwait(false);
 
             // Post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null).
             while (true)
@@ -601,6 +639,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
 
                 var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
+                if (command != null && TryParseSkillCommand(command, out _, out _))
+                {
+                    pending = command;
+                    break;
+                }
                 if (command != null && await HandleSlashCommandAsync(command, cancellationToken).ConfigureAwait(false))
                 {
                     return 0;
@@ -619,6 +662,83 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="input"/> is <c>/&lt;skill-name&gt; [text]</c>: its first word, ignoring case, is not a
+    /// built-in command and names a skill in the session's catalog. The prompt is <c>text</c>, or
+    /// <c>Use the &lt;skill-name&gt; skill.</c> when it is blank.
+    /// </summary>
+    private bool TryParseSkillCommand(string input, [NotNullWhen(true)] out string? name, [NotNullWhen(true)] out string? prompt)
+    {
+        name = null;
+        prompt = null;
+        string word = input.Split(' ', 2)[0];
+        string command = word.ToLowerInvariant();
+        if (command.Length < 2 || ReplSuggestions.IsBuiltInCommand(command))
+        {
+            return false;
+        }
+
+        string skill = command[1..];
+        if (!_skillCatalog.Entries.Any(entry => entry.Name == skill))
+        {
+            return false;
+        }
+
+        string text = input[word.Length..].Trim();
+        name = skill;
+        prompt = text.Length == 0 ? $"Use the {skill} skill." : text;
+        return true;
+    }
+
+    /// <summary>
+    /// The user's <c>Skill</c> call for <c>/&lt;skill-name&gt;</c> (AD-15): an assistant <c>Skill</c> call
+    /// <c>{"name": …}</c> and its result from <see cref="SkillActivation.ActivateAsync"/>, the text the model would get
+    /// (<c>Skill already loaded</c> included), as one unit for the turn to commit after its user message. No hook runs
+    /// for it. On an activation error, prints the error to stderr and returns null, so nothing is sent.
+    /// </summary>
+    private async Task<AssistantExchangeUnit?> ActivateSkillAsync(string name, CancellationToken cancellationToken)
+    {
+        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, SkillWarningSink(_diagnostics));
+        string result = await activation.ActivateAsync(name, null, _session.Transcript, cancellationToken).ConfigureAwait(false);
+        if (result.StartsWith("error:", StringComparison.Ordinal))
+        {
+            _terminal.WriteError(DisplayText.Safe(result));
+            return null;
+        }
+
+        string callId;
+        lock (_sessionCallIds)
+        {
+            do
+            {
+                callId = $"call_{Guid.NewGuid():N}";
+            }
+            while (!_sessionCallIds.Add(callId));
+        }
+
+        var call = new FunctionCallContent(callId, SkillActivation.Name, new Dictionary<string, object?> { ["name"] = name });
+        var assistant = new ChatMessage(ChatRole.Assistant, [call])
+        {
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [ProtocolClientSupport.OriginKey] = ProtocolClientSupport.OriginFor(_currentProfile)
+            }
+        };
+        var results = new ChatMessage(ChatRole.Tool, [new FunctionResultContent(callId, result)]);
+        return new AssistantExchangeUnit(assistant, [results]);
+    }
+
+    /// <summary>Shows the user's <c>Skill</c> call as tool activity, like a call the model makes.</summary>
+    private void ShowSkillCall(AssistantExchangeUnit unit)
+    {
+        var call = unit.AssistantMessage.Contents.OfType<FunctionCallContent>().Single();
+        if (_tools.OfType<AIFunction>().FirstOrDefault(tool => tool.Name == SkillActivation.Name) is { } function)
+        {
+            _toolActivity.Started(new ToolCallStarted(new FunctionInvocationContext(), function,
+                new AIFunctionArguments(call.Arguments)));
+        }
     }
 
     /// <summary>
@@ -1732,6 +1852,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
+        _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");
         _terminal.WriteLine("  /help                 Show this help message");
         _terminal.WriteLine("  /exit                 Exit the session");
     }

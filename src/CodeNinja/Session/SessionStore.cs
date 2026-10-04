@@ -15,6 +15,11 @@ public sealed record SessionHeader(string SessionId, string Cwd, string Profile,
     string? ParentId = null, string? SpawnCallId = null);
 
 /// <summary>
+/// A session file found by <see cref="SessionStore.ListRecent"/>: its id (the file name), path and last-write time (UTC).
+/// </summary>
+public sealed record SessionFileInfo(string SessionId, string FilePath, DateTime LastWriteUtc);
+
+/// <summary>
 /// A session file as loaded for resume: its header, its committed units, and the latest profile name and
 /// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), the latest
 /// recorded <c>mode</c> event's mode (null when there is none), and the <c>/diff</c> baseline tree id: the first
@@ -151,25 +156,38 @@ public sealed class SessionStore : IDisposable
         }
     }
 
+    // What File.GetLastWriteTimeUtc reports for a file that does not exist.
+    private static readonly DateTime MissingFileTime = DateTime.FromFileTimeUtc(0);
+
     /// <summary>
     /// The most recently written <c>&lt;uuid&gt;.jsonl</c> in <paramref name="folder"/> (ties broken by the higher id),
     /// excluding diagnostics logs, dotted child files and <paramref name="excludeId"/>; null when there is none.
     /// </summary>
-    public static string? FindLatest(string folder, string? excludeId)
+    public static string? FindLatest(string folder, string? excludeId) =>
+        ListRecent(folder, excludeId, 1).FirstOrDefault()?.FilePath;
+
+    /// <summary>
+    /// Up to <paramref name="max"/> session files of <paramref name="folder"/>, newest first, by <see cref="FindLatest"/>'s
+    /// rules; empty when the folder does not exist. No file is opened or locked, and a file deleted while listing is left out.
+    /// </summary>
+    public static IReadOnlyList<SessionFileInfo> ListRecent(string folder, string? excludeId, int max)
     {
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || max <= 0)
         {
-            return null;
+            return [];
         }
 
         return Directory.EnumerateFiles(folder, "*.jsonl")
             .Select(path => (Path: path, Id: Path.GetFileNameWithoutExtension(path)))
             .Where(f => !f.Id.Contains('.') && Guid.TryParse(f.Id, out _))
             .Where(f => excludeId == null || !string.Equals(f.Id, excludeId, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(f => File.GetLastWriteTimeUtc(f.Path))
-            .ThenByDescending(f => f.Id, StringComparer.Ordinal)
-            .Select(f => f.Path)
-            .FirstOrDefault();
+            .Select(f => new SessionFileInfo(f.Id, f.Path, File.GetLastWriteTimeUtc(f.Path)))
+            // A file deleted since it was listed reports the "does not exist" time.
+            .Where(f => f.LastWriteUtc != MissingFileTime)
+            .OrderByDescending(f => f.LastWriteUtc)
+            .ThenByDescending(f => f.SessionId, StringComparer.Ordinal)
+            .Take(max)
+            .ToList();
     }
 
     /// <summary>

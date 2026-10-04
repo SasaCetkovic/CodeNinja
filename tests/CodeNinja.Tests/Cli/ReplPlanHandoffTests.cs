@@ -300,6 +300,27 @@ public sealed class ReplPlanHandoffTests : IDisposable
     }
 
     [Fact]
+    public async Task SkillCommandAtOffer_Declines_RunsTheSkillTurnNext()
+    {
+        string skill = Directory.CreateDirectory(Path.Combine(_projectRoot, ".agents", "skills", "review-guide")).FullName;
+        File.WriteAllText(Path.Combine(skill, "SKILL.md"), "---\nname: review-guide\ndescription: Review\n---\nReview it.");
+        var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("reviewed")]);
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, new StringReader("go\n/review-guide check the plan\n/exit\n"), stdout);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(3, handler.Bodies.Count);
+        var messages = Messages(handler.Bodies[2]);
+        Assert.Equal("check the plan", LastUserText(handler.Bodies[2]));
+        Assert.Equal("assistant", messages[^2].GetProperty("role").GetString());
+        Assert.StartsWith("Skill activated: \"review-guide\"", MessageText(messages[^1]));
+        Assert.Equal(AgentMode.Plan, repl.Mode);
+        repl.Dispose();
+        Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
+    }
+
+    [Fact]
     public async Task EofAtOffer_Declines()
     {
         var handler = new ScriptedHandler(WritePlan(), [Content("plan written")]);

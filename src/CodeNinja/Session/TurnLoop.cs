@@ -70,11 +70,14 @@ public class TurnLoop
 
     /// <param name="contextBlocks">Per-turn <c>&lt;cn-context&gt;</c> blocks (AD-5), each put on its own line before the
     /// prompt text in the one user message; they are persisted with it and never sent as a <c>system</c> message.</param>
+    /// <param name="leadingUnit">A complete assistant unit committed right after the user message and before the model is
+    /// called (the user's own <c>Skill</c> call and its result); none when null.</param>
     public async Task<TurnResult> RunTurnAsync(
         string userPrompt,
         ChatMessage stablePrefix,
         CancellationToken cancellationToken = default,
-        IReadOnlyList<string>? contextBlocks = null)
+        IReadOnlyList<string>? contextBlocks = null,
+        AssistantExchangeUnit? leadingUnit = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userPrompt);
         ArgumentNullException.ThrowIfNull(stablePrefix);
@@ -104,6 +107,10 @@ public class TurnLoop
                 : userPrompt;
             var userMessage = new ChatMessage(ChatRole.User, userText);
             _session.CommitUserMessage(userMessage);
+            if (leadingUnit != null)
+            {
+                _session.CommitUnit(leadingUnit);
+            }
 
             // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)
             var requestMessages = new List<ChatMessage>(1 + _session.Transcript.Count)
