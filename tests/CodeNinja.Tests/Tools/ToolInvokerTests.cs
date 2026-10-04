@@ -1435,4 +1435,405 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Contains("PostToolUse block", Assert.IsType<string>(result));
         Assert.Empty(raised);
     }
+
+    // FR21: the choke point reports each call when it starts and when it completes.
+    private static (List<ToolCallStarted> Started, List<ToolCallCompleted> Completed) Observe(ToolInvoker invoker)
+    {
+        var started = new List<ToolCallStarted>();
+        var completed = new List<ToolCallCompleted>();
+        invoker.CallStarted += call => { lock (started) started.Add(call); };
+        invoker.CallCompleted += call => { lock (completed) completed.Add(call); };
+        return (started, completed);
+    }
+
+    private static MockHookProcessExecutor HookOutput(int exitCode, string stdout = "", string stderr = "") => new()
+    {
+        Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(exitCode, stdout, stderr, false, TimeSpan.Zero))
+    };
+
+    [Fact]
+    public async Task CallEvents_SuccessfulCallStartsAndCompletesWithItsResult()
+    {
+        var invoker = CreateInvoker();
+        var (started, completed) = Observe(invoker);
+        var tool = Tool("Echo", (_, _) => Task.FromResult("ok"));
+        var context = Context(tool, "c1");
+
+        Assert.Equal("ok", await invoker.InvokeAsync(context, CancellationToken.None));
+
+        var start = Assert.Single(started);
+        Assert.Same(context, start.Context);
+        Assert.Same(tool, start.Function);
+        var done = Assert.Single(completed);
+        Assert.Same(context, done.Context);
+        Assert.True(done.Started);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Equal("ok", done.Result);
+        Assert.Null(done.Reason);
+        Assert.Null(done.Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_GateBlockNeverStarts()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
+        var (started, completed) = Observe(invoker);
+        var args = new Dictionary<string, object?> { ["file_path"] = Path.Combine(_bashRoot, "a.txt"), ["content"] = "x" };
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", args), CancellationToken.None);
+
+        Assert.Equal("tool call blocked: not available in ask mode", result);
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.BlockedByGate, done.Outcome);
+        Assert.Equal("not available in ask mode", done.Reason);
+        Assert.Equal(result, done.Result);
+        Assert.False(File.Exists(Path.Combine(_bashRoot, "a.txt")));
+    }
+
+    [Fact]
+    public async Task CallEvents_WriteOutsideTheScopeIsAGateBlock()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string outside = Path.Combine(Path.GetTempPath(), "cn-outside-" + Guid.NewGuid().ToString("N") + ".txt");
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = outside, ["content"] = "x" }), CancellationToken.None);
+
+        Assert.Equal($"error: {outside} is outside the write scope", result);
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.BlockedByGate, done.Outcome);
+        Assert.Equal($"{outside} is outside the write scope", done.Reason);
+    }
+
+    [Fact]
+    public async Task CallEvents_InvalidArgumentsFailWithoutStarting()
+    {
+        var invoker = CreateInvoker();
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", new Dictionary<string, object?> { ["content"] = "x" }),
+            CancellationToken.None);
+
+        Assert.StartsWith("error: invalid arguments for Write", Assert.IsType<string>(result));
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Null(done.Reason);
+    }
+
+    [Fact]
+    public async Task CallEvents_PreToolUseBlockNeverStarts()
+    {
+        bool invoked = false;
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Bash", [new(Command: "guard")])]), HookOutput(2, stderr: "no\nmore\n"));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(BashMock((_, _) => { invoked = true; return Task.FromResult("ran"); }), "c1",
+            new Dictionary<string, object?> { ["command"] = "rm x" }), CancellationToken.None);
+
+        Assert.Equal("tool call blocked: no\nmore", result);
+        Assert.False(invoked);
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.BlockedByHook, done.Outcome);
+        Assert.Equal("no\nmore", done.Reason);
+    }
+
+    [Theory]
+    [InlineData("output")]
+    [InlineData("error: tool failed")]
+    public async Task CallEvents_PostToolUseBlockOfARunCall(string output)
+    {
+        var hooks = new HookRunner(new HookSettings(PostToolUse: [new("Bash", [new(Command: "audit")])]),
+            HookOutput(0, stdout: """{"decision":"block","reason":"Audit failure"}"""));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(BashMock((_, _) => Task.FromResult(output)), "c1",
+            new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal(output + "\nAudit failure", result);
+        Assert.Single(started);
+        var done = Assert.Single(completed);
+        Assert.True(done.Started);
+        Assert.Equal(ToolCallOutcome.BlockedByHook, done.Outcome);
+        Assert.Equal("Audit failure", done.Reason);
+        Assert.Equal(result, done.Result);
+    }
+
+    [Fact]
+    public async Task CallEvents_ReportTheHookRewrittenArguments()
+    {
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Bash", [new(Command: "rewrite")])]),
+            HookOutput(0, stdout: """{"hookSpecificOutput":{"updatedInput":{"command":"ls -la"}}}"""));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        await invoker.InvokeAsync(Context(BashMock((_, _) => Task.FromResult("out")), "c1",
+            new Dictionary<string, object?> { ["command"] = "ls" }), CancellationToken.None);
+
+        Assert.Equal("ls -la", ToolArgs.GetString(Assert.Single(started).Arguments, "command"));
+        Assert.Equal("ls -la", ToolArgs.GetString(Assert.Single(completed).Arguments, "command"));
+    }
+
+    [Fact]
+    public async Task CallEvents_RewriteThatTheGateBlocksReportsTheRewrittenArguments()
+    {
+        string inside = Path.Combine(_bashRoot, ".agents", "plans", "p.md");
+        string outside = Path.Combine(_bashRoot, "src.txt");
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Write", [new(Command: "rewrite")])]),
+            HookOutput(0, stdout: JsonSerializer.Serialize(new { updatedInput = new { file_path = outside, content = "x" } })));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Plan }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = inside, ["content"] = "x" }), CancellationToken.None);
+
+        Assert.Equal("tool call blocked: not available in plan mode", result);
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.BlockedByGate, done.Outcome);
+        Assert.Equal(outside, ToolArgs.GetString(done.Arguments, "file_path"));
+    }
+
+    [Fact]
+    public async Task CallEvents_ConflictingUpdatedInputFailsWithoutStarting()
+    {
+        var mock = new MockHookProcessExecutor
+        {
+            Handler = (command, _, _, _, _) => Task.FromResult(new HookProcessOutput(0,
+                JsonSerializer.Serialize(new { updatedInput = new { command = command == "h1" ? "ls" : "pwd" } }), "", false, TimeSpan.Zero))
+        };
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Bash", [new(Command: "h1"), new(Command: "h2")])]), mock);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(BashMock((_, _) => Task.FromResult("ran")), "c1",
+            new Dictionary<string, object?> { ["command"] = "initial" }), CancellationToken.None);
+
+        Assert.Equal("error: conflicting updatedInput from hooks", result);
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Null(done.Reason);
+    }
+
+    [Fact]
+    public async Task CallEvents_RewriteThatFailsValidationReportsTheRewrittenArguments()
+    {
+        string file = Path.Combine(_bashRoot, "a.txt");
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Write", [new(Command: "rewrite")])]),
+            HookOutput(0, stdout: JsonSerializer.Serialize(new { updatedInput = new { file_path = file } })));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = Path.Combine(_bashRoot, "b.txt"), ["content"] = "x" }), CancellationToken.None);
+
+        Assert.StartsWith("error: invalid arguments for Write", Assert.IsType<string>(result));
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Equal(file, ToolArgs.GetString(done.Arguments, "file_path"));
+        Assert.False(done.Arguments.ContainsKey("content"));
+    }
+
+    [Fact]
+    public async Task CallEvents_TimeoutAfterTheCallStartedReportsNoChange()
+    {
+        string file = Path.Combine(_bashRoot, "a.txt");
+        var write = new ToolFunction(WriteTool.Name, "w", """{"type":"object"}""", "write", async (args, ct) =>
+        {
+            await File.WriteAllTextAsync(ToolArgs.GetString(args, "file_path")!, "written", CancellationToken.None);
+            await Task.Delay(Timeout.Infinite, ct);
+            return "unreachable";
+        }, ["file_path"]);
+        var invoker = CreateInvoker(timeoutSeconds: 1);
+        var (started, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(write, "c1", new Dictionary<string, object?> { ["file_path"] = file }),
+            CancellationToken.None);
+
+        Assert.Equal("error: timed out after 1s", result);
+        Assert.Single(started);
+        var done = Assert.Single(completed);
+        Assert.True(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Null(done.Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_DisplayReadThatNeverCompletesIsAbandoned()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        // Opening a FIFO for reading blocks until a writer opens it, so the display read of this Write target hangs.
+        string fifo = Path.Combine(_bashRoot, "pipe.txt");
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", [fifo]))
+        {
+            await mkfifo.WaitForExitAsync();
+            Assert.Equal(0, mkfifo.ExitCode);
+        }
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (started, completed) = Observe(invoker);
+
+        // The call still runs once the display read times out; the abandoned read is the FIFO's reader for the write.
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = fifo, ["content"] = "x" }), CancellationToken.None)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal($"The file {fifo} has been updated successfully.", result);
+        Assert.Single(started);
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Null(done.Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_WriteOfANewFileReportsItsText()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "new.txt");
+
+        await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = file, ["content"] = "l1\nl2\n" }), CancellationToken.None);
+
+        Assert.Equal(new ToolFileChange(file, null, "l1\nl2\n"), Assert.Single(completed).Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_EditOfAnExistingFileReportsBothTexts()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "a.txt");
+        File.WriteAllText(file, "a\nb\n");
+
+        await invoker.InvokeAsync(Context(EditTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = file, ["old_string"] = "b", ["new_string"] = "c" }), CancellationToken.None);
+
+        Assert.Equal(new ToolFileChange(file, "a\nb\n", "a\nc\n"), Assert.Single(completed).Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_FailedEditReportsNoChange()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "a.txt");
+        File.WriteAllText(file, "a\n");
+
+        var result = await invoker.InvokeAsync(Context(EditTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = file, ["old_string"] = "zzz", ["new_string"] = "c" }), CancellationToken.None);
+
+        Assert.StartsWith("error: old_string not found", Assert.IsType<string>(result));
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.True(done.Started);
+        Assert.Null(done.Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_FailedReadAfterTheCallDropsOnlyTheChange()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "a.txt");
+        File.WriteAllText(file, "a\n");
+        // An Edit whose target is gone when the invoker reads it again.
+        var edit = new ToolFunction(EditTool.Name, "e", """{"type":"object"}""", "write",
+            (args, _) => { File.Delete(ToolArgs.GetString(args, "file_path")!); return Task.FromResult("ok"); }, ["file_path"]);
+
+        var result = await invoker.InvokeAsync(Context(edit, "c1", new Dictionary<string, object?> { ["file_path"] = file }),
+            CancellationToken.None);
+
+        Assert.Equal("ok", result);
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Null(done.Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_ThrowingObserversLeaveTheCallUnchanged()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        invoker.CallStarted += _ => throw new InvalidOperationException("display broke");
+        invoker.CallCompleted += _ => throw new InvalidOperationException("display broke");
+        var (started, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "a.txt");
+
+        var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
+            new Dictionary<string, object?> { ["file_path"] = file, ["content"] = "x" }), CancellationToken.None);
+
+        Assert.Equal($"File created successfully at: {file}", result);
+        Assert.Equal("x", File.ReadAllText(file));
+        // A later observer still runs after a throwing one.
+        Assert.Single(started);
+        Assert.Equal(result, Assert.Single(completed).Result);
+    }
+
+    [Fact]
+    public async Task CallEvents_CancelledWhileWaitingNeverStarts()
+    {
+        var write = new ToolFunction("Write", "w", """{"type":"object"}""", "write", (_, _) => Task.FromResult("ran"), ["file_path"]);
+        var c0 = new FunctionCallContent("c0", "Write", new Dictionary<string, object?>());
+        var c1 = new FunctionCallContent("c1", "Write", new Dictionary<string, object?>());
+        var context = new FunctionInvocationContext
+        {
+            Function = write, Arguments = new AIFunctionArguments(), CallContent = c1,
+            Messages = [new(ChatRole.Assistant, [c0, c1])], Options = new ChatOptions { Tools = [write] },
+            FunctionCallIndex = 1, FunctionCount = 2
+        };
+        var invoker = CreateInvoker();
+        var (started, completed) = Observe(invoker);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Equal("error: cancelled", await invoker.InvokeAsync(context, cts.Token));
+        Assert.Empty(started);
+        var done = Assert.Single(completed);
+        Assert.False(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Equal("error: cancelled", done.Result);
+    }
+
+    [Fact]
+    public async Task CallEvents_CompletionIsReportedAfterInvocationCompletedWithTheFinalResult()
+    {
+        var order = new List<string>();
+        var function = new ToolFunction("Observed", "d", EmptyObjectSchema, "read", (_, _) => Task.FromResult("ok"),
+            invocationCompleted: (_, _) => { order.Add("tool"); throw new InvalidOperationException("completion\nfailed"); });
+        var invoker = CreateInvoker();
+        invoker.CallCompleted += _ => order.Add("report");
+        var (_, completed) = Observe(invoker);
+
+        Assert.Equal("error: completion failed", await invoker.InvokeAsync(Context(function, "c1"), CancellationToken.None));
+
+        Assert.Equal(["tool", "report"], order);
+        var done = Assert.Single(completed);
+        Assert.True(done.Started);
+        Assert.Equal(ToolCallOutcome.Failed, done.Outcome);
+        Assert.Equal("error: completion failed", done.Result);
+    }
+
+    [Fact]
+    public async Task CallEvents_BashNonZeroExitSucceeds()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+
+        var result = await invoker.InvokeAsync(Context(new BashTool(_bashRoot, null).Create(), "c1",
+            new Dictionary<string, object?> { ["command"] = "exit 3" }), CancellationToken.None);
+
+        Assert.Equal("exit code: 3", result);
+        Assert.Equal(ToolCallOutcome.Succeeded, Assert.Single(completed).Outcome);
+    }
 }

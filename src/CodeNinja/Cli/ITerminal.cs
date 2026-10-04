@@ -14,7 +14,19 @@ public interface ITerminal : ITurnTerminal
     bool ReasoningVisible { get; set; }
 
     /// <summary>
+    /// The width tool activity lines are cut to, in characters (UTF-16 code units); always positive.
+    /// </summary>
+    int Width { get; }
+
+    /// <summary>
     /// Reads a line from the user input stream (null on EOF/Ctrl+D).
     /// </summary>
     string? ReadLine();
+
+    /// <summary>
+    /// Writes one block of tool activity (FR21): whole lines, each ending in <c>\n</c>, written in one piece. It is
+    /// display-only and never part of the transcript. The interactive terminal writes it to stdout, starting a new line
+    /// first when streamed text left the cursor mid-line; a one-shot run writes it to stderr.
+    /// </summary>
+    void WriteToolActivity(string lines);
 }

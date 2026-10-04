@@ -23,9 +23,10 @@ namespace CodeNinja.Config;
 /// <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the project root in the
 /// <c>CodeNinja initialized for repository:</c> startup line; to the session id, read from the session file's header,
 /// in the <c>Resumed session</c> line; to the child id in every sub-agent <c>Agent &lt;id&gt;:</c> status line and the
-/// model-written description in its <c>started:</c> line, in the REPL and in one-shot runs; and to the header
+/// model-written description in its <c>started:</c> line, in the REPL and in one-shot runs; to the header
 /// <c>schema</c>, line type and message role that the <c>session file corrupt:</c> resume error quotes from the session
-/// file.
+/// file; and to every tool activity call line and outcome line (<c>ToolActivityRenderer</c>, FR21), before it is cut to
+/// the terminal width.
 /// </summary>
 internal static class DisplayText
 {

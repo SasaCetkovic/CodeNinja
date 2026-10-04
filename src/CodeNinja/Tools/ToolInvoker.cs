@@ -12,12 +12,17 @@ namespace CodeNinja.Tools;
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
 /// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
-/// re-validate/re-gate if updatedInput → invoke (with timeout) → check successful Write/Edit syntax →
+/// re-validate/re-gate if updatedInput → report the call as it runs (<see cref="CallStarted"/>) and, with a
+/// <see cref="CallCompleted"/> observer, read a Write/Edit target's text → invoke (with timeout) → read that target again
+/// after a non-<c>error:</c> result → check successful Write/Edit syntax →
 /// truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
 /// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) only if PostToolUse did not block →
-/// append block reason and additionalContext.
+/// append block reason and additionalContext → the tool's <see cref="ToolFunction.InvocationCompleted"/> → report the
+/// final result (<see cref="CallCompleted"/>), on every path.
 /// Every failure becomes a result string starting with <c>error:</c>, while gate blocks and PreToolUse hook blocks
 /// return <c>tool call blocked:</c>; nothing throws into FICC and <see cref="FunctionInvocationContext.Terminate"/> is never set.
+/// The call reports are display-only: an observer's exception is swallowed and a failed file read only drops the
+/// <see cref="ToolCallCompleted.Change"/>, so observing never changes a call or its result.
 /// </summary>
 public sealed class ToolInvoker
 {
@@ -89,24 +94,177 @@ public sealed class ToolInvoker
     public event Action<string>? PlanWritten;
 
     /// <summary>
+    /// Raised for each call just before its tool is invoked: after validation, the mode gate and <c>PreToolUse</c>, so
+    /// it carries the arguments the tool runs with, including a hook's <c>updatedInput</c> (FR21). A call that never
+    /// starts (invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>, cancelled while
+    /// waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions are swallowed.
+    /// </summary>
+    public event Action<ToolCallStarted>? CallStarted;
+
+    /// <summary>
+    /// Raised once per call with its final result, after the tool's <see cref="ToolFunction.InvocationCompleted"/>, on
+    /// every path including cancellation (FR21). Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
+    /// target's text read before and after the tool runs. Concurrent calls raise it concurrently; exceptions are swallowed.
+    /// </summary>
+    public event Action<ToolCallCompleted>? CallCompleted;
+
+    /// <summary>
     /// Folder that receives full outputs of truncated results.
     /// </summary>
     public string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
 
+    /// <summary>
+    /// One observed call's state through the pipeline; only created while a call event has an observer.
+    /// </summary>
+    private sealed class CallReport
+    {
+        public AIFunctionArguments? Arguments;
+        public bool Started;
+        public ToolCallOutcome? Outcome;
+        public string? Reason;
+        public string? TargetPath;
+        public string? Before;
+        public ToolFileChange? Change;
+    }
+
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
+        var report = CallStarted != null || CallCompleted != null ? new CallReport() : null;
+        object? result;
+        bool finished = false;
         try
         {
-            object? result = await InvokeCoreAsync(context, cancellationToken).ConfigureAwait(false);
+            result = await InvokeCoreAsync(context, report, cancellationToken).ConfigureAwait(false);
             if (context.Function is ToolFunction { InvocationCompleted: { } completed })
             {
                 completed(context, result);
             }
-            return result;
+            finished = true;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return "error: cancelled"; }
-        catch (TimeoutException) { return $"error: timed out after {TimeoutSeconds}s"; }
-        catch (Exception ex) { return $"error: {OneLine(ex.Message)}"; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { result = "error: cancelled"; }
+        catch (TimeoutException) { result = $"error: timed out after {TimeoutSeconds}s"; }
+        catch (Exception ex) { result = $"error: {OneLine(ex.Message)}"; }
+
+        if (report != null)
+        {
+            ReportCompleted(context, report, result, finished);
+        }
+        return result;
+    }
+
+    private void ReportCompleted(FunctionInvocationContext context, CallReport report, object? result, bool finished)
+    {
+        var observers = CallCompleted;
+        if (observers == null)
+        {
+            return;
+        }
+
+        try
+        {
+            string text = ResultToString(result);
+            // When InvocationCompleted throws, its error replaces the result, so a block decided earlier no longer applies.
+            ToolCallOutcome outcome = finished && report.Outcome is { } decided ? decided
+                : text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed
+                : ToolCallOutcome.Succeeded;
+            string? reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook ? report.Reason : null;
+            Raise(observers, new ToolCallCompleted(context, context.Function,
+                report.Arguments ?? context.Arguments ?? new AIFunctionArguments(),
+                report.Started, outcome, reason, text, report.Change));
+        }
+        catch
+        {
+            // Display never changes a call.
+        }
+    }
+
+    private static void Raise<T>(Action<T>? observers, T call)
+    {
+        if (observers == null)
+        {
+            return;
+        }
+
+        foreach (var observer in observers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<T>)observer)(call);
+            }
+            catch
+            {
+                // Display never changes a call, and one failing observer does not silence the others.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records that the gate or a hook blocked the call, with the reason <see cref="CallCompleted"/> reports.
+    /// </summary>
+    private static void MarkBlocked(CallReport? report, ToolCallOutcome outcome, string reason)
+    {
+        if (report != null)
+        {
+            report.Outcome = outcome;
+            report.Reason = reason;
+        }
+    }
+
+    /// <summary>
+    /// The gate's reason: its result without the <c>tool call blocked: </c> or <c>error: </c> prefix.
+    /// </summary>
+    private static string GateReason(string blocked)
+    {
+        const string blockedPrefix = "tool call blocked: ";
+        const string errorPrefix = "error: ";
+        return blocked.StartsWith(blockedPrefix, StringComparison.Ordinal) ? blocked[blockedPrefix.Length..]
+            : blocked.StartsWith(errorPrefix, StringComparison.Ordinal) ? blocked[errorPrefix.Length..]
+            : blocked;
+    }
+
+    /// <summary>
+    /// The full path of a <c>Write</c>/<c>Edit</c> call's absolute <c>file_path</c>; null for any other call.
+    /// </summary>
+    private static string? EditTarget(AIFunction function, AIFunctionArguments arguments)
+    {
+        if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
+            ToolFunction.ToolAccess(function) != "write") return null;
+
+        string? filePath = ToolArgs.GetString(arguments, "file_path");
+        if (filePath == null || !Path.IsPathFullyQualified(filePath)) return null;
+        try
+        {
+            return Path.GetFullPath(filePath);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// How long a display read of a Write/Edit target may take before it is abandoned.
+    /// </summary>
+    private static readonly TimeSpan DisplayReadTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Reads a file's text for display on the thread pool, bounded by <see cref="DisplayReadTimeout"/> and the call's
+    /// token, so a target that blocks in <c>open()</c> (a FIFO, a hung mount) cannot hold up the call. A failure, timeout
+    /// or cancellation returns false and only drops the diff; an abandoned read is observed and left to finish.
+    /// </summary>
+    private static async Task<(bool Ok, string? Text)> TryReadTextAsync(string path, bool missingIsNull,
+        CancellationToken cancellationToken)
+    {
+        Task<string?> read = Task.Run<string?>(() => missingIsNull && !File.Exists(path) ? null : File.ReadAllText(path));
+        try
+        {
+            return (true, await read.WaitAsync(DisplayReadTimeout, cancellationToken).ConfigureAwait(false));
+        }
+        catch
+        {
+            ObserveLater(read);
+            return (false, null);
+        }
     }
 
     /// <summary>
@@ -124,7 +282,8 @@ public sealed class ToolInvoker
         AgentTranscriptPath: _agentIdentity?.AgentTranscriptPath,
         AgentType: _agentIdentity?.AgentType);
 
-    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
+    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report,
+        CancellationToken cancellationToken)
     {
         IDisposable? turn = null;
         try
@@ -134,6 +293,7 @@ public sealed class ToolInvoker
 
             var function = context.Function;
             var arguments = context.Arguments ?? new AIFunctionArguments();
+            if (report != null) report.Arguments = arguments;
 
             // 1. Validate arguments against the tool's JSON Schema.
             string? schemaError = Validate(function, arguments);
@@ -146,6 +306,7 @@ public sealed class ToolInvoker
             string? blocked = _gate?.Check(function, arguments);
             if (blocked != null)
             {
+                MarkBlocked(report, ToolCallOutcome.BlockedByGate, GateReason(blocked));
                 return blocked;
             }
 
@@ -160,6 +321,7 @@ public sealed class ToolInvoker
                 if (preResult.IsBlocked)
                 {
                     string reason = !string.IsNullOrWhiteSpace(preResult.Reason) ? preResult.Reason : "Hook execution blocked";
+                    MarkBlocked(report, ToolCallOutcome.BlockedByHook, reason);
                     return $"tool call blocked: {reason}";
                 }
 
@@ -177,6 +339,7 @@ public sealed class ToolInvoker
                     }
                     arguments = updatedArgs;
                     context.Arguments = arguments;
+                    if (report != null) report.Arguments = arguments;
 
                     string? revalError = Validate(function, arguments);
                     if (revalError != null)
@@ -187,7 +350,24 @@ public sealed class ToolInvoker
                     string? regateBlocked = _gate?.Check(function, arguments);
                     if (regateBlocked != null)
                     {
+                        MarkBlocked(report, ToolCallOutcome.BlockedByGate, GateReason(regateBlocked));
                         return regateBlocked;
+                    }
+                }
+            }
+
+            // 3a. Report the call with the input that runs, and keep a Write/Edit target's text for its diff (FR21).
+            if (report != null)
+            {
+                report.Started = true;
+                Raise(CallStarted, new ToolCallStarted(context, function, arguments));
+                if (CallCompleted != null && EditTarget(function, arguments) is { } target)
+                {
+                    var (read, before) = await TryReadTextAsync(target, missingIsNull: true, cancellationToken).ConfigureAwait(false);
+                    if (read)
+                    {
+                        report.TargetPath = target;
+                        report.Before = before;
                     }
                 }
             }
@@ -195,6 +375,14 @@ public sealed class ToolInvoker
             // 4. Invoke with timeout.
             string output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
             bool succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
+            if (succeeded && report?.TargetPath is { } changed)
+            {
+                var (read, after) = await TryReadTextAsync(changed, missingIsNull: false, cancellationToken).ConfigureAwait(false);
+                if (read && after != null)
+                {
+                    report.Change = new ToolFileChange(changed, report.Before, after);
+                }
+            }
             string syntaxFeedback = succeeded
                 ? await CheckSyntaxAsync(function, arguments).ConfigureAwait(false)
                 : string.Empty;
@@ -230,6 +418,12 @@ public sealed class ToolInvoker
                 _gate.PlanWritePath(function, arguments) is { } plan)
             {
                 PlanWritten?.Invoke(Path.GetFullPath(plan, _gate.ProjectRoot));
+            }
+
+            if (postResult?.IsBlocked == true)
+            {
+                MarkBlocked(report, ToolCallOutcome.BlockedByHook,
+                    !string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
             }
 
             // 7. Result composition.

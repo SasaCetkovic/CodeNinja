@@ -653,7 +653,9 @@ public sealed class ReplRepoMapTests : IDisposable
     private sealed class TestStartupCancelTerminal(Action<CancellationTokenSource> onRegister) : ITerminal
     {
         public bool ReasoningVisible { get; set; }
+        public int Width => 80;
         public string? ReadLine() => null;
+        public void WriteToolActivity(string lines) { }
         public void Write(string text) { }
         public void WriteLine(string? line = null) { }
         public void WriteReasoningDelta(string delta) { }

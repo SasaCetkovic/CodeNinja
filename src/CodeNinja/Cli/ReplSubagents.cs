@@ -25,7 +25,6 @@ public partial class Repl
     private readonly object _childAllocationLock = new();
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
-    private readonly object _childStatusLock = new();
 
     private ToolFunction CreateAgentTool(AgentTypeCatalog catalog) => new("Agent",
         "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
@@ -326,10 +325,12 @@ public partial class Repl
         }
     }
 
-    private void ChildStatus(string id, string message)
-    {
-        lock (_childStatusLock) _terminal.WriteError($"Agent {DisplayText.Safe(id)}: {message}");
-    }
+    /// <summary>
+    /// Writes one whole <c>Agent &lt;id&gt;:</c> status line to stderr under the tool activity lock, so it never mixes
+    /// with a tool line; a write exception propagates.
+    /// </summary>
+    private void ChildStatus(string id, string message) =>
+        _toolActivity.WriteStatus($"Agent {DisplayText.Safe(id)}: {message}");
 
     private static string OneLineStatus(string text) => string.Join(' ',
         text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

@@ -370,6 +370,72 @@ The results of all the commands that ran for an event are merged in the order of
 - `updatedInput` objects that are equal as JSON count as one. Different ones conflict, and the call returns
   `error: conflicting updatedInput from hooks` unless the merged decision is a deny.
 
+### Tool activity
+
+While a turn runs, each tool call of the main session prints one line when it is about to run: the tool name and its
+main argument, or the tool name alone when there is none.
+
+| Tool | Main argument |
+|---|---|
+| `Read`, `Write`, `Edit`, `Symbols` | `file_path`, relative to the project root with `/` separators; a path outside the root, or one that cannot be resolved, is shown as given. `Symbols` called with `name` shows the name. |
+| `Grep`, `Glob` | `pattern` |
+| `Search` | `query` |
+| `Bash` | The first line of `command`, without its leading whitespace. |
+| `Skill` | `name` |
+| `Agent` | `description` |
+| MCP tools and any other tool | The call's first argument, in the order the model sent them: a string as its text, any other value as compact JSON. |
+
+The line is printed after validation, the mode gate and `PreToolUse` hooks, so it shows the input that actually runs,
+including a hook's `updatedInput`. In call lines and outcome lines, line breaks become spaces and other control and
+format characters become `_`. A line longer than the terminal is cut to its width and ends with `…`; the width is 80
+when it cannot be read.
+
+A call that fails or is blocked prints an outcome line under its line, indented two spaces:
+
+- `error: …`: the first line of a result that starts with `error:`, unless a hook blocked the call. A `Bash` command
+  that exits with a non-zero code is not a failure; its exit code is in the result.
+- `blocked by mode gate: <reason>`: the mode gate refused the call, including a `Write` or `Edit` outside the write
+  scope.
+- `blocked by hook: <first line of reason>`: a `PreToolUse` hook blocked the call, or a `PostToolUse` hook blocked
+  its result, also when the tool's own result was an error.
+
+A call that never runs (invalid arguments, a gate or `PreToolUse` block, conflicting `updatedInput`, or a Ctrl+C
+while it waits for its turn) prints its line and its outcome together. A successful `Write` or `Edit` prints a
+unified diff of the file's text before and after the call, indented two spaces: `@@` hunk headers with three lines of
+context, `-`, `+` and space prefixes, and `\ No newline at end of file` where it applies, without `---`/`+++` file
+headers, since the call line names the file. A new file shows as added lines, and an unchanged file prints no diff.
+A diff longer than 16 lines prints its first 16 lines and then `… N more lines`. Diff lines are not cut, and their
+control and format characters other than tab become `_`. The file is read just before the tool runs and right after
+it returns, before `PostToolUse` hooks run, so changes a hook makes afterwards, such as a formatter's, are not in the
+diff. A `Write` or `Edit` whose result a `PostToolUse` hook blocks prints its `blocked by hook:` line and then its
+diff, since the file did change. If the file cannot be read before or after the call within 5 seconds, the diff is
+left out; the call itself is never affected.
+
+A turn that reads a file in one round and edits it in the next prints a blank line after each round:
+
+```text
+I'll fix the typo.
+Read src/greet.py
+
+Edit src/greet.py
+  @@ -1,3 +1,3 @@
+   def greet():
+  -    print("helo")
+  +    print("hello")
+   greet()
+
+Fixed the typo in src/greet.py.
+```
+
+In the interactive REPL these lines go to stdout, on a new line when the model's streamed text left the cursor
+mid-line. In one-shot runs they go to stderr, and stdout holds only the final answer. They are for the terminal only:
+they never enter the transcript, a tool result, the session file or the model's context.
+
+Calls in one batch can run at the same time, and so can `Agent` children. Each line, outcome and diff is written
+whole, and when another line was written after a call's line, that line is printed again before its outcome or diff,
+so each sits under its own call. Sub-agent `Agent <id>:` status lines are unchanged (see
+[Delegating to a sub-agent](#delegating-to-a-sub-agent)), and a child's own tool calls are not shown.
+
 ### Tool output truncation
 
 When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code units), the model gets its first

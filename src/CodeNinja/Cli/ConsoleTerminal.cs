@@ -4,6 +4,8 @@ namespace CodeNinja.Cli;
 /// Standard implementation of <see cref="ITerminal"/> using System.Console and ANSI escape sequences.
 /// Supports dimmed streaming reasoning, single-line collapse (`thought for &lt;n&gt;s`),
 /// and dual Ctrl+C handling (turn cancel first, exit 1 second) (AC).
+/// Tool activity goes to stdout; the terminal tracks whether the cursor is at the start of a line, so a block of tool
+/// activity never continues a line of streamed text.
 /// </summary>
 public class ConsoleTerminal : ITerminal, IDisposable
 {
@@ -16,20 +18,28 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly object _cancellationLock = new();
     private CancellationTokenSource? _activeCts;
     private bool _reasoningRendered;
+    private readonly int? _width;
+    // Guards the writers and _atLineStart, so tool activity from concurrent calls sees the cursor position it follows.
+    private readonly object _writeLock = new();
+    private bool _atLineStart = true;
 
     public bool ReasoningVisible { get; set; } = true;
 
+    /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
+    /// otherwise 80.</param>
     public ConsoleTerminal(
         TextReader? inReader = null,
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
-        Action<int>? onExit = null)
+        Action<int>? onExit = null,
+        int? width = null)
     {
         _in = inReader ?? Console.In;
         _out = outWriter ?? Console.Out;
         _error = errorWriter ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
         _isRealConsole = inReader == null && outWriter == null;
+        _width = width;
 
         if (_isRealConsole)
         {
@@ -44,23 +54,33 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
     }
 
+    public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
+
     public void Write(string text)
     {
-        _out.Write(text);
-        _out.Flush();
+        lock (_writeLock)
+        {
+            _out.Write(text);
+            _out.Flush();
+            if (!string.IsNullOrEmpty(text)) _atLineStart = text[^1] == '\n';
+        }
     }
 
     public void WriteLine(string? line = null)
     {
-        if (line != null)
+        lock (_writeLock)
         {
-            _out.WriteLine(line);
+            if (line != null)
+            {
+                _out.WriteLine(line);
+            }
+            else
+            {
+                _out.WriteLine();
+            }
+            _out.Flush();
+            _atLineStart = true;
         }
-        else
-        {
-            _out.WriteLine();
-        }
-        _out.Flush();
     }
 
     public void WriteReasoningDelta(string delta)
@@ -71,9 +91,13 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
 
         _reasoningRendered = true;
-        // ANSI 2m is dimmed / faint
-        _out.Write($"\u001b[2m{delta}\u001b[0m");
-        _out.Flush();
+        lock (_writeLock)
+        {
+            // ANSI 2m is dimmed / faint
+            _out.Write($"\u001b[2m{delta}\u001b[0m");
+            _out.Flush();
+            _atLineStart = delta[^1] == '\n';
+        }
     }
 
     public void CollapseReasoning(TimeSpan duration)
@@ -85,27 +109,65 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
         _reasoningRendered = false;
         int seconds = Math.Max(1, (int)Math.Round(duration.TotalSeconds));
-        // Clear current line if in an interactive ANSI terminal and print collapsed thought
-        _out.WriteLine();
-        _out.WriteLine($"\u001b[2mthought for {seconds}s\u001b[0m");
-        _out.Flush();
+        lock (_writeLock)
+        {
+            // Clear current line if in an interactive ANSI terminal and print collapsed thought
+            _out.WriteLine();
+            _out.WriteLine($"\u001b[2mthought for {seconds}s\u001b[0m");
+            _out.Flush();
+            _atLineStart = true;
+        }
     }
 
     public void WriteRetry(string reason)
     {
-        _out.WriteLine($"↻ retrying: {reason}");
-        _out.Flush();
+        lock (_writeLock)
+        {
+            _out.WriteLine($"↻ retrying: {reason}");
+            _out.Flush();
+            _atLineStart = true;
+        }
     }
 
     public void WriteError(string error)
     {
-        _error.WriteLine(error);
-        _error.Flush();
+        lock (_writeLock)
+        {
+            _error.WriteLine(error);
+            _error.Flush();
+            // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
+            _atLineStart = true;
+        }
+    }
+
+    /// <summary>
+    /// Writes the block to stdout, after a line break when the last output left the cursor mid-line.
+    /// </summary>
+    public void WriteToolActivity(string lines)
+    {
+        if (string.IsNullOrEmpty(lines))
+        {
+            return;
+        }
+
+        lock (_writeLock)
+        {
+            if (!_atLineStart)
+            {
+                _out.WriteLine();
+            }
+            _out.Write(lines);
+            _out.Flush();
+            _atLineStart = lines[^1] == '\n';
+        }
     }
 
     public string? ReadLine()
     {
-        return _in.ReadLine();
+        string? line = _in.ReadLine();
+        // The user's Enter (or the REPL's own line break at end of input) ends the prompt line.
+        lock (_writeLock) _atLineStart = true;
+        return line;
     }
 
     public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)

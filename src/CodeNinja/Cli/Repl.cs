@@ -67,6 +67,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
     private readonly ModeGate _gate;
+    // Shows the main session's tool calls and owns the lock child status lines share (FR21).
+    private readonly ToolActivityRenderer _toolActivity;
     private AgentMode _requestedMode;
     private AgentMode? _announcedMode;
 
@@ -242,6 +244,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _currentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
+        _toolActivity = new ToolActivityRenderer(_terminal, _projectRoot);
         // DW-153: a given name is stored as its settings key, like the switch line and resume.
         _profileName = profileName != null ? CanonicalProfileName(profileName) : FindProfileName(initialProfile);
         _hookExecutor = hookExecutor;
@@ -1381,6 +1384,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Builds a session's diagnostics log, hook runner, tool invoker and client pipeline without touching any field.
+    /// The invoker reports its calls to the tool activity renderer; children build their own, unobserved invokers.
     /// </summary>
     private (DiagnosticsLog Diagnostics, HookRunner HookRunner, ToolInvoker ToolInvoker, IChatClient Client, IChatClient Provider) BindSession(
         Session.Session session, Profile profile, ISet<string> callIds)
@@ -1388,6 +1392,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
         var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
+        toolInvoker.CallStarted += _toolActivity.Started;
+        toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics);
         return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
@@ -1454,9 +1460,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private SkillCatalog DiscoverSkills(Action<string> warning) =>
         SkillCatalog.Discover(_projectRoot, _settings, _userHomeOverride, _xdgConfigHomeOverride, warning);
 
+    // A Skill call can warn while sibling calls run, so the warning takes the tool activity lock (FR21).
     private Action<string> SkillWarningSink(IHookDiagnostics? diagnostics) => message =>
     {
-        _terminal.WriteError(message);
+        _toolActivity.WriteStatus(message);
         diagnostics?.Write("skill-warning", new { message });
     };
 

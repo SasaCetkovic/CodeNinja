@@ -3,7 +3,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 /// Implementation of <see cref="ITerminal"/> for non-interactive one-shot execution (AD-14).
 /// Keeps stdout reserved exclusively for the model's final response text.
-/// Reasoning, retries, and errors are routed to stderr.
+/// Reasoning, retries, errors and tool activity are routed to stderr.
 /// Intermediate output before tool execution is suppressed from stdout.
 /// </summary>
 public class OneShotTerminal : ITerminal, IDisposable
@@ -16,18 +16,23 @@ public class OneShotTerminal : ITerminal, IDisposable
     private readonly object _cancellationLock = new();
     private CancellationTokenSource? _activeCts;
     private bool _reasoningRendered;
+    private readonly int? _width;
 
     public bool ReasoningVisible { get; set; } = false;
 
+    /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
+    /// otherwise 80.</param>
     public OneShotTerminal(
         TextWriter? stdout = null,
         TextWriter? stderr = null,
-        Action<int>? onExit = null)
+        Action<int>? onExit = null,
+        int? width = null)
     {
         _stdout = stdout ?? Console.Out;
         _stderr = stderr ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
         _isRealConsole = stdout == null && stderr == null;
+        _width = width;
 
         if (_isRealConsole)
         {
@@ -93,6 +98,22 @@ public class OneShotTerminal : ITerminal, IDisposable
     public void WriteError(string error)
     {
         _stderr.WriteLine(error);
+        _stderr.Flush();
+    }
+
+    public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
+
+    /// <summary>
+    /// Writes the block to stderr, so stdout keeps only the final answer.
+    /// </summary>
+    public void WriteToolActivity(string lines)
+    {
+        if (string.IsNullOrEmpty(lines))
+        {
+            return;
+        }
+
+        _stderr.Write(lines);
         _stderr.Flush();
     }
 
