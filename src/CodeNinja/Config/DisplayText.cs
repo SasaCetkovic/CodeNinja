@@ -15,8 +15,10 @@ namespace CodeNinja.Config;
 /// variable names in the <c>Profile '&lt;name&gt;' not found in settings.</c> message and the
 /// <see cref="UnsetEnvironmentVariableException"/> message, and the profile names in the REPL's <c>/profile</c> failure
 /// and its <c>Available profiles:</c> list and in the <c>--resume</c> <c>profile '&lt;name&gt;' not found</c> and
-/// <c>Cannot use profile '&lt;name&gt;'</c> errors, the profile text in these REPL lines: the model id in the session
-/// banner and the bare <c>/profile</c> reply, and the profile name in that reply, in <c>Switched to profile</c> and in
+/// <c>Cannot use profile '&lt;name&gt;'</c> errors, the exception text after the colon of the <c>/profile</c>
+/// <c>Cannot switch to profile '&lt;name&gt;':</c> failure and of the <c>cannot resume session &lt;path&gt;:</c> failure
+/// (an unknown or unreadable prompt variant's name and folders among them), the profile text in these REPL lines: the
+/// model id in the session banner and the bare <c>/profile</c> reply, and the profile name in that reply, in <c>Switched to profile</c> and in
 /// the <c>Resumed session</c> line; the child's profile name in the sub-agent <c>Agent &lt;id&gt;: started:</c> status
 /// line, in the REPL and in one-shot runs; and the settings text in the profile listing (<c>profiles</c>, <c>profiles
 /// list</c> and <c>--list-profiles</c>): profile names, model ids, endpoints, the other profile strings, and
@@ -25,8 +27,14 @@ namespace CodeNinja.Config;
 /// in the <c>Resumed session</c> line; to the child id in every sub-agent <c>Agent &lt;id&gt;:</c> status line and the
 /// model-written description in its <c>started:</c> line, in the REPL and in one-shot runs; to the header
 /// <c>schema</c>, line type and message role that the <c>session file corrupt:</c> resume error quotes from the session
-/// file, and to the exception text after that error's <c>unreadable message:</c>; and to every tool activity call line
-/// and outcome line (<c>ToolActivityRenderer</c>, FR21), before it is cut to the terminal width.
+/// file, and to the exception text after that error's <c>unreadable message:</c>; to every tool activity call line
+/// and outcome line (<c>ToolActivityRenderer</c>, FR21), before it is cut to the terminal width; and, for prompt files
+/// (FR23, FR24), to the paths and reasons in the seeding warnings (<c>warning: cannot write prompt folder</c>,
+/// <c>cannot write prompt</c> and <c>cannot write prompt manifest</c>) of sessions and <c>codeninja prompt</c>, to the
+/// one-line <c>Unknown prompt variant</c> or <c>cannot read prompt</c> startup error, and to every other stderr line of
+/// <c>codeninja prompt</c>: its folder and file read warnings, the unknown, invalid and not-shipped name errors, the file
+/// write and editor failures, the <c>reset</c> confirmation and the <c>note: &lt;path&gt; overrides this prompt</c> line.
+/// <c>prompt show</c> writes the prompt bytes unlabelled, like <c>cat</c>.
 /// </summary>
 internal static class DisplayText
 {

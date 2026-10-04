@@ -287,9 +287,53 @@ public class PromptAssemblerTests
     }
 
     [Fact]
+    public void Variant_ResolvesThroughTheLibrary_FreshOnEveryBuild_AndOnlyTheShippedTextWithoutOne()
+    {
+        string root = Directory.CreateTempSubdirectory("prompt_library_").FullName;
+        try
+        {
+            string project = Path.Combine(root, "project");
+            string user = Path.Combine(root, "user-prompts");
+            string home = Path.Combine(root, "home");
+            Directory.CreateDirectory(project);
+            Directory.CreateDirectory(user);
+            var prompts = new PromptLibrary(user, Path.Combine(project, ".codeninja", "prompts"));
+            var glm = new Profile(ModelId: "m", PromptVariant: "glm");
+            string shipped = PromptVariants.GetVariant("glm").Trim();
+
+            Assert.Equal(shipped, PromptAssembler.BuildPrefixParts(project, glm, home, prompts: prompts).Variant);
+
+            // An edited user copy, trimmed, starts the prefix.
+            File.WriteAllText(Path.Combine(user, "glm.md"), "\n  EDITED USER GLM\n\n");
+            Assert.StartsWith("EDITED USER GLM\n\n", PromptAssembler.BuildStablePrefix(project, glm, home, prompts: prompts).Text);
+
+            // A project copy overrides it.
+            Directory.CreateDirectory(Path.Combine(project, ".codeninja", "prompts"));
+            File.WriteAllText(Path.Combine(project, ".codeninja", "prompts", "glm.md"), "PROJECT GLM");
+            Assert.Equal("PROJECT GLM", PromptAssembler.BuildPrefixParts(project, glm, home, prompts: prompts).Variant);
+
+            // A new variant from the user folder.
+            File.WriteAllText(Path.Combine(user, "gpt.md"), "GPT PROMPT\n");
+            Assert.Equal("GPT PROMPT", PromptAssembler.ResolveVariant(glm with { PromptVariant = "gpt" }, prompts));
+
+            // Without a library, no folder is read.
+            Assert.Equal(shipped, PromptAssembler.BuildPrefixParts(project, glm, home).Variant);
+            Assert.Throws<UnknownPromptException>(() => PromptAssembler.BuildPrefixParts(project, glm with { PromptVariant = "gpt" }, home));
+
+            var unknown = Assert.Throws<UnknownPromptException>(() =>
+                PromptAssembler.BuildPrefixParts(project, glm with { PromptVariant = "nosuch" }, home, prompts: prompts));
+            Assert.Contains($"no nosuch.md in {Path.Combine(project, ".codeninja", "prompts")} or {user}", unknown.Message);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public void UnknownPromptVariant_Throws()
     {
-        Assert.Throws<ArgumentException>(() => PromptVariants.GetVariant("no-such-variant-" + Guid.NewGuid().ToString("N")));
+        Assert.Throws<UnknownPromptException>(() => PromptVariants.GetVariant("no-such-variant-" + Guid.NewGuid().ToString("N")));
     }
 
     [Theory]

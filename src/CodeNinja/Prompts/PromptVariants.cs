@@ -1,58 +1,90 @@
-using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace CodeNinja.Prompts;
 
 /// <summary>
-/// Provides shipped prompt variants for model profiles (glm, deepseek, kimi, qwen).
-/// Each variant is short, states strict tool-use rules, and includes an explicit response-language directive.
-/// The embedded <c>Prompts/&lt;variant&gt;.md</c> files are the single source of the text; a <c>Prompts/&lt;name&gt;.md</c>
-/// file next to the application is the fallback for names without an embedded resource.
+/// The shipped tier of the prompt variants (glm, deepseek, kimi, qwen): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
+/// resources, and nothing else. Each variant is short, states strict tool-use rules, and includes an explicit
+/// response-language directive. <see cref="PromptLibrary"/> layers the user and project copies over this tier.
+/// Also owns the prompt-name rule every tier shares.
 /// </summary>
 public static class PromptVariants
 {
-    private static readonly Dictionary<string, string> Cache = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The variant a null or blank <c>promptVariant</c> means.</summary>
+    public const string DefaultName = "glm";
 
+    private const string ResourcePrefix = "CodeNinja.Prompts.";
+    private const string ResourceSuffix = ".md";
+
+    // \z, not $: $ would also match before a final line feed.
+    private static readonly Regex NamePattern = new(@"^[a-z0-9][a-z0-9._-]*\z", RegexOptions.CultureInvariant);
+
+    private static readonly Dictionary<string, string> Cache = new(StringComparer.Ordinal);
+
+    private static readonly Lazy<IReadOnlyList<string>> Shipped = new(() => typeof(PromptVariants).Assembly
+        .GetManifestResourceNames()
+        .Where(r => r.StartsWith(ResourcePrefix, StringComparison.Ordinal) && r.EndsWith(ResourceSuffix, StringComparison.Ordinal))
+        .Select(r => r[ResourcePrefix.Length..^ResourceSuffix.Length])
+        .Where(IsValidName)
+        .Order(StringComparer.Ordinal)
+        .ToArray());
+
+    /// <summary>The shipped prompt names, in ordinal order.</summary>
+    public static IReadOnlyList<string> ShippedNames => Shipped.Value;
+
+    /// <summary>
+    /// A prompt name as every tier uses it: null or blank means <see cref="DefaultName"/>, anything else is trimmed and
+    /// lowercased (invariant culture). The result is not necessarily valid; see <see cref="IsValidName"/>.
+    /// </summary>
+    public static string Normalize(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim().ToLowerInvariant();
+
+    /// <summary>
+    /// Whether a normalized name is valid: it matches <c>^[a-z0-9][a-z0-9._-]*$</c> and contains no <c>..</c>, so
+    /// <c>&lt;name&gt;.md</c> is always a plain file name inside its folder.
+    /// </summary>
+    public static bool IsValidName(string name) =>
+        NamePattern.IsMatch(name) && !name.Contains("..", StringComparison.Ordinal);
+
+    /// <summary>Whether <paramref name="name"/>, once normalized, is a shipped prompt.</summary>
+    public static bool IsShipped(string? name)
+    {
+        string normalized = Normalize(name);
+        return IsValidName(normalized) && ShippedNames.Contains(normalized, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The shipped text of a variant (null or blank means <see cref="DefaultName"/>).
+    /// </summary>
+    /// <exception cref="UnknownPromptException">The name is invalid or not shipped.</exception>
     public static string GetVariant(string? variantName)
     {
-        if (string.IsNullOrWhiteSpace(variantName))
-        {
-            variantName = "glm";
-        }
+        string normalized = Normalize(variantName);
+        return TryGetShipped(normalized, out string? text)
+            ? text
+            : throw new UnknownPromptException(normalized, projectDirectory: null, userDirectory: null);
+    }
 
-        string normalized = variantName.Trim().ToLowerInvariant();
+    /// <summary>The shipped text for a normalized name, when it is valid and shipped.</summary>
+    internal static bool TryGetShipped(string normalized, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? text)
+    {
+        text = null;
+        if (!IsValidName(normalized) || !ShippedNames.Contains(normalized, StringComparer.Ordinal))
+        {
+            return false;
+        }
 
         lock (Cache)
         {
-            if (Cache.TryGetValue(normalized, out var cached))
+            if (!Cache.TryGetValue(normalized, out text))
             {
-                return cached;
+                using var stream = typeof(PromptVariants).Assembly.GetManifestResourceStream(ResourcePrefix + normalized + ResourceSuffix)!;
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                text = reader.ReadToEnd();
+                Cache[normalized] = text;
             }
-
-            string content = LoadResource(normalized);
-            Cache[normalized] = content;
-            return content;
         }
-    }
-
-    private static string LoadResource(string name)
-    {
-        var assembly = typeof(PromptVariants).Assembly;
-        string resourceName = $"CodeNinja.Prompts.{name}.md";
-
-        using var stream = assembly.GetManifestResourceStream(resourceName);
-        if (stream != null)
-        {
-            using var reader = new StreamReader(stream);
-            return reader.ReadToEnd();
-        }
-
-        // Fallback to local file if running from source / tests
-        string fallbackPath = Path.Combine(AppContext.BaseDirectory, "Prompts", $"{name}.md");
-        if (File.Exists(fallbackPath))
-        {
-            return File.ReadAllText(fallbackPath);
-        }
-
-        throw new ArgumentException($"Unknown prompt variant '{name}'. Expected one of: glm, deepseek, kimi, qwen.", nameof(name));
+        return true;
     }
 }

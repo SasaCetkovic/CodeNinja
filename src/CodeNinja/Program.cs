@@ -25,6 +25,12 @@ public class Program
     /// </summary>
     public static Func<EnvironmentChecker>? EnvironmentCheckerFactoryOverride { get; set; }
 
+    /// <summary>
+    /// Test seam: when set, <c>prompt show</c> writes its raw bytes to the stream it returns (and then disposes it)
+    /// instead of <see cref="Console.OpenStandardOutput()"/>. Unset in production.
+    /// </summary>
+    public static Func<Stream>? StandardOutputOverride { get; set; }
+
     private static bool IsInputRedirected() =>
         IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
 
@@ -51,7 +57,8 @@ public class Program
         }
 
         var effectiveToken = CancellationTokenOverride?.Invoke() ?? cancellationToken;
-        var rootCommand = CommandLineBuilder.BuildRootCommand(Run, effectiveToken);
+        var rootCommand = CommandLineBuilder.BuildRootCommand(Run, effectiveToken,
+            () => StandardOutputOverride?.Invoke() ?? Console.OpenStandardOutput());
 
         try
         {
@@ -105,6 +112,10 @@ public class Program
                 return checkResult.ExitCode;
             }
 
+            // Seeding writes missing or outdated unedited user copies; it only ever warns. The library is read fresh at
+            // every prefix build of this session: startup, /profile, resume and fresh children (FR23, FR24).
+            var prompts = PromptCommand.Open(request.ProjectRoot, Console.Error);
+
             var settings = request.Settings;
             string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
 
@@ -146,7 +157,7 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
 
                         if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token).ConfigureAwait(false))
                         {
@@ -163,12 +174,14 @@ public class Program
                 else
                 {
                     Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                    // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
+                    prompts.Resolve(effectiveProfile.PromptVariant);
                     using var terminal = new OneShotTerminal();
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
                     }
 
                     await using (repl)
@@ -190,13 +203,15 @@ public class Program
                 }
 
                 Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
+                prompts.Resolve(effectiveProfile.PromptVariant);
                 ITerminal terminal = CreateInteractiveTerminal();
                 using var terminalScope = terminal as IDisposable;
                 Repl repl;
                 using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
-                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
                 }
 
                 await using (repl)
@@ -216,7 +231,7 @@ public class Program
             using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer).ConfigureAwait(false);
+                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
 
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
                 if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token).ConfigureAwait(false))

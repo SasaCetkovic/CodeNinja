@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using CodeNinja.Prompts;
 using CodeNinja.Tools;
 
 namespace CodeNinja.Cli;
@@ -29,7 +30,10 @@ public static class CommandLineBuilder
 {
     /// <param name="onExecute">Runs the session and returns the process exit code.</param>
     /// <param name="cancellationToken">Cancellation token for CLI execution.</param>
-    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default)
+    /// <param name="openStandardOutput">Opens the raw standard output <c>prompt show</c> writes to; defaults to
+    /// <see cref="Console.OpenStandardOutput()"/>.</param>
+    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default,
+        Func<Stream>? openStandardOutput = null)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 
@@ -117,6 +121,9 @@ public static class CommandLineBuilder
         profilesCommand.Add(listSubCommand);
         rootCommand.Add(profilesCommand);
 
+        // Subcommand: prompt (list, show, edit, reset). It loads no settings.
+        rootCommand.Add(PromptCommand.Create(openStandardOutput ?? Console.OpenStandardOutput));
+
         rootCommand.SetAction(parseResult =>
         {
             try
@@ -195,6 +202,13 @@ public static class CommandLineBuilder
             catch (KeyNotFoundException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+                return 2;
+            }
+            catch (PromptException ex)
+            {
+                // An unknown or unreadable prompt variant is a config error (AD-14). Caught here, because
+                // System.CommandLine would otherwise report it as an unhandled exception with exit code 1.
+                Console.Error.WriteLine(DisplayText.Safe(ex.Message));
                 return 2;
             }
         });

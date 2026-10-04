@@ -4,6 +4,7 @@ using CodeNinja.CodeIntel;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Mcp;
+using CodeNinja.Prompts;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Search;
@@ -48,6 +49,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private AgentTypeCatalog _agentCatalog = AgentTypeCatalog.Default;
     private readonly string? _userHomeOverride;
     private readonly string? _xdgConfigHomeOverride;
+    // Resolves the prompt variant at every prefix build: startup, /profile, resume and fresh children.
+    private readonly PromptLibrary _prompts;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
@@ -159,6 +162,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <param name="jevClient">Optional Jev client (test seam): when set, every Jev decision point uses it instead of the
     /// client built from <c>jev.apiKey</c>. <c>jev.enabled</c> still gates it: decisions fall back with <c>disabled</c>
     /// unless <c>_settings.Jev.Enabled</c> is <c>true</c>.</param>
+    /// <param name="prompts">The prompt library every prefix build resolves the variant through, read fresh each time.
+    /// Null means <see cref="PromptLibrary.BuiltIn"/>: the shipped text only, so no prompt folder is read.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -180,7 +185,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? xdgConfigHomeOverride = null,
         IChildRouter? childRouter = null,
         McpConnections? mcpConnections = null,
-        IJevClient? jevClient = null)
+        IJevClient? jevClient = null,
+        PromptLibrary? prompts = null)
         : this(
             projectRoot,
             settings,
@@ -205,7 +211,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             mcpDiagnostics: null,
             repoMapFailure: null,
             ownsMcpConnections: mcpConnections == null,
-            jevClient: jevClient)
+            jevClient: jevClient,
+            prompts: prompts)
     {
     }
 
@@ -233,7 +240,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         McpDiagnosticRouter? mcpDiagnostics,
         Exception? repoMapFailure,
         bool ownsMcpConnections,
-        IJevClient? jevClient)
+        IJevClient? jevClient,
+        PromptLibrary? prompts)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -262,6 +270,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
         _userHomeOverride = userHomeOverride;
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
+        _prompts = prompts ?? PromptLibrary.BuiltIn;
 
         _clientFactory = sessionClientFactory
             ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
@@ -298,7 +307,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             // drain into the new session log when _mcpDiagnostics binds.
             _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills(SkillWarningSink(_earlyDiagnostics));
             if (!deferRepoMap) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
-            _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
+            _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
+                prompts: _prompts);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
             // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead.
@@ -355,7 +365,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Asynchronously creates and initializes a <see cref="Repl"/> instance, establishing MCP connections
-    /// and composing tools without synchronous constructor blocking (DW-65).
+    /// and composing tools without synchronous constructor blocking (DW-65). <paramref name="prompts"/> is as for the
+    /// constructor: null means the shipped prompt text only.
     /// </summary>
     public static async Task<Repl> CreateAsync(
         string projectRoot,
@@ -378,7 +389,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? xdgConfigHomeOverride = null,
         IChildRouter? childRouter = null,
         McpConnections? mcpConnections = null,
-        IJevClient? jevClient = null)
+        IJevClient? jevClient = null,
+        PromptLibrary? prompts = null)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -452,7 +464,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 mcpDiagnostics: mcpDiagnostics,
                 repoMapFailure: repoMapFailure,
                 ownsMcpConnections: ownsConnections,
-                jevClient: jevClient);
+                jevClient: jevClient,
+                prompts: prompts);
         }
         catch (Exception ex)
         {
@@ -957,14 +970,15 @@ public partial class Repl : IDisposable, IAsyncDisposable
         try
         {
             resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
-            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text);
+            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text,
+                prompts: _prompts);
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
         }
         catch (Exception ex)
         {
             DisposeIfNotCurrent(newProvider);
-            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {ex.Message}");
+            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {DisplayText.Safe(ex.Message)}");
             _terminal.WriteLine("Available profiles:");
             if (_settings.Profiles != null)
             {
@@ -1256,7 +1270,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             var agentCatalog = DiscoverAgents(agentWarnings.Add);
             var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
             agentCatalog.WarnUnknownReferences(tools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
-            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text);
+            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text,
+                prompts: _prompts);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
             var hashes = PrefixHashes.Compute(tools, parts);
             changed = loaded.Prefix.ChangedParts(hashes);
@@ -1335,7 +1350,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
         catch (Exception ex) when (!committed)
         {
-            _terminal.WriteError($"cannot resume session {path}: {ex.Message}");
+            _terminal.WriteError($"cannot resume session {path}: {DisplayText.Safe(ex.Message)}");
             return false;
         }
         finally

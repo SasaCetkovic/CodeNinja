@@ -14,18 +14,27 @@ namespace CodeNinja.Tests.Cli;
 /// <see cref="HermeticUserConfig.UserSettingsPath"/> or <see cref="HermeticUserConfig.Home"/> are read by direct Main
 /// calls only. When <c>XDG_STATE_HOME</c> is unset, sessions land under the run's temp HOME (<c>~/.local/state</c>) and
 /// are deleted with it, so callers that need sessions to outlive a run set <c>XDG_STATE_HOME</c>.
+/// A caller that needs user files to outlive a run (the prompt folder, for example) passes <c>userRoot</c>: the run then
+/// isolates to that root's <c>home</c> and <c>config</c> directories and leaves the root in place.
+/// The raw bytes <c>prompt show</c> writes (through <see cref="Program.StandardOutputOverride"/>) are captured in
+/// <see cref="Result.RawStdout"/>, apart from the text in <see cref="Result.Stdout"/>.
 /// Every static and both variables are restored afterwards, also when Main throws, and the temp root is then deleted.
 /// Callers belong to the <c>SequentialCli</c> collection.
 /// </summary>
 internal static class ProgramHarness
 {
-    public sealed record Result(int ExitCode, string Stdout, string Stderr);
+    public sealed record Result(int ExitCode, string Stdout, string Stderr)
+    {
+        /// <summary>The bytes written to the raw standard output stream.</summary>
+        public byte[] RawStdout { get; init; } = [];
+    }
 
     public static Result Run(
         string[] args,
         IReadOnlyList<string>? typedLines = null,
         Func<Profile, IChatClient>? clientFactory = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? userRoot = null)
     {
         var originalIn = Console.In;
         var originalOut = Console.Out;
@@ -34,11 +43,14 @@ internal static class ProgramHarness
         var originalTerminalFactory = Program.TerminalFactoryOverride;
         var originalClientFactory = Program.ClientFactoryOverride;
         var originalCancellationTokenOverride = Program.CancellationTokenOverride;
+        var originalStandardOutputOverride = Program.StandardOutputOverride;
 
         using var stdin = new StringReader(string.Empty);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
-        string userRoot = Directory.CreateTempSubdirectory("cn-harness-user-").FullName;
+        var rawStdout = new MemoryStream();
+        bool ownsUserRoot = userRoot == null;
+        userRoot ??= Directory.CreateTempSubdirectory("cn-harness-user-").FullName;
         var userConfig = new HermeticUserConfig(userRoot);
 
         try
@@ -47,6 +59,7 @@ internal static class ProgramHarness
             Console.SetOut(stdout);
             Console.SetError(stderr);
             Program.IsInputRedirectedOverride = () => false;
+            Program.StandardOutputOverride = () => rawStdout;
             if (clientFactory != null)
             {
                 Program.ClientFactoryOverride = clientFactory;
@@ -67,10 +80,11 @@ internal static class ProgramHarness
             }
 
             int exitCode = Program.Main(args, cancellationToken);
-            return new Result(exitCode, stdout.ToString(), stderr.ToString());
+            return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = rawStdout.ToArray() };
         }
         finally
         {
+            Program.StandardOutputOverride = originalStandardOutputOverride;
             Program.CancellationTokenOverride = originalCancellationTokenOverride;
             Program.ClientFactoryOverride = originalClientFactory;
             Program.TerminalFactoryOverride = originalTerminalFactory;
@@ -81,7 +95,7 @@ internal static class ProgramHarness
             userConfig.Dispose();
             try
             {
-                Directory.Delete(userRoot, recursive: true);
+                if (ownsUserRoot) Directory.Delete(userRoot, recursive: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

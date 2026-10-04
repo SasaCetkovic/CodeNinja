@@ -6,7 +6,6 @@ using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
-using CodeNinja.Prompts;
 using CodeNinja.Providers;
 using CodeNinja.Search;
 using CodeNinja.Session;
@@ -133,7 +132,8 @@ public partial class Repl
             delegationDepth: 1, inheritedScopes: _gate.WriteScopes, allowedTools: type?.Tools) { Mode = mode };
         var parts = fork ? parentParts : parentParts with
         {
-            Variant = PromptVariants.GetVariant(profile.PromptVariant).Trim(),
+            // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
+            Variant = PromptAssembler.ResolveVariant(profile, _prompts),
             TypePrompt = type?.Body ?? DefaultSubagentPrompt,
             Catalog = catalog.Text
         };

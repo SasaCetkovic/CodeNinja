@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Prompts;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tests.Config;
@@ -101,14 +102,31 @@ public sealed class ReplResumeTests : IDisposable
         },
         Tools: new ToolSettings(MaxIterations: 5));
 
-    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null)
+    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null,
+        PromptLibrary? prompts = null)
     {
         settings ??= CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles![profile],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             p => new ChatCompletionsClient(new HttpClient(handler), p),
             sessionFolder: sessionFolder ?? _sessionFolder,
-            profileName: profile);
+            profileName: profile,
+            prompts: prompts);
+    }
+
+    /// <summary>A prompt library over a temporary user folder and this project's prompt folder.</summary>
+    private PromptLibrary TempPrompts(out string userFolder)
+    {
+        userFolder = Path.Combine(_root, "user-prompts");
+        Directory.CreateDirectory(userFolder);
+        return new PromptLibrary(userFolder, Path.Combine(_projectRoot, ".codeninja", "prompts"));
+    }
+
+    private static string SystemMessage(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("messages").EnumerateArray()
+            .Single(m => m.GetProperty("role").GetString() == "system").GetProperty("content").GetString()!;
     }
 
     /// <summary>
@@ -1244,58 +1262,118 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task SlashProfile_DifferentVariant_RecordsPrefixEvent_AndResumeReportsNoDrift()
     {
-        // A test variant with its own text is placed where
-        // PromptVariants looks for variant files.
+        // A variant that is not shipped, added to a temporary user prompt folder.
+        var prompts = TempPrompts(out string userFolder);
         string variantName = "cntest" + Guid.NewGuid().ToString("N");
-        string variantDir = Path.Combine(AppContext.BaseDirectory, "Prompts");
-        Directory.CreateDirectory(variantDir);
-        string variantFile = Path.Combine(variantDir, variantName + ".md");
-        File.WriteAllText(variantFile, "A different prompt variant for this test.");
-        try
+        File.WriteAllText(Path.Combine(userFolder, variantName + ".md"), "A different prompt variant for this test.");
+
+        var settings = CreateSettings();
+        settings.Profiles!["variant2"] = settings.Profiles["ds"] with { PromptVariant = variantName };
+
+        var handler = new ScriptedHandler([Content("hi")]);
+        string id;
+        string path;
+        var eventWrites = new List<string>();
+        using (var repl = CreateRepl(handler, "hello\n/profile variant2\n/exit\n", settings: settings, prompts: prompts))
         {
-            var settings = CreateSettings();
-            settings.Profiles!["variant2"] = settings.Profiles["ds"] with { PromptVariant = variantName };
-
-            var handler = new ScriptedHandler([Content("hi")]);
-            string id;
-            string path;
-            var eventWrites = new List<string>();
-            using (var repl = CreateRepl(handler, "hello\n/profile variant2\n/exit\n", settings: settings))
+            handler.OnRequest = n =>
             {
-                handler.OnRequest = n =>
+                if (n == 1)
                 {
-                    if (n == 1)
+                    SessionStoreFaults.FailWrites(repl.Session.Store!, text =>
                     {
-                        SessionStoreFaults.FailWrites(repl.Session.Store!, text =>
-                        {
-                            if (text.Contains("\"kind\":\"profile\"") || text.Contains("\"kind\":\"prefix\"")) eventWrites.Add(text);
-                            return false;
-                        }, () => new IOException("unused"));
-                    }
-                };
-                await repl.RunAsync();
-                id = repl.Session.SessionId;
-                path = repl.SessionFilePath;
-            }
+                        if (text.Contains("\"kind\":\"profile\"") || text.Contains("\"kind\":\"prefix\"")) eventWrites.Add(text);
+                        return false;
+                    }, () => new IOException("unused"));
+                }
+            };
+            await repl.RunAsync();
+            id = repl.Session.SessionId;
+            path = repl.SessionFilePath;
+        }
 
-            // The profile and prefix events went out in one append, profile first.
-            var write = Assert.Single(eventWrites);
-            Assert.True(write.IndexOf("\"kind\":\"profile\"", StringComparison.Ordinal) < write.IndexOf("\"kind\":\"prefix\"", StringComparison.Ordinal));
+        // The profile and prefix events went out in one append, profile first.
+        var write = Assert.Single(eventWrites);
+        Assert.True(write.IndexOf("\"kind\":\"profile\"", StringComparison.Ordinal) < write.IndexOf("\"kind\":\"prefix\"", StringComparison.Ordinal));
 
-            var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
-            string newVariant = PromptAssembler.BuildPrefixParts(_projectRoot, settings.Profiles["variant2"]).Variant;
-            Assert.Equal("A different prompt variant for this test.", newVariant);
-            Assert.Equal(PrefixHashes.Hash(newVariant), prefixEvent.GetProperty("prefix").GetProperty("variant").GetString());
+        var prefixEvent = Assert.Single(Lines(path), l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "prefix");
+        string newVariant = PromptAssembler.BuildPrefixParts(_projectRoot, settings.Profiles["variant2"], prompts: prompts).Variant;
+        Assert.Equal("A different prompt variant for this test.", newVariant);
+        Assert.Equal(PrefixHashes.Hash(newVariant), prefixEvent.GetProperty("prefix").GetProperty("variant").GetString());
 
-            var stderr = new StringWriter();
-            using var resumed = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: settings);
+        var stderr = new StringWriter();
+        using (var resumed = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: settings, prompts: prompts))
+        {
             Assert.True(resumed.Resume(id, null));
             Assert.Equal("variant2", resumed.CurrentProfileName);
             Assert.DoesNotContain("prefix changed", stderr.ToString());
         }
-        finally
+
+        // Without the library, the REPL reads no prompt folder, so the added variant is unknown.
+        var builtInStderr = new StringWriter();
+        using var builtIn = CreateRepl(new ScriptedHandler(), "", stderr: builtInStderr, settings: settings);
+        Assert.False(builtIn.Resume(id, null));
+        Assert.Contains($"Unknown prompt variant '{variantName}'", builtInStderr.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resume_AfterTheUserPromptIsEdited_UsesTheEditedText_AndReportsTheVariantChange(bool slashResume)
+    {
+        var prompts = TempPrompts(out string userFolder);
+        Assert.Empty(prompts.Seed());
+        var settings = CreateSettings();
+        settings.Profiles!["ds"] = settings.Profiles["ds"] with { PromptVariant = "glm" };
+
+        var first = new ScriptedHandler([Content("hi")]);
+        string id;
+        using (var repl = CreateRepl(first, "hello\n/exit\n", settings: settings, prompts: prompts))
         {
-            File.Delete(variantFile);
+            await repl.RunAsync();
+            id = repl.Session.SessionId;
         }
+        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n", SystemMessage(first.Bodies[0]));
+
+        // The edit applies at the next resume, never inside a running session.
+        string glm = Path.Combine(userFolder, "glm.md");
+        File.WriteAllText(glm, "\nEDITED GLM PROMPT: answer in one line.\n");
+
+        var handler = new ScriptedHandler([Content("again")]);
+        var stderr = new StringWriter();
+        if (slashResume)
+        {
+            using var repl = CreateRepl(handler, $"/resume {id}\nmore\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
+            Assert.Equal(0, await repl.RunAsync());
+        }
+        else
+        {
+            using var repl = CreateRepl(handler, "more\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
+            Assert.True(repl.Resume(id, null));
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Contains("prefix changed: variant (first request won't hit the cache)", stderr.ToString());
+        Assert.StartsWith("EDITED GLM PROMPT: answer in one line.\n\n", SystemMessage(handler.Bodies[0]));
+    }
+
+    [Fact]
+    public async Task SlashProfile_ReadsThePromptFresh_ButARunningSessionKeepsItsPrefix()
+    {
+        var prompts = TempPrompts(out string userFolder);
+        var settings = CreateSettings();
+        settings.Profiles!["ds"] = settings.Profiles["ds"] with { PromptVariant = "glm" };
+        settings.Profiles["other"] = settings.Profiles["other"] with { PromptVariant = "glm" };
+        string glm = Path.Combine(userFolder, "glm.md");
+        File.WriteAllText(glm, "FIRST GLM");
+
+        var handler = new ScriptedHandler([Content("one")], [Content("two")], [Content("three")]);
+        handler.OnRequest = n => { if (n == 1) File.WriteAllText(glm, "SECOND GLM"); };
+        using var repl = CreateRepl(handler, "one\ntwo\n/profile other\nthree\n/exit\n", settings: settings, prompts: prompts);
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.StartsWith("FIRST GLM\n\n", SystemMessage(handler.Bodies[0]));
+        Assert.StartsWith("FIRST GLM\n\n", SystemMessage(handler.Bodies[1]));
+        Assert.StartsWith("SECOND GLM\n\n", SystemMessage(handler.Bodies[2]));
     }
 }

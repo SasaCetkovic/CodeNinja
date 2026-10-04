@@ -8,7 +8,7 @@ namespace CodeNinja.Session;
 /// <summary>
 /// Assembles the byte-stable prefix held outside the transcript (AD-5, AD-13).
 /// The prefix is one system message consisting of:
-/// 1. The profile's prompt variant
+/// 1. The profile's prompt variant (project, user or shipped text; see <see cref="PromptLibrary"/>)
 /// 2. The project-root line: the canonical absolute project root, and the absolute <c>file_path</c> rule (DW-112)
 /// 3. The optional child/type prompt
 /// 4. AGENTS.md from the project root (if present)
@@ -36,9 +36,10 @@ public static class PromptAssembler
         string? userHomeDir = null,
         RepoMapSnapshot? repoMap = null,
         string catalogText = "",
-        string typePrompt = "")
+        string typePrompt = "",
+        PromptLibrary? prompts = null)
     {
-        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap, catalogText, typePrompt));
+        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap, catalogText, typePrompt, prompts));
     }
 
     /// <summary>
@@ -61,14 +62,19 @@ public static class PromptAssembler
     /// <summary>
     /// Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
     /// the trimmed prompt variant, the project-root line, joined instruction files, and supplied frozen catalog and map.
+    /// The variant resolves through <paramref name="prompts"/>, read fresh on every call; without one, only the shipped
+    /// text is used and no prompt folder is read.
     /// </summary>
+    /// <exception cref="UnknownPromptException">The profile's variant resolves in no tier.</exception>
+    /// <exception cref="PromptException">The variant's prompt file exists but cannot be read.</exception>
     public static PrefixParts BuildPrefixParts(
         string projectRoot,
         Profile profile,
         string? userHomeDir = null,
         RepoMapSnapshot? repoMap = null,
         string catalogText = "",
-        string typePrompt = "")
+        string typePrompt = "",
+        PromptLibrary? prompts = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
@@ -76,8 +82,7 @@ public static class PromptAssembler
         string home = userHomeDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         // 1. Profile prompt variant
-        string variantContent = PromptVariants.GetVariant(profile.PromptVariant);
-        string variant = string.IsNullOrWhiteSpace(variantContent) ? string.Empty : variantContent.Trim();
+        string variant = ResolveVariant(profile, prompts);
 
         var sections = new List<string>();
 
@@ -95,6 +100,18 @@ public static class PromptAssembler
 
         return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt,
             ProjectRootLine(projectRoot));
+    }
+
+    /// <summary>
+    /// The prefix's variant part for a profile: the effective prompt text from <paramref name="prompts"/> (the shipped
+    /// text when null), trimmed; whitespace only becomes empty.
+    /// </summary>
+    /// <exception cref="UnknownPromptException">The profile's variant resolves in no tier.</exception>
+    /// <exception cref="PromptException">The variant's prompt file exists but cannot be read.</exception>
+    public static string ResolveVariant(Profile profile, PromptLibrary? prompts = null)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return (prompts ?? PromptLibrary.BuiltIn).Resolve(profile.PromptVariant).Text.Trim();
     }
 
     /// <summary>

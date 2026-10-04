@@ -88,6 +88,51 @@ profile unless you define them too. The fields of every built-in profile are in
 [docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
 lack token counts.
 
+### Prompts
+
+A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships four, `deepseek`,
+`glm` (the default when `promptVariant` is missing or blank), `kimi` and `qwen`, and reads each one as a
+`<name>.md` file. The first of these that exists wins:
+
+1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
+2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
+   `XDG_CONFIG_HOME` is unset);
+3. the text built into CodeNinja.
+
+When a session starts, and before every `codeninja prompt` command, CodeNinja writes each missing user copy from the
+built-in text. Help, `--version` and profile listing write nothing. CodeNinja records the SHA-256 of what it wrote in
+`.written.json` in the same folder, so it can tell an unedited copy from an edited one. When a release changes a
+built-in prompt, a user copy that still matches what CodeNinja wrote is updated, and an edited copy is kept. Files
+for names that aren't built in are never touched. If the folder or a file can't be written, CodeNinja prints one
+`warning:` line naming the path and the reason and carries on; without a user copy, it uses the built-in text. Writes
+replace a file in one step and write through a symbolic link, so a prompt folder linked from your dotfiles keeps
+working.
+
+To add a variant for another model, create `<name>.md` in the user or project folder and set `promptVariant` to
+`<name>`. Names are trimmed and lowercased, then must start with a letter or digit and contain only letters, digits,
+`.`, `_` and `-`, with no `..`. Any other name is unknown. A `promptVariant` that no folder and no built-in prompt has
+stops CodeNinja before the session starts, with exit code 2:
+
+```text
+Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: deepseek, glm, kimi, qwen)
+```
+
+The prompt is read when a session starts or is resumed, at a `/profile` switch, and when a fresh sub-agent starts. A
+running session never changes its prompt, so it stays cacheable. After an edit, resuming a session prints
+`prefix changed: variant (first request won't hit the cache)`.
+
+`codeninja prompt` manages the files. It loads no settings, and its output never reaches a model.
+
+| Command | What it does | Exit codes |
+|---|---|---|
+| `prompt list` | One line per prompt: `NAME`, `SOURCE` (`project`, `user` or `built-in`) and `USER COPY` (`missing`, `unedited`, `edited`, `edited, shipped default changed since the edit`, or `added` for a name that isn't built in). | 0 |
+| `prompt show <name>` | Prints the prompt this project uses, byte for byte, so `codeninja prompt show glm > mine.md` round-trips. | 0; 2 for an unknown name; 1 when the prompt file can't be read |
+| `prompt edit <name>` | Opens the user copy in `$VISUAL`, else `$EDITOR`, and waits for it. A missing copy is created first, from the built-in text, or empty for a new name. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`. | 0; 2 when neither variable is set; 1 when the editor fails or the file can't be created |
+| `prompt reset <name>` | Restores the built-in text in the user copy. | 0; 2 for a name that isn't built in; 1 when the file can't be written |
+
+A missing or unknown subcommand, a missing name or an invalid name is a usage error with exit code 2. The editor runs
+as `/bin/sh -c '<editor> "$@"'` with the file path as its argument, so `"code --wait"` works.
+
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,

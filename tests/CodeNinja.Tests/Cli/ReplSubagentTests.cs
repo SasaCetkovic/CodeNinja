@@ -46,7 +46,7 @@ public sealed class ReplSubagentTests : IDisposable
 
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
-        IChildRouter? router = null, string profileName = "parent")
+        IChildRouter? router = null, string profileName = "parent", PromptLibrary? prompts = null)
     {
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
@@ -65,7 +65,7 @@ public sealed class ReplSubagentTests : IDisposable
                     return new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids, disposeHttpClient: true);
                 }
             }, sessionFolder: Sessions, initialMode: mode, profileName: profileName, hookExecutor: executor,
-            userHomeOverride: Home, deferRepoMap: defer, childRouter: router,
+            userHomeOverride: Home, deferRepoMap: defer, childRouter: router, prompts: prompts,
             repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
     }
 
@@ -1451,6 +1451,40 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal("child-model", _clients[1].Profile.ModelId);
         Assert.Equal("child-model", child.Requests[0].GetProperty("model").GetString());
         Assert.StartsWith(PromptVariants.GetVariant("qwen").Trim(), Prefix(child.Requests[0]));
+    }
+
+    [Fact]
+    public async Task FreshChildResolvesItsVariantThroughTheLibrary_ReadFreshAtSpawn()
+    {
+        string userPrompts = Path.Combine(_root, "user-prompts");
+        Directory.CreateDirectory(userPrompts);
+        File.WriteAllText(Path.Combine(userPrompts, "qwen.md"), "EDITED QWEN BEFORE START");
+        var prompts = new PromptLibrary(userPrompts, Path.Combine(Project, ".codeninja", "prompts"));
+        var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "child" }));
+        var child = new Handler(Text("answer"));
+        using var repl = Create(parent, [child], prompts: prompts);
+        // The child's prefix is built when it is spawned, so an edit made after startup reaches it.
+        File.WriteAllText(Path.Combine(userPrompts, "qwen.md"), "\nEDITED QWEN AT SPAWN\n");
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n", Prefix(parent.Requests[0]));
+        Assert.StartsWith("EDITED QWEN AT SPAWN\n\n", Prefix(child.Requests[0]));
+    }
+
+    [Fact]
+    public async Task FreshChildWithAnUnknownVariant_ReturnsTheUnknownPromptError()
+    {
+        var settings = Settings();
+        settings.Profiles!["child"] = settings.Profiles["child"] with { PromptVariant = "nosuch" };
+        var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "child" }), Text("parent done"));
+        using var repl = Create(parent, [], settings: settings);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.StartsWith("error: Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: deepseek, glm, kimi, qwen)",
+            Result(parent.Requests[1]));
+        Assert.Empty(ChildFiles(repl));
     }
 
     [Fact]
