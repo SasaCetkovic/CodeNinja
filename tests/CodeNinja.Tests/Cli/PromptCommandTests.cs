@@ -337,6 +337,127 @@ public sealed class PromptCommandTests : IDisposable
         Assert.False(File.Exists(Path.Combine(ProjectPrompts, "glm.md")));
     }
 
+    /// <summary>Whether this process can still look into a folder without execute permission (it runs as root).</summary>
+    private static bool SearchPermissionIgnored(string directory)
+    {
+        try
+        {
+            File.GetAttributes(Path.Combine(directory, "probe"));
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    }
+
+    [Fact]
+    public void ProjectPromptFolderWithoutExecutePermission_IsAnAccessError_NotASilentFallThrough()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Environment.SetEnvironmentVariable("EDITOR", "true");
+        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Directory.CreateDirectory(ProjectPrompts);
+        string glm = Path.Combine(ProjectPrompts, "glm.md");
+        File.WriteAllText(glm, "PROJECT GLM");
+        File.SetUnixFileMode(ProjectPrompts, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        try
+        {
+            if (SearchPermissionIgnored(ProjectPrompts)) return;
+            string denied = $"cannot read prompt '{glm}': ";
+
+            var show = Run("prompt", "show", "glm");
+            Assert.Equal(1, show.ExitCode);
+            Assert.StartsWith(denied, show.Stderr);
+            Assert.Single(show.Stderr.Split('\n'), line => line.Length > 0);
+            Assert.Empty(show.RawStdout);
+            Assert.Equal("", show.Stdout);
+
+            // list still lists, and reports each path it cannot inspect once.
+            var list = Run("prompt", "list");
+            Assert.Equal(0, list.ExitCode);
+            string[] warnings = list.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
+            Assert.Equal(Shipped.Select(n => $"warning: cannot read prompt '{Path.Combine(ProjectPrompts, n + ".md")}': "),
+                warnings.Select(w => w[..(w.IndexOf("': ", StringComparison.Ordinal) + 3)]).Order(StringComparer.Ordinal));
+            Assert.Equal("user", Source(list.Stdout, "glm"));
+            Assert.Equal("unedited", UserCopy(list.Stdout, "glm"));
+
+            var editProject = Run("prompt", "edit", "glm", "--project");
+            Assert.Equal(1, editProject.ExitCode);
+            Assert.StartsWith(denied, editProject.Stderr);
+
+            // The user copy is edited and reset as usual; the override note gives way to the warning.
+            var edit = Run("prompt", "edit", "glm");
+            Assert.Equal(0, edit.ExitCode);
+            Assert.StartsWith("warning: " + denied, edit.Stderr);
+            Assert.Single(edit.Stderr.Split('\n'), line => line.Length > 0);
+
+            File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "EDITED");
+            var reset = Run("prompt", "reset", "glm");
+            Assert.Equal(0, reset.ExitCode);
+            Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(Path.Combine(UserPrompts, "glm.md")));
+            string[] resetLines = reset.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
+            Assert.Equal(2, resetLines.Length);
+            Assert.Equal($"reset '{Path.Combine(UserPrompts, "glm.md")}' to the shipped glm prompt", resetLines[0]);
+            Assert.StartsWith("warning: " + denied, resetLines[1]);
+
+            // A session does not start on the user copy or the built-in text: exit 2, and no request is sent.
+            var systemMessages = new List<string>();
+            var oneShot = RunSession(systemMessages, ["-p", "hi"]);
+            Assert.Equal(2, oneShot.ExitCode);
+            Assert.StartsWith(denied, Assert.Single(oneShot.Stderr.Split('\n'), line => line.Contains("cannot read prompt", StringComparison.Ordinal)));
+            Assert.Equal("", oneShot.Stdout);
+            Assert.Empty(systemMessages);
+
+            foreach (var result in new[] { show, list, editProject, edit, reset, oneShot })
+            {
+                Assert.DoesNotContain("Unhandled exception", result.Stderr);
+                Assert.DoesNotContain("   at ", result.Stderr);
+                Assert.DoesNotContain("note:", result.Stderr);
+            }
+        }
+        finally
+        {
+            File.SetUnixFileMode(ProjectPrompts, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Assert.Equal("PROJECT GLM", File.ReadAllText(glm));
+    }
+
+    [Fact]
+    public void Reset_AManifestThatCannotBeWritten_Exits1_SayingTheCopyWasWritten_AndTheNextStartRecordsIt()
+    {
+        string manifest = Path.Combine(UserPrompts, PromptLibrary.ManifestFileName);
+        string glm = Path.Combine(UserPrompts, "glm.md");
+        Directory.CreateDirectory(manifest);
+        File.WriteAllText(glm, "MY OWN GLM");
+
+        var reset = Run("prompt", "reset", "glm");
+
+        Assert.Equal(1, reset.ExitCode);
+        string[] lines = reset.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
+        Assert.Equal(2, lines.Length);
+        // Seeding wrote the four missing copies, and reset wrote this one; neither could record it.
+        Assert.StartsWith($"warning: cannot write prompt manifest '{manifest}': ", lines[0]);
+        Assert.EndsWith("; the prompt files were written and are recorded at the next start", lines[0]);
+        Assert.StartsWith($"cannot write prompt manifest '{manifest}': ", lines[1]);
+        Assert.EndsWith($"; '{glm}' was written and is recorded at the next start", lines[1]);
+        Assert.DoesNotContain("Unhandled exception", reset.Stderr);
+        Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(glm));
+
+        Directory.Delete(manifest);
+        var list = Run("prompt", "list");
+
+        Assert.Equal(0, list.ExitCode);
+        Assert.Equal("", list.Stderr);
+        Assert.Equal("unedited", UserCopy(list.Stdout, "glm"));
+        Assert.Equal(Shipped.ToDictionary(n => n, n => PromptLibrary.Hash(ShippedBytes(n))),
+            JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(manifest))!);
+    }
+
     [Fact]
     public void List_Edit_Reset_ShowUneditedThenEditedThenUnedited_AndEveryCommandExits0()
     {

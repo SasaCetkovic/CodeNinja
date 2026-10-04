@@ -177,14 +177,51 @@ because CodeNinja has no patch tool, no other shell tool and no plan-update tool
    `XDG_CONFIG_HOME` is unset);
 3. the text built into CodeNinja.
 
+A copy that doesn't exist is skipped, and so is a dangling link or a folder of that name. A copy CodeNinja may not
+look at is different: when a prompt file, its folder, or the folder a link points into denies access (a folder
+without execute permission, for example), CodeNinja can't tell whether the copy exists, so it stops instead of
+using the next one in the list:
+
+```text
+cannot read prompt '/repo/.codeninja/prompts/glm.md': Access to the path '/repo/.codeninja/prompts/glm.md' is denied.
+```
+
+A session then doesn't start and exits with code 2, before any request is sent. `prompt show` and
+`prompt edit --project` exit with code 1.
+
 When a session starts, and before every `codeninja prompt` command, CodeNinja writes each missing user copy from the
 built-in text. Help, `--version` and profile listing write nothing. CodeNinja records the SHA-256 of what it wrote in
 `.written.json` in the same folder, so it can tell an unedited copy from an edited one. When a release changes a
 built-in prompt, a user copy that still matches what CodeNinja wrote is updated, and an edited copy is kept. Files
 for names that aren't built in are never touched. If the folder or a file can't be written, CodeNinja prints one
-`warning:` line naming the path and the reason and carries on; without a user copy, it uses the built-in text. Writes
-replace a file in one step and write through a symbolic link, so a prompt folder linked from your dotfiles keeps
-working.
+`warning:` line naming the path and the reason and carries on; without a user copy, it uses the built-in text. Every
+write goes to a temporary file that is put in place in one step, and writes through a symbolic link, so a prompt
+folder linked from your dotfiles keeps working.
+
+Several CodeNinja processes can start at once. Whenever one has something to write in the user folder (at a start,
+`prompt reset`, or `prompt edit` creating a missing copy), it first takes a lock on `.written.json.lock` in that
+folder and reads the files again, so no process loses what another recorded. A start with nothing to write takes no
+lock. The lock file stays in the folder; it is empty and safe to delete. If another process holds the lock for more
+than five seconds, or the lock file can't be created, nothing is written: a start prints one warning and carries
+on, and `prompt reset` and `prompt edit` exit with code 1.
+
+```text
+warning: cannot lock prompt folder '/home/me/.config/codeninja/prompts': another CodeNinja process holds '/home/me/.config/codeninja/prompts/.written.json.lock'
+```
+
+CodeNinja never overwrites a file it didn't expect. A missing copy is created only if nothing has that name at that
+moment: a file that appeared in the meantime is kept as it is, in the user folder and in the project folder. An
+update after a release replaces a copy only if it still holds the text CodeNinja read; an edit saved in between is
+kept, and `prompt list` shows it as `edited, shipped default changed since the edit`. Editors don't take the lock,
+so an edit saved in the instant between that check and the replacement can still be lost. Only `prompt reset`
+replaces an edited copy.
+
+A prompt file is written before `.written.json`. If `.written.json` then can't be written, the prompt files are
+already in place and the message says so; the next start records them:
+
+```text
+warning: cannot write prompt manifest '/home/me/.config/codeninja/prompts/.written.json': <reason>; the prompt files were written and are recorded at the next start
+```
 
 To add a variant for another model, create `<name>.md` in the user or project folder and set `promptVariant` to
 `<name>`. Names are trimmed and lowercased, then must start with a letter or digit and contain only letters, digits,
@@ -203,10 +240,17 @@ running session never changes its prompt, so it stays cacheable. After an edit, 
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `prompt list` | One line per prompt: `NAME`, `SOURCE` (`project`, `user` or `built-in`) and `USER COPY` (`missing`, `unedited`, `edited`, `edited, shipped default changed since the edit`, or `added` for a name that isn't built in). | 0 |
-| `prompt show <name>` | Prints the prompt this project uses, byte for byte, so `codeninja prompt show glm > mine.md` round-trips. | 0; 2 for an unknown name; 1 when the prompt file can't be read |
-| `prompt edit <name>` | Opens the user copy in `$VISUAL`, else `$EDITOR`, and waits for it. A missing copy is created first, from the built-in text, or empty for a new name. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`. | 0; 2 when neither variable is set; 1 when the editor fails or the file can't be created |
-| `prompt reset <name>` | Restores the built-in text in the user copy. | 0; 2 for a name that isn't built in; 1 when the file can't be written |
+| `prompt list` | One line per prompt: `NAME`, `SOURCE` (`project`, `user` or `built-in`) and `USER COPY` (`missing`, `unedited`, `edited`, `edited, shipped default changed since the edit`, or `added` for a name that isn't built in). A folder it can't read is skipped, and a copy it may not look at counts as missing; each gets one `warning:` line. | 0 |
+| `prompt show <name>` | Prints the prompt this project uses, byte for byte, so `codeninja prompt show glm > mine.md` round-trips. Nothing is printed when it fails. | 0; 2 for an unknown name; 1 when a prompt file can't be read or CodeNinja may not look at it |
+| `prompt edit <name>` | Opens the user copy in `$VISUAL`, else `$EDITOR`, and waits for it. A missing copy is created first, from the built-in text, or empty for a new name; a file that appeared in the meantime is opened as it is. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`; if CodeNinja may not look at the project copy, it prints `warning: cannot read prompt '<path>': <reason>` instead. | 0; 2 when neither variable is set; 1 when the editor fails, the file can't be created, the folder can't be locked, `.written.json` can't be written, or CodeNinja may not look at the copy to open |
+| `prompt reset <name>` | Restores the built-in text in the user copy, replacing an edited one. Prints the same `note:` or `warning:` as `prompt edit`. | 0; 2 for a name that isn't built in; 1 when the file can't be written, the folder can't be locked, or `.written.json` can't be written |
+
+When `prompt reset` or `prompt edit` writes the copy but can't write `.written.json`, it exits with code 1 and says
+what happened; the next start records the copy:
+
+```text
+cannot write prompt manifest '/home/me/.config/codeninja/prompts/.written.json': <reason>; '/home/me/.config/codeninja/prompts/glm.md' was written and is recorded at the next start
+```
 
 A missing or unknown subcommand, a missing name or an invalid name is a usage error with exit code 2. The editor runs
 as `/bin/sh -c '<editor> "$@"'` with the file path as its argument, so `"code --wait"` works.

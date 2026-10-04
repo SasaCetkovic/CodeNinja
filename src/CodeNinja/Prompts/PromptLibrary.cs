@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -43,11 +46,27 @@ public sealed record PromptListing(IReadOnlyList<PromptListEntry> Entries, IRead
 /// user copy <c>&lt;user folder&gt;/&lt;name&gt;.md</c>, then the shipped text (<see cref="PromptVariants"/>). Either folder
 /// may be unknown (null); <see cref="BuiltIn"/> knows neither and so resolves the shipped text only.
 /// <para>
+/// A tier has a prompt when a file is at its path; a missing path, a dangling or looping link, a folder at the path and
+/// a path through a regular file are no file, and the next tier is consulted. A path that may not be inspected (access
+/// is denied) is an error and not a missing file: <see cref="PromptException"/>, <c>cannot read prompt '&lt;path&gt;':
+/// &lt;reason&gt;</c>.
+/// </para>
+/// <para>
 /// <see cref="Seed"/> writes missing user copies from the shipped text and records what it wrote in
 /// <c>&lt;user folder&gt;/.written.json</c> (<c>{"&lt;name&gt;":"&lt;lowercase SHA-256 hex of the bytes written&gt;"}</c>), so an
 /// unedited copy follows a changed shipped text and an edited one is kept. Every write goes to a temporary file in the
-/// target's folder that then atomically replaces the target; a symbolic link is written through, so it survives. Writes
-/// are UTF-8 without a BOM.
+/// target's folder, which is then published in one step; a symbolic link is written through, so it survives. Writes
+/// are UTF-8 without a BOM. A missing copy is published create-only, so a file that appeared meanwhile is kept; an
+/// upgrade replaces a copy only while it still holds the bytes that were read; <see cref="Reset"/> and the manifest
+/// replace their target.
+/// </para>
+/// <para>
+/// The writers of the user folder (<see cref="Seed"/> when it has something to write, <see cref="Reset"/>, and
+/// <see cref="EnsureUserCopy"/> when the copy is missing) hold an exclusive lock on
+/// <c>&lt;user folder&gt;/.written.json.lock</c> and read the manifest and the copies again under it, so concurrent
+/// writers keep each other's manifest entries. Nothing is written when the lock cannot be taken. The project folder has
+/// no lock: a project copy is published create-only. A prompt is written before the manifest; when the manifest write
+/// then fails, the copy equals the shipped text, so the next <see cref="Seed"/> records it.
 /// </para>
 /// Files are read on every call: nothing is cached, so the caller decides when a prompt is read.
 /// </summary>
@@ -56,7 +75,14 @@ public sealed class PromptLibrary
     /// <summary>The manifest file name in the user folder.</summary>
     public const string ManifestFileName = ".written.json";
 
+    /// <summary>The lock file name in the user folder.</summary>
+    public const string LockFileName = ManifestFileName + ".lock";
+
     private const string Extension = ".md";
+
+    private const int EEXIST = 17; // Linux and macOS.
+
+    private static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(25);
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -78,6 +104,19 @@ public sealed class PromptLibrary
     /// <summary>The manifest path, or null when the user folder is unknown.</summary>
     public string? ManifestPath => UserDirectory is null ? null : Path.Combine(UserDirectory, ManifestFileName);
 
+    /// <summary>The lock file's path, or null when the user folder is unknown.</summary>
+    public string? LockPath => UserDirectory is null ? null : Path.Combine(UserDirectory, LockFileName);
+
+    /// <summary>How long a writer of the user folder waits for the lock another writer holds.</summary>
+    public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Test seam: when set, every write calls it with the path being written, after the temporary file is written and
+    /// before the publication check, so a test can change the folder at that moment or fail the write by throwing.
+    /// Unset in production.
+    /// </summary>
+    public Action<string>? BeforePublish { get; init; }
+
     /// <summary>The user copy's path for a name (normalized first), or null when the user folder is unknown.</summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
     public string? UserPath(string name) => UserDirectory is null ? null : Path.Combine(UserDirectory, ValidName(name) + Extension);
@@ -88,14 +127,18 @@ public sealed class PromptLibrary
 
     /// <summary>Whether the project has its own copy of a prompt (normalized first), which overrides the user copy.</summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
+    /// <exception cref="PromptException">The project copy's path may not be inspected (access is denied).</exception>
     public bool HasProjectCopy(string name) => ProjectPath(name) is { } path && IsFile(path);
 
     /// <summary>
     /// The effective prompt for a name (null or blank means <see cref="PromptVariants.DefaultName"/>): the project file,
-    /// else the user file, else the shipped text. An invalid name reads no file and is unknown.
+    /// else the user file, else the shipped text. An invalid name reads no file and is unknown. A tier whose path may
+    /// not be inspected is an error: no lower tier is used in its place.
     /// </summary>
     /// <exception cref="UnknownPromptException">No tier has the name.</exception>
-    /// <exception cref="PromptException">A prompt file exists but cannot be read.</exception>
+    /// <exception cref="PromptException">
+    /// A prompt file exists but cannot be read, or a tier's path may not be inspected (access is denied).
+    /// </exception>
     public ResolvedPrompt Resolve(string? name)
     {
         string normalized = PromptVariants.Normalize(name);
@@ -127,8 +170,16 @@ public sealed class PromptLibrary
     /// while that hash differs from the shipped text's, is replaced with the shipped text and recorded; anything else is
     /// an edited copy and is not touched. Files with names that are not shipped are never touched. The manifest is
     /// written after the prompt files, and only when it changed.
+    /// <para>
+    /// The work is planned without the lock: an up-to-date folder takes no lock, creates no lock file and does not wait.
+    /// Otherwise the manifest and the copies are read again under the lock. A copy that appeared, or was edited, between
+    /// that read and its publication is kept, and recorded only when it equals the shipped text. Never throws.
+    /// </para>
     /// </summary>
-    /// <returns>One warning line per folder, prompt or manifest that could not be written; the caller labels and prints them.</returns>
+    /// <returns>
+    /// One warning line per folder, lock, prompt or manifest that could not be written; the caller labels and prints
+    /// them. When the lock cannot be taken, nothing is written.
+    /// </returns>
     public IReadOnlyList<string> Seed()
     {
         var warnings = new List<string>();
@@ -144,70 +195,117 @@ public sealed class PromptLibrary
             return warnings;
         }
 
-        var manifest = ReadManifest();
-        bool changed = false;
-        foreach (string name in PromptVariants.ShippedNames)
+        var shipped = PromptVariants.ShippedNames.Select(name =>
         {
             PromptVariants.TryGetShipped(name, out string? text);
-            byte[] shipped = Utf8NoBom.GetBytes(text!);
-            string shippedHash = Hash(shipped);
-            string path = Path.Combine(UserDirectory, name + Extension);
+            return (Name: name, Path: Path.Combine(UserDirectory, name + Extension), Bytes: Utf8NoBom.GetBytes(text!));
+        }).ToList();
 
-            byte[]? current;
-            try
+        var planned = ReadManifest();
+        if (shipped.All(prompt => Plan(prompt.Name, prompt.Path, prompt.Bytes, planned, out _) == SeedStep.Keep))
+        {
+            return warnings;
+        }
+
+        FileStream folderLock;
+        try
+        {
+            folderLock = AcquireLock();
+        }
+        catch (PromptException ex)
+        {
+            warnings.Add("warning: " + ex.Message);
+            return warnings;
+        }
+
+        using (folderLock)
+        {
+            var manifest = ReadManifest();
+            bool changed = false;
+            foreach (var (name, path, bytes) in shipped)
             {
-                current = ReadIfExists(path);
-            }
-            catch (PromptException)
-            {
-                continue; // It cannot be compared, so it counts as edited.
+                SeedStep step = Plan(name, path, bytes, manifest, out byte[]? current);
+                if (step == SeedStep.Keep) continue;
+
+                if (step != SeedStep.Record)
+                {
+                    bool published;
+                    try
+                    {
+                        published = step == SeedStep.Create
+                            ? AtomicWrite(path, bytes, Publication.CreateOnly)
+                            : AtomicWrite(path, bytes, Publication.ReplaceIfUnchanged, current);
+                    }
+                    catch (Exception ex) when (IsFileSystemFailure(ex))
+                    {
+                        warnings.Add($"warning: cannot write prompt '{path}': {ex.Message}");
+                        continue;
+                    }
+
+                    // A copy that appeared or was edited meanwhile is kept; it is recorded only when it equals the shipped text.
+                    if (!published && !Holds(path, bytes)) continue;
+                }
+
+                string shippedHash = Hash(bytes);
+                if (!manifest.TryGetValue(name, out string? previous) || previous != shippedHash)
+                {
+                    manifest[name] = shippedHash;
+                    changed = true;
+                }
             }
 
-            // Missing, or unedited since CodeNinja wrote an older shipped text.
-            bool write = current is null
-                || (manifest.TryGetValue(name, out string? recorded) && recorded != shippedHash && recorded == Hash(current));
-            if (write)
+            if (changed)
             {
                 try
                 {
-                    AtomicWrite(path, shipped);
+                    WriteManifest(manifest);
                 }
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
-                    warnings.Add($"warning: cannot write prompt '{path}': {ex.Message}");
-                    continue;
+                    warnings.Add($"warning: cannot write prompt manifest '{ManifestPath}': {ex.Message}; " +
+                        "the prompt files were written and are recorded at the next start");
                 }
-            }
-            else if (!current!.AsSpan().SequenceEqual(shipped))
-            {
-                continue; // Edited.
-            }
-
-            if (!manifest.TryGetValue(name, out string? previous) || previous != shippedHash)
-            {
-                manifest[name] = shippedHash;
-                changed = true;
-            }
-        }
-
-        if (changed)
-        {
-            try
-            {
-                WriteManifest(manifest);
-            }
-            catch (Exception ex) when (IsFileSystemFailure(ex))
-            {
-                warnings.Add($"warning: cannot write prompt manifest '{ManifestPath}': {ex.Message}");
             }
         }
 
         return warnings;
     }
 
+    private enum SeedStep
+    {
+        Keep,
+        Create,
+        Upgrade,
+        Record
+    }
+
+    /// <summary>What <see cref="Seed"/> does with one shipped prompt, from the copy's bytes now and the manifest.</summary>
+    private static SeedStep Plan(string name, string path, byte[] shipped, Dictionary<string, string> manifest, out byte[]? current)
+    {
+        current = null;
+        try
+        {
+            current = ReadIfExists(path);
+        }
+        catch (PromptException)
+        {
+            return SeedStep.Keep; // It cannot be compared, so it counts as edited.
+        }
+
+        if (current is null) return SeedStep.Create;
+
+        string shippedHash = Hash(shipped);
+        manifest.TryGetValue(name, out string? recorded);
+        if (current.AsSpan().SequenceEqual(shipped)) return recorded == shippedHash ? SeedStep.Keep : SeedStep.Record;
+
+        // Unedited since CodeNinja wrote an older shipped text; anything else is edited.
+        return recorded is not null && recorded != shippedHash && recorded == Hash(current) ? SeedStep.Upgrade : SeedStep.Keep;
+    }
+
     /// <summary>
     /// Every shipped name plus every valid-named <c>*.md</c> file in the user and project folders, in ordinal name order,
     /// with its effective source and the state of its user copy. A folder that cannot be read is skipped with a warning.
+    /// A path that may not be inspected counts as no file here, and is reported once as a warning.
     /// </summary>
     public PromptListing List()
     {
@@ -222,8 +320,8 @@ public sealed class PromptLibrary
         {
             string? projectPath = ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, name + Extension);
             string? userPath = UserDirectory is null ? null : Path.Combine(UserDirectory, name + Extension);
-            bool hasUser = userPath is not null && IsFile(userPath);
-            PromptSource source = projectPath is not null && IsFile(projectPath) ? PromptSource.Project
+            bool hasUser = userPath is not null && IsListedFile(userPath, warnings);
+            PromptSource source = projectPath is not null && IsListedFile(projectPath, warnings) ? PromptSource.Project
                 : hasUser ? PromptSource.User
                 : PromptSource.BuiltIn;
             entries.Add(new PromptListEntry(name, source, UserCopy(name, hasUser ? userPath : null, manifest, warnings)));
@@ -233,11 +331,16 @@ public sealed class PromptLibrary
     }
 
     /// <summary>
-    /// Writes the shipped text to the user copy and records it in the manifest, replacing an edited copy.
+    /// Writes the shipped text to the user copy and records it in the manifest, replacing an edited copy. Both writes
+    /// happen under the user folder's lock, with the manifest read inside it.
     /// </summary>
     /// <returns>The user copy's path.</returns>
     /// <exception cref="ArgumentException">The name is invalid or not shipped.</exception>
-    /// <exception cref="PromptException">The folder, the copy or the manifest cannot be written.</exception>
+    /// <exception cref="PromptException">
+    /// The folder cannot be locked (nothing is written then), or the folder, the copy or the manifest cannot be written.
+    /// When only the manifest write fails, the message says that the copy was written; the next <see cref="Seed"/>
+    /// records it.
+    /// </exception>
     public string Reset(string name)
     {
         string normalized = ValidName(name);
@@ -247,40 +350,62 @@ public sealed class PromptLibrary
         }
 
         string path = RequireUserPath(normalized);
-        WriteUserCopy(path, normalized, Utf8NoBom.GetBytes(text));
+        byte[] bytes = Utf8NoBom.GetBytes(text);
+        CreateFolder(UserDirectory!);
+        using (AcquireLock())
+        {
+            WritePrompt(path, bytes, Publication.Replace);
+            Record(path, normalized, bytes);
+        }
         return path;
     }
 
     /// <summary>
     /// The user copy's path, creating the copy first when it is missing: from the shipped text, recorded in the manifest,
-    /// when the name is shipped, otherwise empty.
+    /// when the name is shipped, otherwise empty. A missing copy is created under the user folder's lock and published
+    /// create-only: a file that appeared meanwhile is kept, and recorded only when it equals the shipped text.
     /// </summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
-    /// <exception cref="PromptException">The user folder is unknown, or the folder, the copy or the manifest cannot be written.</exception>
+    /// <exception cref="PromptException">
+    /// The user folder is unknown, the copy's path may not be inspected (access is denied), the folder cannot be locked
+    /// (nothing is written then), or the folder, the copy or the manifest cannot be written. When only the manifest
+    /// write fails, the message says that the copy was written; the next <see cref="Seed"/> records it.
+    /// </exception>
     public string EnsureUserCopy(string name)
     {
         string normalized = ValidName(name);
         string path = RequireUserPath(normalized);
         if (IsFile(path)) return path;
 
-        if (PromptVariants.TryGetShipped(normalized, out string? text))
+        CreateFolder(UserDirectory!);
+        using (AcquireLock())
         {
-            WriteUserCopy(path, normalized, Utf8NoBom.GetBytes(text));
-        }
-        else
-        {
-            CreateFolder(UserDirectory!);
-            WritePrompt(path, []);
+            if (!PromptVariants.TryGetShipped(normalized, out string? text))
+            {
+                WritePrompt(path, [], Publication.CreateOnly);
+            }
+            else
+            {
+                byte[] bytes = Utf8NoBom.GetBytes(text);
+                if (WritePrompt(path, bytes, Publication.CreateOnly) || Holds(path, bytes))
+                {
+                    Record(path, normalized, bytes);
+                }
+            }
         }
         return path;
     }
 
     /// <summary>
     /// The project copy's path, creating it and its folder first when it is missing: from the bytes of the effective
-    /// text, or empty when no tier has the name.
+    /// text, or empty when no tier has the name. The copy is published create-only, without a lock: a file that appeared
+    /// meanwhile is kept.
     /// </summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
-    /// <exception cref="PromptException">The project folder is unknown, the effective text cannot be read, or the folder or copy cannot be written.</exception>
+    /// <exception cref="PromptException">
+    /// The project folder is unknown, the copy's path may not be inspected (access is denied), the effective text cannot
+    /// be read, or the folder or copy cannot be written.
+    /// </exception>
     public string EnsureProjectCopy(string name)
     {
         string normalized = ValidName(name);
@@ -298,7 +423,7 @@ public sealed class PromptLibrary
         }
 
         CreateFolder(ProjectDirectory!);
-        WritePrompt(path, bytes);
+        WritePrompt(path, bytes, Publication.CreateOnly);
         return path;
     }
 
@@ -316,20 +441,60 @@ public sealed class PromptLibrary
     private string RequireUserPath(string normalized) =>
         UserPath(normalized) ?? throw new PromptException("cannot write a user prompt: the user prompt folder is unknown");
 
-    private void WriteUserCopy(string path, string name, byte[] bytes)
+    /// <summary>
+    /// Records, under the lock, that the user copy at <paramref name="path"/> holds <paramref name="bytes"/>. The
+    /// manifest is read here, so entries another writer added are kept, and written only when it changed.
+    /// </summary>
+    private void Record(string path, string name, byte[] bytes)
     {
-        CreateFolder(UserDirectory!);
-        WritePrompt(path, bytes);
-
         var manifest = ReadManifest();
-        manifest[name] = Hash(bytes);
+        string hash = Hash(bytes);
+        if (manifest.TryGetValue(name, out string? recorded) && recorded == hash) return;
+
+        manifest[name] = hash;
         try
         {
             WriteManifest(manifest);
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
-            throw new PromptException($"cannot write prompt manifest '{ManifestPath}': {ex.Message}", ex);
+            throw new PromptException(
+                $"cannot write prompt manifest '{ManifestPath}': {ex.Message}; '{path}' was written and is recorded at the next start", ex);
+        }
+    }
+
+    /// <summary>
+    /// Takes the exclusive lock of the user folder's writers (an advisory lock on <see cref="LockPath"/>, which conflicts
+    /// between two handles in one process too), retrying until it is free or <see cref="LockTimeout"/> passes. Dispose
+    /// the result to release it; the lock file stays.
+    /// </summary>
+    /// <exception cref="PromptException">The lock could not be taken in time, or the lock file cannot be created.</exception>
+    private FileStream AcquireLock()
+    {
+        string path = LockPath!;
+        long started = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException
+                                         and not PathTooLongException)
+            {
+                // Another process (or another library in this one) holds the lock.
+                if (Stopwatch.GetElapsedTime(started) >= LockTimeout)
+                {
+                    throw new PromptException(
+                        $"cannot lock prompt folder '{UserDirectory}': another CodeNinja process holds '{path}'", ex);
+                }
+            }
+            catch (Exception ex) when (IsFileSystemFailure(ex))
+            {
+                throw new PromptException($"cannot lock prompt folder '{UserDirectory}': {ex.Message}", ex);
+            }
+
+            Thread.Sleep(LockRetryDelay);
         }
     }
 
@@ -345,11 +510,12 @@ public sealed class PromptLibrary
         }
     }
 
-    private static void WritePrompt(string path, byte[] bytes)
+    /// <returns>Whether the bytes were published; see <see cref="AtomicWrite"/>.</returns>
+    private bool WritePrompt(string path, byte[] bytes, Publication publication)
     {
         try
         {
-            AtomicWrite(path, bytes);
+            return AtomicWrite(path, bytes, publication);
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
@@ -391,13 +557,31 @@ public sealed class PromptLibrary
                 .Where(file => file!.EndsWith(Extension, StringComparison.Ordinal))
                 .Select(file => file![..^Extension.Length])
                 .Where(PromptVariants.IsValidName)
-                .Where(name => IsFile(Path.Combine(directory, name + Extension)))
+                .Where(name => IsListedFile(Path.Combine(directory, name + Extension), warnings))
                 .ToList();
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
             warnings.Add($"warning: cannot read prompt folder '{directory}': {ex.Message}");
             return [];
+        }
+    }
+
+    /// <summary>
+    /// <see cref="IsFile"/> for <see cref="List"/>: a path that may not be inspected is no file, and is reported as a
+    /// warning, once per path.
+    /// </summary>
+    private static bool IsListedFile(string path, List<string> warnings)
+    {
+        try
+        {
+            return IsFile(path);
+        }
+        catch (PromptException ex)
+        {
+            string warning = "warning: " + ex.Message;
+            if (!warnings.Contains(warning)) warnings.Add(warning);
+            return false;
         }
     }
 
@@ -426,10 +610,11 @@ public sealed class PromptLibrary
     }
 
     private void WriteManifest(Dictionary<string, string> entries) =>
-        AtomicWrite(ManifestPath!, JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal)));
+        AtomicWrite(ManifestPath!, JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal)),
+            Publication.Replace);
 
     /// <summary>The file's bytes, or null when no file exists at <paramref name="path"/>.</summary>
-    /// <exception cref="PromptException">The file exists but cannot be read.</exception>
+    /// <exception cref="PromptException">The file exists but cannot be read, or the path may not be inspected.</exception>
     private static byte[]? ReadIfExists(string path)
     {
         if (!IsFile(path)) return null;
@@ -447,6 +632,19 @@ public sealed class PromptLibrary
         }
     }
 
+    /// <summary>Whether a readable file at <paramref name="path"/> holds exactly <paramref name="bytes"/>.</summary>
+    private static bool Holds(string path, byte[] bytes)
+    {
+        try
+        {
+            return ReadIfExists(path) is { } current && current.AsSpan().SequenceEqual(bytes);
+        }
+        catch (PromptException)
+        {
+            return false;
+        }
+    }
+
     private static string Decode(byte[] bytes)
     {
         ReadOnlySpan<byte> span = bytes;
@@ -456,15 +654,21 @@ public sealed class PromptLibrary
     }
 
     /// <summary>
-    /// Whether a file exists at <paramref name="path"/>, following symbolic links: unlike <see cref="File.Exists"/>, a
-    /// dangling link is no file.
+    /// Whether a file is at <paramref name="path"/>, following symbolic links. A missing path, a dangling or looping
+    /// link, a folder and a path through a regular file are no file. Unlike <see cref="File.Exists"/>, which is also
+    /// false then, a path that may not be inspected is an error.
     /// </summary>
+    /// <exception cref="PromptException">Access to the path, or to the file a link at it points to, is denied.</exception>
     private static bool IsFile(string path)
     {
-        if (!File.Exists(path)) return false;
         try
         {
-            return File.ResolveLinkTarget(path, returnFinalTarget: true) is not { } target || target.Exists;
+            string target = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
+            return (File.GetAttributes(target) & FileAttributes.Directory) == 0;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
+        {
+            throw new PromptException($"cannot read prompt '{path}': {ex.Message}", ex);
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
@@ -472,12 +676,31 @@ public sealed class PromptLibrary
         }
     }
 
+    /// <summary>How <see cref="AtomicWrite"/> puts its temporary file in place.</summary>
+    private enum Publication
+    {
+        /// <summary>Renames over the target (<see cref="Reset"/>, the manifest).</summary>
+        Replace,
+
+        /// <summary>Creates the target and never overwrites one (a missing copy).</summary>
+        CreateOnly,
+
+        /// <summary>Renames over the target only while it still holds the bytes that were read (an upgrade).</summary>
+        ReplaceIfUnchanged
+    }
+
     /// <summary>
-    /// Writes <paramref name="bytes"/> to a temporary file in the target's folder, then renames it over the target. A
-    /// symbolic link at <paramref name="path"/> is resolved first, so the file it points to is replaced and the link
-    /// survives. An existing target's Unix permissions carry over.
+    /// Writes <paramref name="bytes"/> to a temporary file in the target's folder, then publishes it in one step. A
+    /// symbolic link at <paramref name="path"/> is resolved first, so the file it points to is written and the link
+    /// survives. An existing target's Unix permissions carry over when it is replaced. The temporary file never stays.
     /// </summary>
-    private static void AtomicWrite(string path, byte[] bytes)
+    /// <param name="expected">For <see cref="Publication.ReplaceIfUnchanged"/>, the bytes the target was read as.</param>
+    /// <returns>
+    /// Whether the bytes were published. False when the target was kept: a file appeared at a
+    /// <see cref="Publication.CreateOnly"/> target, or a <see cref="Publication.ReplaceIfUnchanged"/> target no longer
+    /// holds <paramref name="expected"/>.
+    /// </returns>
+    private bool AtomicWrite(string path, byte[] bytes, Publication publication, byte[]? expected = null)
     {
         string target = ResolveLink(path);
         string directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
@@ -489,18 +712,79 @@ public sealed class PromptLibrary
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
+
+            BeforePublish?.Invoke(path);
+            if (publication == Publication.CreateOnly) return PublishNew(temp, target);
+
             if (!OperatingSystem.IsWindows() && File.Exists(target))
             {
                 try { File.SetUnixFileMode(temp, File.GetUnixFileMode(target)); }
                 catch (Exception ex) when (IsFileSystemFailure(ex)) { }
             }
+
+            // Editors do not take the lock, and no rename compares and swaps: the check directly precedes the rename.
+            if (publication == Publication.ReplaceIfUnchanged && !StillHolds(target, expected!)) return false;
             File.Move(temp, target, overwrite: true);
+            return true;
         }
-        catch
+        finally
         {
+            // Gone already after a rename; still there after a hard link, a kept target or a failure.
             try { File.Delete(temp); }
             catch (Exception ex) when (IsFileSystemFailure(ex)) { }
-            throw;
+        }
+    }
+
+    /// <summary>
+    /// Publishes the finished temporary file at <paramref name="target"/> without ever overwriting: a hard link fails
+    /// when anything has the name, and the content is complete from the first instant. Where hard links are unavailable
+    /// (the file system, Windows, a missing entry point), <see cref="File.Move(string, string, bool)"/> without
+    /// overwrite stands in.
+    /// </summary>
+    /// <returns>False when a file appeared at the target, which is kept.</returns>
+    private static bool PublishNew(string temp, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if (Link(temp, target) == 0) return true;
+                if (Marshal.GetLastPInvokeError() == EEXIST)
+                {
+                    return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                }
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+            }
+        }
+
+        try
+        {
+            File.Move(temp, target, overwrite: false);
+            return true;
+        }
+        catch (IOException) when (File.Exists(target))
+        {
+            return false;
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int Link(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string oldPath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string newPath);
+
+    /// <summary>Whether the upgrade's target still holds the bytes it was read as; a target that is gone does not.</summary>
+    private static bool StillHolds(string target, byte[] expected)
+    {
+        try
+        {
+            return File.ReadAllBytes(target).AsSpan().SequenceEqual(expected);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
         }
     }
 
@@ -512,10 +796,13 @@ public sealed class PromptLibrary
     }
 
     private static bool IsFileSystemFailure(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException;
+        ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
 }
 
-/// <summary>A prompt that cannot be read or written; the message names the path and the reason.</summary>
+/// <summary>
+/// A prompt that cannot be read or written, or a prompt folder that cannot be locked; the message names the path and the
+/// reason.
+/// </summary>
 public class PromptException : Exception
 {
     public PromptException(string message) : base(message)

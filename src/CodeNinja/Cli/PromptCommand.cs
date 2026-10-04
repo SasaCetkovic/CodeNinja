@@ -20,7 +20,7 @@ internal static class PromptCommand
     /// <summary>
     /// Builds the real prompt library for <paramref name="projectRoot"/> (the XDG user folder and the project's
     /// <c>.codeninja/prompts</c>), seeds it and prints each seeding warning to <paramref name="stderr"/>, labelled.
-    /// Seeding never fails: a folder that cannot be written leaves the built-in text in use.
+    /// Seeding never fails: a folder that cannot be written or locked leaves the built-in text in use.
     /// </summary>
     public static PromptLibrary Open(string projectRoot, TextWriter stderr)
     {
@@ -252,10 +252,24 @@ internal static class PromptCommand
         return 0;
     }
 
-    /// <summary>Tells the user that their user copy is not in effect in this project, because a project copy overrides it.</summary>
+    /// <summary>
+    /// Tells the user that their user copy is not in effect in this project, because a project copy overrides it. A
+    /// project copy that may not be inspected is a <c>warning:</c> instead; the exit code is unchanged.
+    /// </summary>
     private static void WriteOverrideNote(PromptLibrary library, string name, TextWriter stderr)
     {
-        if (library.HasProjectCopy(name))
+        bool overridden;
+        try
+        {
+            overridden = library.HasProjectCopy(name);
+        }
+        catch (PromptException ex)
+        {
+            stderr.WriteLine(DisplayText.Safe("warning: " + ex.Message));
+            return;
+        }
+
+        if (overridden)
         {
             stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
         }

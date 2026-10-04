@@ -30,10 +30,11 @@ namespace CodeNinja.Config;
 /// file, and to the exception text after that error's <c>unreadable message:</c>; to every tool activity call line
 /// and outcome line (<c>ToolActivityRenderer</c>, FR21), before it is cut to the terminal width; and, for prompt files
 /// (FR23, FR24), to the paths and reasons in the seeding warnings (<c>warning: cannot write prompt folder</c>,
-/// <c>cannot write prompt</c> and <c>cannot write prompt manifest</c>) of sessions and <c>codeninja prompt</c>, to the
-/// one-line <c>Unknown prompt variant</c> or <c>cannot read prompt</c> startup error, and to every other stderr line of
-/// <c>codeninja prompt</c>: its folder and file read warnings, the unknown, invalid and not-shipped name errors, the file
-/// write and editor failures, the <c>reset</c> confirmation and the <c>note: &lt;path&gt; overrides this prompt</c> line.
+/// <c>cannot lock prompt folder</c>, <c>cannot write prompt</c> and <c>cannot write prompt manifest</c>) of sessions and
+/// <c>codeninja prompt</c>, to the one-line <c>Unknown prompt variant</c> or <c>cannot read prompt</c> startup error, and
+/// to every other stderr line of <c>codeninja prompt</c>: its folder and file read warnings, the unknown, invalid and
+/// not-shipped name errors, the file write, lock and editor failures, the <c>reset</c> confirmation and the
+/// <c>note: &lt;path&gt; overrides this prompt</c> line or the <c>warning: cannot read prompt</c> line in its place.
 /// <c>prompt show</c> writes the prompt bytes unlabelled, like <c>cat</c>. For the ChatGPT sign-in (FR32), it applies to
 /// every stderr line of <c>codeninja login chatgpt</c> and <c>codeninja logout chatgpt</c> and to the <c>login status</c>
 /// stdout line: the credentials and Codex file paths, the account email and plan, the authorize URL, the OAuth
