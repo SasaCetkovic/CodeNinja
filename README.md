@@ -38,7 +38,9 @@ codeninja --version
 
 ### Interactive input
 
-When stdin and stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
+An interactive session shows its prompt before the repository map, skills and agents are built; the first prompt (or
+any command that needs them) waits for that work, printing `loading repository map…` when it has to. When stdin and
+stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
 plan offer) with a small line editor; otherwise, for example with piped input, it reads plain lines as before. The
 input stays on one row and scrolls sideways when it is wider than the terminal.
 

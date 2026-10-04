@@ -77,10 +77,10 @@ public sealed class SessionStore : IDisposable
     public string SessionId { get; }
 
     /// <summary>
-    /// The session's <c>/diff</c> baseline tree id: the one given to <see cref="Create"/>, or the one <see cref="Open"/>
-    /// loaded from the file; null when the session has none.
+    /// The session's <c>/diff</c> baseline tree id: the one given to <see cref="Create"/> or <see cref="SetBaselineTree"/>,
+    /// or the one <see cref="Open"/> loaded from the file; null when the session has none.
     /// </summary>
-    public string? BaselineTree { get; }
+    public string? BaselineTree { get; private set; }
 
     /// <summary>
     /// Whether the file exists and is held by this store.
@@ -120,6 +120,29 @@ public sealed class SessionStore : IDisposable
             throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
         }
         return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, stream: null, baselineTree);
+    }
+
+    /// <summary>
+    /// Supplies a new session's <c>/diff</c> baseline after <see cref="Create"/>, for a start that captures it later; it
+    /// is written like one given to <see cref="Create"/>, so it must arrive before the file exists.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="baselineTree"/> is not a tree id.</exception>
+    /// <exception cref="InvalidOperationException">The file was already created, or the store was opened from a file.</exception>
+    public void SetBaselineTree(string? baselineTree)
+    {
+        if (baselineTree != null && !IsTreeId(baselineTree))
+        {
+            throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        }
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_stream != null || _headerFactory == null)
+            {
+                throw new InvalidOperationException("The baseline can only be set before the session file is created.");
+            }
+            BaselineTree = baselineTree;
+        }
     }
 
     /// <summary>

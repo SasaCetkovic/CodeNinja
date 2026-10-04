@@ -622,4 +622,52 @@ public sealed class SessionStoreTests : IDisposable
         Assert.Equal(3, ex.LineNumber);
         Assert.Contains("invalid event", ex.Message);
     }
+
+    [Fact]
+    public void SetBaselineTree_BeforeTheFirstAppend_IsWrittenAsTheBaselineEvent()
+    {
+        using var store = NewStore();
+        Assert.Null(store.BaselineTree);
+        store.SetBaselineTree(Tree);
+        Assert.Equal(Tree, store.BaselineTree);
+        Assert.False(File.Exists(store.FilePath));
+
+        store.AppendModeEvent("edit");
+        string[] created = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        using var baseline = JsonDocument.Parse(created[1]);
+        Assert.Equal("baseline", baseline.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(Tree, baseline.RootElement.GetProperty("tree").GetString());
+
+        // null clears a baseline not yet written; nothing else is a tree id.
+        using var cleared = NewStoreWithBaseline(Tree);
+        cleared.SetBaselineTree(null);
+        Assert.Null(cleared.BaselineTree);
+        Assert.Throws<ArgumentException>(() => cleared.SetBaselineTree("not-a-tree"));
+        Assert.Throws<ArgumentException>(() => cleared.SetBaselineTree(new string('A', 40)));
+        Assert.Null(cleared.BaselineTree);
+    }
+
+    [Fact]
+    public void SetBaselineTree_AfterTheFileExistsOrOnAnOpenedStore_ThrowsAndKeepsTheBaseline()
+    {
+        string path;
+        using (var store = NewStoreWithBaseline(Tree))
+        {
+            store.AppendModeEvent("edit");
+            Assert.Throws<InvalidOperationException>(() => store.SetBaselineTree(new string('b', 40)));
+            Assert.Throws<InvalidOperationException>(() => store.SetBaselineTree(null));
+            Assert.Equal(Tree, store.BaselineTree);
+            path = store.FilePath;
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Throws<InvalidOperationException>(() => opened.SetBaselineTree(new string('b', 40)));
+            Assert.Equal(Tree, opened.BaselineTree);
+            Assert.Equal(Tree, loaded.BaselineTree);
+        }
+        Assert.Single(File.ReadAllLines(path), line => line.Contains("\"kind\":\"baseline\""));
+        Assert.Contains(Tree, File.ReadAllText(path));
+    }
 }

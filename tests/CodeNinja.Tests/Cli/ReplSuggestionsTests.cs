@@ -63,6 +63,23 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
+    public void ASlashWordListsSkillsAsSoonAsTheCatalogGetterReturnsThem()
+    {
+        // A background start's REPL gives the suggestions a getter over its catalog field: built-ins only while the
+        // placeholder is in place, the skills too once the load adopts the discovered catalog, same instance.
+        var catalog = SkillCatalog.Empty;
+        var source = new ReplSuggestions(Project, new Settings(), () => catalog, _ => true, Sessions, () => null,
+            new SensitiveFiles(Project), _ => Task.FromResult(new List<string>()));
+        source.BeginPrompt();
+        Assert.Equal(ReplSuggestions.Commands.Select(c => c.Item), Items(At(source, "/")));
+        Assert.Null(At(source, "/dep"));
+
+        catalog = Skills("deploy");
+        Assert.Equal(ReplSuggestions.Commands.Select(c => c.Item).Append("/deploy"), Items(At(source, "/")));
+        Assert.Equal("About deploy", At(source, "/dep")!.Items.Single().Description);
+    }
+
+    [Fact]
     public void ProfileArgumentsComeInSettingsOrderWithTheModelIdOrWhatTheyNeed()
     {
         string variable = "CN_SUGGESTIONS_UNSET_" + Guid.NewGuid().ToString("N");

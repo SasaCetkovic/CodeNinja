@@ -84,6 +84,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
     // the fill falls below the threshold after a prompt, or right after a /profile switch that puts it there, through the
     // new profile's window or, for an estimated fill, its prompt (DW-170).
     private readonly ContextWarningLatch _contextWarning = new();
+    // The background startup load: the deferred parts built off the critical path, adopted under _loadLock exactly once.
+    // Null when the REPL started synchronously or as a resume placeholder.
+    private readonly CancellationTokenSource? _loadCts;
+    private readonly Task? _loadTask;
+    private readonly object _loadLock = new();
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
@@ -192,6 +197,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// also receives the session call-id set.</param>
     /// <param name="repoMap">An existing immutable root snapshot to share without discovery or parsing.</param>
     /// <param name="deferRepoMap">For CLI resume placeholders only: ResumeAsync builds the map and catalog for the adopted session.</param>
+    /// <param name="backgroundLoad">For the interactive new-session start: the map, the catalogs and the <c>/diff</c>
+    /// baseline are built on a background task started right after construction, and adopted before the first turn or
+    /// anything else that reads them. None of the map, the catalogs or the baseline is built synchronously (MCP connection,
+    /// tools, provider client and hook runner still are), and the load's warnings are logged, never printed.</param>
     /// <param name="repoMapFactory">Optional map-builder seam; invoked once at root startup and once per resume.</param>
     /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
     /// <param name="userHomeOverride">Optional hermetic user home for instruction and skill discovery.</param>
@@ -230,7 +239,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         McpConnections? mcpConnections = null,
         IJevClient? jevClient = null,
         PromptLibrary? prompts = null,
-        ChatGptSignIn? chatGptSignIn = null)
+        ChatGptSignIn? chatGptSignIn = null,
+        bool backgroundLoad = false)
         : this(
             projectRoot,
             settings,
@@ -245,6 +255,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             sessionClientFactory,
             repoMap,
             deferRepoMap,
+            backgroundLoad,
             repoMapFactory,
             cancellationToken,
             diagnosticsBuffer,
@@ -275,6 +286,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         Func<Profile, ISet<string>, IChatClient>? sessionClientFactory,
         RepoMapSnapshot? repoMap,
         bool deferRepoMap,
+        bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory,
         CancellationToken cancellationToken,
         BufferedHookDiagnostics? diagnosticsBuffer,
@@ -334,6 +346,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         _mcpConnections = mcpConnections ?? McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
             _terminal.WriteError, _mcpDiagnostics, cancellationToken).GetAwaiter().GetResult();
+        // Both deferred starts construct with placeholders; only the background one fills them in itself.
+        bool placeholders = deferRepoMap || backgroundLoad;
         try
         {
             // Tools and the choke point are built once per session (AD-5, AD-7).
@@ -343,7 +357,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 () => _toolSettings.MaxResultChars,
                 message => SkillWarningSink(_diagnostics)(message),
                 () => _session?.Transcript ?? []);
-            _agentCatalog = deferRepoMap ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
+            _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat,
                     searchRanker, _symbolIndex)
@@ -356,18 +370,19 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
             var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
-                : deferRepoMap ? (RepoMapSnapshot.Empty, null)
+                : placeholders ? (RepoMapSnapshot.Empty, null)
                 : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
             // DW-96: startup skill warnings go to stderr and are buffered with the startup agent warnings, so they
             // drain into the new session log when _mcpDiagnostics binds.
-            _skillCatalog = deferRepoMap ? SkillCatalog.Empty : DiscoverSkills(SkillWarningSink(_earlyDiagnostics));
-            if (!deferRepoMap) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
+            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningSink(_earlyDiagnostics));
+            if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
                 prompts: _prompts);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
-            // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead.
-            string? baselineTree = deferRepoMap ? null : CaptureBaseline(cancellationToken);
+            // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead, and a
+            // background start supplies it on adoption, before the file exists.
+            string? baselineTree = placeholders ? null : CaptureBaseline(cancellationToken);
 
             // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
             string sessionId = Guid.CreateVersion7().ToString();
@@ -395,9 +410,18 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 WriteRepoMapFailure(_diagnostics, failure);
             }
 
+            // A background start is a normal new session: its MCP diagnostics bind now, and the startup warnings
+            // discovered later go straight to this log. Only a resume placeholder waits for the adopted session.
             if (!deferRepoMap)
             {
                 _mcpDiagnostics.Bind(_diagnostics);
+            }
+
+            if (backgroundLoad)
+            {
+                _loadCts = new CancellationTokenSource();
+                var loadToken = _loadCts.Token;
+                _loadTask = Task.Run(() => LoadInBackgroundAsync(loadToken), loadToken);
             }
         }
         catch
@@ -451,7 +475,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         McpConnections? mcpConnections = null,
         IJevClient? jevClient = null,
         PromptLibrary? prompts = null,
-        ChatGptSignIn? chatGptSignIn = null)
+        ChatGptSignIn? chatGptSignIn = null,
+        bool backgroundLoad = false)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -488,7 +513,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             RepoMapSnapshot? snapshot = repoMap;
             Exception? repoMapFailure = null;
-            if (snapshot is null && !deferRepoMap)
+            if (snapshot is null && !deferRepoMap && !backgroundLoad)
             {
                 var mapFactory = repoMapFactory ?? ((root, tokens, ct) => RepoMapHelper.BuildAsync(root, tokens, ct));
                 (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
@@ -515,6 +540,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 sessionClientFactory,
                 snapshot,
                 deferRepoMap,
+                backgroundLoad,
                 repoMapFactory,
                 cancellationToken,
                 earlyDiagnostics,
@@ -581,6 +607,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
             if (string.IsNullOrEmpty(trimmed))
             {
                 continue;
+            }
+
+            // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
+            // every command that reads them wait for the load here, not before ReadLine.
+            if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
+            {
+                await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
             }
 
             string prompt = trimmed;
@@ -662,6 +695,80 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="input"/> is a built-in command that reads nothing the background load builds (no prefix,
+    /// map, catalog, tools or baseline), so it runs at once while the load is still in progress.
+    /// </summary>
+    private static bool RunsBeforeLoad(string input) =>
+        input.Split(' ', 2)[0].ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode";
+
+    /// <summary>
+    /// Waits for a background start's load (map, catalogs, tools, prefix and baseline), which is adopted by the time its
+    /// task completes. Prints one <c>loading repository map…</c> line to stderr only when it has to wait; a synchronous
+    /// start, a resume placeholder and a completed load return at once.
+    /// </summary>
+    private async Task EnsureLoadedAsync(CancellationToken cancellationToken)
+    {
+        if (_loadTask is null || _loadTask.IsCompleted)
+        {
+            return;
+        }
+
+        _terminal.WriteError("loading repository map…");
+        await _loadTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The background start's load: builds the deferred parts and captures the <c>/diff</c> baseline, then adopts them
+    /// under <see cref="_loadLock"/> unless the REPL was disposed meanwhile. It never writes to the terminal (the line
+    /// editor cannot redraw after a foreign write) and never faults: the map's own failure is logged on adoption
+    /// (DW-43), cancellation ends it silently, and any other failure leaves the placeholders with one diagnostics record.
+    /// </summary>
+    private async Task LoadInBackgroundAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // The map warning text is dropped: the failure itself is logged once below.
+            var parts = await BuildDeferredPartsAsync(_currentProfile, _tools, repoMapWarning: _ => { }, cancellationToken)
+                .ConfigureAwait(false);
+            var baseline = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_loadLock)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                // The baseline reaches the store before anything can create the file: every writer waits for this task.
+                _store.SetBaselineTree(baseline.Status == SnapshotStatus.Ok ? baseline.Text : null);
+                _session.AdoptRepoMap(parts.Snapshot);
+                _skillCatalog = parts.Skills;
+                _agentCatalog = parts.Agents;
+                _tools = parts.Tools;
+                _prefixParts = parts.Parts;
+                _currentPrefix = parts.Prefix;
+                LogDeferredWarnings(parts);
+                if (baseline.Status == SnapshotStatus.Failed)
+                {
+                    _diagnostics.Write("baseline-warning", new { message = $"/diff baseline not recorded: {baseline.Text}" });
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            lock (_loadLock)
+            {
+                if (!_disposed)
+                {
+                    _diagnostics.Write("startupLoadFailed", new { exception = ex.GetType().FullName, message = ex.Message });
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -1517,20 +1624,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 return false;
             }
 
-            var (snapshot, repoMapFailure) = await BuildRepoMapOrFallbackAsync(cancellationToken).ConfigureAwait(false);
             // DW-72/DW-89/DW-95: skill discovery, agent discovery and reference warnings are buffered until the commit
             // point, so a failed resume emits none and a successful one logs them to the resumed session in that order:
             // skills, then agents, then references.
-            var skillWarnings = new List<string>();
-            var skillCatalog = DiscoverSkills(skillWarnings.Add);
-            var agentWarnings = new List<string>();
-            var agentCatalog = DiscoverAgents(agentWarnings.Add);
-            var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
-            agentCatalog.WarnUnknownReferences(tools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
-            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text,
-                prompts: _prompts);
-            var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var hashes = PrefixHashes.Compute(tools, parts);
+            var deferred = await BuildDeferredPartsAsync(profile, _tools, _terminal.WriteError, cancellationToken).ConfigureAwait(false);
+            var (snapshot, _, skillCatalog, _, agentCatalog, _, tools, parts, prefix, hashes) = deferred;
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
@@ -1584,17 +1682,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _promptTokens.Reset();
             _contextWarning.Rearm();
             committed = true;
-            if (repoMapFailure is not null)
-            {
-                WriteRepoMapFailure(_diagnostics, repoMapFailure);
-            }
-
             // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
             // session's log; skill warnings replay before agent warnings, matching discovery order.
-            var skillWarning = SkillWarningSink(_diagnostics);
-            foreach (string warning in skillWarnings) skillWarning(warning);
-            var agentWarning = AgentWarningSink(_diagnostics);
-            foreach (string warning in agentWarnings) agentWarning(warning);
+            LogDeferredWarnings(deferred, SkillWarningSink(_diagnostics), AgentWarningSink(_diagnostics));
 
             _mcpDiagnostics.Bind(_diagnostics);
 
@@ -1641,11 +1731,17 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     public void Dispose()
     {
-        if (_disposed)
+        if (!BeginDispose())
         {
             return;
         }
-        _disposed = true;
+        if (_loadTask is not null)
+        {
+            // The task never faults; a cancelled one is observed here, so no exception goes unobserved.
+            try { _loadTask.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+            _loadCts!.Dispose();
+        }
         try
         {
             _provider.Dispose();
@@ -1666,11 +1762,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (!BeginDispose())
         {
             return;
         }
-        _disposed = true;
+        if (_loadTask is not null)
+        {
+            try { await _loadTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            _loadCts!.Dispose();
+        }
         try
         {
             if (_provider is IAsyncDisposable asyncProvider)
@@ -1694,6 +1795,25 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
         }
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Marks the REPL disposed, once, and cancels a background load still in progress under <see cref="_loadLock"/>, so
+    /// it can no longer adopt into the store about to be released; the caller then waits for the task (it never faults)
+    /// so nothing of it outlives the REPL. Returns false when the REPL was already disposed.
+    /// </summary>
+    private bool BeginDispose()
+    {
+        lock (_loadLock)
+        {
+            if (_disposed)
+            {
+                return false;
+            }
+            _disposed = true;
+            _loadCts?.Cancel();
+        }
+        return true;
     }
 
     /// <summary>
@@ -1823,6 +1943,56 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure) =>
         RepoMapHelper.WriteRepoMapFailure(diagnostics, failure);
+
+    /// <summary>
+    /// Everything a deferred start leaves as placeholders, built for one profile: the map (empty after a failure, which
+    /// is kept for the log), both catalogs with their discovery and reference warnings, the tools with the Agent tool
+    /// rebuilt for the discovered types, and the prefix with its hashes.
+    /// </summary>
+    private sealed record DeferredParts(RepoMapSnapshot Snapshot, Exception? RepoMapFailure, SkillCatalog Skills,
+        IReadOnlyList<string> SkillWarnings, AgentTypeCatalog Agents, IReadOnlyList<string> AgentWarnings,
+        IReadOnlyList<AITool> Tools, PrefixParts Parts, ChatMessage Prefix, PrefixHashes Hashes);
+
+    /// <summary>
+    /// Builds the <see cref="DeferredParts"/> for <paramref name="profile"/> from <paramref name="tools"/> (whose Agent
+    /// tool is replaced); the single source of truth for the resume and background-load fill-ins. Discovery warnings
+    /// are collected, not printed; a failed map build prints through <paramref name="repoMapWarning"/> only (DW-43).
+    /// </summary>
+    private async Task<DeferredParts> BuildDeferredPartsAsync(Profile profile, IReadOnlyList<AITool> tools,
+        Action<string> repoMapWarning, CancellationToken cancellationToken)
+    {
+        var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot,
+            _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken).ConfigureAwait(false);
+        var skillWarnings = new List<string>();
+        var skillCatalog = DiscoverSkills(skillWarnings.Add);
+        var agentWarnings = new List<string>();
+        var agentCatalog = DiscoverAgents(agentWarnings.Add);
+        var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
+        agentCatalog.WarnUnknownReferences(newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
+        var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text,
+            prompts: _prompts);
+        var prefix = PromptAssembler.BuildStablePrefix(parts);
+        var hashes = PrefixHashes.Compute(newTools, parts);
+        return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings,
+            newTools, parts, prefix, hashes);
+    }
+
+    /// <summary>
+    /// Records the adopted parts' warnings in the current session's log: the map failure first, then skill warnings,
+    /// then agent and reference warnings, matching discovery order. The sinks default to log-only (the background load
+    /// must not write to the terminal); a resume passes the terminal-and-log sinks.
+    /// </summary>
+    private void LogDeferredWarnings(DeferredParts parts, Action<string>? skillWarning = null, Action<string>? agentWarning = null)
+    {
+        if (parts.RepoMapFailure is not null)
+        {
+            WriteRepoMapFailure(_diagnostics, parts.RepoMapFailure);
+        }
+        skillWarning ??= message => _diagnostics.Write("skill-warning", new { message });
+        agentWarning ??= message => _diagnostics.Write("agent-warning", new { message });
+        foreach (string warning in parts.SkillWarnings) skillWarning(warning);
+        foreach (string warning in parts.AgentWarnings) agentWarning(warning);
+    }
 
     private string CanonicalProfileName(string name) => ProfileResolver.CanonicalProfileName(_settings, name);
 

@@ -1,3 +1,4 @@
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
@@ -105,5 +106,32 @@ public class SessionTranscriptTests
         Assert.Equal("Answer 1", session.Transcript[1].Text);
         Assert.Equal("Question 2", session.Transcript[2].Text);
         Assert.Equal(3, session.ExchangeUnits.Count);
+    }
+
+    [Fact]
+    public async Task AdoptRepoMap_SetsTheMapOnce_AndASecondAdoptionThrowsAndKeepsTheFirst()
+    {
+        string root = Directory.CreateTempSubdirectory("cn-session-map-").FullName;
+        try
+        {
+            string source = Path.Combine(root, "first.py");
+            File.WriteAllText(source, "def first_symbol(): pass\n");
+            var first = await new RepoMapBuilder().BuildAsync(root, [source], 1024);
+            string other = Path.Combine(root, "second.py");
+            File.WriteAllText(other, "def second_symbol(): pass\n");
+            var second = await new RepoMapBuilder().BuildAsync(root, [other], 1024);
+
+            var session = new CodeNinja.Session.Session(root, _dummyProfile);
+            Assert.Same(RepoMapSnapshot.Empty, session.RepoMap);
+            session.AdoptRepoMap(first);
+            Assert.Same(first, session.RepoMap);
+            Assert.Throws<InvalidOperationException>(() => session.AdoptRepoMap(second));
+            Assert.Same(first, session.RepoMap);
+            Assert.Throws<ArgumentNullException>(() => session.AdoptRepoMap(null!));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 }

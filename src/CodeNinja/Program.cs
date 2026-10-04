@@ -289,7 +289,8 @@ public class Program
                 using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
-                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn).ConfigureAwait(false);
+                    // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, backgroundLoad: true).ConfigureAwait(false);
                 }
 
                 await using (repl)

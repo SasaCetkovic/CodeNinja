@@ -19,7 +19,8 @@ public class Session
     public Profile CurrentProfile { get; set; }
     public string ProjectRoot { get; }
     /// <summary>Frozen root map; child sessions can inject this same object without discovering or parsing files.</summary>
-    public RepoMapSnapshot RepoMap { get; }
+    public RepoMapSnapshot RepoMap { get; private set; }
+    private bool _repoMapAdopted;
 
     /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
     public Session(string projectRoot, Profile profile, string? sessionId = null, SessionStore? store = null,
@@ -37,6 +38,25 @@ public class Session
     /// The store committed units are persisted to, if any.
     /// </summary>
     public SessionStore? Store => _store;
+
+    /// <summary>
+    /// Replaces the placeholder map a deferred start gave this session with the one built for it, once; the map is
+    /// frozen from then on, like a map given at construction.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The map was already adopted.</exception>
+    public void AdoptRepoMap(RepoMapSnapshot repoMap)
+    {
+        ArgumentNullException.ThrowIfNull(repoMap);
+        lock (_lock)
+        {
+            if (_repoMapAdopted)
+            {
+                throw new InvalidOperationException("The session's repository map was already adopted.");
+            }
+            _repoMapAdopted = true;
+            RepoMap = repoMap;
+        }
+    }
 
     /// <summary>
     /// Gets a thread-safe snapshot of all committed messages in the transcript.
