@@ -1,0 +1,21 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_fixture_malformed","object":"response","status":"in_progress","model":"gpt-fixture","output":[]},"sequence_number":1}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_fixture_malformed","object":"response","status":"in_progress","model":"gpt-fixture","output":[]},"sequence_number":2}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_fixture_malformed","type":"function_call","status":"in_progress","call_id":"call_fixture_malformed","name":"Read","arguments":""},"sequence_number":3}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture_malformed","output_index":0,"delta":"{\"file_path\":\"{{project}}/a.txt\"","sequence_number":4}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_fixture_malformed","output_index":0,"arguments":"{\"file_path\":\"{{project}}/a.txt\"","sequence_number":5}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"fc_fixture_malformed","type":"function_call","status":"completed","call_id":"call_fixture_malformed","name":"Read","arguments":"{\"file_path\":\"{{project}}/a.txt\""},"sequence_number":6}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_fixture_malformed","object":"response","status":"completed","model":"gpt-fixture","usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":0},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":1020}},"sequence_number":7}
+

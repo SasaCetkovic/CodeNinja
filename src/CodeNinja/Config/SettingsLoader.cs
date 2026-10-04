@@ -1172,6 +1172,8 @@ public static class SettingsLoader
                         throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
                 }
             }
+
+            ValidateProviderAuth(filePath, profileName, profileProp.Value);
         }
     }
 
@@ -1186,9 +1188,80 @@ public static class SettingsLoader
                 case "apikey":
                     CheckValueKind(filePath, key, prop.Value, JsonValueKind.String);
                     break;
+                case "auth":
+                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.String);
+                    string? auth = ReadString(filePath, key, prop.Value);
+                    if (auth != ProviderSettings.ChatGptAuth)
+                    {
+                        throw new SettingsValidationException(filePath, key,
+                            $"'{auth}' is not supported; auth must be '{ProviderSettings.ChatGptAuth}'");
+                    }
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{prop.Name}'");
             }
+        }
+    }
+
+    /// <summary>
+    /// The rules of <c>provider.auth</c> that span a profile, checked once its fields are valid: the ChatGPT sign-in
+    /// needs <c>protocol: "responses"</c> and replaces the API key, so the profile sets neither <c>apiKey</c> nor
+    /// <c>provider.apiKey</c>. A wrong combination fails here, at load, and not in the middle of a turn. Like the
+    /// deserializer, the last of several same-named keys is the one that counts.
+    /// </summary>
+    private static void ValidateProviderAuth(string filePath, string profileName, JsonElement profile)
+    {
+        JsonElement? provider = null;
+        string? protocol = null;
+        bool profileApiKey = false;
+        string providerName = "provider";
+        foreach (var field in profile.EnumerateObject())
+        {
+            switch (field.Name.ToLowerInvariant())
+            {
+                case "provider":
+                    provider = field.Value;
+                    providerName = field.Name;
+                    break;
+                case "protocol":
+                    protocol = ReadString(filePath, $"profiles.{profileName}.{field.Name}", field.Value);
+                    break;
+                case "apikey":
+                    profileApiKey = true;
+                    break;
+            }
+        }
+
+        if (provider is not { } providerElement) return;
+
+        string? authName = null;
+        bool providerApiKey = false;
+        foreach (var prop in providerElement.EnumerateObject())
+        {
+            switch (prop.Name.ToLowerInvariant())
+            {
+                case "auth":
+                    authName = prop.Name;
+                    break;
+                case "apikey":
+                    providerApiKey = true;
+                    break;
+            }
+        }
+
+        if (authName is null) return;
+
+        string key = $"profiles.{profileName}.{providerName}.{authName}";
+        if (!string.Equals(protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SettingsValidationException(filePath, key,
+                $"auth '{ProviderSettings.ChatGptAuth}' needs protocol '{Profile.ResponsesProtocol}' in the same profile");
+        }
+
+        if (profileApiKey || providerApiKey)
+        {
+            throw new SettingsValidationException(filePath, key,
+                $"auth '{ProviderSettings.ChatGptAuth}' replaces the API key; remove '{(providerApiKey ? "provider.apiKey" : "apiKey")}' from the profile");
         }
     }
 

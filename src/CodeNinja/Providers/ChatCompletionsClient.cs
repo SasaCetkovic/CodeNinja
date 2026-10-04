@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.ServerSentEvents;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
@@ -52,10 +51,10 @@ public class ChatCompletionsClient : IChatClient
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _profile = profile ?? throw new ArgumentNullException(nameof(profile));
-        _provider = ResolveProvider(profile, provider);
-        _originProvider = ResolveOriginProvider(profile, _provider);
+        _provider = ProtocolClientSupport.ResolveProvider(profile, provider);
+        _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, _provider);
         _modelId = profile.ModelId ?? "default";
-        _protocol = string.IsNullOrWhiteSpace(profile.Protocol) ? "chat-completions" : profile.Protocol;
+        _protocol = ProtocolClientSupport.ProtocolOf(profile);
         _maxRetries = maxRetries >= 0 ? maxRetries : 3;
         _initialBackoff = initialBackoff ?? TimeSpan.FromMilliseconds(50);
         _sessionCallIds = sessionCallIds ?? new HashSet<string>(StringComparer.Ordinal);
@@ -98,27 +97,27 @@ public class ChatCompletionsClient : IChatClient
             }
             catch (HttpRequestException) when (attempt <= _maxRetries)
             {
-                await Task.Delay(GetBackoff(attempt), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt), cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            if (IsTransientStatusCode(res.StatusCode))
+            if (ProtocolClientSupport.IsTransientStatusCode(res.StatusCode))
             {
                 if (attempt <= _maxRetries)
                 {
                     var retryAfter = res.Headers.RetryAfter;
                     res.Dispose();
-                    await Task.Delay(GetBackoff(attempt, retryAfter), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt, retryAfter), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
                 // Retries exhausted.
-                await ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
+                await ProtocolClientSupport.ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
             }
 
             if (!res.IsSuccessStatusCode)
             {
-                await ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
+                await ProtocolClientSupport.ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
             }
 
             response = res;
@@ -507,7 +506,7 @@ public class ChatCompletionsClient : IChatClient
         }
 
         // Header extras (session-affinity, x-*, header:*)
-        ApplyHeaderExtras(request);
+        ProtocolClientSupport.ApplyHeaderExtras(request, _profile);
 
         // Request JSON payload
         var payload = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming);
@@ -515,55 +514,6 @@ public class ChatCompletionsClient : IChatClient
         request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
         return request;
-    }
-
-    private void ApplyHeaderExtras(HttpRequestMessage request)
-    {
-        if (_profile.Extras == null) return;
-
-        foreach (var (key, value) in _profile.Extras)
-        {
-            if (value == null) continue;
-
-            if (string.Equals(key, "sessionAffinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "session-affinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "session_affinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "x-session-affinity", StringComparison.OrdinalIgnoreCase))
-            {
-                string strVal = value.ToString() ?? string.Empty;
-                request.Headers.TryAddWithoutValidation("session-affinity", strVal);
-                request.Headers.TryAddWithoutValidation("x-session-affinity", strVal);
-            }
-            else if (key.StartsWith("header:", StringComparison.OrdinalIgnoreCase))
-            {
-                string headerName = key["header:".Length..];
-                request.Headers.TryAddWithoutValidation(headerName, value.ToString());
-            }
-            else if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
-            {
-                request.Headers.TryAddWithoutValidation(key, value.ToString());
-            }
-            else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
-            {
-                if (value is JsonElement je && je.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in je.EnumerateObject())
-                    {
-                        request.Headers.TryAddWithoutValidation(prop.Name, prop.Value.GetString() ?? prop.Value.ToString());
-                    }
-                }
-                else if (value is IDictionary<string, object?> dict)
-                {
-                    foreach (var (hName, hVal) in dict)
-                    {
-                        if (hVal != null)
-                        {
-                            request.Headers.TryAddWithoutValidation(hName, hVal.ToString());
-                        }
-                    }
-                }
-            }
-        }
     }
 
     private Dictionary<string, object?> BuildRequestPayload(
@@ -632,7 +582,7 @@ public class ChatCompletionsClient : IChatClient
             {
                 if (value == null) continue;
 
-                if (IsHeaderExtra(key) || IsClientFlagExtra(key))
+                if (ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key))
                 {
                     continue;
                 }
@@ -647,19 +597,19 @@ public class ChatCompletionsClient : IChatClient
                 }
                 else if (string.Equals(key, "preserve_thinking", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (TryConvertBool(value, out var b))
+                    if (ProtocolClientSupport.TryConvertBool(value, out var b))
                     {
                         payload["preserve_thinking"] = b;
                     }
                 }
                 else if (string.Equals(key, "parallel_tool_calls", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (TryConvertBool(value, out var b))
+                    if (ProtocolClientSupport.TryConvertBool(value, out var b))
                     {
                         payload["parallel_tool_calls"] = b;
                     }
                 }
-                else if (IsSupportedJsonType(value))
+                else if (ProtocolClientSupport.IsSupportedJsonType(value))
                 {
                     payload[key] = value;
                 }
@@ -730,7 +680,7 @@ public class ChatCompletionsClient : IChatClient
         {
             if (msg.Role == ChatRole.System)
             {
-                string text = ExtractText(msg);
+                string text = ProtocolClientSupport.ExtractText(msg);
                 wireMessages.Add(new Dictionary<string, object?>
                 {
                     ["role"] = "system",
@@ -739,7 +689,7 @@ public class ChatCompletionsClient : IChatClient
             }
             else if (msg.Role == ChatRole.User)
             {
-                string text = ExtractText(msg);
+                string text = ProtocolClientSupport.ExtractText(msg);
                 wireMessages.Add(new Dictionary<string, object?>
                 {
                     ["role"] = "user",
@@ -753,24 +703,7 @@ public class ChatCompletionsClient : IChatClient
                 {
                     foreach (var frc in functionResults)
                     {
-                        string resultContent;
-                        if (frc.Result is string strRes)
-                        {
-                            resultContent = strRes;
-                        }
-                        else if (frc.Result is JsonElement { ValueKind: JsonValueKind.String } strElement)
-                        {
-                            // A result restored from a session file comes back as a JsonElement string.
-                            resultContent = strElement.GetString() ?? string.Empty;
-                        }
-                        else if (frc.Result != null)
-                        {
-                            resultContent = JsonSerializer.Serialize(frc.Result, JsonOptions);
-                        }
-                        else
-                        {
-                            resultContent = string.Empty;
-                        }
+                        string resultContent = ProtocolClientSupport.ToolResultText(frc);
 
                         wireMessages.Add(new Dictionary<string, object?>
                         {
@@ -782,7 +715,7 @@ public class ChatCompletionsClient : IChatClient
                 }
                 else
                 {
-                    string text = ExtractText(msg);
+                    string text = ProtocolClientSupport.ExtractText(msg);
                     wireMessages.Add(new Dictionary<string, object?>
                     {
                         ["role"] = "tool",
@@ -819,19 +752,7 @@ public class ChatCompletionsClient : IChatClient
                     var wireCalls = new List<object>();
                     foreach (var call in toolCalls)
                     {
-                        string argumentsJson;
-                        if (call.Arguments != null)
-                        {
-                            argumentsJson = JsonSerializer.Serialize(call.Arguments, JsonOptions);
-                        }
-                        else if (call.RawRepresentation is string rawArgs && !string.IsNullOrWhiteSpace(rawArgs))
-                        {
-                            argumentsJson = rawArgs;
-                        }
-                        else
-                        {
-                            argumentsJson = "{}";
-                        }
+                        string argumentsJson = ProtocolClientSupport.ArgumentsJson(call);
 
                         wireCalls.Add(new
                         {
@@ -849,7 +770,7 @@ public class ChatCompletionsClient : IChatClient
                 }
 
                 // Text content
-                string text = ExtractText(msg);
+                string text = ProtocolClientSupport.ExtractText(msg);
                 if (!string.IsNullOrEmpty(text))
                 {
                     assistantEntry["content"] = text;
@@ -867,7 +788,7 @@ public class ChatCompletionsClient : IChatClient
             }
             else
             {
-                string text = ExtractText(msg);
+                string text = ProtocolClientSupport.ExtractText(msg);
                 wireMessages.Add(new Dictionary<string, object?>
                 {
                     ["role"] = msg.Role.Value,
@@ -912,17 +833,6 @@ public class ChatCompletionsClient : IChatClient
         return !string.Equals(originStr, currentOrigin, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string ExtractText(ChatMessage msg)
-    {
-        var textItems = msg.Contents.OfType<TextContent>().ToList();
-        if (textItems.Count > 0)
-        {
-            return string.Join(string.Empty, textItems.Select(t => t.Text ?? string.Empty));
-        }
-
-        return msg.Text ?? string.Empty;
-    }
-
     private Uri GetRequestUri()
     {
         string? endpoint = _profile.Provider?.Endpoint;
@@ -953,82 +863,7 @@ public class ChatCompletionsClient : IChatClient
     /// The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> a client built for <paramref name="profile"/>
     /// stamps on its assistant messages (AD-3).
     /// </summary>
-    public static string OriginFor(Profile profile)
-    {
-        ArgumentNullException.ThrowIfNull(profile);
-        string provider = ResolveOriginProvider(profile, ResolveProvider(profile, null));
-        string modelId = profile.ModelId ?? "default";
-        string protocol = string.IsNullOrWhiteSpace(profile.Protocol) ? "chat-completions" : profile.Protocol;
-        return $"{provider}|{modelId}|{protocol}";
-    }
-
-    private static string ResolveOriginProvider(Profile profile, string provider)
-    {
-        if (provider != "custom" || string.IsNullOrWhiteSpace(profile.Provider?.Endpoint)) return provider;
-        // Classification remains "custom"; reasoning provenance must distinguish its actual endpoint.
-        string endpoint = profile.Provider.Endpoint.TrimEnd('/');
-        if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
-            endpoint = uri.AbsoluteUri.TrimEnd('/');
-        return "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint)));
-    }
-
-    private static string ResolveProvider(Profile profile, string? explicitProvider)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitProvider))
-        {
-            return explicitProvider;
-        }
-
-        if (profile.Extras != null && profile.Extras.TryGetValue("provider", out var p) && p != null)
-        {
-            string pStr = p.ToString()!;
-            if (!string.IsNullOrWhiteSpace(pStr)) return pStr;
-        }
-
-        string? endpoint = profile.Provider?.Endpoint?.ToLowerInvariant();
-        if (!string.IsNullOrWhiteSpace(endpoint))
-        {
-            if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu")) return "zhipu";
-            if (endpoint.Contains("deepseek.com")) return "deepseek";
-            if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi")) return "moonshot";
-            if (endpoint.Contains("dashscope.aliyuncs.com") || endpoint.Contains("aliyun")) return "dashscope";
-            if (endpoint.Contains("fireworks.ai")) return "fireworks";
-            if (endpoint.Contains("openrouter.ai")) return "openrouter";
-            if (endpoint.Contains("openai.com")) return "openai";
-        }
-
-        return "custom";
-    }
-
-    private static bool IsTransientStatusCode(HttpStatusCode statusCode)
-    {
-        int code = (int)statusCode;
-        return code == 429 || (code >= 500 && code <= 504);
-    }
-
-    private TimeSpan GetBackoff(int attempt, RetryConditionHeaderValue? retryAfter = null)
-    {
-        if (retryAfter != null)
-        {
-            if (retryAfter.Delta.HasValue)
-            {
-                return retryAfter.Delta.Value;
-            }
-            if (retryAfter.Date.HasValue)
-            {
-                var delay = retryAfter.Date.Value - DateTimeOffset.UtcNow;
-                return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
-            }
-        }
-
-        if (_initialBackoff == TimeSpan.Zero)
-        {
-            return TimeSpan.Zero;
-        }
-
-        double factor = Math.Pow(2, attempt - 1);
-        return TimeSpan.FromMilliseconds(_initialBackoff.TotalMilliseconds * factor);
-    }
+    public static string OriginFor(Profile profile) => ProtocolClientSupport.OriginFor(profile);
 
     private static ChatFinishReason? ParseFinishReason(string? reason)
     {
@@ -1043,21 +878,6 @@ public class ChatCompletionsClient : IChatClient
         };
     }
 
-    private static bool IsHeaderExtra(string key)
-    {
-        return string.Equals(key, "sessionAffinity", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(key, "session-affinity", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(key, "session_affinity", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(key, "x-session-affinity", StringComparison.OrdinalIgnoreCase)
-            || key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
-            || key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>Extras the client interprets as its own flags; they are never forwarded into the request body.</summary>
-    private static bool IsClientFlagExtra(string key) =>
-        string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase);
-
     /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
     public const string StreamUsageExtra = "streamUsage";
 
@@ -1067,7 +887,7 @@ public class ChatCompletionsClient : IChatClient
         foreach (var (key, value) in _profile.Extras)
         {
             if (string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase) &&
-                value != null && TryConvertBool(value, out bool enabled) && !enabled)
+                value != null && ProtocolClientSupport.TryConvertBool(value, out bool enabled) && !enabled)
             {
                 return true;
             }
@@ -1103,55 +923,6 @@ public class ChatCompletionsClient : IChatClient
         };
     }
 
-    /// <summary>
-    /// Disposes a non-success response and throws <see cref="HttpRequestException"/> carrying the status code and the
-    /// first 1000 characters of the body, so provider rejections (e.g. an unsupported request parameter) are diagnosable.
-    /// </summary>
-    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        using (response)
-        {
-            string body;
-            try
-            {
-                body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                body = string.Empty;
-            }
-
-            if (body.Length > MaxErrorBodyChars)
-            {
-                body = body[..MaxErrorBodyChars];
-            }
-
-            int code = (int)response.StatusCode;
-            string message = $"Provider returned HTTP {code} ({response.ReasonPhrase ?? response.StatusCode.ToString()})";
-            if (!string.IsNullOrWhiteSpace(body))
-            {
-                message += ": " + body.Trim();
-            }
-
-            throw new HttpRequestException(message, null, response.StatusCode);
-        }
-    }
-
-    private const int MaxErrorBodyChars = 1000;
-
-    private static bool TryConvertBool(object value, out bool result)
-    {
-        if (value is bool b) { result = b; return true; }
-        if (value is JsonElement je && (je.ValueKind == JsonValueKind.True || je.ValueKind == JsonValueKind.False))
-        {
-            result = je.GetBoolean();
-            return true;
-        }
-        if (bool.TryParse(value?.ToString(), out result)) return true;
-        result = false;
-        return false;
-    }
-
     private static bool TryConvertNumber(object value, out object result)
     {
         if (value is int or long or double or float or decimal)
@@ -1168,11 +939,5 @@ public class ChatCompletionsClient : IChatClient
         if (double.TryParse(value?.ToString(), out double dbl)) { result = dbl; return true; }
         result = 0;
         return false;
-    }
-
-    private static bool IsSupportedJsonType(object value)
-    {
-        return value is string or bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal
-            or JsonElement or IDictionary<string, object?> or IList<object?> or Array;
     }
 }

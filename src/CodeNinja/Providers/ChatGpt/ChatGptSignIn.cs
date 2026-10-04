@@ -1,3 +1,5 @@
+using CodeNinja.Config;
+
 namespace CodeNinja.Providers.ChatGpt;
 
 /// <summary>
@@ -26,8 +28,8 @@ public sealed record ChatGptSignInStatus(
 /// <summary>
 /// The one source of ChatGPT credentials (FR32, NFR23). <see cref="GetAccessAsync"/> returns CodeNinja's own sign-in
 /// when there is one, refreshing it shortly before it expires, and otherwise a usable Codex CLI sign-in, which it only
-/// ever reads: on expiry it reads the Codex file again in case Codex refreshed it. Story 14.2's Responses client signs
-/// its requests with it.
+/// ever reads: on expiry it reads the Codex file again in case Codex refreshed it. <see cref="ResponsesClient"/> signs
+/// every request of a <c>provider.auth: "chatgpt"</c> profile with it.
 /// </summary>
 public sealed class ChatGptSignIn
 {
@@ -71,6 +73,23 @@ public sealed class ChatGptSignIn
         _time = time ?? TimeProvider.System;
         _warn = warn;
     }
+
+    /// <summary>
+    /// The sign-in sessions use: CodeNinja's own credentials file (<see cref="AuthPaths.CodeNinjaAuthFile"/>), the
+    /// Codex CLI folder (<see cref="AuthPaths.CodexHome"/>) and an OAuth client over one process-wide
+    /// <see cref="HttpClient"/>, which only a token refresh uses.
+    /// </summary>
+    /// <param name="warn">Receives each one-line <c>warning:</c> once.</param>
+    public static ChatGptSignIn CreateDefault(Action<string>? warn = null) =>
+        new(new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile()), AuthPaths.CodexHome(),
+            new ChatGptOAuth(SharedHttpClient.Value), TimeProvider.System, warn);
+
+    /// <summary>Never disposed: it lives as long as the process, like the sign-ins that refresh through it.</summary>
+    private static readonly Lazy<HttpClient> SharedHttpClient = new(() =>
+        new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+        {
+            Timeout = TimeSpan.FromSeconds(60)
+        });
 
     public ChatGptCredentialStore Store => _store;
 

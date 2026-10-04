@@ -1,0 +1,39 @@
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_fixture_repair","object":"response","status":"in_progress","model":"gpt-fixture","output":[]},"sequence_number":1}
+
+event: response.in_progress
+data: {"type":"response.in_progress","response":{"id":"resp_fixture_repair","object":"response","status":"in_progress","model":"gpt-fixture","output":[]},"sequence_number":2}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_fixture_repair","type":"reasoning","summary":[]},"sequence_number":3}
+
+event: response.reasoning_summary_part.added
+data: {"type":"response.reasoning_summary_part.added","item_id":"rs_fixture_repair","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""},"sequence_number":4}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","item_id":"rs_fixture_repair","output_index":0,"summary_index":0,"delta":"The arguments were cut off; send them whole.","sequence_number":5}
+
+event: response.reasoning_summary_text.done
+data: {"type":"response.reasoning_summary_text.done","item_id":"rs_fixture_repair","output_index":0,"summary_index":0,"text":"The arguments were cut off; send them whole.","sequence_number":6}
+
+event: response.reasoning_summary_part.done
+data: {"type":"response.reasoning_summary_part.done","item_id":"rs_fixture_repair","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":"The arguments were cut off; send them whole."},"sequence_number":7}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_fixture_repair","type":"reasoning","summary":[{"type":"summary_text","text":"The arguments were cut off; send them whole."}],"encrypted_content":"gAAAAAB-fixture-encrypted-reasoning-repair"},"sequence_number":8}
+
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_fixture_repair","type":"function_call","status":"in_progress","call_id":"call_fixture_repaired","name":"Read","arguments":""},"sequence_number":9}
+
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture_repair","output_index":1,"delta":"{\"file_path\":\"{{project}}/a.txt\"}","sequence_number":10}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_fixture_repair","output_index":1,"arguments":"{\"file_path\":\"{{project}}/a.txt\"}","sequence_number":11}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"fc_fixture_repair","type":"function_call","status":"completed","call_id":"call_fixture_repaired","name":"Read","arguments":"{\"file_path\":\"{{project}}/a.txt\"}"},"sequence_number":12}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_fixture_repair","object":"response","status":"completed","model":"gpt-fixture","usage":{"input_tokens":1010,"input_tokens_details":{"cached_tokens":896},"output_tokens":22,"output_tokens_details":{"reasoning_tokens":6},"total_tokens":1032}},"sequence_number":13}
+

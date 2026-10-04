@@ -93,6 +93,58 @@ profile unless you define them too. The fields of every built-in profile are in
 [docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
 lack token counts.
 
+#### The `responses` protocol
+
+A profile whose `protocol` is `responses` (in any case) sends its requests in the Responses request format of
+OpenAI's Codex CLI instead of Chat Completions. Every other `protocol` value, including one CodeNinja doesn't know,
+runs on Chat Completions. Adding `"auth": "chatgpt"` under `provider` signs each request with the
+[ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
+
+```json
+{
+  "profiles": {
+    "chatgpt": {
+      "modelId": "<model>",
+      "provider": { "auth": "chatgpt" },
+      "protocol": "responses",
+      "reasoningEffort": "medium"
+    }
+  }
+}
+```
+
+`chatgpt` is the only `provider.auth` value. It needs `protocol: "responses"` in the same profile and replaces the
+API key, so the profile sets neither `apiKey` nor `provider.apiKey`. Any other value or combination is a settings
+error that names the file and the key, with exit code 2. `codeninja profiles` prints the value as `Provider Auth`.
+Without `provider.auth`, a `responses` profile signs with its API key, like a Chat Completions profile.
+
+What a `responses` profile sends:
+
+- **URL:** `POST <endpoint>/responses`; an endpoint that already ends in `/responses` is used as it is. With no
+  `provider.endpoint`, the endpoint is `https://chatgpt.com/backend-api/codex` for `auth: "chatgpt"` and
+  `https://api.openai.com/v1` otherwise.
+- **Headers:** `Authorization: Bearer <token or API key>`, `ChatGPT-Account-ID` when the sign-in names an account,
+  `originator: codex_cli_rs`, `User-Agent: codeninja/<version>` and a `session-id` that stays the same until the
+  profile is switched or the session is resumed. Header `extras` are applied after these, so they can replace them.
+- **Body:** `model`, `stream: true`, `instructions` (the system prompt), `input` (the conversation as message,
+  function-call and function-call-output items), `tools`, `tool_choice`, `parallel_tool_calls: true`,
+  `reasoning` (`effort` from `reasoningEffort`, and `summary: "auto"`), `store: false`,
+  `include: ["reasoning.encrypted_content"]` and `prompt_cache_key` (the `session-id`). `temperature` and `top_p` are
+  sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field
+  of the same name, so `"extras": { "parallel_tool_calls": false }` turns parallel calls off.
+
+The model's reasoning comes back encrypted. CodeNinja stores it in the session as it arrived and sends it back
+unchanged on the next request, which is what lets the model keep its reasoning across tool calls and across
+`--resume`. It goes back only to the provider, model and protocol that produced it: after `/profile` or
+`--resume --profile` with another one, the request carries none of it. The readable reasoning summary is shown in the
+terminal and is never sent back. A network error, a 429 or a 500–504 is retried only until the response starts; an
+HTTP 401 on a `chatgpt` profile ends the turn with `; run codeninja login chatgpt`, as does a missing sign-in.
+
+This protocol is tested against recorded streams only and is not yet verified against the live service. The values
+most likely to need a change there are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`.
+Each can be replaced through `extras`: a header as `"header:originator"` or `"header:User-Agent"`, a body field under
+its own name.
+
 ### Prompts
 
 A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships four, `deepseek`,
@@ -147,8 +199,11 @@ or reuse a sign-in the Codex CLI already has. Every `login chatgpt` run starts w
 warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.
 ```
 
-No built-in profile uses the sign-in yet, so for now it only stores and refreshes the credentials; the profile that
-sends requests with them comes in a later release.
+A profile uses the sign-in when it sets `"auth": "chatgpt"` under `provider` and `"protocol": "responses"` (see
+[the `responses` protocol](#the-responses-protocol)). Each of its requests asks for the current token first, so a
+token that is about to expire is refreshed in the middle of a session. Without a usable sign-in, the turn fails
+with `not signed in to ChatGPT; run codeninja login chatgpt` and no request is sent. No built-in profile uses the
+sign-in yet; that comes in a later release.
 
 | Command | What it does | Exit codes |
 |---|---|---|
@@ -815,7 +870,7 @@ The model can call `Agent` to delegate a task. Supply `description` (a short sta
 
 Optional arguments:
 
-- `context`: omit it or use `"fresh"` for independent history, or use `"fork"` to inherit all committed parent history, including tool exchanges, activated skills and the current user message. The entire assistant unit spawning the children is excluded, including its text, calls and results. Forks retain the exact parent stable prefix, tool schemas and edit format even when a different model profile is selected. Copied readable reasoning is removed when the model or protocol differs; protected reasoning is also removed when the provider differs. The parent history remains unchanged.
+- `context`: omit it or use `"fresh"` for independent history, or use `"fork"` to inherit all committed parent history, including tool exchanges, activated skills and the current user message. The entire assistant unit spawning the children is excluded, including its text, calls and results. Forks retain the exact parent stable prefix, tool schemas and edit format even when a different model profile is selected. Copied readable reasoning is removed when the model or protocol differs; protected reasoning, such as the encrypted reasoning of a [`responses` profile](#the-responses-protocol), is also removed when the provider differs, so a fork on another profile never sends it. The parent history remains unchanged.
 - `model`: a configured profile name. Unknown names return an error; the parent profile stays unchanged.
 - `effort`: a nonempty provider-specific reasoning effort string, forwarded as `reasoning_effort`. Blank values are rejected before a child is allocated.
 - `writeScope`: an array of project-relative globs, such as `["src/**", ".agents/plans/review.md"]`. Writes must satisfy the child and parent scopes, including in plan mode. An empty array permits no path-based writes.

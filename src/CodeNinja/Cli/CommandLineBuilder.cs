@@ -268,6 +268,10 @@ public static class CommandLineBuilder
             WriteLabelled($"      Model ID: {profile.ModelId}");
             WriteLabelled($"      Provider Endpoint: {profile.Provider?.Endpoint}");
             WriteLabelled($"      Provider ApiKey: {RedactSecret(profile.Provider?.ApiKey ?? profile.ApiKey)}");
+            if (profile.Provider?.Auth is { } auth)
+            {
+                WriteLabelled($"      Provider Auth: {auth}");
+            }
             WriteLabelled($"      Protocol: {profile.Protocol}");
             if (profile.Sampling != null)
             {

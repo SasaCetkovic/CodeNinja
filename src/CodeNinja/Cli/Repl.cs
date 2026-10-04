@@ -6,6 +6,7 @@ using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Prompts;
 using CodeNinja.Providers;
+using CodeNinja.Providers.ChatGpt;
 using CodeNinja.Session;
 using CodeNinja.Search;
 using CodeNinja.Skills;
@@ -26,6 +27,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly Settings _settings;
     private readonly ITerminal _terminal;
     private readonly Func<Profile, ISet<string>, IChatClient> _clientFactory;
+    private readonly Lazy<ChatGptSignIn> _chatGptSignIn;
     private readonly string _sessionFolder;
     private readonly IChildRouter _childRouter;
     private readonly JevDecisions _jevDecisions;
@@ -131,17 +133,30 @@ public partial class Repl : IDisposable, IAsyncDisposable
     public ISet<string> SessionCallIds => _sessionCallIds;
 
     /// <summary>
-    /// The default provider client: a <see cref="ChatCompletionsClient"/> that owns (and disposes) its
-    /// <see cref="HttpClient"/> and synthesizes ids against <paramref name="sessionCallIds"/>.
+    /// The default provider client, and the one place that picks the protocol client: a <see cref="ResponsesClient"/>
+    /// for a profile whose <c>protocol</c> is <c>responses</c> (ignoring case), and a <see cref="ChatCompletionsClient"/>
+    /// for every other value. The client owns (and disposes) its <see cref="HttpClient"/> and synthesizes ids against
+    /// <paramref name="sessionCallIds"/>.
     /// </summary>
     /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
-    public static ChatCompletionsClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null)
+    /// <param name="chatGptSignIn">The sign-in a <c>provider.auth: "chatgpt"</c> profile signs its requests with;
+    /// <see cref="ChatGptSignIn.CreateDefault"/> when null. Other profiles never use it.</param>
+    public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null,
+        ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(sessionCallIds);
         var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
         try
         {
+            if (ProtocolClientSupport.IsResponses(profile))
+            {
+                Func<CancellationToken, Task<ChatGptAccess>>? access = ProtocolClientSupport.UsesChatGptSignIn(profile)
+                    ? (chatGptSignIn ?? ChatGptSignIn.CreateDefault()).GetAccessAsync
+                    : null;
+                return new ResponsesClient(httpClient, profile, access, sessionCallIds: sessionCallIds, disposeHttpClient: true);
+            }
+
             return new ChatCompletionsClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
         }
         catch
@@ -279,8 +294,15 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
         _prompts = prompts ?? PromptLibrary.BuiltIn;
 
+        // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's), made
+        // when the first profile that needs it gets its client. Its warnings go to the terminal's error output.
+        _chatGptSignIn = new Lazy<ChatGptSignIn>(
+            () => ChatGptSignIn.CreateDefault(line => _terminal.WriteError(DisplayText.Safe(line))));
         _clientFactory = sessionClientFactory
-            ?? (clientFactory != null ? (p, _) => clientFactory(p) : (p, ids) => CreateDefaultClient(p, ids));
+            ?? (clientFactory != null
+                ? (p, _) => clientFactory(p)
+                : (p, ids) => CreateDefaultClient(p, ids,
+                    chatGptSignIn: ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
         _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
         _ownsMcpConnections = ownsMcpConnections;
 
@@ -1358,7 +1380,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             changed = loaded.Prefix.ChangedParts(hashes);
 
             // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
-            string targetOrigin = ChatCompletionsClient.OriginFor(profile);
+            string targetOrigin = ProtocolClientSupport.OriginFor(profile);
             var units = loaded.Units.Select(u => u is AssistantExchangeUnit a
                     ? new AssistantExchangeUnit(ReasoningStripper.Strip(a.AssistantMessage, targetOrigin), a.FunctionResults)
                     : u)

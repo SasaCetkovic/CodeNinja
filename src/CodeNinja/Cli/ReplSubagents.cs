@@ -142,7 +142,7 @@ public partial class Repl
         using var childStore = AllocateChild(parent.SessionId, profileName, parts, spawnCallId);
         parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
         var child = new Session.Session(_projectRoot, profile, childStore.SessionId, childStore, parent.RepoMap);
-        foreach (var unit in ForkExchangeUnits(ReasoningStripper.Strip(snapshot, ChatCompletionsClient.OriginFor(profile))))
+        foreach (var unit in ForkExchangeUnits(ReasoningStripper.Strip(snapshot, ProtocolClientSupport.OriginFor(profile))))
         {
             cancellationToken.ThrowIfCancellationRequested();
             child.CommitUnit(unit);

@@ -745,7 +745,7 @@ public sealed class ReplResumeTests : IDisposable
             sessionFolder: _sessionFolder, profileName: "ds",
             sessionClientFactory: (p, ids) =>
             {
-                var client = Repl.CreateDefaultClient(p, ids, handler);
+                var client = (ChatCompletionsClient)Repl.CreateDefaultClient(p, ids, handler);
                 clients.Add(client);
                 return client;
             });
@@ -781,7 +781,7 @@ public sealed class ReplResumeTests : IDisposable
             sessionFolder: _sessionFolder, profileName: "ds",
             sessionClientFactory: (p, ids) =>
             {
-                var client = Repl.CreateDefaultClient(p, ids, handler);
+                var client = (ChatCompletionsClient)Repl.CreateDefaultClient(p, ids, handler);
                 clients.Add(client);
                 return client;
             });

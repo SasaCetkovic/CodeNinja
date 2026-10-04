@@ -25,6 +25,9 @@ public record Settings(
 /// tokens, a positive integer; it is display-only (<c>/context</c>, the context meter and its warning) and never sent.
 /// Null means the profile has none, so fills are shown without percentages. A settings profile replaces a built-in one
 /// as a whole, so an override without <c>contextWindow</c> has none.
+/// <c>Protocol</c> <see cref="ResponsesProtocol"/> (any case) selects the Responses protocol client; every other value
+/// runs on Chat Completions. <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth"/>) signs each request with
+/// the ChatGPT sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
 /// </summary>
 public record Profile(
     [property: JsonPropertyName("modelId")] string? ModelId = null,
@@ -37,15 +40,25 @@ public record Profile(
     [property: JsonPropertyName("extras")] Dictionary<string, object?>? Extras = null,
     [property: JsonPropertyName("apiKey")] string? ApiKey = null,
     [property: JsonPropertyName("contextWindow")] int? ContextWindow = null
-);
+)
+{
+    /// <summary>The <c>protocol</c> value that selects the Responses protocol client; it is matched ignoring case.</summary>
+    public const string ResponsesProtocol = "responses";
+}
 
 /// <summary>
-/// Provider settings (endpoint and apiKey reference).
+/// Provider settings: the endpoint, the apiKey reference and <c>Auth</c> (<c>provider.auth</c>), the sign-in method
+/// that replaces the API key. Its only value is <see cref="ChatGptAuth"/>.
 /// </summary>
 public record ProviderSettings(
     [property: JsonPropertyName("endpoint")] string? Endpoint = null,
-    [property: JsonPropertyName("apiKey")] string? ApiKey = null
-);
+    [property: JsonPropertyName("apiKey")] string? ApiKey = null,
+    [property: JsonPropertyName("auth")] string? Auth = null
+)
+{
+    /// <summary>The <c>provider.auth</c> value for the ChatGPT sign-in (<c>codeninja login chatgpt</c>).</summary>
+    public const string ChatGptAuth = "chatgpt";
+}
 
 /// <summary>
 /// Settings of the providers component (<c>providers.*</c>, AD-4).

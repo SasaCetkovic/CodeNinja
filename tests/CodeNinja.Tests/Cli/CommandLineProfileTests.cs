@@ -515,6 +515,47 @@ public sealed class CommandLineProfileTests : IDisposable
         }
     }
 
+    // Story 14.2: the listing shows provider.auth for a profile that sets it, and only for that profile.
+    [Theory]
+    [InlineData("profiles")]
+    [InlineData("--list-profiles")]
+    public void Program_ProfileListing_PrintsProviderAuth_OnlyForAProfileThatSetsIt(string command)
+    {
+        var result = RunInProject("""
+            {
+                "profiles": {
+                    "sub": { "modelId": "gpt-fixture", "protocol": "responses", "provider": { "auth": "chatgpt" } },
+                    "keyed": { "modelId": "gpt-keyed", "protocol": "responses", "provider": { "endpoint": "https://e.test/v1", "apiKey": "literal-key" } }
+                }
+            }
+            """, [command], out _);
+
+        Assert.Equal(0, result.ExitCode);
+        string[] sub = ProfileBlock(result.Stdout, "  - sub:");
+        Assert.Contains("      Provider Auth: chatgpt", sub);
+        Assert.Contains("      Protocol: responses", sub);
+        // Between the key line and the protocol line, like the other provider lines.
+        Assert.Equal(Array.IndexOf(sub, "      Provider Auth: chatgpt") + 1, Array.IndexOf(sub, "      Protocol: responses"));
+        Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - keyed:"), line => line.Contains("Provider Auth", StringComparison.Ordinal));
+        AssertSafeLines(result.Stdout);
+    }
+
+    // Story 14.2: a wrong provider.auth value or combination is a settings error at startup, naming file and key.
+    [Theory]
+    [InlineData("""{ "protocol": "responses", "provider": { "auth": "google" } }""")]
+    [InlineData("""{ "protocol": "chat-completions", "provider": { "auth": "chatgpt" } }""")]
+    [InlineData("""{ "protocol": "responses", "apiKey": "k", "provider": { "auth": "chatgpt" } }""")]
+    [InlineData("""{ "protocol": "responses", "provider": { "auth": "chatgpt", "apiKey": "k" } }""")]
+    public void Program_BadProviderAuth_ExitsWithCode2AndNamesFileAndKey(string profile)
+    {
+        var result = RunInProject($$"""{ "defaultProfile": "sub", "profiles": { "sub": {{profile}} } }""", ["--prompt", "hi"], out string projectRoot);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("(key 'profiles.sub.provider.auth')", result.Stderr);
+        Assert.Contains(Path.Combine(projectRoot, ".codeninja", "settings.json"), result.Stderr);
+        AssertSafeLines(result.Stderr);
+    }
+
     // File text: \u001b, \u0007 and \u202e are JSON escapes for ESC, BEL and RLO.
     private const string EscapedProfileSettings = """
         {
