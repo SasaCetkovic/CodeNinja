@@ -655,4 +655,50 @@ public sealed class CommandLineProfileTests : IDisposable
         AssertSafeLines(result.Stdout);
         AssertSafeLines(result.Stderr);
     }
+
+    // A project profile keyed "Kimi K3" whose apiKey references unsetVar; it replaces the built-in of that name.
+    private static string KimiK3WithUnsetKeySettings(string unsetVar, string? defaultProfile = null)
+    {
+        string defaultLine = defaultProfile == null ? string.Empty : $"\"defaultProfile\": \"{defaultProfile}\",";
+        return $$"""
+            {
+                {{defaultLine}}
+                "profiles": { "Kimi K3": { "modelId": "kimi-k3", "apiKey": "${{{unsetVar}}}" } }
+            }
+            """;
+    }
+
+    // DW-160: --profile in a different case than its settings key names the key in the unset-variable error.
+    [Fact]
+    public void Program_ProfileOptionInDifferentCaseWithUnsetVariable_NamesSettingsKey()
+    {
+        string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(unsetVar, null);
+
+        var result = RunInProject(KimiK3WithUnsetKeySettings(unsetVar), ["--profile", "kimi k3", "--prompt", "hi"], out _);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'Kimi K3' is not set.", result.Stderr);
+        Assert.DoesNotContain("'kimi k3'", result.Stderr);
+    }
+
+    // DW-160: a defaultProfile in a different case than its settings key names the key in the unset-variable error,
+    // on the one-shot and the interactive startup path.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Program_DefaultProfileInDifferentCaseWithUnsetVariable_NamesSettingsKey(bool interactive)
+    {
+        string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
+        Environment.SetEnvironmentVariable(unsetVar, null);
+        string settingsJson = KimiK3WithUnsetKeySettings(unsetVar, defaultProfile: "kimi k3");
+
+        var result = interactive
+            ? RunInProject(settingsJson, [], out _, typedLines: [])
+            : RunInProject(settingsJson, ["--prompt", "hi"], out _);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'Kimi K3' is not set.", result.Stderr);
+        Assert.DoesNotContain("'kimi k3'", result.Stderr);
+    }
 }

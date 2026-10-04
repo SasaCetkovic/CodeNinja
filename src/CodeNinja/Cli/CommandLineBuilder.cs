@@ -151,6 +151,8 @@ public static class CommandLineBuilder
                 Profile? resolvedProfile = null;
                 if (!string.IsNullOrEmpty(profileName))
                 {
+                    // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
+                    profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
                     resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
                 }
 

@@ -1633,8 +1633,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure) =>
         RepoMapHelper.WriteRepoMapFailure(diagnostics, failure);
 
-    private string CanonicalProfileName(string name) =>
-        _settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name;
+    private string CanonicalProfileName(string name) => ProfileResolver.CanonicalProfileName(_settings, name);
 
     private string FindProfileName(Profile profile)
     {

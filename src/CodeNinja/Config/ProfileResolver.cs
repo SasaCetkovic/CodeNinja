@@ -24,6 +24,12 @@ public static class ProfileResolver
     }
 
     /// <summary>
+    /// The settings key that names the profile, since profile lookups ignore case; else the name as given.
+    /// </summary>
+    public static string CanonicalProfileName(Settings settings, string profileName) =>
+        settings.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, profileName, StringComparison.OrdinalIgnoreCase)) ?? profileName;
+
+    /// <summary>
     /// Resolves a profile instance, replacing ${VAR} environment references.
     /// Throws UnsetEnvironmentVariableException if any referenced variable is unset.
     /// </summary>

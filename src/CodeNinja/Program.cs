@@ -117,7 +117,9 @@ public class Program
             var prompts = PromptCommand.Open(request.ProjectRoot, Console.Error);
 
             var settings = request.Settings;
-            string profileName = request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53;
+            // DW-160: use the settings key, so a differently cased defaultProfile is named as configured in errors.
+            string profileName = ProfileResolver.CanonicalProfileName(
+                settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53);
 
             bool isOneShot = request.Prompt != null;
             string? prompt = request.Prompt;
