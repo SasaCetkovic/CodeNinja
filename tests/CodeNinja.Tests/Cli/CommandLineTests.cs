@@ -1,3 +1,4 @@
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
@@ -168,6 +169,107 @@ public class CommandLineTests
             Environment.SetEnvironmentVariable("XDG_STATE_HOME", originalStateHome);
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             DeleteBestEffort(keptRoot);
+            DeleteBestEffort(projectRoot);
+        }
+    }
+
+    // A settings-loading run (here `profiles list`) seeds the user settings file at the hermetic path before loading;
+    // the run passes userRoot so the file outlives it. The file is the default content and the run prints no warning.
+    [Fact]
+    public void ProfilesList_WithNoUserSettingsFile_SeedsTheDefaultOne()
+    {
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        string? userRoot = null;
+        string? projectRoot = null;
+        try
+        {
+            string root = userRoot = Directory.CreateTempSubdirectory("cn-seed-user-").FullName;
+            string project = projectRoot = Directory.CreateTempSubdirectory("cn-seed-project-").FullName;
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
+            using var fixture = new HermeticUserConfig(root);
+            Assert.False(File.Exists(fixture.UserSettingsPath));
+
+            var result = ProgramHarness.Run(["profiles", "list"], userRoot: root);
+
+            Assert.True(result.ExitCode == 0, result.Stderr);
+            Assert.DoesNotContain("warning: cannot write user settings file", result.Stderr);
+            Assert.True(File.Exists(fixture.UserSettingsPath));
+            Assert.Equal(UserSettingsFile.DefaultContent(), File.ReadAllText(fixture.UserSettingsPath));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
+            DeleteBestEffort(userRoot);
+            DeleteBestEffort(projectRoot);
+        }
+    }
+
+    // The root action (sessions and `-p` one-shot runs) seeds the user settings file before loading settings; the
+    // onExecute stub keeps the run from reaching a model.
+    [Fact]
+    public void OneShot_WithNoUserSettingsFile_SeedsTheDefaultOne()
+    {
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        var originalErr = Console.Error;
+        string? userRoot = null;
+        string? projectRoot = null;
+        try
+        {
+            string root = userRoot = Directory.CreateTempSubdirectory("cn-seed-user-").FullName;
+            string project = projectRoot = Directory.CreateTempSubdirectory("cn-seed-project-").FullName;
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
+            using var fixture = new HermeticUserConfig(root);
+            using var stderr = new StringWriter();
+            Console.SetError(stderr);
+            var rootCommand = CommandLineBuilder.BuildRootCommand(_ => 0);
+
+            int exitCode = rootCommand.Parse(["-p", "hello"]).Invoke();
+
+            Assert.Equal(0, exitCode);
+            Assert.DoesNotContain("warning: cannot write user settings file", stderr.ToString());
+            Assert.True(File.Exists(fixture.UserSettingsPath));
+            Assert.Equal(UserSettingsFile.DefaultContent(), File.ReadAllText(fixture.UserSettingsPath));
+        }
+        finally
+        {
+            Console.SetError(originalErr);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
+            DeleteBestEffort(userRoot);
+            DeleteBestEffort(projectRoot);
+        }
+    }
+
+    // `prompt list`, `--version` and `--help` load no settings, so they seed no user settings file.
+    [Fact]
+    public void PromptListAndVersion_WithNoUserSettingsFile_SeedNothing()
+    {
+        string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
+        var originalOut = Console.Out;
+        string? userRoot = null;
+        string? projectRoot = null;
+        try
+        {
+            string root = userRoot = Directory.CreateTempSubdirectory("cn-noseed-user-").FullName;
+            string project = projectRoot = Directory.CreateTempSubdirectory("cn-noseed-project-").FullName;
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
+            using var fixture = new HermeticUserConfig(root);
+
+            var list = ProgramHarness.Run(["prompt", "list"], userRoot: root);
+            Assert.True(list.ExitCode == 0, list.Stderr);
+            Assert.False(File.Exists(fixture.UserSettingsPath));
+
+            using var sw = new StringWriter();
+            Console.SetOut(sw);
+            Assert.Equal(0, Program.Main(["--version"]));
+            Assert.False(File.Exists(fixture.UserSettingsPath));
+            Assert.Equal(0, Program.Main(["--help"]));
+            Assert.False(File.Exists(fixture.UserSettingsPath));
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
+            DeleteBestEffort(userRoot);
             DeleteBestEffort(projectRoot);
         }
     }

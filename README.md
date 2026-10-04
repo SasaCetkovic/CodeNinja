@@ -442,6 +442,16 @@ next run. Layers, from lowest to highest precedence:
 4. Project local: `.codeninja/settings.local.json` in the project root.
 5. Command line: `--profile <name>` sets `defaultProfile`. No other flag sets a settings key.
 
+When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
+`--list-profiles`) writes it, folder included, with the built-in defaults spelled out, so you have a file to open that
+shows which settings exist and what they default to. It holds every default except `profiles`, `defaultProfile`,
+`mcp.servers`, the hook event lists and the `jev.<point>.threshold` defaults; the built-in profiles stay built in so
+tuning updates keep reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed,
+so a seeded file keeps the values it was written with: after an upgrade that changes a built-in default, delete it to
+get a fresh one, or edit it. A folder or file that cannot be written prints one `warning: cannot write user settings
+file '<path>': <reason>` line and the run continues on the built-in defaults. `codeninja prompt`, `login`, `logout`,
+`--help` and `--version` load no settings and write nothing.
+
 Claude Code's `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` contribute their
 `hooks` and nothing else: only the six events CodeNinja runs (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
 `PostToolUse`, `Stop`, `SubagentStop`), so other events are ignored without a warning, and entries without a

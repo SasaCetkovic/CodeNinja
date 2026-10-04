@@ -78,6 +78,7 @@ public static class CommandLineBuilder
         {
             var resolver = new ProjectRootResolver();
             string projectRoot = resolver.ResolveProjectRoot();
+            UserSettingsFile.Seed(Console.Error);
             var settings = SettingsLoader.Load(projectRoot);
             PrintProfiles(settings);
         }
@@ -154,6 +155,7 @@ public static class CommandLineBuilder
                 }
 
                 var diagnosticsBuffer = new BufferedHookDiagnostics();
+                UserSettingsFile.Seed(Console.Error);
                 var settings = SettingsLoader.Load(projectRoot, cliOverrides, diagnostics: diagnosticsBuffer);
 
                 Profile? resolvedProfile = null;
