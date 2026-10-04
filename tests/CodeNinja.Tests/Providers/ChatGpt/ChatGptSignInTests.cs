@@ -592,4 +592,129 @@ public sealed class ChatGptSignInTests : IDisposable
         before.AssertUnchanged(AuthPath);
         Assert.Equal(0, handler.Count);
     }
+
+    // ---- FindProblem (Story 14.3) ------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task FindProblem_WithoutAnySignIn_GivesTheMessageGetAccessAsyncThrows()
+    {
+        var problem = SignIn().FindProblem();
+
+        Assert.Equal("not signed in to ChatGPT; run codeninja login chatgpt", problem!.Message);
+        Assert.Equal((await Assert.ThrowsAsync<ChatGptSignInException>(() => SignIn().GetAccessAsync())).Message, problem.Message);
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(1)]
+    [InlineData(-60)]
+    [InlineData(-60 * 24 * 30)]
+    public void FindProblem_OwnSignIn_PassesEvenWhenExpired_WithoutNetworkRefreshOrWrite(int minutesToExpiry)
+    {
+        _seeded.WriteOwn(AuthPath, FakeClock.Start.AddMinutes(minutesToExpiry));
+        var before = FileSnapshot.Of(AuthPath);
+        var handler = new UnreachableHandler();
+
+        Assert.Null(SignIn(handler).FindProblem());
+
+        Assert.Equal(0, handler.Count);
+        before.AssertUnchanged(AuthPath);
+        Assert.Equal(new[] { "auth.json" }, Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(AuthPath)!).Select(Path.GetFileName));
+        Assert.Empty(_warnings);
+    }
+
+    [Fact]
+    public void FindProblem_OwnSignIn_PassesWhateverTheCodexFolderHolds()
+    {
+        _seeded.WriteOwn(AuthPath, FakeClock.Start.AddDays(-1));
+        WriteCodex(FakeClock.Start.AddDays(-1));
+
+        Assert.Null(SignIn().FindProblem());
+    }
+
+    [Fact]
+    public void FindProblem_UsableCodexSignIn_Passes_AndReadsItOnly()
+    {
+        WriteCodex(FakeClock.Start.AddMinutes(1));
+        var handler = new UnreachableHandler();
+
+        Assert.Null(SignIn(handler).FindProblem());
+
+        Assert.Equal(0, handler.Count);
+        Assert.False(File.Exists(AuthPath));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(AuthPath)));
+    }
+
+    [Fact]
+    public async Task FindProblem_ExpiredCodexSignIn_NamesLoginAndTheCodexCli_LikeGetAccessAsync()
+    {
+        WriteCodex(FakeClock.Start.AddMinutes(-1));
+
+        var problem = SignIn().FindProblem();
+
+        Assert.StartsWith($"the Codex CLI sign-in in {CodexAuthPath} expired ", problem!.Message, StringComparison.Ordinal);
+        Assert.EndsWith("; run codeninja login chatgpt or refresh the sign-in through the Codex CLI", problem.Message, StringComparison.Ordinal);
+        Assert.Equal((await Assert.ThrowsAsync<ChatGptSignInException>(() => SignIn().GetAccessAsync())).Message, problem.Message);
+        ChatGptOAuthTests.AssertNoSecret(problem, _seeded.All);
+    }
+
+    [Fact]
+    public async Task FindProblem_KeyringAndUnusableCodex_GiveTheMessagesGetAccessAsyncThrows()
+    {
+        Directory.CreateDirectory(CodexHome);
+        File.WriteAllText(Path.Combine(CodexHome, "config.toml"), "cli_auth_credentials_store = \"keyring\"\n");
+        var keyring = SignIn().FindProblem();
+        Assert.Equal("not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read; " +
+                     "run codeninja login chatgpt", keyring!.Message);
+        Assert.Equal((await Assert.ThrowsAsync<ChatGptSignInException>(() => SignIn().GetAccessAsync())).Message, keyring.Message);
+
+        File.Delete(Path.Combine(CodexHome, "config.toml"));
+        WriteCodex(FakeClock.Start.AddHours(2), authMode: "apikey");
+        var unusable = SignIn().FindProblem();
+        Assert.Equal($"not signed in to ChatGPT: the Codex CLI sign-in in {CodexAuthPath} is unusable (it is not a ChatGPT sign-in); " +
+                     "run codeninja login chatgpt", unusable!.Message);
+        Assert.Equal((await Assert.ThrowsAsync<ChatGptSignInException>(() => SignIn().GetAccessAsync())).Message, unusable.Message);
+        ChatGptOAuthTests.AssertNoSecret(unusable, _seeded.All);
+    }
+
+    [Fact]
+    public void FindProblem_CorruptOwnFile_IsNoSignIn_WarnsOncePerSignIn_AndLeavesTheFile()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(AuthPath)!);
+        File.WriteAllText(AuthPath, "{ not json");
+        var signIn = SignIn();
+
+        var first = signIn.FindProblem();
+        var second = signIn.FindProblem();
+
+        Assert.Equal("not signed in to ChatGPT; run codeninja login chatgpt", first!.Message);
+        Assert.Equal(first.Message, second!.Message);
+        Assert.Contains(AuthPath, Assert.Single(_warnings), StringComparison.Ordinal);
+        Assert.Equal("{ not json", File.ReadAllText(AuthPath));
+    }
+
+    [Fact]
+    public async Task FindProblem_FromManyThreads_WarnsOnce()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(AuthPath)!);
+        File.WriteAllText(AuthPath, "{ not json");
+        var signIn = SignIn();
+
+        var problems = await Task.WhenAll(Enumerable.Range(0, 16).Select(_ => Task.Run(signIn.FindProblem)));
+
+        Assert.All(problems, Assert.NotNull);
+        Assert.Single(_warnings);
+    }
+
+    [Fact]
+    public async Task FindProblem_KeepsNoState_SoALaterSignInIsSeen_AndGetAccessAsyncStillWorks()
+    {
+        var signIn = SignIn();
+        Assert.NotNull(signIn.FindProblem());
+
+        var own = _seeded.WriteOwn(AuthPath, FakeClock.Start.AddHours(1));
+
+        Assert.Null(signIn.FindProblem());
+        Assert.Equal(own.AccessToken, (await signIn.GetAccessAsync()).AccessToken);
+    }
 }

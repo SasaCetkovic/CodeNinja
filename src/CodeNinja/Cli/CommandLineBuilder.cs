@@ -271,6 +271,11 @@ public static class CommandLineBuilder
             if (profile.Provider?.Auth is { } auth)
             {
                 WriteLabelled($"      Provider Auth: {auth}");
+                // The listing reads no credentials: the line says what the profile needs, not whether it is there.
+                if (auth == ProviderSettings.ChatGptAuth)
+                {
+                    Console.WriteLine("      Needs: codeninja login chatgpt");
+                }
             }
             WriteLabelled($"      Protocol: {profile.Protocol}");
             if (profile.Sampling != null)
@@ -284,6 +289,10 @@ public static class CommandLineBuilder
             {
                 Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
             }
+            if (profile.LoopLimit is int loopLimit)
+            {
+                Console.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
+            }
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
                 string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
@@ -296,7 +305,8 @@ public static class CommandLineBuilder
         // equals labelling each value. The Sampling line is not labelled: it holds no settings text, only numbers the
         // current culture formats, and some cultures, such as he, ar and fa, put a format mark (for example U+200E,
         // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
-        // Context Window line holds only a positive integer, formatted with the invariant culture.
+        // Context Window and Loop Limit lines hold only a positive integer, formatted with the invariant culture, and
+        // the Needs line is a literal.
         static void WriteLabelled(string line) => Console.WriteLine(DisplayText.Safe(line));
     }
 

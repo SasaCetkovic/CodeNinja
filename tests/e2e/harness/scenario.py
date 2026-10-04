@@ -9,7 +9,10 @@ Subcommands:
           with --resume <session id>, expects "Resumed session <id>", sends --resume-prompt (when given) and /exit.
 
 Every scenario runs in a fresh copy of the fixture (git init + commit) under --out, with HOME, XDG_STATE_HOME and
-XDG_CONFIG_HOME isolated under --out/home. Artifacts written to --out:
+XDG_CONFIG_HOME isolated under --out/home and CODEX_HOME removed. With --state-home DIR, XDG_STATE_HOME is the existing folder DIR instead,
+so a sign-in made beforehand with `XDG_STATE_HOME=DIR codeninja login chatgpt --device` is found; the run's sessions
+are then written under DIR, only session folders created during the run are collected, and DIR's auth.json is never
+copied into --out. Artifacts written to --out:
   session-N.pty.log      raw pty output of session N
   session-N.stdout.txt   ANSI-stripped pty output
   session-N.stderr.txt   stderr of session N
@@ -285,8 +288,11 @@ class Scenario:
         self.out = args.out
         self.repo = os.path.join(self.out, "repo")
         self.home = os.path.join(self.out, "home")
-        self.state_home = os.path.join(self.home, ".local", "state")
+        # --state-home: an existing XDG state folder (it may hold a sign-in) used instead of the isolated one.
+        self.state_home = args.state_home or os.path.join(self.home, ".local", "state")
         self.config_home = os.path.join(self.home, ".config")
+        # Session folders already there belong to earlier runs: they are never searched or collected.
+        self.older_session_folders = set(self._list_session_folders())
         self.steps = []
         self.sessions = []
         self.session_id = None
@@ -309,6 +315,8 @@ class Scenario:
         for name in ("CODENINJA_PROJECT_ROOT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                      "GIT_COMMON_DIR"):
             env.pop(name, None)
+        # A host CODEX_HOME wins over ~/.codex, so it would hand the scenario the host's Codex CLI sign-in.
+        env.pop("CODEX_HOME", None)
         env.setdefault("TERM", "xterm")
         env.setdefault("DOTNET_NOLOGO", "1")
         env.setdefault("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
@@ -445,7 +453,10 @@ class Scenario:
         def find_session():
             self.session_id = self.find_session_id()
             if not self.session_id:
-                raise StepFailure(f"no session file found under {self.sessions_root()}")
+                older = len(self.older_session_folders)
+                hint = (f" ({older} older session folder(s) ignored; with --state-home, use an --out path that no "
+                        "earlier run on that state folder used)") if older else ""
+                raise StepFailure(f"no session file found under {self.sessions_root()}{hint}")
             self.first_session_lines = self.count_session_lines(self.session_id)
             return self.session_id
 
@@ -479,11 +490,15 @@ class Scenario:
     def sessions_root(self):
         return os.path.join(self.state_home, "codeninja", "sessions")
 
-    def session_folders(self):
+    def _list_session_folders(self):
         root = self.sessions_root()
         if not os.path.isdir(root):
             return []
         return [os.path.join(root, d) for d in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, d))]
+
+    def session_folders(self):
+        """The session folders created during this run (all of them when the state folder is the isolated one)."""
+        return [folder for folder in self._list_session_folders() if folder not in self.older_session_folders]
 
     def find_session_id(self):
         candidates = []
@@ -512,7 +527,9 @@ class Scenario:
         for folder in self.session_folders():
             for name in sorted(os.listdir(folder)):
                 path = os.path.join(folder, name)
-                if os.path.isfile(path):
+                # Session folders hold no credentials; the name check keeps an auth.json out of --out whatever
+                # a state folder contains.
+                if os.path.isfile(path) and name != "auth.json":
                     shutil.copy2(path, os.path.join(target, name))
                     copied.append(name)
         sid = self.session_id or self.find_session_id()
@@ -546,6 +563,7 @@ class Scenario:
             "command": self.command,
             "profile": self.args.profile,
             "mode": self.args.mode,
+            "state_home": self.args.state_home,
         }
         if error:
             result["error"] = error
@@ -566,6 +584,10 @@ def parse_args(argv):
         p.add_argument("--profile", help="profile passed as --profile")
         p.add_argument("--settings", help="settings file copied to the isolated user settings "
                                           "($XDG_CONFIG_HOME/codeninja/settings.json)")
+        p.add_argument("--state-home", metavar="DIR",
+                       help="existing XDG state folder used as XDG_STATE_HOME instead of the isolated one, so a "
+                            "sign-in made there beforehand is found; only session folders created during the run "
+                            "are collected, and its auth.json is never copied to --out")
         p.add_argument("--fixture", default=DEFAULT_FIXTURE, help=f"fixture repository (default: {DEFAULT_FIXTURE})")
         p.add_argument("--mode", default="plan", choices=["ask", "plan", "edit"],
                        help="mode of the first session (default: plan; run accepts only plan)")
@@ -603,6 +625,10 @@ def parse_args(argv):
     args.fixture = os.path.realpath(args.fixture)
     if args.settings and not os.path.isfile(args.settings):
         parser.error(f"--settings {args.settings} is not a file")
+    if args.state_home is not None:
+        if not os.path.isdir(args.state_home):
+            parser.error(f"--state-home {args.state_home} is not an existing folder")
+        args.state_home = os.path.realpath(args.state_home)
     if not args.out:
         stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         args.out = os.path.join(os.getcwd(), "e2e-out", f"{args.scenario}-{stamp}")

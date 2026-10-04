@@ -11,7 +11,7 @@ namespace CodeNinja.Tests.Prompts;
 /// </summary>
 public sealed class PromptLibraryTests : IDisposable
 {
-    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "qwen"];
+    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "openai", "qwen"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-prompts-").FullName;
     private string UserDir => Path.Combine(_root, "config", "codeninja", "prompts");
@@ -56,7 +56,7 @@ public sealed class PromptLibraryTests : IDisposable
     }
 
     [Fact]
-    public void ShippedNames_AreTheFourEmbeddedVariants_InOrdinalOrder()
+    public void ShippedNames_AreTheFiveEmbeddedVariants_InOrdinalOrder()
     {
         Assert.Equal(Shipped, PromptVariants.ShippedNames);
         Assert.All(Shipped, name => Assert.True(PromptVariants.IsShipped(name)));
@@ -380,11 +380,11 @@ public sealed class PromptLibraryTests : IDisposable
     public void UnknownName_MessageListsOnlyTheKnownFolders()
     {
         Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {ProjectDir} or {UserDir}, and no shipped prompt of that name " +
-            "(shipped: deepseek, glm, kimi, qwen)", Assert.Throws<UnknownPromptException>(() => Library().Resolve("nosuch")).Message);
+            "(shipped: deepseek, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => Library().Resolve("nosuch")).Message);
         Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {UserDir}, and no shipped prompt of that name " +
-            "(shipped: deepseek, glm, kimi, qwen)", Assert.Throws<UnknownPromptException>(() => new PromptLibrary(UserDir, null).Resolve(" NoSuch")).Message);
+            "(shipped: deepseek, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => new PromptLibrary(UserDir, null).Resolve(" NoSuch")).Message);
         var builtIn = Assert.Throws<UnknownPromptException>(() => PromptVariants.GetVariant("nosuch"));
-        Assert.Equal("Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: deepseek, glm, kimi, qwen)", builtIn.Message);
+        Assert.Equal("Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)", builtIn.Message);
         Assert.Equal("nosuch", builtIn.Name);
         Assert.IsAssignableFrom<PromptException>(builtIn);
     }
@@ -439,6 +439,7 @@ public sealed class PromptLibraryTests : IDisposable
                 new PromptListEntry("gpt", PromptSource.User, UserCopyState.Added),
                 new PromptListEntry("kimi", PromptSource.User, UserCopyState.Edited),
                 new PromptListEntry("mine", PromptSource.Project, UserCopyState.Missing),
+                new PromptListEntry("openai", PromptSource.User, UserCopyState.Unedited),
                 new PromptListEntry("qwen", PromptSource.User, UserCopyState.EditedDefaultChanged),
             ],
             listing.Entries);

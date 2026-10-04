@@ -145,4 +145,84 @@ public class BuiltInProfilesTests
         Assert.True(merged.Profiles!.ContainsKey("my-profile"));
         Assert.Equal("GLM-5.3", merged.DefaultProfile);
     }
+
+    // Story 14.3: the built-in ChatGPT subscription profile, pinned field by field.
+    [Fact]
+    public void ChatGptProfile_HasExactlyTheSpecifiedFields()
+    {
+        Assert.Equal("chatgpt/gpt-6.1-sol", BuiltInProfiles.ChatGptGpt61Sol);
+        var profile = BuiltInProfiles.GetBuiltInProfiles()[BuiltInProfiles.ChatGptGpt61Sol];
+
+        Assert.Equal(
+            new Profile(
+                ModelId: "gpt-6.1-sol",
+                Provider: new ProviderSettings(Endpoint: "https://chatgpt.com/backend-api/codex", ApiKey: null, Auth: "chatgpt"),
+                Protocol: "responses",
+                Sampling: null,
+                ReasoningEffort: "low",
+                PromptVariant: "openai",
+                EditFormat: "searchReplace",
+                Extras: null,
+                ApiKey: null,
+                ContextWindow: 272_000,
+                LoopLimit: 3),
+            profile);
+        Assert.Equal(profile, BuiltInProfiles.GetDefaultSettings().Profiles![BuiltInProfiles.ChatGptGpt61Sol]);
+    }
+
+    [Fact]
+    public void ChatGptProfile_HasNoAlias_ResolvesWithoutAnyVariable_AndLeavesTheDefaultProfileAlone()
+    {
+        var profiles = BuiltInProfiles.GetBuiltInProfiles();
+        var profile = profiles[BuiltInProfiles.ChatGptGpt61Sol];
+
+        Assert.Equal([BuiltInProfiles.ChatGptGpt61Sol], profiles.Where(e => ReferenceEquals(e.Value, profile) || e.Value.Equals(profile)).Select(e => e.Key));
+        Assert.False(profiles.ContainsKey("gpt-6.1-sol"));
+        Assert.Equal(profile, ProfileResolver.ResolveProfile(BuiltInProfiles.GetDefaultSettings(), BuiltInProfiles.ChatGptGpt61Sol));
+        Assert.Equal("GLM-5.3", BuiltInProfiles.GetDefaultSettings().DefaultProfile);
+    }
+
+    [Fact]
+    public void OnlyTheChatGptProfile_SetsLoopLimit_UsesTheSignIn_OrSpeaksResponses()
+    {
+        foreach (var (name, profile) in BuiltInProfiles.GetBuiltInProfiles())
+        {
+            bool chatGpt = string.Equals(name, BuiltInProfiles.ChatGptGpt61Sol, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(chatGpt ? 3 : null, profile.LoopLimit);
+            Assert.Equal(chatGpt ? "chatgpt" : null, profile.Provider?.Auth);
+            Assert.Equal(chatGpt ? "responses" : "chat-completions", profile.Protocol);
+        }
+    }
+
+    [Fact]
+    public void ChatGptProfile_PassesSettingsValidation_WhenWrittenAsASettingsProfile()
+    {
+        string file = Path.Combine(Path.GetTempPath(), "cn-chatgpt-profile-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(file, """
+                {
+                    "profiles": {
+                        "mine": {
+                            "modelId": "gpt-6.1-sol",
+                            "provider": { "endpoint": "https://chatgpt.com/backend-api/codex", "auth": "chatgpt" },
+                            "protocol": "responses",
+                            "reasoningEffort": "low",
+                            "promptVariant": "openai",
+                            "editFormat": "searchReplace",
+                            "contextWindow": 272000,
+                            "loopLimit": 3
+                        }
+                    }
+                }
+                """);
+
+            Assert.Equal(BuiltInProfiles.GetBuiltInProfiles()[BuiltInProfiles.ChatGptGpt61Sol],
+                SettingsLoader.LoadAndValidateSettingsFile(file).Profiles!["mine"]);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }

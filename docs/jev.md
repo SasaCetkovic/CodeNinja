@@ -135,7 +135,7 @@ Decisions run inline, so a slow Jev adds up to `jev.timeout` to the step that wa
 
 ### `subagent.route`
 
-**When it runs:** on an `Agent` call when neither the call's `model` nor the agent type's `model` fixes the child profile. The parent decides it before the child exists, so it is logged in the parent session log. It makes no request and logs nothing when there are no resolvable configured profiles, or only one and that profile has no default `reasoningEffort` (nothing to choose). Candidates are the configured profiles in settings order, skipping aliases and profiles that do not resolve (for example an unset API-key variable), at most 255.
+**When it runs:** on an `Agent` call when neither the call's `model` nor the agent type's `model` fixes the child profile. The parent decides it before the child exists, so it is logged in the parent session log. It makes no request and logs nothing when there are no resolvable configured profiles, or only one and that profile has no default `reasoningEffort` (nothing to choose). Candidates are the configured profiles in settings order, skipping aliases, profiles that do not resolve (for example an unset API-key variable) and profiles with `provider.auth: "chatgpt"` when there is no ChatGPT sign-in to try, at most 255.
 
 **What it sends:** `task` (the delegated task prompt, whitespace collapsed and cut with `…` to fit), `agentType` (the agent type name, or null), `parentProfile` (the parent's profile name), and each candidate profile's name, model id and default reasoning effort. Jev picks a profile and an effort on the scale `low`, `medium`, `high`.
 

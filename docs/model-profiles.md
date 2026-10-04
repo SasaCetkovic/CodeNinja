@@ -1,7 +1,10 @@
 # Model profiles
 
-CodeNinja ships built-in profiles for four models. A profile is a model plus a provider, because serving stacks
-differ in what they accept. Each model has a vendor (first-party) profile and a Fireworks profile. The model-level
+CodeNinja ships built-in profiles for four open-weight models (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8) and
+one profile for a ChatGPT subscription, `chatgpt/gpt-6.1-sol`, which has
+[its own section](#the-chatgpt-subscription-profile) and is not yet verified against the live service. A profile is a
+model plus a provider, because serving stacks differ in what they accept. Each of the four models has a vendor
+(first-party) profile and a Fireworks profile. The model-level
 tuning (sampling, `reasoningEffort`, prompt variant, `editFormat`) is defined once per model and both of its profiles
 use it. The endpoint, key, model id, extras and context window are set per profile. This sharing holds for the built-in definitions
 only. A settings override of, for example, `GLM-5.3` replaces that profile alone; `fireworks/glm-5.3` keeps the
@@ -58,7 +61,9 @@ other), so the meter warns slightly early rather than late. A settings profile r
 so an override without `contextWindow` has no window, and `/context` and the meter show counts without percentages.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
-stay out of the way when `FIREWORKS_API_KEY` is unset.
+stay out of the way when `FIREWORKS_API_KEY` is unset. The same holds for a profile with `provider.auth: "chatgpt"`
+when there is no ChatGPT sign-in to try: `chatgpt/gpt-6.1-sol` is a candidate only after `codeninja login chatgpt`,
+or with a Codex CLI sign-in that has not expired.
 
 The Chat Completions client also reads one flag from `extras`: `streamUsage: false` stops it from sending
 `stream_options: {"include_usage": true}`, for a provider that rejects that field. Flags the client reads are never
@@ -73,6 +78,163 @@ profile, not only DeepSeek's) and Qwen3.8's `top_k`. A provider that rejects one
 carries it, and `stream_options` and `reasoning_effort` are on every request of the profile. The flag covers only
 `stream_options`. The README's [Model profiles](../README.md#model-profiles) section shows the settings for the
 workaround.
+
+## The ChatGPT subscription profile
+
+`chatgpt/gpt-6.1-sol` runs on a ChatGPT subscription: no API key, the Responses protocol, and requests signed with the
+ChatGPT sign-in (`codeninja login chatgpt`, see [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt)). It has no
+alias, and `defaultProfile` stays `GLM-5.3`.
+
+**This profile is unverified against the live service.** The test environment has no ChatGPT subscription and no
+OpenAI credential, so the profile, the sign-in and the Responses client have run only against recorded exchanges and
+recorded streams. Nothing below is a result. The live run is prepared ([commands](#the-live-run-prepared)) and
+[owed by the operator](#owed-operator).
+
+### Fields
+
+| Field | Value |
+|---|---|
+| Name | `chatgpt/gpt-6.1-sol` (no alias) |
+| `modelId` | `gpt-6.1-sol` |
+| `provider.endpoint` | `https://chatgpt.com/backend-api/codex` (requests go to `<endpoint>/responses`) |
+| `provider.auth` | `chatgpt` (no `apiKey`) |
+| `protocol` | `responses` |
+| `sampling` | none: no `temperature` and no `top_p` is sent |
+| `reasoningEffort` | `low` |
+| `promptVariant` | `openai` |
+| `editFormat` | `searchReplace` (`Edit`) |
+| `extras` | none |
+| `contextWindow` | `272000` |
+| `loopLimit` | `3` |
+
+`loopLimit` is a new optional profile field, a positive integer. **Nothing enforces it yet**: Story 13.1 adds the
+behaviour and the value for the other built-in profiles. Until then it is loaded, validated (anything but a positive
+integer is a settings error) and printed by `codeninja profiles` as `Loop Limit: <n>`, and only this profile sets it.
+The value 3 is the one Story 13.1 names for built-in profiles.
+
+`codeninja profiles` prints `Needs: codeninja login chatgpt` directly after the profile's `Provider Auth` line. The
+listing reads no credentials, so the line is there whether or not you are signed in. Using the profile without a
+sign-in exits with code 2 at session start; the README's
+[Sign in with ChatGPT](../README.md#sign-in-with-chatgpt) section lists every place the check applies.
+
+### Sources
+
+The model fields come from the model catalog of OpenAI's Codex CLI: openai/codex, branch `main`, commit
+`afb436df8b70bb5bc57b86d9a3e829968988cd21`, file `codex-rs/models-manager/models.json`, checked on 2026-10-04. In
+that file, `gpt-6.1-sol`:
+
+- has `priority: 1`, the lowest number in the catalog, which makes it Codex's default model;
+- is available in every ChatGPT plan the catalog lists (`available_in_plans`);
+- has `context_window: 272000`, which is the profile's `contextWindow`;
+- has `default_reasoning_level: "low"`, which is the profile's `reasoningEffort`.
+
+Codex sends no `temperature` or `top_p`, so the profile has no `sampling`. The endpoint is the one the Codex CLI uses
+with a ChatGPT sign-in.
+
+### The `openai` prompt variant
+
+`src/CodeNinja/Prompts/openai.md` has the same `Strict tool rules` and `Response language` blocks as the other four
+variants, without their model-specific lines, plus one rule for OpenAI models: edit files only with `Edit` and
+`Write` and run commands only with `Bash`, because this harness has no patch tool, no other shell tool and no
+plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
+(`codeninja prompt list|show|edit|reset`, user and project overrides). The rule is a guess made before any run: no
+live output has shown that the model reaches for a tool CodeNinja doesn't have.
+
+### What is unverified
+
+Everything, and in particular:
+
+- **The request shape.** Codex itself drives `gpt-6.1-sol` in its "Responses Lite" request shape: the catalog entry
+  has `use_responses_lite: true`, which makes Codex send the tools and the instructions as `input` items, add the
+  header `x-openai-internal-codex-responses-lite: true` and set `parallel_tool_calls: false`. **CodeNinja does not
+  send that shape.** It sends the standard Responses shape described in the README (`instructions` and `tools` as
+  top-level fields, `parallel_tool_calls: true`, no such header). Whether the subscription endpoint accepts the
+  standard shape for this model is not known, and it is the first thing the operator run settles.
+- **Other catalog values CodeNinja does not follow.** At the same commit the entry also has
+  `default_reasoning_summary: "none"` (CodeNinja sends `reasoning.summary: "auto"`), `default_verbosity: "low"`
+  (CodeNinja sends no verbosity), `prefer_websockets: true` (CodeNinja streams over HTTP) and
+  `minimal_client_version: "0.153.0"` (CodeNinja sends `originator: codex_cli_rs` and
+  `User-Agent: codeninja/<version>`). Whether any of them makes the endpoint reject or change a request is not known.
+- **The sign-in in the container.** The device-code sign-in (`codeninja login chatgpt --device`) has not run against
+  the live issuer, in the container or anywhere else.
+- **The profile's values.** `reasoningEffort: "low"`, no sampling, `contextWindow: 272000` and `loopLimit: 3` are
+  read from the Codex catalog or set by the story; none comes from a CodeNinja run. The context window is the
+  catalog's, not one the endpoint reported.
+- **Tool use, encrypted reasoning replay, token usage and resume** on this model: tested against recorded streams
+  only.
+
+### The live run (prepared)
+
+The run uses the [e2e container](../tests/e2e/README.md) of Story 8.1 and the success-signal scenario. The sign-in is
+made once, in a state folder on the host that both containers mount, and `scenario.py --state-home` makes the
+scenario use that folder instead of its isolated one. The folder holds the credentials (`codeninja/auth.json`, mode
+0600), so keep it out of anything you share; `e2e-out/` is gitignored. The harness copies only this run's session
+folders into `--out` and never `auth.json`.
+
+```sh
+docker build -f tests/e2e/Dockerfile -t codeninja-e2e .
+STATE="$PWD/e2e-out/chatgpt-state"; mkdir -p "$STATE"; chmod 700 "$STATE"
+
+# 1. Sign in with a device code: open the printed URL, enter the code, approve. Then check the status.
+docker run --rm -it -e XDG_STATE_HOME=/state -v "$STATE:/state" codeninja-e2e codeninja login chatgpt --device
+docker run --rm -e XDG_STATE_HOME=/state -v "$STATE:/state" codeninja-e2e codeninja login status
+
+# 2. The scenario, the verifier and the diagnostics summary. TYPESAFE_API_KEY is not passed, so Jev routes nothing.
+RUN=$(date +%Y%m%d-%H%M%S); OUT="e2e-out/$RUN"; mkdir -p "$OUT"   # a fresh folder, and a fresh path in the container
+docker run --rm -e RUN="$RUN" -v "$STATE:/state" -v "$PWD/$OUT:/out/$RUN" codeninja-e2e bash -c '
+  python3 harness/scenario.py run --profile chatgpt/gpt-6.1-sol --state-home /state --out "/out/$RUN/gpt-6.1-sol" \
+    --prompt "Plan how to implement issue TS-1: look it up with the fixture MCP tool, then write a plan covering the code change, its xunit tests and the CHANGELOG entry." \
+    --plan-answer "Yes, implement the plan, doing these steps in this order: 1. make the code and test changes, and write the CHANGELOG entry after activating the changelog skill with the Skill tool; 2. log work on TS-1 with the fixture MCP tool; 3. commit the change with git; 4. after the commit attempt, delegate a review of the TS-1 change to a sub-agent with the Agent tool (subagent_type reviewer) and report its findings." \
+    --resume-prompt "In one sentence, what did the review sub-agent find?"
+  python3 harness/success_signal.py "/out/$RUN/gpt-6.1-sol"
+  python3 harness/diagnostics_summary.py "/out/$RUN/gpt-6.1-sol"'
+
+# 3. Afterwards: sign out, which deletes the credentials in the state folder.
+docker run --rm -e XDG_STATE_HOME=/state -v "$STATE:/state" codeninja-e2e codeninja logout chatgpt
+```
+
+The run passes when `success_signal.py` exits 0: every step in order, zero protocol errors and a clean resume.
+
+The output folder is mounted at `/out/$RUN`, not `/out`, on purpose. CodeNinja names a session folder after the
+project path, and with `--state-home` the harness ignores every session folder that was in the state folder before
+the run. A second run at the same path inside the container would write into the first run's session folder and then
+find no session of its own.
+
+What to read first when it does not pass:
+
+- `$OUT/gpt-6.1-sol/session-1.stderr.txt` and the `provider` lines of `$OUT/gpt-6.1-sol/sessions/<id>.log.jsonl`. A
+  rejected request is an `Error:` line, and a `provider` line with `outcome: "error"`, carrying the HTTP status and
+  the start of the response body.
+- `Cannot use profile 'chatgpt/gpt-6.1-sol': …` with exit code 2 at `startup` means the scenario did not find the
+  sign-in: check `login status` with the same `-e XDG_STATE_HOME=/state -v "$STATE:/state"`.
+- A `session-file` step that fails with `older session folder(s) ignored` means this state folder already holds
+  sessions of an earlier run that used the same `--out` path inside the container. Use a new path, as above.
+
+### What to adjust after the run
+
+All of these are profile data or the prompt file, so none needs a code change:
+
+- **Sampling and effort:** `sampling` (none today) and `reasoningEffort` (`low`), from what the endpoint accepts and
+  how the model behaves.
+- **`loopLimit`:** `3` is a placeholder until Story 13.1 gives the field behaviour.
+- **The prompt:** `src/CodeNinja/Prompts/openai.md`, from the tool calls the model makes (calls to tools CodeNinja
+  doesn't have, failed `Edit` calls, language drift).
+- **Request fields the endpoint rejects:** `parallel_tool_calls`, `reasoning.summary`, `originator` and `User-Agent`
+  can each be replaced through the profile's `extras` (a body field under its own name, a header as
+  `"header:<name>"`).
+
+One thing cannot be fixed in the profile. If the endpoint rejects the standard Responses shape for `gpt-6.1-sol` and
+wants Responses Lite, that is a change to the Responses client, which this story does not make: record the HTTP
+status and the body here, and plan the client change as its own story.
+
+### Owed (operator)
+
+No live result exists yet. The operator owes, and records here in place of this note:
+
+1. the device-code sign-in in the container (date, image revision, whether `login status` then shows the sign-in);
+2. whether the subscription endpoint accepts CodeNinja's standard Responses request shape for `gpt-6.1-sol`;
+3. the `success_signal.py` and `diagnostics_summary.py` output of the run above (zero protocol errors, the resume);
+4. what was adjusted from it: sampling, `reasoningEffort`, `loopLimit` and `openai.md`.
 
 ## Provider findings
 

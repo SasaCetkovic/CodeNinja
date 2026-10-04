@@ -51,6 +51,40 @@ public sealed class ContextSettingsTests : IDisposable
         Assert.Equal(window, settings.Profiles!["p"].ContextWindow);
     }
 
+    // Story 14.3: loopLimit is validated like contextWindow; nothing enforces it before Story 13.1.
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("\"3\"")]
+    [InlineData("true")]
+    [InlineData("null")]
+    [InlineData("3000000000")]
+    public void LoopLimit_NotAPositiveInteger_IsAnErrorNamingTheKey(string value)
+    {
+        var ex = Rejected($$"""{ "profiles": { "p": { "modelId": "m", "loopLimit": {{value}} } } }""");
+        Assert.Equal("profiles.p.loopLimit", ex.Key);
+        Assert.Contains("Error in settings file", ex.Message);
+        Assert.Contains("(key 'profiles.p.loopLimit')", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(int.MaxValue)]
+    public void LoopLimit_PositiveInteger_Loads_AndSurvivesProfileResolution(int limit)
+    {
+        var settings = LoadFile($$"""{ "profiles": { "p": { "modelId": "m", "loopLimit": {{limit}} } } }""");
+        Assert.Equal(limit, settings.Profiles!["p"].LoopLimit);
+        Assert.Equal(limit, ProfileResolver.ResolveProfile(settings, "p").LoopLimit);
+    }
+
+    [Fact]
+    public void LoopLimit_IsUnsetUnlessAProfileSetsIt()
+    {
+        Assert.Null(LoadFile("""{ "profiles": { "p": { "modelId": "m" } } }""").Profiles!["p"].LoopLimit);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("101")]
@@ -187,7 +221,8 @@ public sealed class ContextSettingsTests : IDisposable
         { "fireworks/glm-5.3", 1_048_576 },
         { "fireworks/deepseek-v4.1-flash", 1_048_576 },
         { "fireworks/kimi-k3", 1_048_576 },
-        { "fireworks/qwen3.8", 262_144 }
+        { "fireworks/qwen3.8", 262_144 },
+        { "chatgpt/gpt-6.1-sol", 272_000 }
     };
 
     [Theory]

@@ -28,6 +28,8 @@ public record Settings(
 /// <c>Protocol</c> <see cref="ResponsesProtocol"/> (any case) selects the Responses protocol client; every other value
 /// runs on Chat Completions. <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth"/>) signs each request with
 /// the ChatGPT sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
+/// <c>LoopLimit</c> (<c>loopLimit</c>) is a positive integer. Nothing enforces it yet: Story 13.1 adds the behaviour,
+/// so until then it is only loaded, validated and listed.
 /// </summary>
 public record Profile(
     [property: JsonPropertyName("modelId")] string? ModelId = null,
@@ -39,7 +41,8 @@ public record Profile(
     [property: JsonPropertyName("editFormat")] string? EditFormat = null,
     [property: JsonPropertyName("extras")] Dictionary<string, object?>? Extras = null,
     [property: JsonPropertyName("apiKey")] string? ApiKey = null,
-    [property: JsonPropertyName("contextWindow")] int? ContextWindow = null
+    [property: JsonPropertyName("contextWindow")] int? ContextWindow = null,
+    [property: JsonPropertyName("loopLimit")] int? LoopLimit = null
 )
 {
     /// <summary>The <c>protocol</c> value that selects the Responses protocol client; it is matched ignoring case.</summary>

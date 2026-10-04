@@ -1168,6 +1168,14 @@ public static class SettingsLoader
                             throw new SettingsValidationException(filePath, key, $"Expected a positive integer (tokens) for key '{key}'");
                         }
                         break;
+                    case "looplimit":
+                        if (field.Value.ValueKind != JsonValueKind.Number ||
+                            !field.Value.TryGetInt32(out int loopLimit) ||
+                            loopLimit <= 0)
+                        {
+                            throw new SettingsValidationException(filePath, key, $"Expected a positive integer for key '{key}'");
+                        }
+                        break;
                     default:
                         throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
                 }

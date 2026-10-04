@@ -530,7 +530,7 @@ public class PromptException : Exception
 /// <summary>
 /// A prompt name that resolves in no tier (an invalid name is always unknown):
 /// <c>Unknown prompt variant '&lt;name&gt;': no &lt;name&gt;.md in &lt;project folder&gt; or &lt;user folder&gt;, and no shipped
-/// prompt of that name (shipped: deepseek, glm, kimi, qwen)</c>. Only the known folders are listed.
+/// prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)</c>. Only the known folders are listed.
 /// </summary>
 public sealed class UnknownPromptException : PromptException
 {

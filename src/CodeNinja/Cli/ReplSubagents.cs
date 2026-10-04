@@ -117,6 +117,8 @@ public partial class Repl
         }
         string profileName = resolution.ProfileName;
         Profile profile = resolution.Profile;
+        // A profile without its ChatGPT sign-in is refused like one whose ${VAR} is unset: no child starts.
+        if (SignInProblem(profile) is { } signInProblem) return "error: " + signInProblem.Message;
 
         string[]? scope = type?.WriteScope?.ToArray();
         if (arguments.TryGetValue("writeScope", out var value))

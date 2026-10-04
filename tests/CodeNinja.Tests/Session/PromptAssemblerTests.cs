@@ -232,7 +232,7 @@ public class PromptAssemblerTests
     private static readonly HashSet<string> KnownToolNames =
         ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Skill", "Agent"];
 
-    public static TheoryData<string> Variants => new() { "glm", "deepseek", "kimi", "qwen" };
+    public static TheoryData<string> Variants => new() { "glm", "deepseek", "kimi", "qwen", "openai" };
 
     [Theory]
     [MemberData(nameof(Variants))]
@@ -341,6 +341,7 @@ public class PromptAssemblerTests
     [InlineData("kimi", "Tool calls go in the tool-call field, never inside reasoning or text.")]
     [InlineData("qwen", "No XML or `<tool_call>` text in answers")]
     [InlineData("deepseek", "Be brief between tool calls")]
+    [InlineData("openai", "Edit files only with `Edit` and `Write`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
     public void ShippedPromptVariants_CarryTheirModelSpecificRule(string variant, string rule)
     {
         Assert.Contains(rule, PromptVariants.GetVariant(variant));

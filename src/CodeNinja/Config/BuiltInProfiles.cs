@@ -10,6 +10,9 @@ namespace CodeNinja.Config;
 /// checked 2026-10-04) and is set here only, never in other code. It is provider-level because Fireworks serves some
 /// models with a different window than their vendor. A window a provider gives as "1M" is 1,000,000 tokens, the lower
 /// reading.
+/// It also ships one ChatGPT subscription profile, <see cref="ChatGptGpt61Sol"/> (FR32): the Responses protocol signed
+/// with the ChatGPT sign-in (<c>codeninja login chatgpt</c>) instead of an API key, with the <c>openai</c> prompt
+/// variant. It is the only profile that sets <c>loopLimit</c>, which nothing enforces before Story 13.1.
 /// </summary>
 public static class BuiltInProfiles
 {
@@ -22,6 +25,11 @@ public static class BuiltInProfiles
     public const string FireworksDeepSeekV41Flash = "fireworks/deepseek-v4.1-flash";
     public const string FireworksKimiK3 = "fireworks/kimi-k3";
     public const string FireworksQwen38 = "fireworks/qwen3.8";
+
+    public const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
+
+    /// <summary>The ChatGPT subscription endpoint the Codex CLI uses; the Responses client appends <c>/responses</c>.</summary>
+    public const string ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
     public const string FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
     public const string FireworksApiKey = "${FIREWORKS_API_KEY}";
@@ -114,6 +122,23 @@ public static class BuiltInProfiles
         profiles[FireworksDeepSeekV41Flash] = OnFireworks(profiles[DeepSeekV41Flash], "accounts/fireworks/models/deepseek-v4p1-flash", 1_048_576);
         profiles[FireworksKimiK3] = OnFireworks(profiles[KimiK3], "accounts/fireworks/models/kimi-k3", 1_048_576);
         profiles[FireworksQwen38] = OnFireworks(profiles[Qwen38], "accounts/fireworks/models/qwen3p8-2p4t-a95b", 262_144);
+
+        // The ChatGPT subscription profile (no alias). Source: openai/codex main, commit
+        // afb436df8b70bb5bc57b86d9a3e829968988cd21, codex-rs/models-manager/models.json, checked 2026-10-04:
+        // gpt-6.1-sol has priority 1 (the default model), is available in every ChatGPT plan, and has
+        // context_window 272000 and default_reasoning_level "low". Codex sends no temperature or top_p, so the profile
+        // has no sampling. Unverified against the live service: see docs/model-profiles.md.
+        profiles[ChatGptGpt61Sol] = new Profile(
+            ModelId: "gpt-6.1-sol",
+            Provider: new ProviderSettings(Endpoint: ChatGptEndpoint, Auth: ProviderSettings.ChatGptAuth),
+            Protocol: Profile.ResponsesProtocol,
+            ReasoningEffort: "low",
+            PromptVariant: "openai",
+            EditFormat: EditFormats.SearchReplace,
+            ContextWindow: 272_000,
+            // Inert until Story 13.1, which also adds it to the other built-in profiles.
+            LoopLimit: 3
+        );
 
         // Add standard kebab-case aliases
         profiles["glm-5.3"] = profiles[Glm53];

@@ -167,6 +167,19 @@ public sealed class ChatGptSignIn
         return new ChatGptSignInStatus(null, null, null, null, false, codex);
     }
 
+    /// <summary>
+    /// Whether a sign-in can be tried, read from the files with no network, no refresh and no write: null when
+    /// CodeNinja's own credentials exist (even expired, since the first request refreshes them) or a Codex CLI sign-in
+    /// is usable and unexpired, and otherwise the exception <see cref="GetAccessAsync"/> would throw now. Its message
+    /// names paths and what to run, never token text. Session start, resume, <c>/profile</c>, child resolution and the
+    /// sub-agent route candidates use it to treat a missing sign-in like an unset API-key variable.
+    /// </summary>
+    public ChatGptSignInException? FindProblem()
+    {
+        if (LoadOwn() is not null) return null;
+        return CodexProblem(CodexAuthReader.Read(_codexHome), _time.GetUtcNow());
+    }
+
     /// <summary>Whether CodeNinja's own sign-in needs a refresh at <paramref name="now"/>.</summary>
     public static bool NeedsRefresh(ChatGptCredentials credentials, DateTimeOffset now)
     {
@@ -265,23 +278,26 @@ public sealed class ChatGptSignIn
             : CodexAuthReader.Read(_codexHome);
 
         _codex = codex;
-        switch (codex.State)
-        {
-            case CodexAuthState.Usable when codex.ExpiresAt!.Value > now:
-                return new ChatGptAccess(codex.AccessToken!, codex.AccountId, ChatGptSource.Codex);
-            case CodexAuthState.Usable:
-                throw new ChatGptSignInException(
-                    $"the Codex CLI sign-in in {codex.AuthPath} expired {ChatGptCredentials.Format(codex.ExpiresAt)}", CodexHint);
-            case CodexAuthState.Keyring:
-                throw new ChatGptSignInException(
-                    "not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read", LoginHint);
-            case CodexAuthState.Unusable:
-                throw new ChatGptSignInException(
-                    $"not signed in to ChatGPT: the Codex CLI sign-in in {codex.AuthPath} is unusable ({codex.Reason})", LoginHint);
-            default:
-                throw new ChatGptSignInException("not signed in to ChatGPT", LoginHint);
-        }
+        if (CodexProblem(codex, now) is { } problem) throw problem;
+        return new ChatGptAccess(codex.AccessToken!, codex.AccountId, ChatGptSource.Codex);
     }
+
+    /// <summary>
+    /// Why the Codex CLI sign-in read as <paramref name="codex"/> cannot sign a request at <paramref name="now"/>; null
+    /// when it is usable and unexpired. The one place these messages are written, so <see cref="GetAccessAsync"/> and
+    /// <see cref="FindProblem"/> cannot drift apart.
+    /// </summary>
+    private static ChatGptSignInException? CodexProblem(CodexAuthStatus codex, DateTimeOffset now) => codex.State switch
+    {
+        CodexAuthState.Usable when codex.ExpiresAt!.Value > now => null,
+        CodexAuthState.Usable => new ChatGptSignInException(
+            $"the Codex CLI sign-in in {codex.AuthPath} expired {ChatGptCredentials.Format(codex.ExpiresAt)}", CodexHint),
+        CodexAuthState.Keyring => new ChatGptSignInException(
+            "not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read", LoginHint),
+        CodexAuthState.Unusable => new ChatGptSignInException(
+            $"not signed in to ChatGPT: the Codex CLI sign-in in {codex.AuthPath} is unusable ({codex.Reason})", LoginHint),
+        _ => new ChatGptSignInException("not signed in to ChatGPT", LoginHint)
+    };
 
     private ChatGptCredentials? LoadOwn()
     {
@@ -290,8 +306,15 @@ public sealed class ChatGptSignIn
         return load.Credentials;
     }
 
+    /// <summary>Safe without <see cref="_gate"/>: <see cref="Describe"/> and <see cref="FindProblem"/> call it ungated.</summary>
     private void Warn(string message)
     {
-        if (_warn is not null && _warned.Add(message)) _warn(message);
+        if (_warn is null) return;
+        lock (_warned)
+        {
+            if (!_warned.Add(message)) return;
+        }
+
+        _warn(message);
     }
 }

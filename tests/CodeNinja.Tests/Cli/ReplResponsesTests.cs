@@ -84,7 +84,10 @@ public sealed class ReplResponsesTests : IDisposable
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             sessionFolder: Sessions, profileName: profile, hookExecutor: hooks,
             sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev);
+            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev,
+            // The same sign-in for the REPL's own checks (resume, /profile, children, route candidates), so they read
+            // this test's folders and never the developer's.
+            chatGptSignIn: signIn);
     }
 
     private string Stream(string name) => ResponsesFixtures.Read(name, Project);
@@ -533,6 +536,36 @@ public sealed class ReplResponsesTests : IDisposable
         Assert.Equal("a.txt says alpha.", repl.Session.Transcript[^1].Text);
     }
 
+    // Story 14.3: the built-in profile itself, through the real Responses client.
+    [Fact]
+    public async Task BuiltInChatGptProfile_SendsItsEndpointModelEffortAndTheOpenAiPrompt_SignedWithTheSignIn()
+    {
+        const string name = BuiltInProfiles.ChatGptGpt61Sol;
+        var settings = new Settings(
+            DefaultProfile: name,
+            Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase) { [name] = BuiltInProfiles.GetBuiltInProfiles()[name] },
+            Jev: new JevSettings(ApiKey: ""));
+        var handler = ResponsesHandler.Streams(Stream("answer"));
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(handler, "go\n/exit\n", stderr: stderr, profile: name, settings: settings);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.DoesNotContain("Error", stderr.ToString());
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("https://chatgpt.com/backend-api/codex/responses", request.Uri.AbsoluteUri);
+        Assert.Equal("Bearer " + AccessToken, request.Headers["Authorization"]);
+        Assert.Equal("acct-own", request.Headers["ChatGPT-Account-ID"]);
+
+        var body = request.Json();
+        Assert.Equal("gpt-6.1-sol", body.GetProperty("model").GetString());
+        Assert.Equal("low", body.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.False(body.TryGetProperty("temperature", out _));
+        Assert.False(body.TryGetProperty("top_p", out _));
+        Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim() + "\n\n", body.GetProperty("instructions").GetString());
+        Assert.Equal("a.txt says alpha.", repl.Session.Transcript[^1].Text);
+    }
+
     // ---- Client selection ----
 
     [Theory]
@@ -650,9 +683,10 @@ public sealed class ReplResponsesDefaultSignInTests : IDisposable
     }
 
     [Fact]
-    public async Task DefaultFactory_SharesOneSignInAcrossProfileSwitches_AndWarnsOnTheTerminalsErrorOutput()
+    public async Task DefaultFactory_SharesOneSignInBetweenItsClientsAndTheProfileCheck_AndWarnsOnTheTerminalsErrorOutput()
     {
-        // A corrupt credentials file is a warning plus "not signed in"; one sign-in instance warns about it once.
+        // A corrupt credentials file is a warning plus "not signed in"; one sign-in instance warns about it once,
+        // whether a client's request or the /profile check (Story 14.3) reads it.
         string authFile = AuthPaths.CodeNinjaAuthFile();
         Assert.StartsWith(_root, authFile);
         Directory.CreateDirectory(Path.GetDirectoryName(authFile)!);
@@ -678,7 +712,9 @@ public sealed class ReplResponsesDefaultSignInTests : IDisposable
         Assert.IsType<ResponsesClient>(repl.Client.GetService<ResponsesClient>());
         await repl.RunAsync();
 
-        Assert.Contains("Switched to profile 'sub2'", stdout.ToString());
+        // Story 14.3: without a sign-in the switch is refused and the session stays on its profile.
+        Assert.DoesNotContain("Switched to profile", stdout.ToString());
+        Assert.Contains("Cannot switch to profile 'sub2': not signed in to ChatGPT; run codeninja login chatgpt", stderr.ToString());
         string[] errors = stderr.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(2, errors.Count(l => l.Contains("Error: not signed in to ChatGPT; run codeninja login chatgpt", StringComparison.Ordinal)));
         Assert.Single(errors, l => l.Contains("warning:", StringComparison.Ordinal) && l.Contains(authFile, StringComparison.Ordinal));

@@ -189,6 +189,79 @@ public sealed class JevChildRouterTests
             SubagentRoutePoint.Candidates(new Settings(Profiles: profiles)));
     }
 
+    // Story 14.3: the REPL passes its ChatGPT sign-in check; a profile it rejects is left out like an unresolvable one.
+    [Fact]
+    public void Candidates_SkipProfilesTheUsabilityCheckRejects_AndAskItOnlyForResolvedProfiles()
+    {
+        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
+        var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["a"] = new(ModelId: "model-a", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "medium"),
+            ["sub"] = new(ModelId: "gpt", Provider: new(Auth: ProviderSettings.ChatGptAuth), Protocol: "responses", ReasoningEffort: "low"),
+            ["b"] = new(ModelId: "model-b", Provider: new("https://example.com/v1", "${" + unset + "}"))
+        };
+        var settings = new Settings(Profiles: profiles);
+        var asked = new List<string?>();
+        bool NeedsNoSignIn(Profile p)
+        {
+            asked.Add(p.ModelId);
+            return p.Provider?.Auth is null;
+        }
+
+        Assert.Equal([new SubagentRouteCandidate("a", "model-a", "medium")], SubagentRoutePoint.Candidates(settings, NeedsNoSignIn));
+        Assert.Equal(["model-a", "gpt"], asked);
+
+        Assert.Equal(
+            [new SubagentRouteCandidate("a", "model-a", "medium"), new SubagentRouteCandidate("sub", "gpt", "low")],
+            SubagentRoutePoint.Candidates(settings, _ => true));
+        Assert.Equal(SubagentRoutePoint.Candidates(settings, _ => true), SubagentRoutePoint.Candidates(settings));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Router_OffersAProfileOnlyWhileTheUsabilityCheckAcceptsIt(bool usable)
+    {
+        var settings = TestSettings();
+        var client = RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9));
+        var router = new JevChildRouter(new JevDecisions(client, new JevSettings(Enabled: true), new CapturingJevDiagnostics()),
+            settings, p => usable || p.ModelId != "small-model");
+
+        var opinion = await router.RouteAsync(Request, CancellationToken.None);
+
+        var choice = Assert.IsType<ChoiceQuestion>(Assert.Single(client.Requests).Questions.Single(q => q.Id == "profile"));
+        Assert.Equal(usable ? ["parent", "cheap", "plain"] : ["parent", "plain"], choice.Options.Keys);
+        // An answer naming a profile that is no candidate is no opinion.
+        Assert.Equal(usable ? new ChildRouteOpinion("cheap", "low") : new ChildRouteOpinion(), opinion);
+    }
+
+    // With Jev off (the default) or the point off, routing must not read credential files: the check is never called.
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, false)]
+    public async Task Router_NeverCallsTheUsabilityCheck_WhileThePointIsDisabled(bool jevEnabled, bool? pointEnabled)
+    {
+        var client = RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9));
+        var diagnostics = new CapturingJevDiagnostics();
+        var jev = new JevSettings(Enabled: jevEnabled,
+            Subagent: pointEnabled is { } enabled ? new JevSubagentSettings(new JevDecisionPointSettings(Enabled: enabled)) : null);
+        int calls = 0;
+        var router = new JevChildRouter(new JevDecisions(client, jev, diagnostics), TestSettings(), _ =>
+        {
+            Interlocked.Increment(ref calls);
+            return false;
+        });
+
+        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
+
+        Assert.Equal(0, calls);
+        Assert.Empty(client.Requests);
+        // The disabled fallback and its one log line are as without a check.
+        var log = diagnostics.Single();
+        Assert.True(log.FallbackUsed);
+        Assert.Equal(JevFallbackReasons.Disabled, log.FallbackReason);
+    }
+
     [Fact]
     public void Candidates_SkipValueEqualAliases_AndCapAtMaxChoiceOptions()
     {

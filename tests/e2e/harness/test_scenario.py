@@ -381,6 +381,159 @@ class FullRunTests(TempDirTestCase):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+OLDER_SESSION = "11111111-1111-1111-1111-111111111111"
+AUTH_SENTINEL = "DUMMY-AUTH-SENTINEL-not-a-real-token"
+
+
+class StateHomeTests(TempDirTestCase):
+    """--state-home: an existing XDG state folder (with a sign-in) replaces the isolated one."""
+
+    def make_state(self, work):
+        """A state folder as an earlier `codeninja login` and an earlier run left it: a dummy auth.json and an
+        older session folder whose session file is newer than anything this run writes."""
+        state = os.path.join(work, "state")
+        older = os.path.join(state, "codeninja", "sessions", "older-project")
+        os.makedirs(older)
+        auth = os.path.join(state, "codeninja", "auth.json")
+        with open(auth, "w", encoding="utf-8") as f:
+            json.dump({"chatgpt": {"accessToken": AUTH_SENTINEL}}, f)
+        os.chmod(auth, 0o600)
+        for name in (f"{OLDER_SESSION}.jsonl", f"{OLDER_SESSION}.log.jsonl", "auth.json"):
+            path = os.path.join(older, name)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(AUTH_SENTINEL + "\n")
+            future = 4102444800  # 2100-01-01: the newest session file by far
+            os.utime(path, (future, future))
+        return state, auth
+
+    def assert_no_credentials(self, out):
+        for folder, _, names in os.walk(out):
+            self.assertNotIn("auth.json", names, folder)
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as f:
+                    self.assertNotIn(AUTH_SENTINEL.encode(), f.read(), os.path.join(folder, name))
+
+    def test_missing_state_home_is_a_usage_error(self):
+        work = self.make_dir("cn-e2e-state-usage-")
+        a_file = os.path.join(work, "a-file")
+        with open(a_file, "w", encoding="utf-8") as f:
+            f.write("x")
+        for scenario_args in (["smoke"], ["run", "--prompt", "p"]):
+            for value in (os.path.join(work, "no-such-folder"), a_file):
+                with self.subTest(scenario=scenario_args[0], value=value):
+                    out = os.path.join(work, "out")
+                    proc = run_scenario(scenario_args + ["--out", out, "--state-home", value], timeout=60)
+                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                    self.assertIn("--state-home", proc.stderr)
+                    self.assertIn("is not an existing folder", proc.stderr)
+                    # A usage error starts nothing and creates nothing.
+                    self.assertFalse(os.path.exists(out))
+                    self.assertFalse(os.path.exists(os.path.join(work, "no-such-folder")))
+
+    def test_only_session_folders_created_during_the_run_are_searched_and_collected(self):
+        """Without codeninja: the scenario's own bookkeeping over a state folder an earlier run used."""
+        work = self.make_dir("cn-e2e-state-unit-")
+        state, auth = self.make_state(work)
+        out = os.path.join(work, "out")
+        run = scenario.Scenario(scenario.parse_args(["smoke", "--out", out, "--state-home", state]))
+
+        self.assertEqual(run.state_home, os.path.realpath(state))
+        self.assertEqual(run.env["XDG_STATE_HOME"], os.path.realpath(state))
+        # HOME and the config folder stay isolated under --out.
+        self.assertEqual(run.env["HOME"], os.path.join(out, "home"))
+        self.assertEqual(run.env["XDG_CONFIG_HOME"], os.path.join(out, "home", ".config"))
+        self.assertEqual(run.session_folders(), [])
+        self.assertIsNone(run.find_session_id())
+
+        sid = "22222222-2222-2222-2222-222222222222"
+        created = os.path.join(state, "codeninja", "sessions", "this-run")
+        os.makedirs(created)
+        for name in (f"{sid}.jsonl", f"{sid}.log.jsonl", "auth.json"):
+            with open(os.path.join(created, name), "w", encoding="utf-8") as f:
+                f.write("{}\n")
+
+        self.assertEqual(run.session_folders(), [created])
+        self.assertEqual(run.find_session_id(), sid)
+        found, artifacts = run.collect()
+        self.assertEqual(found, sid)
+        self.assertEqual(artifacts["files"], [f"{sid}.jsonl", f"{sid}.log.jsonl"])
+        self.assertEqual(sorted(os.listdir(os.path.join(out, "sessions"))), [f"{sid}.jsonl", f"{sid}.log.jsonl"])
+        self.assert_no_credentials(out)
+        self.assertTrue(os.path.isfile(auth))
+
+    def test_host_codex_home_never_reaches_the_scenario(self):
+        """A host CODEX_HOME would win over the isolated ~/.codex and hand over the host's Codex CLI sign-in."""
+        work = self.make_dir("cn-e2e-codex-home-")
+        state = os.path.join(work, "state")
+        os.makedirs(state)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": os.path.join(work, "host-codex")}):
+            for index, extra in enumerate(([], ["--state-home", state])):
+                with self.subTest(extra=extra):
+                    out = os.path.join(work, f"out-{index}")
+                    run = scenario.Scenario(scenario.parse_args(["smoke", "--out", out] + extra))
+                    self.assertNotIn("CODEX_HOME", run.env)
+                    self.assertEqual(run.env["HOME"], os.path.join(out, "home"))
+
+    def test_isolated_state_home_collects_every_session_folder(self):
+        """Without --state-home nothing changes: the state folder is new, so no folder counts as older."""
+        work = self.make_dir("cn-e2e-state-default-")
+        out = os.path.join(work, "out")
+        run = scenario.Scenario(scenario.parse_args(["smoke", "--out", out]))
+        self.assertEqual(run.state_home, os.path.join(out, "home", ".local", "state"))
+        self.assertEqual(run.older_session_folders, set())
+        folder = os.path.join(run.sessions_root(), "p")
+        os.makedirs(folder)
+        self.assertEqual(run.session_folders(), [folder])
+
+    def test_run_with_state_home_uses_it_and_keeps_older_sessions_and_auth_json_out(self):
+        require_codeninja()
+        work = self.make_dir("cn-e2e-state-run-")
+        state, auth = self.make_state(work)
+        with open(auth, "rb") as f:
+            auth_before = f.read()
+        out = os.path.join(work, "out")
+        provider = FakeProvider(work, full_flow_script(os.path.join(out, "repo")))
+        self.addCleanup(provider.stop)
+
+        proc = run_scenario(["run", "--out", out, "--state-home", state,
+                             "--settings", provider.settings(os.path.join(work, "settings.json")),
+                             "--prompt", FIRST_PROMPT, "--resume-prompt", RESUME_PROMPT,
+                             "--settle", "0.5", "--turn-timeout", "120"])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        with open(os.path.join(out, "result.json"), encoding="utf-8") as f:
+            result = json.load(f)
+        self.assertTrue(result["ok"], json.dumps(result["steps"], indent=2))
+        self.assertEqual(result["exit_codes"], [0, 0])
+        self.assertEqual(result["state_home"], os.path.realpath(state))
+        sid = result["session_id"]
+        self.assertTrue(sid)
+        self.assertNotEqual(sid, OLDER_SESSION)
+
+        # The run used the given state folder: its sessions are there, in a folder created during the run, and the
+        # isolated state folder under --out holds none.
+        sessions_root = os.path.join(state, "codeninja", "sessions")
+        created = [d for d in os.listdir(sessions_root) if d != "older-project"]
+        self.assertEqual(len(created), 1, created)
+        self.assertTrue(os.path.isfile(os.path.join(sessions_root, created[0], f"{sid}.jsonl")))
+        self.assertFalse(os.path.exists(os.path.join(out, "home", ".local", "state", "codeninja")))
+
+        # --out holds only this run's sessions and no auth.json.
+        collected = sorted(os.listdir(os.path.join(out, "sessions")))
+        self.assertEqual(collected, sorted(result["artifacts"]["files"]))
+        self.assertIn(f"{sid}.jsonl", collected)
+        self.assertTrue(all(name.startswith(sid + ".") for name in collected), collected)
+        self.assert_no_credentials(out)
+
+        # The state folder's own files are untouched.
+        with open(auth, "rb") as f:
+            self.assertEqual(f.read(), auth_before)
+        self.assertEqual(sorted(os.listdir(os.path.join(sessions_root, "older-project"))),
+                         sorted(["auth.json", f"{OLDER_SESSION}.jsonl", f"{OLDER_SESSION}.log.jsonl"]))
+        self.assertTrue(success_signal.check_run(out)["pass"])
+
+
+# ---------------------------------------------------------------------------------------------------------------
 class ErrorRowTests(TempDirTestCase):
     def run_with_provider(self, responses, *extra):
         work = self.make_dir("cn-e2e-err-")

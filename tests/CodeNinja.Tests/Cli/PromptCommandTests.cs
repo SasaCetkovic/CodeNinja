@@ -17,7 +17,7 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class PromptCommandTests : IDisposable
 {
-    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "qwen"];
+    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "openai", "qwen"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-prompt-cmd-").FullName;
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -236,7 +236,7 @@ public sealed class PromptCommandTests : IDisposable
             Assert.Equal(2, result.ExitCode);
             var line = Assert.Single(result.Stderr.Split('\n'), l => l.Contains("Unknown prompt variant", StringComparison.Ordinal));
             Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {ProjectPrompts} or {UserPrompts}, and no shipped " +
-                "prompt of that name (shipped: deepseek, glm, kimi, qwen)", line);
+                "prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)", line);
             Assert.DoesNotContain("Unhandled exception", result.Stderr);
             Assert.DoesNotContain("   at ", result.Stderr);
         }
@@ -266,7 +266,7 @@ public sealed class PromptCommandTests : IDisposable
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Unknown prompt variant 'x_]0;t__': no x_]0;t__.md in {ProjectPrompts} or {UserPrompts}, and no shipped " +
-            "prompt of that name (shipped: deepseek, glm, kimi, qwen)\n", result.Stderr);
+            "prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)\n", result.Stderr);
         Assert.DoesNotContain('\u001b', result.Stderr);
         Assert.DoesNotContain('\u202e', result.Stderr);
         Assert.Empty(systemMessages);
@@ -286,6 +286,7 @@ public sealed class PromptCommandTests : IDisposable
             "deepseek  built-in  missing\n" +
             "glm       built-in  missing\n" +
             "kimi      built-in  missing\n" +
+            "openai    built-in  missing\n" +
             "qwen      built-in  missing\n",
             result.Stdout);
         Assert.StartsWith($"warning: cannot write prompt folder '{UserPrompts}': ", result.Stderr);
@@ -348,6 +349,7 @@ public sealed class PromptCommandTests : IDisposable
             "deepseek  user    unedited\n" +
             "glm       user    unedited\n" +
             "kimi      user    unedited\n" +
+            "openai    user    unedited\n" +
             "qwen      user    unedited\n",
             before.Stdout);
 
@@ -395,6 +397,7 @@ public sealed class PromptCommandTests : IDisposable
             "glm       user     unedited\n" +
             "gpt       user     added\n" +
             "kimi      user     edited, shipped default changed since the edit\n" +
+            "openai    user     unedited\n" +
             "qwen      user     unedited\n" +
             "team      project  missing\n",
             list.Stdout);
@@ -500,7 +503,7 @@ public sealed class PromptCommandTests : IDisposable
         var result = Run("prompt", "reset", "gpt");
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Equal("'gpt' is not a shipped prompt; shipped: deepseek, glm, kimi, qwen\n", result.Stderr);
+        Assert.Equal("'gpt' is not a shipped prompt; shipped: deepseek, glm, kimi, openai, qwen\n", result.Stderr);
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace CodeNinja.Prompts;
 
 /// <summary>
-/// The shipped tier of the prompt variants (glm, deepseek, kimi, qwen): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
+/// The shipped tier of the prompt variants (glm, deepseek, kimi, qwen, openai): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
 /// resources, and nothing else. Each variant is short, states strict tool-use rules, and includes an explicit
 /// response-language directive. <see cref="PromptLibrary"/> layers the user and project copies over this tier.
 /// Also owns the prompt-name rule every tier shares.

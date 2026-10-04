@@ -133,6 +133,22 @@ public partial class Repl : IDisposable, IAsyncDisposable
     public ISet<string> SessionCallIds => _sessionCallIds;
 
     /// <summary>
+    /// Why <paramref name="profile"/> cannot be used for want of a ChatGPT sign-in: null when it does not sign its
+    /// requests with one (<c>provider.auth: "chatgpt"</c>), or when <paramref name="signIn"/> can be tried
+    /// (<see cref="ChatGptSignIn.FindProblem"/>). It reads the credential files and nothing else: no network, no
+    /// refresh, no write. A missing sign-in is treated wherever an unset <c>${VAR}</c> key is.
+    /// </summary>
+    public static ChatGptSignInException? SignInProblem(Profile profile, Func<ChatGptSignIn> signIn)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(signIn);
+        return ProtocolClientSupport.UsesChatGptSignIn(profile) ? signIn().FindProblem() : null;
+    }
+
+    /// <summary><see cref="SignInProblem(Profile, Func{ChatGptSignIn})"/> against this REPL's one sign-in.</summary>
+    private ChatGptSignInException? SignInProblem(Profile profile) => SignInProblem(profile, () => _chatGptSignIn.Value);
+
+    /// <summary>
     /// The default provider client, and the one place that picks the protocol client: a <see cref="ResponsesClient"/>
     /// for a profile whose <c>protocol</c> is <c>responses</c> (ignoring case), and a <see cref="ChatCompletionsClient"/>
     /// for every other value. The client owns (and disposes) its <see cref="HttpClient"/> and synthesizes ids against
@@ -186,6 +202,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// unless <c>_settings.Jev.Enabled</c> is <c>true</c>.</param>
     /// <param name="prompts">The prompt library every prefix build resolves the variant through, read fresh each time.
     /// Null means <see cref="PromptLibrary.BuiltIn"/>: the shipped text only, so no prompt folder is read.</param>
+    /// <param name="chatGptSignIn">The one ChatGPT sign-in of this REPL: its default clients sign their requests with it,
+    /// and resume, <c>/profile</c>, child resolution and the sub-agent route candidates check it
+    /// (<see cref="SignInProblem(Profile)"/>). Null means <see cref="ChatGptSignIn.CreateDefault"/>, made when the first
+    /// profile that needs it is used, with its warnings on the terminal's error output.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -208,7 +228,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         IChildRouter? childRouter = null,
         McpConnections? mcpConnections = null,
         IJevClient? jevClient = null,
-        PromptLibrary? prompts = null)
+        PromptLibrary? prompts = null,
+        ChatGptSignIn? chatGptSignIn = null)
         : this(
             projectRoot,
             settings,
@@ -234,7 +255,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             repoMapFailure: null,
             ownsMcpConnections: mcpConnections == null,
             jevClient: jevClient,
-            prompts: prompts)
+            prompts: prompts,
+            chatGptSignIn: chatGptSignIn)
     {
     }
 
@@ -263,7 +285,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         Exception? repoMapFailure,
         bool ownsMcpConnections,
         IJevClient? jevClient,
-        PromptLibrary? prompts)
+        PromptLibrary? prompts,
+        ChatGptSignIn? chatGptSignIn)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -286,7 +309,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _jevDecisions = jevClient != null
             ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
             : JevDecisions.Create(_settings, _mcpDiagnostics);
-        _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings);
+        // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
+        _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
         _skillHinter = new JevSkillHinter(_jevDecisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
         _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
@@ -294,10 +318,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
         _prompts = prompts ?? PromptLibrary.BuiltIn;
 
-        // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's), made
-        // when the first profile that needs it gets its client. Its warnings go to the terminal's error output.
+        // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
+        // for every sign-in check. Unless the caller passed one, it is made when the first profile that needs it is
+        // used, and its warnings go to the terminal's error output.
         _chatGptSignIn = new Lazy<ChatGptSignIn>(
-            () => ChatGptSignIn.CreateDefault(line => _terminal.WriteError(DisplayText.Safe(line))));
+            () => chatGptSignIn ?? ChatGptSignIn.CreateDefault(line => _terminal.WriteError(DisplayText.Safe(line))));
         _clientFactory = sessionClientFactory
             ?? (clientFactory != null
                 ? (p, _) => clientFactory(p)
@@ -395,7 +420,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary>
     /// Asynchronously creates and initializes a <see cref="Repl"/> instance, establishing MCP connections
     /// and composing tools without synchronous constructor blocking (DW-65). <paramref name="prompts"/> is as for the
-    /// constructor: null means the shipped prompt text only.
+    /// constructor: null means the shipped prompt text only. <paramref name="chatGptSignIn"/> is as for the constructor too.
     /// </summary>
     public static async Task<Repl> CreateAsync(
         string projectRoot,
@@ -419,7 +444,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         IChildRouter? childRouter = null,
         McpConnections? mcpConnections = null,
         IJevClient? jevClient = null,
-        PromptLibrary? prompts = null)
+        PromptLibrary? prompts = null,
+        ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -494,7 +520,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 repoMapFailure: repoMapFailure,
                 ownsMcpConnections: ownsConnections,
                 jevClient: jevClient,
-                prompts: prompts);
+                prompts: prompts,
+                chatGptSignIn: chatGptSignIn);
         }
         catch (Exception ex)
         {
@@ -1054,6 +1081,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         try
         {
             resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
+            if (SignInProblem(resolved) is { } signInProblem) throw signInProblem;
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text,
                 prompts: _prompts);
             prefix = PromptAssembler.BuildStablePrefix(parts);
@@ -1360,6 +1388,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
             catch (Exception ex)
             {
                 _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
+                return false;
+            }
+
+            if (SignInProblem(profile) is { } signInProblem)
+            {
+                _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {DisplayText.Safe(signInProblem.Message)}");
                 return false;
             }
 

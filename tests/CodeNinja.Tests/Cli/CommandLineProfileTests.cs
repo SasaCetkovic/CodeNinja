@@ -534,9 +534,12 @@ public sealed class CommandLineProfileTests : IDisposable
         string[] sub = ProfileBlock(result.Stdout, "  - sub:");
         Assert.Contains("      Provider Auth: chatgpt", sub);
         Assert.Contains("      Protocol: responses", sub);
-        // Between the key line and the protocol line, like the other provider lines.
-        Assert.Equal(Array.IndexOf(sub, "      Provider Auth: chatgpt") + 1, Array.IndexOf(sub, "      Protocol: responses"));
-        Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - keyed:"), line => line.Contains("Provider Auth", StringComparison.Ordinal));
+        // Between the key line and the protocol line, like the other provider lines; Story 14.3 puts the line that
+        // names the sign-in command directly after it.
+        Assert.Equal(Array.IndexOf(sub, "      Provider Auth: chatgpt") + 1, Array.IndexOf(sub, "      Needs: codeninja login chatgpt"));
+        Assert.Equal(Array.IndexOf(sub, "      Provider Auth: chatgpt") + 2, Array.IndexOf(sub, "      Protocol: responses"));
+        Assert.DoesNotContain(ProfileBlock(result.Stdout, "  - keyed:"),
+            line => line.Contains("Provider Auth", StringComparison.Ordinal) || line.Contains("Needs:", StringComparison.Ordinal));
         AssertSafeLines(result.Stdout);
     }
 

@@ -79,6 +79,7 @@ Subcommands and options:
 | `--codeninja CMD` | command that starts CodeNinja, split with shlex (default `$CODENINJA_CMD`, else `codeninja`) |
 | `--profile NAME` | passed to codeninja as `--profile` |
 | `--settings FILE` | copied to the isolated user settings |
+| `--state-home DIR` | an existing XDG state folder used as `XDG_STATE_HOME` instead of the isolated one, so a sign-in made there beforehand is found (see [ChatGPT sign-in](#a-run-with-a-chatgpt-sign-in)); a missing folder is a usage error |
 | `--fixture DIR` | fixture repository (default `../fixture` next to the harness) |
 | `--mode ask\|plan\|edit` | mode of the first session (default `plan`) |
 | `--turn-timeout S` | seconds to wait for each prompt (default 900) |
@@ -99,7 +100,34 @@ Every scenario copies the fixture to `<out>/repo` (without `bin/`, `obj/`, `.git
 into `<out>/home`, so host user settings, skills and hooks never take part. `NUGET_PACKAGES` is preserved (its value,
 else `<real home>/.nuget/packages`) so builds inside the scenario reuse the package cache. `CLAUDE_PROJECT_DIR`,
 `CODENINJA_PROJECT_ROOT` and the git repository overrides (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
-`GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR`) are removed so nothing can target the host project. Other variables, including API keys, are passed through.
+`GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR`) are removed so nothing can target the host project. `CODEX_HOME` is removed
+too: CodeNinja prefers it over `~/.codex`, so a host value would let a scenario reuse the host's Codex CLI sign-in.
+Other variables, including API keys, are passed through.
+
+`--state-home DIR` is the one exception to the isolation: `XDG_STATE_HOME` is then `DIR`, an existing folder, while
+`HOME` and `XDG_CONFIG_HOME` stay under `<out>/home`. The run's sessions are written under
+`DIR/codeninja/sessions`. Session folders that were already there before the run are ignored: they are neither
+searched for the session id nor copied. So `<out>/sessions` holds only this run's sessions, and `DIR`'s `auth.json`
+is never copied into `<out>`. CodeNinja names a session folder after the project path (`<out>/repo`), so two runs on
+the same `DIR` need different `--out` paths; otherwise the second run's sessions land in a folder that counts as
+older, and its `session-file` step fails saying so. `result.json` records the folder as `state_home` (`null` without
+the option).
+
+### A run with a ChatGPT sign-in
+
+The built-in `chatgpt/gpt-6.1-sol` profile has no API key: it needs a ChatGPT sign-in, which lives in the state
+folder (`$XDG_STATE_HOME/codeninja/auth.json`). An isolated scenario has an empty state folder, so CodeNinja would
+exit with code 2 (`Cannot use profile 'chatgpt/gpt-6.1-sol': not signed in to ChatGPT; run codeninja login chatgpt`).
+Sign in first, into a folder that outlives the container, with `XDG_STATE_HOME` set to it
+(`codeninja login chatgpt --device`), and hand that folder to the scenario with `--state-home`. In the container the
+folder is a mounted volume, and the output folder is mounted at a path that differs between invocations, for the
+reason given under [Isolation](#isolation). Outside the container the same works with
+`XDG_STATE_HOME=DIR codeninja login chatgpt --device` and `--state-home DIR`.
+
+The exact commands (sign-in, scenario, verifier, sign-out) are in
+[docs/model-profiles.md](../../docs/model-profiles.md#the-live-run-prepared), and only there. This run has not been
+made yet: the profile is unverified against the live service, and the run is owed by the operator. The same section
+has the profile's sources, what is unverified and what to read when the run fails.
 
 ### Artifacts
 
@@ -115,7 +143,7 @@ else `<real home>/.nuget/packages`) so builds inside the scenario reuse the pack
   sessions/              copied session folder: <id>.jsonl (root session), <id>.<n>.jsonl (sub-agent
                          transcripts), <id>.log.jsonl (diagnostics log)
   repo/                  the fixture copy the scenario ran in (inspect the agent's changes here)
-  home/                  the isolated HOME / XDG folders
+  home/                  the isolated HOME / XDG folders (with --state-home, the state folder is elsewhere)
 ```
 
 Steps of `run`: `startup`, `plan-offer`, `edit-turn`, `exit`, `session-file`, `resume`, `resume-turn` (with
@@ -211,7 +239,9 @@ Nth `POST …/chat/completions`, records every request body to a JSONL file, sup
 answers HTTP 500 once the script is exhausted. They cover the MCP server, the hook, `smoke`, a full `run` (plan
 `Write`, `Skill changelog`, both MCP tools, a blocked `git commit`, a review sub-agent, resume; `success_signal.py`
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
-(no plan offer, a hanging turn, a process that exits immediately, missing `--prompt`). Set `E2E_KEEP_OUT=1` to keep
+(no plan offer, a hanging turn, a process that exits immediately, missing `--prompt`), and `--state-home`: a full
+`run` on a state folder that already holds a dummy `auth.json` and an older session folder, neither of which may
+reach `--out`, and a missing folder as a usage error. Set `E2E_KEEP_OUT=1` to keep
 their output folders. The tests that need the tool fail (they are not skipped) when `codeninja` is not on `PATH` and
 `CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even `0`) skips them whether or not the
 tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).

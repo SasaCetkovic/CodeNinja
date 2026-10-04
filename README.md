@@ -45,6 +45,16 @@ with `--profile <name>`; `codeninja profiles` lists them. Each model request is 
 session diagnostics log, with token and cached-token counts. See [docs/model-profiles.md](docs/model-profiles.md)
 for each profile's settings, the provider findings, the tuning runs and how to reproduce them.
 
+One more built-in profile, `chatgpt/gpt-6.1-sol`, runs on a ChatGPT subscription instead of an API key: it speaks
+[the `responses` protocol](#the-responses-protocol), signs its requests with the
+[ChatGPT sign-in](#sign-in-with-chatgpt) and uses the `openai` [prompt](#prompts). Sign in once with
+`codeninja login chatgpt`, then pass `--profile chatgpt/gpt-6.1-sol`. It has no alias, and the default profile stays
+`GLM-5.3`. **The profile is not yet verified against the live service**: the test environment has no ChatGPT
+subscription, so it has only run against recorded streams. In particular, the Codex CLI drives this model in a
+different request shape than CodeNinja sends; see
+[docs/model-profiles.md](docs/model-profiles.md#the-chatgpt-subscription-profile) for the fields, their sources and
+what is unverified.
+
 Three request features are verified only on Fireworks, Together and Moonshot's `api.moonshot.ai`:
 `stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content`. They are
 unverified on the Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints
@@ -87,6 +97,11 @@ every field, not only `extras`. For the default profile:
 [`/context`, the context meter and its warning](#context) use it. Because the override replaces the whole profile, an
 override without `contextWindow` has none, and its fill is shown without percentages.
 
+`loopLimit` is an optional profile field, a positive integer; any other value is a settings error that names the file
+and the key, with exit code 2. **Nothing enforces it yet.** A later release adds the behaviour and the value for the
+other built-in profiles; until then CodeNinja only loads it, validates it and prints it as `Loop Limit: <n>` in
+`codeninja profiles`. Only the built-in `chatgpt/gpt-6.1-sol` profile sets it (`3`).
+
 Profile names match case-insensitively, so this also covers `--profile glm-5.3`. `deepseek-flash` and `kimi-k3` are
 separate names, not other spellings: a `DeepSeek-V4.1-Flash` or `Kimi K3` override leaves them on the built-in
 profile unless you define them too. The fields of every built-in profile are in
@@ -115,8 +130,10 @@ runs on Chat Completions. Adding `"auth": "chatgpt"` under `provider` signs each
 
 `chatgpt` is the only `provider.auth` value. It needs `protocol: "responses"` in the same profile and replaces the
 API key, so the profile sets neither `apiKey` nor `provider.apiKey`. Any other value or combination is a settings
-error that names the file and the key, with exit code 2. `codeninja profiles` prints the value as `Provider Auth`.
-Without `provider.auth`, a `responses` profile signs with its API key, like a Chat Completions profile.
+error that names the file and the key, with exit code 2. `codeninja profiles` prints the value as `Provider Auth`,
+followed by the line `Needs: codeninja login chatgpt`; the listing reads no credentials, so the line is there whether
+or not you are signed in. Without `provider.auth`, a `responses` profile signs with its API key, like a Chat
+Completions profile.
 
 What a `responses` profile sends:
 
@@ -138,7 +155,9 @@ unchanged on the next request, which is what lets the model keep its reasoning a
 `--resume`. It goes back only to the provider, model and protocol that produced it: after `/profile` or
 `--resume --profile` with another one, the request carries none of it. The readable reasoning summary is shown in the
 terminal and is never sent back. A network error, a 429 or a 500–504 is retried only until the response starts; an
-HTTP 401 on a `chatgpt` profile ends the turn with `; run codeninja login chatgpt`, as does a missing sign-in.
+HTTP 401 on a `chatgpt` profile ends the turn with `; run codeninja login chatgpt`, as does a sign-in that goes
+missing, or can no longer be refreshed, while the session runs. A sign-in that is missing when the session starts
+stops it earlier (see [Sign in with ChatGPT](#sign-in-with-chatgpt)).
 
 This protocol is tested against recorded streams only and is not yet verified against the live service. The values
 most likely to need a change there are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`.
@@ -147,9 +166,11 @@ its own name.
 
 ### Prompts
 
-A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships four, `deepseek`,
-`glm` (the default when `promptVariant` is missing or blank), `kimi` and `qwen`, and reads each one as a
-`<name>.md` file. The first of these that exists wins:
+A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships five, `deepseek`,
+`glm` (the default when `promptVariant` is missing or blank), `kimi`, `openai` and `qwen`, and reads each one as a
+`<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile: the same tool and language rules as
+the others, plus one for OpenAI models, to edit files only with `Edit` and `Write` and run commands only with `Bash`,
+because CodeNinja has no patch tool, no other shell tool and no plan-update tool. The first of these that exists wins:
 
 1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
 2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
@@ -171,7 +192,7 @@ To add a variant for another model, create `<name>.md` in the user or project fo
 stops CodeNinja before the session starts, with exit code 2:
 
 ```text
-Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: deepseek, glm, kimi, qwen)
+Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)
 ```
 
 The prompt is read when a session starts or is resumed, at a `/profile` switch, and when a fresh sub-agent starts. A
@@ -201,9 +222,33 @@ warning: Signing in with ChatGPT isn't officially supported for third-party tool
 
 A profile uses the sign-in when it sets `"auth": "chatgpt"` under `provider` and `"protocol": "responses"` (see
 [the `responses` protocol](#the-responses-protocol)). Each of its requests asks for the current token first, so a
-token that is about to expire is refreshed in the middle of a session. Without a usable sign-in, the turn fails
-with `not signed in to ChatGPT; run codeninja login chatgpt` and no request is sent. No built-in profile uses the
-sign-in yet; that comes in a later release.
+token that is about to expire is refreshed in the middle of a session. The built-in `chatgpt/gpt-6.1-sol` profile
+is such a profile.
+
+For these profiles the sign-in takes the place of the API key, so a missing sign-in is treated like an unset
+`${VAR}` key. CodeNinja checks for one from the credential files alone, with no network request, no refresh and no
+write. The check passes when CodeNinja's own credentials exist, even expired ones, because the first request can
+refresh them, or when a Codex CLI sign-in is usable and has not expired. Otherwise:
+
+- **Starting a session** (interactive or `--prompt`) prints one line on stderr and exits with code 2, before any MCP
+  server starts and before any request:
+
+  ```text
+  Cannot use profile 'chatgpt/gpt-6.1-sol': not signed in to ChatGPT; run codeninja login chatgpt
+  ```
+
+  The text after the colon says why when a Codex sign-in is the reason: it is kept in the OS keyring, its file is
+  unusable, or it has expired (`…; run codeninja login chatgpt or refresh the sign-in through the Codex CLI`).
+- **`--resume` and `/resume`** of a session on such a profile print the same `Cannot use profile '<name>': …` line.
+  `--resume` exits with code 2; `/resume` keeps the current session.
+- **`/profile <name>`** prints `Cannot switch to profile '<name>': …` and keeps the current profile.
+- **An `Agent` call** whose child would run on such a profile returns `error: <message>` to the model, and no child
+  starts.
+- **Jev's `subagent.route`** is not offered the profile as a candidate, so a sub-agent is never routed to a profile
+  that cannot work.
+
+A sign-in that goes missing while the session runs, or an expired one whose refresh fails, fails the turn instead:
+the error says what is wrong and ends in `; run codeninja login chatgpt`, and no request is sent.
 
 | Command | What it does | Exit codes |
 |---|---|---|
@@ -901,7 +946,7 @@ Inspect the delegated change and report actionable findings with evidence.
 
 Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, and `effort`. `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
 
-Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error. With no resolvable configured profiles, or a single one with no default `reasoningEffort` (nothing to choose), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
+Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that needs a ChatGPT sign-in nobody made, is not a resolvable profile for the router. With no resolvable configured profiles, or a single one with no default `reasoningEffort` (nothing to choose), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
 
 Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, prints a warning to stderr (and logs an `agent-warning` diagnostic) at startup and on resume, naming the type, its file and the unknown tool or skill. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 
