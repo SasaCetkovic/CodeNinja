@@ -17,6 +17,11 @@ namespace CodeNinja.Cli;
 /// and trailing lines are set aside, a line-level Myers diff finds a shortest edit script for the rest; when that needs
 /// more than <see cref="MaxEditDistance"/> deleted and added lines, every remaining old line is shown deleted and every
 /// new one added instead. Within a change, deleted lines come before added ones.
+/// <para>
+/// The diff is for display, so its cost is bounded: when the two texts together have more than
+/// <see cref="MaxInputLines"/> lines or more than <see cref="MaxInputChars"/> characters, there are no hunks. That check
+/// comes before the texts are split, so an input over the budget costs no line arrays, edit script or hunks.
+/// </para>
 /// </remarks>
 public static class UnifiedDiff
 {
@@ -25,6 +30,15 @@ public static class UnifiedDiff
     /// <summary>The largest edit distance the Myers search looks for before it falls back to replacing the middle.</summary>
     public const int MaxEditDistance = 2000;
 
+    /// <summary>
+    /// The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
+    /// line without one.
+    /// </summary>
+    public const int MaxInputLines = 40_000;
+
+    /// <summary>The most characters of both texts together that are diffed.</summary>
+    public const int MaxInputChars = 2_097_152;
+
     public const string NoNewlineMarker = "\\ No newline at end of file";
 
     private enum Kind { Equal, Delete, Insert }
@@ -32,8 +46,9 @@ public static class UnifiedDiff
     private readonly record struct Op(Kind Kind, int Old, int New);
 
     /// <summary>
-    /// The hunk lines turning <paramref name="before"/> into <paramref name="after"/>; empty when the texts are equal or
-    /// both have no lines.
+    /// The hunk lines turning <paramref name="before"/> into <paramref name="after"/>; empty when the texts are equal,
+    /// both have no lines, or together have more than <see cref="MaxInputLines"/> lines or more than
+    /// <see cref="MaxInputChars"/> characters.
     /// </summary>
     /// <param name="before">The old text; null for a new file, which diffs like an empty one.</param>
     /// <param name="after">The new text.</param>
@@ -41,7 +56,9 @@ public static class UnifiedDiff
     {
         ArgumentNullException.ThrowIfNull(after);
         before ??= string.Empty;
-        if (string.Equals(before, after, StringComparison.Ordinal))
+        if (string.Equals(before, after, StringComparison.Ordinal) ||
+            (long)before.Length + after.Length > MaxInputChars ||
+            LineCount(before) + LineCount(after) > MaxInputLines)
         {
             return [];
         }
@@ -51,6 +68,12 @@ public static class UnifiedDiff
         var ops = Script(oldLines, newLines);
         return Hunks(ops, oldLines, newLines);
     }
+
+    /// <summary>
+    /// The number of lines <see cref="SplitLines"/> gives, without splitting.
+    /// </summary>
+    private static int LineCount(string text) =>
+        text.AsSpan().Count('\n') + (text.Length > 0 && text[^1] != '\n' ? 1 : 0);
 
     /// <summary>
     /// Splits text into lines that keep their <c>\n</c>; only the last line can lack one.

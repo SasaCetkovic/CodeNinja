@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
@@ -92,19 +93,21 @@ public sealed class ReplDiffTests : IDisposable
             }
         });
 
-    private static Settings CreateSettings() => new(
+    private static Settings CreateSettings(HookSettings? hooks = null) => new(
         DefaultProfile: "p",
         Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
             ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
         },
         Tools: new ToolSettings(MaxIterations: 10),
+        Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""));
 
+    /// <remarks>Hooks run for real, as <c>bash -c</c> in the project root.</remarks>
     private Repl CreateRepl(Func<Profile, IChatClient> clients, TextReader input, AgentMode mode = AgentMode.Edit,
-        bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null)
+        bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null, HookSettings? hooks = null)
     {
-        var settings = CreateSettings();
+        var settings = CreateSettings(hooks);
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return new Repl(Project, settings, settings.Profiles!["p"], terminal, clients, sessionFolder: Sessions,
             profileName: "p", initialMode: mode, deferRepoMap: deferRepoMap,
@@ -112,8 +115,8 @@ public sealed class ReplDiffTests : IDisposable
     }
 
     private Repl CreateRepl(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
-        bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null) =>
-        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), input, mode, deferRepoMap, stdout, stderr);
+        bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null, HookSettings? hooks = null) =>
+        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), input, mode, deferRepoMap, stdout, stderr, hooks);
 
     private static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n')
@@ -296,6 +299,58 @@ public sealed class ReplDiffTests : IDisposable
             Walk(doc.RootElement);
         }
         return builder.ToString();
+    }
+
+    /// <summary>The <c>tool</c> messages of a request body, by call id.</summary>
+    private static Dictionary<string, string> ToolResults(string body)
+    {
+        using var request = JsonDocument.Parse(body);
+        return request.RootElement.GetProperty("messages").EnumerateArray()
+            .Where(m => m.GetProperty("role").GetString() == "tool")
+            .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString()!);
+    }
+
+    // DW-169: the live diff shows the tool's own change, read before PostToolUse runs; /diff shows the working tree as a
+    // PostToolUse hook rewrote it.
+    [Fact]
+    public async Task LiveDiffShowsTheToolsOwnChangeAndDiffShowsWhatAPostToolUseHookWrote()
+    {
+        InitRepository();
+        string a = Path.Combine(Project, "a.txt");
+        string created = Path.Combine(Project, "new.txt");
+        var hooks = new HookSettings(PostToolUse:
+        [
+            new("Edit", [new(Command: "printf 'formatted\\n' >> a.txt")]),
+            new("Write", [new(Command: "printf 'formatted\\n' >> new.txt")])
+        ]);
+        var handler = new ScriptedHandler(
+            [ToolCall("e1", "Edit", new { file_path = a, old_string = "two", new_string = "TWO" })],
+            [ToolCall("w1", "Write", new { file_path = created, content = "brand new\n" })],
+            [Content("done")]);
+        int before = 0, after = 0;
+        var input = new ScriptedInput("go", () => { before = _stdout.ToString().Length; }, "/diff",
+            () => { after = _stdout.ToString().Length; }, "/exit");
+        using var repl = CreateRepl(handler, input, hooks: hooks);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        string live = _stdout.ToString()[..before];
+        Assert.Equal(
+            ["Edit a.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three",
+             "Write new.txt", "  @@ -0,0 +1 @@", "  +brand new"],
+            Lines(live).Where(line => Regex.IsMatch(line, "^(Edit|Write) |^  ")));
+        Assert.DoesNotContain("formatted", live);
+
+        var diff = Lines(_stdout.ToString()[before..after]);
+        Assert.Equal(["diff --git a/a.txt b/a.txt", "diff --git a/new.txt b/new.txt"], DiffHeaders(diff));
+        Assert.Contains("+TWO", diff);
+        Assert.Contains("+brand new", diff);
+        Assert.Equal(2, diff.Count(line => line == "+formatted"));
+
+        Assert.Equal("one\nTWO\nthree\nformatted\n", File.ReadAllText(a));
+        Assert.Equal("brand new\nformatted\n", File.ReadAllText(created));
+        Assert.Equal($"The file {a} has been updated (1 replacement).", ToolResults(handler.Bodies[1])["e1"]);
+        Assert.Equal($"File created successfully at: {created}", ToolResults(handler.Bodies[2])["w1"]);
     }
 
     /// <summary>The first session edits <c>a.txt</c> with a turn and exits; its id is returned.</summary>

@@ -13,15 +13,16 @@ namespace CodeNinja.Tools;
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
 /// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
 /// re-validate/re-gate if updatedInput → report the call as it runs (<see cref="CallStarted"/>) and, with a
-/// <see cref="CallCompleted"/> observer, read a Write/Edit target's text → invoke (with timeout) → read that target again
-/// after a non-<c>error:</c> result → check successful Write/Edit syntax →
+/// <see cref="CallCompleted"/> observer, read a Write/Edit target's text within the invoker's <see cref="DisplayReadBudget"/>
+/// → invoke (with timeout) → read that target again after a non-<c>error:</c> result → check successful Write/Edit syntax →
 /// truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
 /// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) only if PostToolUse did not block →
 /// append block reason and additionalContext → the tool's <see cref="ToolFunction.InvocationCompleted"/> → report the
 /// final result (<see cref="CallCompleted"/>), on every path.
 /// Every failure becomes a result string starting with <c>error:</c>, while gate blocks and PreToolUse hook blocks
 /// return <c>tool call blocked:</c>; nothing throws into FICC and <see cref="FunctionInvocationContext.Terminate"/> is never set.
-/// The call reports are display-only: an observer's exception is swallowed and a failed file read only drops the
+/// The call reports are display-only: an observer's exception is swallowed, and a file read that fails, is over the
+/// budget's limits or is not started because too many are still running only drops the
 /// <see cref="ToolCallCompleted.Change"/>, so observing never changes a call or its result.
 /// </summary>
 public sealed class ToolInvoker
@@ -35,6 +36,7 @@ public sealed class ToolInvoker
     private readonly HookRunner? _hookRunner;
     private readonly ISyntaxChecker _syntaxChecker;
     private readonly HookAgentIdentity? _agentIdentity;
+    private readonly DisplayReadBudget _displayReads;
 
     static ToolInvoker()
     {
@@ -52,7 +54,8 @@ public sealed class ToolInvoker
         HookRunner? hookRunner = null,
         WriteSequencer? sequencer = null,
         ISyntaxChecker? syntaxChecker = null,
-        HookAgentIdentity? agentIdentity = null)
+        HookAgentIdentity? agentIdentity = null,
+        DisplayReadBudget? displayReads = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -64,6 +67,7 @@ public sealed class ToolInvoker
         _sequencer = sequencer ?? new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
         _syntaxChecker = syntaxChecker ?? new SyntaxChecker();
         _agentIdentity = agentIdentity;
+        _displayReads = displayReads ?? DisplayReadBudget.Shared;
     }
 
     /// <summary>
@@ -104,7 +108,9 @@ public sealed class ToolInvoker
     /// <summary>
     /// Raised once per call with its final result, after the tool's <see cref="ToolFunction.InvocationCompleted"/>, on
     /// every path including cancellation (FR21). Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
-    /// target's text read before and after the tool runs. Concurrent calls raise it concurrently; exceptions are swallowed.
+    /// target's text read before and after the tool runs, within the <see cref="DisplayReadBudget"/> given to the
+    /// constructor (<see cref="DisplayReadBudget.Shared"/> by default). Concurrent calls raise it concurrently; exceptions
+    /// are swallowed.
     /// </summary>
     public event Action<ToolCallCompleted>? CallCompleted;
 
@@ -243,31 +249,6 @@ public sealed class ToolInvoker
     }
 
     /// <summary>
-    /// How long a display read of a Write/Edit target may take before it is abandoned.
-    /// </summary>
-    private static readonly TimeSpan DisplayReadTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>
-    /// Reads a file's text for display on the thread pool, bounded by <see cref="DisplayReadTimeout"/> and the call's
-    /// token, so a target that blocks in <c>open()</c> (a FIFO, a hung mount) cannot hold up the call. A failure, timeout
-    /// or cancellation returns false and only drops the diff; an abandoned read is observed and left to finish.
-    /// </summary>
-    private static async Task<(bool Ok, string? Text)> TryReadTextAsync(string path, bool missingIsNull,
-        CancellationToken cancellationToken)
-    {
-        Task<string?> read = Task.Run<string?>(() => missingIsNull && !File.Exists(path) ? null : File.ReadAllText(path));
-        try
-        {
-            return (true, await read.WaitAsync(DisplayReadTimeout, cancellationToken).ConfigureAwait(false));
-        }
-        catch
-        {
-            ObserveLater(read);
-            return (false, null);
-        }
-    }
-
-    /// <summary>
     /// Builds the PreToolUse/PostToolUse hook context. With a sub-agent identity the context carries the same five
     /// identity values as that child's SubagentStop (AD-8); without one it carries this session's id and transcript.
     /// </summary>
@@ -363,7 +344,8 @@ public sealed class ToolInvoker
                 Raise(CallStarted, new ToolCallStarted(context, function, arguments));
                 if (CallCompleted != null && EditTarget(function, arguments) is { } target)
                 {
-                    var (read, before) = await TryReadTextAsync(target, missingIsNull: true, cancellationToken).ConfigureAwait(false);
+                    var (read, before) = await _displayReads.TryReadTextAsync(target, missingIsNull: true, cancellationToken)
+                        .ConfigureAwait(false);
                     if (read)
                     {
                         report.TargetPath = target;
@@ -377,7 +359,8 @@ public sealed class ToolInvoker
             bool succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
             if (succeeded && report?.TargetPath is { } changed)
             {
-                var (read, after) = await TryReadTextAsync(changed, missingIsNull: false, cancellationToken).ConfigureAwait(false);
+                var (read, after) = await _displayReads.TryReadTextAsync(changed, missingIsNull: false, cancellationToken)
+                    .ConfigureAwait(false);
                 if (read && after != null)
                 {
                     report.Change = new ToolFileChange(changed, report.Before, after);

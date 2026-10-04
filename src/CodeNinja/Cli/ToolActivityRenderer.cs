@@ -18,7 +18,10 @@ namespace CodeNinja.Cli;
 /// Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus"/>:
 /// sub-agent status lines, a <c>Skill</c> warning) also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
 /// is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
-/// <see cref="DisplayText.Safe"/> and are cut to <see cref="ITerminal.Width"/>; diff lines are not cut.
+/// <see cref="DisplayText.Safe"/> and are cut to <see cref="ITerminal.Width"/>; diff lines are not cut. A change over the
+/// <see cref="UnifiedDiff"/> budget (<see cref="UnifiedDiff.MaxInputLines"/>, <see cref="UnifiedDiff.MaxInputChars"/>)
+/// prints no diff and no note, the same as a change that could not be read, so a started call without an outcome line
+/// writes nothing more.
 /// </remarks>
 public sealed class ToolActivityRenderer
 {

@@ -7,6 +7,7 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Tests.Tools;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -320,6 +321,78 @@ public sealed class ReplToolActivityTests : IDisposable
         var lines = Lines(_stdout);
         Assert.Contains("Read b.txt", lines);
         AssertConsecutive(lines, "Edit a.txt", "  @@ -1 +1 @@", "  -old", "  +new");
+    }
+
+    /// <summary>The <c>tool</c> messages of a request body, by call id.</summary>
+    private static Dictionary<string, string> ToolResults(string body)
+    {
+        using var request = JsonDocument.Parse(body);
+        return request.RootElement.GetProperty("messages").EnumerateArray()
+            .Where(m => m.GetProperty("role").GetString() == "tool")
+            .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString()!);
+    }
+
+    // DW-168: a target over the display byte cap, or a change over the diff budget, prints its line and no diff, and the
+    // edits themselves are unchanged.
+    [Fact]
+    public async Task LargeTargetsPrintTheirLineWithoutADiffAndTheirEditsAreUnchanged()
+    {
+        // 1.2 MiB of two-byte characters: over the byte cap, but within UnifiedDiff's character and line budgets, so only
+        // the byte cap keeps its diff out.
+        string bigTail = new string('é', (int)(DisplayReadBudget.DefaultMaxBytes * 0.6)) + "\n";
+        string big = WriteFile("big.txt", "target\n" + bigTail);
+        Assert.True(new FileInfo(big).Length > DisplayReadBudget.DefaultMaxBytes);
+        Assert.True(2 * ("target\n" + bigTail).Length < UnifiedDiff.MaxInputChars);
+        string manyText = string.Concat(Enumerable.Range(1, 25_000).Select(i => $"line {i:D5}\n"));
+        Assert.True(manyText.Length < DisplayReadBudget.DefaultMaxBytes);
+        string many = WriteFile("many.txt", manyText);
+        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
+        var handler = new ScriptedHandler(
+            [Batch(("e1", "Edit", new { file_path = big, old_string = "target", new_string = "TARGET" }),
+                ("e2", "Edit", new { file_path = many, old_string = "line 12345", new_string = "LINE 12345" }),
+                ("e3", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" }))],
+            [Content("Done.")]);
+        using var repl = CreateRepl(handler, Interactive("edit them\n/exit\n"), AgentMode.Edit);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^Edit |^  ")).ToArray();
+        Assert.Equal(
+            ["Edit big.txt", "Edit many.txt", "Edit small.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three"],
+            activity);
+        Assert.Equal("TARGET\n" + bigTail, File.ReadAllText(big));
+        Assert.Equal(manyText.Replace("line 12345", "LINE 12345", StringComparison.Ordinal), File.ReadAllText(many));
+        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
+        Assert.Equal(new Dictionary<string, string>
+            {
+                ["e1"] = $"The file {big} has been updated (1 replacement).",
+                ["e2"] = $"The file {many} has been updated (1 replacement).",
+                ["e3"] = $"The file {small} has been updated (1 replacement)."
+            },
+            ToolResults(handler.Bodies[1]));
+    }
+
+    // DW-168: a Write to a FIFO waits out the shared budget's 5 s display read, which its own write then releases, and the
+    // turn goes on.
+    [Fact]
+    public async Task WriteToAFifoStillRunsAndALaterEditShowsItsDiff()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string fifo = await TestFifo.CreateAsync(Path.Combine(Project, "pipe.txt"));
+        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
+        var handler = new ScriptedHandler(
+            [ToolCall("w1", "Write", new { file_path = fifo, content = "through the pipe\n" })],
+            [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
+            [Content("Done.")]);
+        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit);
+
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
+
+        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^(Write|Edit) |^  ")).ToArray();
+        Assert.Equal(["Write pipe.txt", "Edit small.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three"], activity);
+        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
+        Assert.Equal($"The file {fifo} has been updated successfully.", ToolResults(handler.Bodies[1])["w1"]);
+        Assert.Equal($"The file {small} has been updated (1 replacement).", ToolResults(handler.Bodies[2])["e1"]);
     }
 
     [Fact]

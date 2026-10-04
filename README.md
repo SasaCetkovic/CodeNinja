@@ -457,10 +457,22 @@ context, `-`, `+` and space prefixes, and `\ No newline at end of file` where it
 headers, since the call line names the file. A new file shows as added lines, and an unchanged file prints no diff.
 A diff longer than 16 lines prints its first 16 lines and then `… N more lines`. Diff lines are not cut, and their
 control and format characters other than tab become `_`. The file is read just before the tool runs and right after
-it returns, before `PostToolUse` hooks run, so changes a hook makes afterwards, such as a formatter's, are not in the
-diff. A `Write` or `Edit` whose result a `PostToolUse` hook blocks prints its `blocked by hook:` line and then its
-diff, since the file did change. If the file cannot be read before or after the call within 5 seconds, the diff is
-left out; the call itself is never affected.
+it returns, before `PostToolUse` hooks run, so the diff shows the tool's own change: changes a hook makes afterwards,
+such as a formatter's, are not in it. [`/diff`](#session-diff) shows them, since it compares the working tree as the
+hooks left it. A `Write` or `Edit` whose result a `PostToolUse` hook blocks prints its `blocked by hook:` line and then
+its diff, since the file did change.
+
+The diff is for display only, so it has limits of its own that keep a large or blocking file from slowing a call down
+or filling memory. The diff is left out, with no line saying so, when:
+
+- the file cannot be read before or after the call within 5 seconds;
+- the file is larger than 1 MiB (1,048,576 bytes), or more than that is read from a pipe or device;
+- four of these reads are still running in the process, for example because each target is a FIFO that nothing
+  writes to: a read that times out keeps running until it finishes, and while four are running no new one starts;
+- the text before and after the call together has more than 40,000 lines or more than 2,097,152 characters.
+
+These limits only ever drop the diff: the call, its result, hooks, the transcript, what the model sees and `/diff`
+are never affected.
 
 A turn that reads a file in one round and edits it in the next prints a blank line after each round:
 
@@ -491,9 +503,10 @@ so each sits under its own call. Sub-agent `Agent <id>:` status lines are unchan
 
 In the interactive REPL, `/diff` prints everything that changed in the project since the session started, as one
 unified diff in git's format (`diff --git` headers, `---`/`+++` file headers and `@@` hunks) on stdout. It covers new,
-changed and deleted files, whoever changed them: the agent, its sub-agents, or you outside CodeNinja. Files git
-ignores (through `.gitignore`, `.git/info/exclude` or `core.excludesFile`) are left out. `/diff` takes no argument;
-with one it prints `Usage: /diff` and does nothing else.
+changed and deleted files, whoever changed them: the agent, its sub-agents, a hook (such as a `PostToolUse`
+formatter that rewrites a file after a `Write` or `Edit`), or you outside CodeNinja. Files git ignores (through
+`.gitignore`, `.git/info/exclude` or `core.excludesFile`) are left out. `/diff` takes no argument; with one it prints
+`Usage: /diff` and does nothing else.
 
 `/diff` ignores external diff tools, textconv drivers and submodule diff formats from git config (`diff.external`,
 `diff.<driver>.command`, `diff.<driver>.textconv`, `diff.submodule`) and the `GIT_EXTERNAL_DIFF` environment

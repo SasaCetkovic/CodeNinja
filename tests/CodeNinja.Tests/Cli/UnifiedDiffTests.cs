@@ -124,6 +124,46 @@ public sealed class UnifiedDiffTests
         Assert.Equal(after, Apply(before, lines));
     }
 
+    // DW-168: inputs over the line or character budget have no hunks; inputs exactly at it diff as before.
+    [Fact]
+    public void LinesOverTheBudgetHaveNoDiffAndLinesAtItDiff()
+    {
+        int half = UnifiedDiff.MaxInputLines / 2;
+        string before = Numbered(half);
+        string after = Numbered(half, i => i == 2 ? "two" : i.ToString());
+
+        Assert.Equal(["@@ -1,5 +1,5 @@", " 1", "-2", "+two", " 3", " 4", " 5"], UnifiedDiff.Lines(before, after));
+        Assert.Empty(UnifiedDiff.Lines(before, after + "extra\n"));
+        Assert.Empty(UnifiedDiff.Lines(null, Numbered(UnifiedDiff.MaxInputLines + 1)));
+        Assert.NotEmpty(UnifiedDiff.Lines(null, Numbered(UnifiedDiff.MaxInputLines)));
+    }
+
+    [Fact]
+    public void ALastLineWithoutANewlineCountsTowardTheLineBudget()
+    {
+        int half = UnifiedDiff.MaxInputLines / 2;
+        string before = Numbered(half);
+        // half - 1 full lines and one without a newline: still half lines, so the two texts are exactly at the budget.
+        string after = Numbered(half - 1) + "last";
+
+        Assert.NotEmpty(UnifiedDiff.Lines(before, after));
+        Assert.Empty(UnifiedDiff.Lines(before, Numbered(half) + "last"));
+    }
+
+    [Fact]
+    public void CharactersOverTheBudgetHaveNoDiffAndCharactersAtItDiff()
+    {
+        int half = UnifiedDiff.MaxInputChars / 2;
+        string before = new('a', half);
+        string after = new string('a', half - 1) + "b";
+
+        Assert.Equal(["@@ -1 +1 @@", "-" + before, UnifiedDiff.NoNewlineMarker, "+" + after, UnifiedDiff.NoNewlineMarker],
+            UnifiedDiff.Lines(before, after));
+        Assert.Empty(UnifiedDiff.Lines(before, after + "c"));
+        Assert.Empty(UnifiedDiff.Lines(null, new string('a', UnifiedDiff.MaxInputChars + 1)));
+        Assert.NotEmpty(UnifiedDiff.Lines(null, new string('a', UnifiedDiff.MaxInputChars)));
+    }
+
     [Fact]
     public void RandomEditsApplyBackToTheNewText()
     {

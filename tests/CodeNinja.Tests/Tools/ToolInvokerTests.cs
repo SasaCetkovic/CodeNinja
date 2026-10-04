@@ -1675,13 +1675,10 @@ public sealed class ToolInvokerTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         // Opening a FIFO for reading blocks until a writer opens it, so the display read of this Write target hangs.
-        string fifo = Path.Combine(_bashRoot, "pipe.txt");
-        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", [fifo]))
-        {
-            await mkfifo.WaitForExitAsync();
-            Assert.Equal(0, mkfifo.ExitCode);
-        }
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        string fifo = await TestFifo.CreateAsync(Path.Combine(_bashRoot, "pipe.txt"));
+        var budget = new DisplayReadBudget(TimeSpan.FromMilliseconds(200));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit },
+            displayReads: budget);
         var (started, completed) = Observe(invoker);
 
         // The call still runs once the display read times out; the abandoned read is the FIFO's reader for the write.
@@ -1694,6 +1691,156 @@ public sealed class ToolInvokerTests : IDisposable
         var done = Assert.Single(completed);
         Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
         Assert.Null(done.Change);
+        // The write released the abandoned read, which gives its slot back.
+        await TestFifo.WaitForOutstandingAsync(budget, 0);
+    }
+
+    // DW-168: display reads are bounded in bytes and in how many may still be running.
+    private ToolInvoker BudgetedInvoker(DisplayReadBudget budget) =>
+        new(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, displayReads: budget);
+
+    private FunctionInvocationContext EditContext(string file, string oldString, string newString) =>
+        Context(EditTool.Create(), "e-" + Guid.NewGuid().ToString("N"),
+            new Dictionary<string, object?> { ["file_path"] = file, ["old_string"] = oldString, ["new_string"] = newString });
+
+    [Fact]
+    public async Task CallEvents_EditOfATargetOverTheByteCapReportsNoChange()
+    {
+        var budget = new DisplayReadBudget();
+        var invoker = BudgetedInvoker(budget);
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "big.txt");
+        string rest = new string('x', (int)(budget.MaxBytes * 1.2)) + "\n";
+        File.WriteAllText(file, "target\n" + rest);
+
+        var result = await invoker.InvokeAsync(EditContext(file, "target", "TARGET"), CancellationToken.None);
+
+        Assert.Equal($"The file {file} has been updated (1 replacement).", result);
+        Assert.Equal("TARGET\n" + rest, File.ReadAllText(file));
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Equal(result, done.Result);
+        Assert.Null(done.Change);
+        Assert.Equal(0, budget.Outstanding);
+    }
+
+    [Fact]
+    public async Task CallEvents_TargetThatTheCallTakesOverTheByteCapReportsNoChange()
+    {
+        var budget = new DisplayReadBudget(maxBytes: 8);
+        var invoker = BudgetedInvoker(budget);
+        var (_, completed) = Observe(invoker);
+        string created = Path.Combine(_bashRoot, "new.txt");
+        string grown = Path.Combine(_bashRoot, "grown.txt");
+        File.WriteAllText(grown, "abc\n");
+
+        // Each target is within the cap before the call and over it after, so only the after-read refuses it.
+        var written = await invoker.InvokeAsync(Context(WriteTool.Create(), "w1",
+            new Dictionary<string, object?> { ["file_path"] = created, ["content"] = "123456789" }), CancellationToken.None);
+        var edited = await invoker.InvokeAsync(EditContext(grown, "abc", "abcdefghij"), CancellationToken.None);
+
+        Assert.Equal($"File created successfully at: {created}", written);
+        Assert.Equal($"The file {grown} has been updated (1 replacement).", edited);
+        Assert.Equal("123456789", File.ReadAllText(created));
+        Assert.Equal("abcdefghij\n", File.ReadAllText(grown));
+        Assert.Equal(2, completed.Count);
+        Assert.Equal([written, edited], completed.Select(done => (object?)done.Result));
+        Assert.All(completed, done =>
+        {
+            Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+            Assert.Null(done.Change);
+        });
+        Assert.Equal(0, budget.Outstanding);
+    }
+
+    [Fact]
+    public async Task CallEvents_EditOfATargetAtTheByteCapReportsItsChange()
+    {
+        var budget = new DisplayReadBudget();
+        var invoker = BudgetedInvoker(budget);
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "at-cap.txt");
+        // 16,384 ASCII lines of 64 bytes: exactly MaxBytes, before and after an edit of the same length. Together the two
+        // texts are also exactly UnifiedDiff.MaxInputChars, so the diff is still shown.
+        string Line(int i) => i.ToString("D5", System.Globalization.CultureInfo.InvariantCulture) + new string('.', 58) + "\n";
+        string before = string.Concat(Enumerable.Range(0, 16_384).Select(Line));
+        Assert.Equal(budget.MaxBytes, before.Length);
+        File.WriteAllText(file, before);
+
+        var result = await invoker.InvokeAsync(EditContext(file, "00100.", "ABCDE."), CancellationToken.None);
+
+        Assert.Equal($"The file {file} has been updated (1 replacement).", result);
+        string after = before.Replace("00100.", "ABCDE.", StringComparison.Ordinal);
+        var change = Assert.Single(completed).Change;
+        Assert.Equal(new ToolFileChange(file, before, after), change);
+        Assert.Equal(UnifiedDiff.MaxInputChars, change!.Before!.Length + change.After.Length);
+        var diff = UnifiedDiff.Lines(change.Before, change.After);
+        Assert.Equal("@@ -98,7 +98,7 @@", diff[0]);
+        Assert.Equal(["-" + Line(100).TrimEnd('\n'), "+ABCDE" + Line(100)[5..].TrimEnd('\n')],
+            diff.Where(line => line[0] is '-' or '+'));
+        Assert.Equal(0, budget.Outstanding);
+    }
+
+    [Fact]
+    public async Task CallEvents_BlockedDisplayReadsFillTheBudgetUntilTheirFifosOpen()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var budget = new DisplayReadBudget(TimeSpan.FromMilliseconds(200), maxOutstanding: 2);
+        var invoker = BudgetedInvoker(budget);
+        var (_, completed) = Observe(invoker);
+        // A Write that never opens its target, so a display read blocked opening a FIFO stays blocked.
+        var write = new ToolFunction(WriteTool.Name, "w", """{"type":"object"}""", "write",
+            (args, _) => Task.FromResult("wrote " + Path.GetFileName(ToolArgs.GetString(args, "file_path"))), ["file_path"]);
+        FunctionInvocationContext WriteTo(string target) =>
+            Context(write, "w-" + Path.GetFileName(target), new Dictionary<string, object?> { ["file_path"] = target });
+        var fifos = new List<string>();
+        foreach (string name in new[] { "p1.txt", "p2.txt", "p3.txt" })
+        {
+            fifos.Add(await TestFifo.CreateAsync(Path.Combine(_bashRoot, name)));
+        }
+        string small = Path.Combine(_bashRoot, "small.txt");
+        File.WriteAllText(small, "a\nb\n");
+
+        var blocked = new List<string>();
+        try
+        {
+            // Blocked: each read times out and is abandoned, and still holds its slot; each call returns its own result.
+            foreach (string fifo in fifos.Take(2))
+            {
+                var call = invoker.InvokeAsync(WriteTo(fifo), CancellationToken.None).AsTask();
+                blocked.Add(fifo);
+                Assert.Equal("wrote " + Path.GetFileName(fifo), await call.WaitAsync(TimeSpan.FromSeconds(30)));
+            }
+            Assert.Equal(2, budget.Outstanding);
+
+            // Full: no read starts, for a third FIFO or for a regular file, and neither call changes.
+            Assert.Equal("wrote p3.txt", await invoker.InvokeAsync(WriteTo(fifos[2]), CancellationToken.None));
+            Assert.Equal(2, budget.Outstanding);
+            var edited = await invoker.InvokeAsync(EditContext(small, "b", "c"), CancellationToken.None);
+            Assert.Equal($"The file {small} has been updated (1 replacement).", edited);
+            Assert.Equal("a\nc\n", File.ReadAllText(small));
+            Assert.Equal(2, budget.Outstanding);
+
+            Assert.Equal(4, completed.Count);
+            Assert.All(completed, done =>
+            {
+                Assert.True(done.Started);
+                Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+                Assert.Null(done.Change);
+            });
+        }
+        finally
+        {
+            // Released: opening each blocked FIFO for writing lets its read finish.
+            foreach (string fifo in blocked)
+            {
+                await TestFifo.ReleaseReaderAsync(fifo);
+            }
+        }
+        await TestFifo.WaitForOutstandingAsync(budget, 0);
+
+        await invoker.InvokeAsync(EditContext(small, "c", "d"), CancellationToken.None);
+        Assert.Equal(new ToolFileChange(small, "a\nc\n", "a\nd\n"), completed[^1].Change);
     }
 
     [Fact]

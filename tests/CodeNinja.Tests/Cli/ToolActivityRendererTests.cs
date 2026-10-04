@@ -213,6 +213,18 @@ public sealed class ToolActivityRendererTests : IDisposable
     }
 
     [Fact]
+    public void ChangeOverTheDiffBudgetWritesNothingMore()
+    {
+        var renderer = Renderer();
+        var call = Call("Edit", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "many.txt") });
+        string before = string.Concat(Enumerable.Range(1, UnifiedDiff.MaxInputLines / 2 + 1).Select(i => i + "\n"));
+        renderer.Started(Started(call));
+        renderer.Completed(Completed(call, "The file has been updated (1 replacement).",
+            change: new ToolFileChange("many", before, before.Replace("\n4\n", "\nfour\n"))));
+        Assert.Equal(["Edit many.txt\n"], _terminal.Activity);
+    }
+
+    [Fact]
     public void NewFileShowsAddedLines()
     {
         var renderer = Renderer();
