@@ -388,6 +388,28 @@ public sealed class ReplMcpTests : IDisposable
         await McpConnectionsTests.WaitForAsync(() => !stdio.Running); Assert.True(http.Deleted);
     }
 
+    // FR26: /context gives a connected MCP server's tool schemas their own row, between built-in tools and history.
+    [Fact]
+    public async Task ContextListsTheMcpServerBetweenBuiltInToolsAndHistory()
+    {
+        using var stdio = new StdioMcpFixture(["z.tool", "a"]);
+        var output = new StringWriter();
+        var handler = new Handler();
+        using var repl = Create(Settings(new() { ["stdio"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
+        Assert.Equal(0, await repl.RunAsync());
+
+        string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
+            .Select(line => { while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..]; return line; }).ToArray();
+        int builtIn = Array.FindIndex(lines, line => line.StartsWith("built-in tools ", StringComparison.Ordinal));
+        int server = Array.FindIndex(lines, line => line.StartsWith("MCP server 'stdio' ", StringComparison.Ordinal));
+        int history = Array.FindIndex(lines, line => line.StartsWith("history ", StringComparison.Ordinal));
+        Assert.True(builtIn >= 0 && server == builtIn + 1 && history == server + 1, output.ToString());
+        var count = System.Text.RegularExpressions.Regex.Match(lines[server], @"~([\d,]+)");
+        Assert.True(count.Success, lines[server]);
+        Assert.True(long.Parse(count.Groups[1].Value.Replace(",", ""), System.Globalization.CultureInfo.InvariantCulture) > 0, lines[server]);
+        Assert.Empty(handler.Bodies);
+    }
+
     [Fact]
     public async Task FreshCliResumeDiscoversUpdatesWhileInteractiveResumeRetainsFrozenTools()
     {

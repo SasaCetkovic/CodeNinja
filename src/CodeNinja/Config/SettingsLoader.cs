@@ -691,6 +691,10 @@ public static class SettingsLoader
                     CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
                     ValidateClaudeObject(filePath, property.Value);
                     break;
+                case "context":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateContextObject(filePath, property.Value);
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, propName, $"Unknown key '{propName}'");
             }
@@ -793,6 +797,27 @@ public static class SettingsLoader
                 case "skills":
                 case "agents":
                     CheckBooleanValue(filePath, key, property.Value);
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateContextObject(string filePath, JsonElement element)
+    {
+        foreach (var property in Properties(filePath, "context", element))
+        {
+            string key = $"context.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "warnpercent":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int warnPercent) ||
+                        warnPercent < 1 || warnPercent > 100)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -1135,6 +1160,14 @@ public static class SettingsLoader
                         CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
                         CheckExtrasText(filePath, key, field.Value);
                         break;
+                    case "contextwindow":
+                        if (field.Value.ValueKind != JsonValueKind.Number ||
+                            !field.Value.TryGetInt32(out int contextWindow) ||
+                            contextWindow <= 0)
+                        {
+                            throw new SettingsValidationException(filePath, key, $"Expected a positive integer (tokens) for key '{key}'");
+                        }
+                        break;
                     default:
                         throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
                 }
@@ -1310,6 +1343,9 @@ public static class SettingsLoader
         // 10. Claude: object merge
         var claude = MergeClaude(lower.Claude, higher.Claude);
 
+        // 11. Context: object merge
+        var context = MergeContext(lower.Context, higher.Context);
+
         return new Settings(
             DefaultProfile: defaultProfile,
             Profiles: profiles,
@@ -1320,7 +1356,8 @@ public static class SettingsLoader
             Mcp: mcp,
             CodeIntel: codeIntel,
             Search: search,
-            Claude: claude
+            Claude: claude,
+            Context: context
         );
     }
 
@@ -1429,6 +1466,13 @@ public static class SettingsLoader
             Skills: higher.Skills ?? lower.Skills,
             Agents: higher.Agents ?? lower.Agents
         );
+    }
+
+    private static ContextSettings? MergeContext(ContextSettings? lower, ContextSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new ContextSettings(WarnPercent: higher.WarnPercent ?? lower.WarnPercent);
     }
 
     private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)

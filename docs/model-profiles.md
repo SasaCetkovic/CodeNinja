@@ -3,7 +3,7 @@
 CodeNinja ships built-in profiles for four models. A profile is a model plus a provider, because serving stacks
 differ in what they accept. Each model has a vendor (first-party) profile and a Fireworks profile. The model-level
 tuning (sampling, `reasoningEffort`, prompt variant, `editFormat`) is defined once per model and both of its profiles
-use it. The endpoint, key, model id and extras are set per profile. This sharing holds for the built-in definitions
+use it. The endpoint, key, model id, extras and context window are set per profile. This sharing holds for the built-in definitions
 only. A settings override of, for example, `GLM-5.3` replaces that profile alone; `fireworks/glm-5.3` keeps the
 built-in tuning unless it is overridden too.
 
@@ -12,7 +12,8 @@ them. A settings file that defines a profile with the same name replaces the bui
 
 A profile holds the fields of one model on one provider. Settings outside `profiles` apply to every profile. One
 example is `codeIntel.repoMapTokens`, the size of the repository map in tokens by CodeNinja's estimate (default `4096`,
-`0` or less turns the map off). See the [settings table](../README.md#settings) in the README.
+`0` or less turns the map off); another is `context.warnPercent`, the fill of the profile's context window that prints
+a warning (default `60`). See the [settings table](../README.md#settings) in the README.
 
 ## Profiles
 
@@ -27,16 +28,34 @@ Model-level tuning, shared by both profiles of a model:
 
 Provider-level settings:
 
-| Profile | Model id | Endpoint | API key | Extras |
-|---|---|---|---|---|
-| `GLM-5.3` (alias `glm-5.3`) | `glm-5.3` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` | `preserve_thinking: true` |
-| `DeepSeek-V4.1-Flash` (aliases `deepseek-v4.1-flash`, `deepseek-flash`) | `deepseek-flash` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` | `preserve_thinking: true` |
-| `Kimi K3` (alias `kimi-k3`) | `kimi-k3` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` | `preserve_thinking: true` |
-| `Qwen3.8` (alias `qwen3.8`) | `qwen3.8` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | `preserve_thinking: true`, `top_k: 20` |
-| `fireworks/glm-5.3` | `accounts/fireworks/models/glm-5p3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none |
-| `fireworks/deepseek-v4.1-flash` | `accounts/fireworks/models/deepseek-v4p1-flash` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none |
-| `fireworks/kimi-k3` | `accounts/fireworks/models/kimi-k3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none |
-| `fireworks/qwen3.8` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` |
+| Profile | Model id | Endpoint | API key | Extras | Context window |
+|---|---|---|---|---|---|
+| `GLM-5.3` (alias `glm-5.3`) | `glm-5.3` | `https://open.bigmodel.cn/api/paas/v4/` | `${ZHIPU_API_KEY}` | `preserve_thinking: true` | `1000000` |
+| `DeepSeek-V4.1-Flash` (aliases `deepseek-v4.1-flash`, `deepseek-flash`) | `deepseek-flash` | `https://api.deepseek.com/v1` | `${DEEPSEEK_API_KEY}` | `preserve_thinking: true` | `1000000` |
+| `Kimi K3` (alias `kimi-k3`) | `kimi-k3` | `https://api.moonshot.cn/v1` | `${MOONSHOT_API_KEY}` | `preserve_thinking: true` | `1048576` |
+| `Qwen3.8` (alias `qwen3.8`) | `qwen3.8` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `${DASHSCOPE_API_KEY}` | `preserve_thinking: true`, `top_k: 20` | `1000000` |
+| `fireworks/glm-5.3` | `accounts/fireworks/models/glm-5p3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/deepseek-v4.1-flash` | `accounts/fireworks/models/deepseek-v4p1-flash` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/kimi-k3` | `accounts/fireworks/models/kimi-k3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
+| `fireworks/qwen3.8` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` | `262144` |
+
+The context window is the profile's `contextWindow`: the model's window in tokens on that provider, a positive
+integer. It is never sent; only `/context`, the context meter and its `context.warnPercent` warning use it (see
+[Context](../README.md#context) in the README). It is a provider-level field because a provider can serve a model with
+a smaller window than its vendor, as Fireworks does for Qwen3.8. The values come from each provider's documentation
+or model API, checked on 2026-10-04:
+
+| Profile | Source |
+|---|---|
+| `GLM-5.3` | Zhipu's GLM-5.3 documentation: "1M". |
+| `DeepSeek-V4.1-Flash` | DeepSeek's pricing page, `deepseek-flash`: "1M". |
+| `Kimi K3` | `context_length` of `kimi-k3` in `GET /v1/models` on `api.moonshot.ai`. Unverified on `api.moonshot.cn`, the built-in endpoint, which the available key cannot reach. |
+| `Qwen3.8` | Model Studio's list of Qwen3.8 models: "1M". |
+| `fireworks/*` | `contextLength` of each model in the Fireworks model API (`GET /v1/accounts/fireworks/models/<model>`). |
+
+Where a provider gives the window as "1M", the value is 1,000,000, the lower of its two readings (1,048,576 is the
+other), so the meter warns slightly early rather than late. A settings profile replaces the built-in one as a whole,
+so an override without `contextWindow` has no window, and `/context` and the meter show counts without percentages.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
 stay out of the way when `FIREWORKS_API_KEY` is unset.

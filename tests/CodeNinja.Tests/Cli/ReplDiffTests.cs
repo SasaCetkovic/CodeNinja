@@ -119,6 +119,14 @@ public sealed class ReplDiffTests : IDisposable
         text.Replace("\r\n", "\n").Split('\n')
             .Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
 
+    // The non-empty stderr lines other than the one context meter line each successful prompt prints (FR26).
+    private static string[] WithoutContextMeter(string stderr)
+    {
+        var lines = Lines(stderr).Where(line => line.Length > 0).ToList();
+        Assert.Single(lines, line => line.StartsWith("context ", StringComparison.Ordinal));
+        return lines.Where(line => !line.StartsWith("context ", StringComparison.Ordinal)).ToArray();
+    }
+
     private static string[] DiffHeaders(IEnumerable<string> lines) =>
         lines.Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal)).ToArray();
 
@@ -230,7 +238,7 @@ public sealed class ReplDiffTests : IDisposable
         Assert.Single(BaselineEvents(repl.SessionFilePath));
         Assert.Equal([".gitignore", "a.txt", "b.txt", "old.txt", "untracked.txt"],
             TestGit.LsTree(Project, Sessions, tree).Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        Assert.Equal("", _stderr.ToString());
+        Assert.Matches("^context [^\r\n]*\r?\n\\z", _stderr.ToString());
     }
 
     [Fact]
@@ -377,7 +385,7 @@ public sealed class ReplDiffTests : IDisposable
 
         Assert.Contains("Not a git repository.", Lines(_stdout.ToString()));
         Assert.Empty(BaselineEvents(repl.SessionFilePath));
-        Assert.Equal("", _stderr.ToString());
+        Assert.Matches("^context [^\r\n]*\r?\n\\z", _stderr.ToString());
         Assert.False(Directory.Exists(WorkingTreeSnapshots.ObjectStorePath(Sessions)));
     }
 
@@ -514,7 +522,7 @@ public sealed class ReplDiffTests : IDisposable
         using var repl = CreateRepl(handler, new StringReader("hi\n/diff\n/exit\n"), AgentMode.Ask);
         Assert.Equal(0, await repl.RunAsync());
 
-        string warning = Assert.Single(Lines(_stderr.ToString()), line => line.Length > 0);
+        string warning = Assert.Single(WithoutContextMeter(_stderr.ToString()));
         Assert.StartsWith("warning: /diff baseline not recorded: ", warning);
         Assert.Contains("No baseline was recorded for this session.", Lines(_stdout.ToString()));
         Assert.Contains("hello", _stdout.ToString());

@@ -74,6 +74,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly ToolActivityRenderer _toolActivity;
     private AgentMode _requestedMode;
     private AgentMode? _announcedMode;
+    // FR26: the root session's last provider-reported prompt tokens. Only pipelines built by BindSession and
+    // SwitchProfile record into it, never a child's; a /profile switch keeps it and a committed resume resets it.
+    private readonly PromptTokenTracker _promptTokens = new();
+    // Armed for each new or resumed session; warns once each time the fill crosses context.warnPercent.
+    private readonly ContextWarningLatch _contextWarning = new();
 
     public Session.Session Session => _session;
     public Profile CurrentProfile => _currentProfile;
@@ -555,9 +560,54 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
                 result = editResult;
             }
+
+            if (result.IsSuccess && !result.IsCancelled)
+            {
+                ShowContextMeter();
+            }
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// The root session's context fill: the last provider-reported prompt tokens, or the sum of the estimated parts
+    /// when no request has reported them; the window is the current profile's <c>contextWindow</c>.
+    /// </summary>
+    private ContextFill CurrentContextFill() =>
+        ContextFill.Of(_promptTokens.Last, _currentProfile.ContextWindow, () => ContextUsage.Total(MeasureContextParts()));
+
+    private IReadOnlyList<ContextPart> MeasureContextParts() =>
+        ContextUsage.MeasureParts(_prefixParts, _tools, _mcpConnections.Tools, _session.Transcript);
+
+    /// <summary>
+    /// FR26: after an interactive prompt's post-turn path, one meter line on stderr and, with a window, the warning when
+    /// the fill crosses <c>context.warnPercent</c>. Display-only (NFR18): never in the transcript, the session file, a
+    /// request or a diagnostics record.
+    /// </summary>
+    private void ShowContextMeter()
+    {
+        var fill = CurrentContextFill();
+        _terminal.WriteError(ContextMeter.MeterLine(fill));
+        int warnPercent = _settings.Context?.WarnPercent ?? ContextSettings.DefaultWarnPercent;
+        if (fill.Percent is long percent && _contextWarning.ShouldWarn(percent, warnPercent))
+        {
+            _terminal.WriteError(ContextMeter.WarningLine(percent, warnPercent));
+        }
+    }
+
+    /// <summary>
+    /// <c>/context</c> (FR26): each part of the context with its estimated tokens and window share, and the total, on
+    /// stdout. Display-only (NFR18).
+    /// </summary>
+    private void ShowContext()
+    {
+        var parts = MeasureContextParts();
+        var fill = ContextFill.Of(_promptTokens.Last, _currentProfile.ContextWindow, () => ContextUsage.Total(parts));
+        foreach (string line in ContextUsage.FormatLines(_profileName, parts, fill))
+        {
+            _terminal.WriteLine(line);
+        }
     }
 
     /// <summary>
@@ -917,8 +967,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// provider-diagnostics decorator (innermost: one <c>provider</c> event per request), the repair decorator and FICC. Returns the pipeline and the raw provider (which the REPL owns and disposes).
     /// No field is changed; if wrapping fails the new provider is disposed (unless it is the one in use).
     /// </summary>
+    /// <param name="onProviderCall">Also gets each request's record; only root-session pipelines pass one (FR26).</param>
     private (IChatClient Pipeline, IChatClient Provider) CreateClient(
-        Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics)
+        Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics,
+        Action<ProviderCallRecord>? onProviderCall = null)
     {
         IChatClient provider = _clientFactory(profile, callIds)
             ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
@@ -926,7 +978,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             IChatClient pipeline = FunctionInvocation.Wrap(
                 new RepairChatClient(
-                    new ProviderDiagnosticsChatClient(provider, r => diagnostics.Write("provider", r)),
+                    new ProviderDiagnosticsChatClient(provider, r =>
+                    {
+                        onProviderCall?.Invoke(r);
+                        diagnostics.Write("provider", r);
+                    }),
                     _maxRepairs,
                     a => diagnostics.Write("retry", a)),
                 _toolSettings,
@@ -973,7 +1029,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text,
                 prompts: _prompts);
             prefix = PromptAssembler.BuildStablePrefix(parts);
-            (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics);
+            (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics, _promptTokens.Record);
         }
         catch (Exception ex)
         {
@@ -1091,6 +1147,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
 
                 await ShowDiffAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+
+            case "/context":
+                if (parts.Length > 1)
+                {
+                    _terminal.WriteLine("Usage: /context");
+                    return false;
+                }
+
+                ShowContext();
                 return false;
 
             case "/resume":
@@ -1323,6 +1389,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _toolInvoker = bound.ToolInvoker;
             _currentClient = bound.Client;
             _provider = bound.Provider;
+            // FR26: the resumed session's fill starts unreported and its warning armed.
+            _promptTokens.Reset();
+            _contextWarning.Rearm();
             committed = true;
             if (repoMapFailure is not null)
             {
@@ -1473,7 +1542,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner);
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
-        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics);
+        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, _promptTokens.Record);
         return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
 
@@ -1591,6 +1660,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("                        (Enter/y accepts, n declines, other text becomes the instructions)");
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
+        _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /help                 Show this help message");
         _terminal.WriteLine("  /exit                 Exit the session");

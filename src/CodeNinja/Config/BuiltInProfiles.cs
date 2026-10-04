@@ -5,7 +5,11 @@ namespace CodeNinja.Config;
 /// A profile is a model plus a provider: each model has a vendor (first-party) profile and a Fireworks profile.
 /// Model-level tuning (sampling, <c>reasoningEffort</c>, prompt variant, <c>editFormat</c>) is defined once per model in
 /// the vendor profile and shared by the Fireworks profile, which sets only the provider-level fields (endpoint, key,
-/// model id, extras). Tuning evidence and provider findings: <c>docs/model-profiles.md</c>.
+/// model id, extras, context window). Tuning evidence and provider findings: <c>docs/model-profiles.md</c>.
+/// Each profile's <c>contextWindow</c> comes from its provider's documentation (sources in <c>docs/model-profiles.md</c>,
+/// checked 2026-10-04) and is set here only, never in other code. It is provider-level because Fireworks serves some
+/// models with a different window than their vendor. A window a provider gives as "1M" is 1,000,000 tokens, the lower
+/// reading.
 /// </summary>
 public static class BuiltInProfiles
 {
@@ -40,7 +44,9 @@ public static class BuiltInProfiles
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
-                }
+                },
+                // Zhipu GLM-5.3 documentation: "1M".
+                ContextWindow: 1_000_000
             ),
             [DeepSeekV41Flash] = new Profile(
                 ModelId: "deepseek-flash",
@@ -57,7 +63,9 @@ public static class BuiltInProfiles
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
-                }
+                },
+                // DeepSeek pricing page, deepseek-flash: "1M".
+                ContextWindow: 1_000_000
             ),
             [KimiK3] = new Profile(
                 ModelId: "kimi-k3",
@@ -74,7 +82,9 @@ public static class BuiltInProfiles
                 Extras: new Dictionary<string, object?>
                 {
                     ["preserve_thinking"] = true
-                }
+                },
+                // Moonshot GET /v1/models: context_length of kimi-k3.
+                ContextWindow: 1_048_576
             ),
             [Qwen38] = new Profile(
                 ModelId: "qwen3.8",
@@ -91,16 +101,19 @@ public static class BuiltInProfiles
                 {
                     ["preserve_thinking"] = true,
                     ["top_k"] = 20
-                }
+                },
+                // Model Studio, Qwen3.8 models: "1M".
+                ContextWindow: 1_000_000
             )
         };
 
         // Fireworks serves all four models and accepts replayed reasoning_content, but rejects preserve_thinking
         // (HTTP 400 "Extra inputs are not permitted"), so its profiles carry the vendor extras without it.
-        profiles[FireworksGlm53] = OnFireworks(profiles[Glm53], "accounts/fireworks/models/glm-5p3");
-        profiles[FireworksDeepSeekV41Flash] = OnFireworks(profiles[DeepSeekV41Flash], "accounts/fireworks/models/deepseek-v4p1-flash");
-        profiles[FireworksKimiK3] = OnFireworks(profiles[KimiK3], "accounts/fireworks/models/kimi-k3");
-        profiles[FireworksQwen38] = OnFireworks(profiles[Qwen38], "accounts/fireworks/models/qwen3p8-2p4t-a95b");
+        // Windows: the contextLength of each model in the Fireworks model API.
+        profiles[FireworksGlm53] = OnFireworks(profiles[Glm53], "accounts/fireworks/models/glm-5p3", 1_048_576);
+        profiles[FireworksDeepSeekV41Flash] = OnFireworks(profiles[DeepSeekV41Flash], "accounts/fireworks/models/deepseek-v4p1-flash", 1_048_576);
+        profiles[FireworksKimiK3] = OnFireworks(profiles[KimiK3], "accounts/fireworks/models/kimi-k3", 1_048_576);
+        profiles[FireworksQwen38] = OnFireworks(profiles[Qwen38], "accounts/fireworks/models/qwen3p8-2p4t-a95b", 262_144);
 
         // Add standard kebab-case aliases
         profiles["glm-5.3"] = profiles[Glm53];
@@ -114,9 +127,9 @@ public static class BuiltInProfiles
 
     /// <summary>
     /// The Fireworks profile of a model: the vendor profile's model-level tuning with the Fireworks endpoint, key,
-    /// model id and the vendor extras minus <c>preserve_thinking</c>.
+    /// model id, context window and the vendor extras minus <c>preserve_thinking</c>.
     /// </summary>
-    private static Profile OnFireworks(Profile vendor, string modelId)
+    private static Profile OnFireworks(Profile vendor, string modelId, int contextWindow)
     {
         var extras = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in vendor.Extras ?? [])
@@ -131,7 +144,8 @@ public static class BuiltInProfiles
         {
             ModelId = modelId,
             Provider = new ProviderSettings(Endpoint: FireworksEndpoint, ApiKey: FireworksApiKey),
-            Extras = extras
+            Extras = extras,
+            ContextWindow = contextWindow
         };
     }
 

@@ -76,11 +76,16 @@ every field, not only `extras`. For the default profile:
       "reasoningEffort": "high",
       "promptVariant": "glm",
       "editFormat": "searchReplace",
-      "extras": { "preserve_thinking": true, "streamUsage": false }
+      "extras": { "preserve_thinking": true, "streamUsage": false },
+      "contextWindow": 1000000
     }
   }
 }
 ```
+
+`contextWindow` is the model's context window in tokens, a positive integer. CodeNinja never sends it; only
+[`/context`, the context meter and its warning](#context) use it. Because the override replaces the whole profile, an
+override without `contextWindow` has none, and its fill is shown without percentages.
 
 Profile names match case-insensitively, so this also covers `--profile glm-5.3`. `deepseek-flash` and `kimi-k3` are
 separate names, not other spellings: a `DeepSeek-V4.1-Flash` or `Kimi K3` override leaves them on the built-in
@@ -263,6 +268,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
+| `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>)` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value, or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
@@ -533,6 +539,71 @@ Each diff line is printed whole: a trailing carriage return is dropped, and othe
 paragraph separator characters except tab become `_`, as in [tool activity](#tool-activity) diffs. Lines are not cut,
 and the diff is not capped. Like tool activity, `/diff` output is for the terminal only: it never enters the
 transcript, a tool result, the session file or the model's context.
+
+### Context
+
+In the interactive REPL, `/context` prints what fills the model's context and how full it is, on stdout. Each part
+gets its token count and its share of the current profile's `contextWindow`:
+
+| Part | What it counts |
+|---|---|
+| `system prompt` | The [prompt](#prompts) variant and the project-root line. |
+| `project instructions` | `AGENTS.md` and `CLAUDE.md` in the project root, and `~/.claude/CLAUDE.md`. |
+| `skill catalog` | The [skill](#skills) list in the system prompt. |
+| `repo map` | The repository map (`codeIntel.repoMapTokens` in [Settings](#settings)). |
+| `built-in tools` | The schemas of the built-in tools, as sent with every request. |
+| `MCP server '<name>'` | One row per MCP server that has tools, ordered by name: the schemas of its tools. |
+| `history` | The session's messages so far: text, reasoning, tool calls with their arguments, and tool results. |
+
+```text
+Context window of profile 'fireworks/glm-5.3': 1,048,576 tokens
+system prompt           ~391  0.0%
+project instructions      ~0  0.0%
+skill catalog             ~0  0.0%
+repo map                 ~18  0.0%
+built-in tools        ~2,725  0.2%
+history                  ~39  0.0%
+total                  3,115  0.2%  (provider-reported prompt tokens of the last request)
+~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.
+```
+
+A count marked `~` is CodeNinja's own estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer.
+The total is the prompt token count the provider reported for the session's last request. Until a request has
+reported one (or when the provider reports no usage, for example with `"streamUsage": false`), the total is the sum of
+the parts, marked `~` and labelled `(estimate: no request has reported prompt tokens yet)`. The provider's count does
+not include that request's own answer, which has since joined the history, so the parts can add up to more than a
+provider-reported total. Shares have one decimal and are rounded down. With a profile that has no `contextWindow`, the
+first line says `Profile '<name>' has no contextWindow, so shares are not shown.` and the rows have counts only.
+`/context` takes no argument; with one it prints `Usage: /context` and does nothing else.
+
+After each prompt, once its turn and any `Stop` hook continuations and plan handoff are done, the REPL prints one
+meter line to stderr:
+
+```text
+context 42% · 54k / 128k
+```
+
+That is the fill (rounded down; it can pass 100%), the prompt tokens and the window. Token counts are compact: `850`,
+`1.2k`, `54k`, `1M`. When no request has reported prompt tokens yet, the meter shows the estimate instead, as
+`context ~42% · ~54k / 128k (estimate)`. Without a `contextWindow` it shows the count only: `context 54k`, or
+`context ~54k (estimate)`. There is no meter after a slash command, after a prompt that a `UserPromptSubmit` hook
+blocked, after a turn that failed or was cancelled, or in one-shot runs.
+
+When the fill reaches `context.warnPercent` (default `60`), a second stderr line follows the meter:
+
+```text
+warning: the context is 62% full (context.warnPercent is 60)
+```
+
+It is printed once. It re-arms when the fill drops back below `context.warnPercent`, and for each new or resumed
+session. A profile without `contextWindow` never warns.
+
+Only the main session's requests count: a sub-agent's requests never change the fill. After `/profile`, the last
+reported count stays and the new profile's window applies; after `/resume`, no count has been reported yet.
+
+Like `/diff`, all of this is for the terminal only: `/context`, the meter and the warning never enter the transcript,
+the session file, a request, the diagnostics log or the model's context, and the system prompt and tools that are sent
+do not change.
 
 ### Tool output truncation
 

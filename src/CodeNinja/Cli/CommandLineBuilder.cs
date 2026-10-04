@@ -266,6 +266,10 @@ public static class CommandLineBuilder
             WriteLabelled($"      Reasoning Effort: {profile.ReasoningEffort}");
             WriteLabelled($"      Prompt Variant: {profile.PromptVariant}");
             WriteLabelled($"      Edit Format: {profile.EditFormat}");
+            if (profile.ContextWindow is int contextWindow)
+            {
+                Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
+            }
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
                 string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
@@ -277,7 +281,8 @@ public static class CommandLineBuilder
         // DisplayText.Safe. The literal parts are printable ASCII without line endings, so labelling the whole line
         // equals labelling each value. The Sampling line is not labelled: it holds no settings text, only numbers the
         // current culture formats, and some cultures, such as he, ar and fa, put a format mark (for example U+200E,
-        // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value.
+        // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
+        // Context Window line holds only a positive integer, formatted with the invariant culture.
         static void WriteLabelled(string line) => Console.WriteLine(DisplayText.Safe(line));
     }
 

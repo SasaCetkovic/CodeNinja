@@ -16,11 +16,15 @@ public record Settings(
     [property: JsonPropertyName("mcp")] McpSettings? Mcp = null,
     [property: JsonPropertyName("codeIntel")] CodeIntelSettings? CodeIntel = null,
     [property: JsonPropertyName("search")] SearchSettings? Search = null,
-    [property: JsonPropertyName("claude")] ClaudeSettings? Claude = null
+    [property: JsonPropertyName("claude")] ClaudeSettings? Claude = null,
+    [property: JsonPropertyName("context")] ContextSettings? Context = null
 );
 
 /// <summary>
-/// Model profile definition (AD-4, AD-13).
+/// Model profile definition (AD-4, AD-13). <c>ContextWindow</c> (<c>contextWindow</c>) is the model's context window in
+/// tokens, a positive integer; it is display-only (<c>/context</c>, the context meter and its warning) and never sent.
+/// Null means the profile has none, so fills are shown without percentages. A settings profile replaces a built-in one
+/// as a whole, so an override without <c>contextWindow</c> has none.
 /// </summary>
 public record Profile(
     [property: JsonPropertyName("modelId")] string? ModelId = null,
@@ -31,7 +35,8 @@ public record Profile(
     [property: JsonPropertyName("promptVariant")] string? PromptVariant = null,
     [property: JsonPropertyName("editFormat")] string? EditFormat = null,
     [property: JsonPropertyName("extras")] Dictionary<string, object?>? Extras = null,
-    [property: JsonPropertyName("apiKey")] string? ApiKey = null
+    [property: JsonPropertyName("apiKey")] string? ApiKey = null,
+    [property: JsonPropertyName("contextWindow")] int? ContextWindow = null
 );
 
 /// <summary>
@@ -53,6 +58,22 @@ public record ProvidersSettings(
     /// Re-requests of a malformed tool-call attempt when <c>providers.maxRepairs</c> is unset.
     /// </summary>
     public const int DefaultMaxRepairs = 2;
+}
+
+/// <summary>
+/// Settings of the context display (<c>context.*</c>, FR26). <c>WarnPercent</c> (<c>context.warnPercent</c>) is the fill,
+/// in percent of the current profile's <c>contextWindow</c>, at which the REPL prints one warning line: an integer from 1
+/// to 100, <see cref="DefaultWarnPercent"/> when unset. The warning re-arms once the fill drops below it. It is one global
+/// setting that applies to every profile; layers merge key by key.
+/// </summary>
+public record ContextSettings(
+    [property: JsonPropertyName("warnPercent")] int? WarnPercent = null
+)
+{
+    /// <summary>
+    /// The fill, in percent, that prints the context warning when <c>context.warnPercent</c> is unset.
+    /// </summary>
+    public const int DefaultWarnPercent = 60;
 }
 
 /// <summary>
