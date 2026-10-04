@@ -21,8 +21,8 @@ public class NamespaceDependencyTests
     /// <summary>
     /// The spine diagram and its rule bullets as data (ARCHITECTURE-SPINE.md is the source of truth). Arrows are
     /// non-transitive. Per the spine, Config is a leaf every component except Prompts may reference, and Prompts
-    /// (embedded prompt variants) is owned by Session, may be referenced only by Session and the composition root,
-    /// and references nothing.
+    /// (prompt files, shipped defaults embedded) is owned by Session, may be referenced only by Session and the
+    /// composition root, and references nothing.
     /// </summary>
     private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
     {

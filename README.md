@@ -285,8 +285,10 @@ stops CodeNinja before the session starts, with exit code 2:
 Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)
 ```
 
-The prompt is read when a session starts or is resumed, at a `/profile` switch, and when a fresh sub-agent starts. A
-running session never changes its prompt, so it stays cacheable. After an edit, resuming a session prints
+The prompt is read when a session starts or is resumed, at a `/profile` switch, and when a fresh sub-agent starts.
+Between those points a running session does not change its prompt, so it stays cacheable. The session reads the file
+as UTF-8 and uses its text without a leading BOM and with outer whitespace trimmed. After an edit that changes that
+text, resuming a session prints a `prefix changed:` line that names `variant`, such as
 `prefix changed: variant (first request won't hit the cache)`.
 
 `codeninja prompt` manages the files. It loads no settings, and its output never reaches a model.
@@ -294,7 +296,7 @@ running session never changes its prompt, so it stays cacheable. After an edit, 
 | Command | What it does | Exit codes |
 |---|---|---|
 | `prompt list` | One line per prompt: `NAME`, `SOURCE` (`project`, `user` or `built-in`) and `USER COPY` (`missing`, `unedited`, `edited`, `edited, shipped default changed since the edit`, or `added` for a name that isn't built in). A folder it can't read is skipped, and a copy it may not look at counts as missing; each gets one `warning:` line. | 0 |
-| `prompt show <name>` | Prints the prompt this project uses, byte for byte, so `codeninja prompt show glm > mine.md` round-trips. Nothing is printed when it fails. | 0; 2 for an unknown name; 1 when a prompt file can't be read or CodeNinja may not look at it |
+| `prompt show <name>` | Prints the raw bytes of the prompt file in effect for this project, or the built-in text when there is no file, so `codeninja prompt show glm > mine.md` round-trips. A session uses that text without a leading BOM and with outer whitespace trimmed. Nothing is printed when it fails. | 0; 2 for an unknown name; 1 when a prompt file can't be read or CodeNinja may not look at it |
 | `prompt edit <name>` | Opens the user copy in `$VISUAL`, else `$EDITOR`, and waits for it. A missing copy is created first, from the built-in text, or empty for a new name; a file that appeared in the meantime is opened as it is. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`; if CodeNinja may not look at the project copy, it prints `warning: cannot read prompt '<path>': <reason>` instead. | 0; 2 when neither variable is set; 1 when the editor fails, the file can't be created, the folder can't be locked, `.written.json` can't be written, or CodeNinja may not look at the copy to open |
 | `prompt reset <name>` | Restores the built-in text in the user copy, replacing an edited one. Prints the same `note:` or `warning:` as `prompt edit`. | 0; 2 for a name that isn't built in; 1 when the file can't be written, the folder can't be locked, or `.written.json` can't be written |
 
