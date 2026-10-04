@@ -274,6 +274,73 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     }
 
     [Fact]
+    public async Task TextconvDriversDoNotRunAndTheirCacheWritesNothing()
+    {
+        string repo = NewRepository();
+        // The cache commits its notes, so it needs an identity: without one, a diff that runs the driver fails instead.
+        TestGit.Run(repo, "config", "user.name", "Test");
+        TestGit.Run(repo, "config", "user.email", "test@example.com");
+        TestGit.Run(repo, "config", "diff.tc.textconv", "sed s/^/tc:/");
+        TestGit.Run(repo, "config", "diff.tc.cachetextconv", "true");
+        Write(repo, ".gitattributes", "*.txt diff=tc\n*.bin diff=tc\n");
+        Write(repo, "a.txt", "one\n");
+        File.WriteAllBytes(Path.Combine(repo, "b.bin"), [0, 1, 2, (byte)'\n']);
+        TestGit.Commit(repo);
+        var before = TestGit.Fingerprint(repo);
+
+        string baseline = await CaptureAsync(repo);
+        Write(repo, "a.txt", "ONE\n");
+        File.WriteAllBytes(Path.Combine(repo, "b.bin"), [0, 3, 4, (byte)'\n']);
+        var lines = WorkingTreeSnapshots.DisplayLines(await DiffAsync(repo, baseline));
+
+        Assert.Contains("-one", lines);
+        Assert.Contains("+ONE", lines);
+        Assert.Contains("Binary files a/b.bin and b/b.bin differ", lines);
+        Assert.DoesNotContain(lines, line => line.Contains("tc:", StringComparison.Ordinal));
+        Assert.Equal(before, TestGit.Fingerprint(repo));
+
+        // The driver and its cache are live: a plain git diff runs the driver and writes the notes ref.
+        var plain = TestGit.Run(repo, "diff", "--no-color", "--no-ext-diff").Split('\n');
+        Assert.Contains("-tc:one", plain);
+        Assert.Contains("+tc:ONE", plain);
+        Assert.Contains(TestGit.Refs(repo), line => line.StartsWith("refs/notes/textconv/tc ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SubmoduleShowsAsSubprojectCommitLinesAndNoDiffRunsInsideIt()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string source = NewRepository("subsrc");
+        Write(source, ".gitattributes", "*.txt diff=tc\n");
+        Write(source, "s.txt", "one\n");
+        TestGit.Commit(source);
+        string repo = NewRepository();
+        Write(repo, "a.txt", "a\n");
+        TestGit.Run(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "sub");
+        TestGit.Commit(repo);
+        Assert.True(Directory.Exists(Path.Combine(repo, ".git", "modules", "sub")));
+        // diff.submodule=diff would run a git diff inside the submodule, which would run the submodule's caching textconv
+        // driver (the cache commits its notes, so it needs an identity) and write under .git/modules.
+        TestGit.Run(repo, "config", "diff.submodule", "diff");
+        string sub = Path.Combine(repo, "sub");
+        TestGit.Run(sub, "config", "user.name", "Test");
+        TestGit.Run(sub, "config", "user.email", "test@example.com");
+        TestGit.Run(sub, "config", "diff.tc.textconv", "sed s/^/tc:/");
+        TestGit.Run(sub, "config", "diff.tc.cachetextconv", "true");
+
+        string baseline = await CaptureAsync(repo);
+        Write(sub, "s.txt", "ONE\n");
+        TestGit.Commit(sub);
+        var before = TestGit.Fingerprint(repo);
+        var lines = WorkingTreeSnapshots.DisplayLines(await DiffAsync(repo, baseline));
+
+        Assert.Contains(lines, line => line.StartsWith("-Subproject commit ", StringComparison.Ordinal));
+        Assert.Contains(lines, line => line.StartsWith("+Subproject commit ", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains("tc:", StringComparison.Ordinal));
+        Assert.Equal(before, TestGit.Fingerprint(repo));
+    }
+
+    [Fact]
     public async Task SlowGitTimesOutAsAFailure()
     {
         string repo = NewRepository();
@@ -368,4 +435,26 @@ internal static class TestGit
             .Order(StringComparer.Ordinal)
             .ToList();
     }
+
+    /// <summary>Every ref of the repository with the object it points at, listed even when that object is missing.</summary>
+    public static List<string> Refs(string repo) =>
+        Lines(Run(repo, "for-each-ref", "--format=%(refname) %(objectname)"));
+
+    /// <summary>Every file under the repository's <c>.git/logs</c>, each with its content.</summary>
+    public static List<string> Reflogs(string repo)
+    {
+        string logs = Path.Combine(repo, ".git", "logs");
+        if (!Directory.Exists(logs)) return [];
+        return Directory.EnumerateFiles(logs, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(logs, path).Replace('\\', '/') + "\n" + File.ReadAllText(path))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>The id of every object in the repository's object store, loose or packed.</summary>
+    public static List<string> Objects(string repo) =>
+        Lines(Run(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"));
+
+    private static List<string> Lines(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal).ToList();
 }

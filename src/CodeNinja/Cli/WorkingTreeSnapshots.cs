@@ -44,8 +44,14 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
 /// <c>core.hooksPath=/dev/null</c>, so the repository's hooks do not run. Clean filters the repository configures, such
 /// as Git LFS's, still run on new and changed files and may write their own data under <c>.git</c>. A path git cannot
 /// index (an unreadable file, a nested repository without a commit) makes <c>git add</c> exit with 1; it is left out of
-/// the snapshot, and any other non-zero exit fails the snapshot. The temporary index is deleted afterwards. Git runs in
-/// the project root with an argument list; stdout and stderr are read concurrently, and each process has a timeout
+/// the snapshot, and any other non-zero exit fails the snapshot. The temporary index is deleted afterwards. A diff runs
+/// <c>git --no-pager diff --no-color --no-ext-diff --no-textconv --submodule=short</c> between two snapshot trees with
+/// the same environment, so neither external diff tools nor textconv drivers from git config run: a file with a
+/// textconv driver diffs on its stored content, or as git's <c>Binary files … differ</c> line when git treats it as
+/// binary (binary content, or <c>diff.&lt;driver&gt;.binary</c>), and a caching driver
+/// (<c>diff.&lt;driver&gt;.cachetextconv</c>) writes no notes ref or reflog under <c>.git</c>. A submodule is always
+/// shown as <c>Subproject commit</c> lines, whatever <c>diff.submodule</c> says, and no diff runs inside it. Git runs
+/// in the project root with an argument list; stdout and stderr are read concurrently, and each process has a timeout
 /// (<see cref="GitTimeout"/> by default) and the caller's cancellation token. A timeout or cancellation kills the
 /// process tree; a timeout is a failure and a cancellation throws.
 /// </remarks>
@@ -111,10 +117,14 @@ public static class WorkingTreeSnapshots
 
     /// <summary>
     /// Snapshots the working tree as <see cref="CaptureAsync"/> does and returns the output of
-    /// <c>git --no-pager diff --no-color --no-ext-diff &lt;baseline&gt; &lt;current&gt;</c>, run with the same
-    /// environment: <see cref="SnapshotStatus.Ok"/> with git's diff text (empty when nothing changed),
-    /// <see cref="SnapshotStatus.NotGit"/>, or a failure with the first line of its reason (for example git's message
-    /// when the baseline tree is no longer in the store).
+    /// <c>git --no-pager diff --no-color --no-ext-diff --no-textconv --submodule=short &lt;baseline&gt;
+    /// &lt;current&gt;</c>, run with the same environment: <see cref="SnapshotStatus.Ok"/> with git's diff text (empty
+    /// when nothing changed), <see cref="SnapshotStatus.NotGit"/>, or a failure with the first line of its reason (for
+    /// example git's message when the baseline tree is no longer in the store). No external diff tool or textconv driver
+    /// runs, and no textconv cache is written: a file with a textconv driver diffs on its stored content, or as git's
+    /// <c>Binary files … differ</c> line when git treats it as binary (binary content, or
+    /// <c>diff.&lt;driver&gt;.binary</c>). A submodule is always shown as <c>Subproject commit</c> lines, and no diff runs
+    /// inside it.
     /// </summary>
     /// <param name="gitTimeout">How long each git process may run; <see cref="GitTimeout"/> when null.</param>
     public static async Task<SnapshotResult> DiffAsync(string projectRoot, string sessionFolder, string baselineTree,
@@ -133,7 +143,8 @@ public static class WorkingTreeSnapshots
         return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
         {
             var run = await RunGitAsync(projectRoot, "diff",
-                ["--no-pager", "diff", "--no-color", "--no-ext-diff", baselineTree, current],
+                ["--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+                    baselineTree, current],
                 environment, timeout, cancellationToken).ConfigureAwait(false);
             return run.ExitCode == 0 ? SnapshotResult.Ok(run.Stdout) : FailureOf(run, "diff");
         }, timeout, cancellationToken).ConfigureAwait(false);

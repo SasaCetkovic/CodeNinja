@@ -531,7 +531,8 @@ public sealed class ReplDiffTests : IDisposable
 }
 
 /// <summary>
-/// <c>/diff</c> through <see cref="Program.Main"/>: a session that edits a file, then <c>--resume</c> and <c>/diff</c>.
+/// <c>/diff</c> through <see cref="Program.Main"/>: a session that edits a file, then <c>--resume</c> and <c>/diff</c>;
+/// and a repository with a caching textconv driver, whose refs, reflogs and objects <c>/diff</c> leaves alone (DW-165).
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class ProgramDiffTests : IDisposable
@@ -592,5 +593,44 @@ public sealed class ProgramDiffTests : IDisposable
         Assert.Contains("-one", lines);
         Assert.Contains("+ONE", lines);
         Assert.DoesNotContain("warning:", resumed.Stderr);
+    }
+
+    [Fact]
+    public void DiffRunsNoTextconvDriverAndLeavesRefsReflogsAndObjectsUnchanged()
+    {
+        // A caching textconv driver set in the repository's own config, since the harness hides the user's. The cache
+        // commits its notes, so it also needs an identity there: without one, a diff that runs the driver fails instead
+        // of writing the notes ref.
+        TestGit.Run(_projectRoot, "config", "user.name", "Test");
+        TestGit.Run(_projectRoot, "config", "user.email", "test@example.com");
+        TestGit.Run(_projectRoot, "config", "diff.tc.textconv", "sed s/^/tc:/");
+        TestGit.Run(_projectRoot, "config", "diff.tc.cachetextconv", "true");
+        File.WriteAllText(Path.Combine(_projectRoot, ".gitattributes"), "*.txt diff=tc\n");
+        TestGit.Commit(_projectRoot);
+        var refs = TestGit.Refs(_projectRoot);
+        var reflogs = TestGit.Reflogs(_projectRoot);
+        var objects = TestGit.Objects(_projectRoot);
+
+        string file = Path.Combine(_projectRoot, "a.txt");
+        var handler = new ReplDiffTests.ScriptedHandler(
+            [ReplDiffTests.ToolCall("e1", "Edit", new { file_path = file, old_string = "one", new_string = "ONE" })],
+            [ReplDiffTests.Content("done")]);
+        var run = ProgramHarness.Run(["--mode", "edit"], ["edit it", "/diff", "/exit"],
+            profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
+
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        Assert.Equal("ONE\n", File.ReadAllText(file));
+        var lines = run.Stdout.Split('\n').Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+        Assert.Contains("diff --git a/a.txt b/a.txt", lines);
+        Assert.Contains("-one", lines);
+        Assert.Contains("+ONE", lines);
+        Assert.DoesNotContain(lines, line => line.Contains("tc:", StringComparison.Ordinal));
+        Assert.Equal(refs, TestGit.Refs(_projectRoot));
+        Assert.Equal(reflogs, TestGit.Reflogs(_projectRoot));
+        Assert.Equal(objects, TestGit.Objects(_projectRoot));
+
+        // The driver and its cache are live: a plain git diff runs the driver and writes the notes ref.
+        Assert.Contains("+tc:ONE", TestGit.Run(_projectRoot, "diff", "--no-color", "--no-ext-diff").Split('\n'));
+        Assert.Contains(TestGit.Refs(_projectRoot), line => line.StartsWith("refs/notes/textconv/tc ", StringComparison.Ordinal));
     }
 }

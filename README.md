@@ -495,6 +495,12 @@ changed and deleted files, whoever changed them: the agent, its sub-agents, or y
 ignores (through `.gitignore`, `.git/info/exclude` or `core.excludesFile`) are left out. `/diff` takes no argument;
 with one it prints `Usage: /diff` and does nothing else.
 
+`/diff` ignores external diff tools, textconv drivers and submodule diff formats from git config (`diff.external`,
+`diff.<driver>.command`, `diff.<driver>.textconv`, `diff.submodule`) and the `GIT_EXTERNAL_DIFF` environment
+variable. A file with a textconv driver shows its stored content, or git's `Binary files … differ` line when git treats
+the file as binary (binary content, or `diff.<driver>.binary`), and a submodule always shows as `Subproject commit`
+lines, with no diff run inside it.
+
 The diff shows what git's index can see, so some changes are not shown in full. Files marked assume-unchanged or
 skip-worktree keep their indexed content, so edits to them are not shown. Submodules and nested repositories show only
 `Subproject commit` lines, and Git LFS files show changes to their pointers. Paths git cannot index, such as an
@@ -526,14 +532,15 @@ lowercase hex characters) is its baseline.
 
 Snapshots run git with a temporary copy of the index and write objects to `baseline-objects` in the
 [session folder](#tool-output-truncation), so git itself writes nothing into the repository's `.git` directory, and the
-repository's hooks are turned off. Clean filters the repository configures, such as Git LFS's, still run on new and
-changed files and may write their own data there. New and changed non-ignored files, at session start and at each
-`/diff`, are copied into `baseline-objects`, compressed. The folder keeps only what a snapshot copied: content already
-in the repository, often the baseline tree itself, is read from the repository's objects. git's garbage collection
-never prunes `baseline-objects`, and CodeNinja does not delete it either, but if the repository later prunes content a
-baseline still needs (for example after history is rewritten or staged content is dropped, and `git gc` runs),
-`/diff` fails with `cannot show diff:`. Deleting `baseline-objects` can make it fail the same way. Each git command
-has a 30-second timeout.
+repository's hooks are turned off. Because textconv drivers never run, their caches (`diff.<driver>.cachetextconv`)
+write no notes refs or reflogs into `.git` either. Clean filters the repository configures, such as Git LFS's, still
+run on new and changed files and may write their own data there. New and changed non-ignored files, at session start
+and at each `/diff`, are copied into `baseline-objects`, compressed. The folder keeps only what a snapshot copied:
+content already in the repository, often the baseline tree itself, is read from the repository's objects. git's
+garbage collection never prunes `baseline-objects`, and CodeNinja does not delete it either, but if the repository
+later prunes content a baseline still needs (for example after history is rewritten or staged content is dropped, and
+`git gc` runs), `/diff` fails with `cannot show diff:`. Deleting `baseline-objects` can make it fail the same way. Each
+git command has a 30-second timeout.
 
 Each diff line is printed whole: a trailing carriage return is dropped, and other control, format, line separator and
 paragraph separator characters except tab become `_`, as in [tool activity](#tool-activity) diffs. Lines are not cut,
