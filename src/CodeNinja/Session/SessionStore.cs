@@ -520,9 +520,9 @@ public sealed class SessionStore : IDisposable
                             message = root.GetProperty("msg").Deserialize<ChatMessage>(MessageOptions)
                                 ?? throw new JsonException("null message");
                         }
-                        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException)
+                        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
                         {
-                            throw new SessionCorruptException(path, lineNumber, "unreadable message: " + ex.Message);
+                            throw new SessionCorruptException(path, lineNumber, "unreadable message: " + DisplayText.Safe(ex.Message));
                         }
 
                         if (message.Role == ChatRole.User)

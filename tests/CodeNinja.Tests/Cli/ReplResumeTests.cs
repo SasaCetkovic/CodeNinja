@@ -1066,10 +1066,12 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     // DW-151: the session file corrupt error labels the header schema, line type and message role it quotes.
+    // DW-158: it also labels the unreadable-message exception text, which quotes an unknown content $type.
     [Theory]
     [InlineData("schema")]
     [InlineData("type")]
     [InlineData("role")]
+    [InlineData("$type")]
     public void Resume_EscapedCorruptReasonText_IsLabelled(string field)
     {
         var (id, path, _) = PersistToolSession();
@@ -1091,10 +1093,16 @@ public sealed class ReplResumeTests : IDisposable
                 message["t"] = "x\u001b\u202e";
                 expected = "line 3: unknown line type 'x__'";
             }
-            else
+            else if (field == "role")
             {
                 message["msg"]!["role"] = "x\u001b\u202e";
                 expected = "line 3: unexpected role 'x__'";
+            }
+            else
+            {
+                // Replacing the value keeps $type the first property, which System.Text.Json needs to read it.
+                message["msg"]!["contents"]![0]!["$type"] = "x\u001b\u202e";
+                expected = "line 3: unreadable message: Read unrecognized type discriminator id 'x__'";
             }
             lines[2] = message.ToJsonString();
         }
@@ -1108,7 +1116,70 @@ public sealed class ReplResumeTests : IDisposable
         Assert.False(repl.Resume(id, null));
 
         string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
-        Assert.Contains($"session file corrupt: {path}: {expected}", errLines);
+        if (field == "$type")
+        {
+            // System.Text.Json appends the JSON path and position, so only the start of the line is fixed.
+            Assert.Contains(errLines, l => l.StartsWith($"session file corrupt: {path}: {expected}", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Contains($"session file corrupt: {path}: {expected}", errLines);
+        }
+        foreach (string line in stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).Concat(errLines))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
+    // DW-159: a blank message role makes ChatRole throw ArgumentException; resume reports the line as corrupt.
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("\t")]
+    public void Resume_BlankMessageRole_ReportsCorrupt(string role)
+    {
+        var (id, path, _) = PersistToolSession();
+        var lines = File.ReadAllLines(path);
+        var message = System.Text.Json.Nodes.JsonNode.Parse(lines[2])!.AsObject();
+        Assert.Equal("msg", message["t"]!.GetValue<string>());
+        message["msg"]!["role"] = role;
+        lines[2] = message.ToJsonString();
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        string sessionBefore = repl.Session.SessionId;
+
+        Assert.False(repl.Resume(id, null));
+
+        string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Contains(errLines, l => l.StartsWith($"session file corrupt: {path}: line 3: unreadable message: ", StringComparison.Ordinal));
+        foreach (string line in stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).Concat(errLines))
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
+    // A malformed data URI makes Microsoft.Extensions.AI throw UriFormatException; resume reports the line as corrupt.
+    [Fact]
+    public void Resume_MalformedDataUri_ReportsCorrupt()
+    {
+        var (id, path, _) = PersistToolSession();
+        var lines = File.ReadAllLines(path);
+        var message = System.Text.Json.Nodes.JsonNode.Parse(lines[2])!.AsObject();
+        Assert.Equal("msg", message["t"]!.GetValue<string>());
+        message["msg"]!["contents"]![0] = System.Text.Json.Nodes.JsonNode.Parse("""{"$type":"data","uri":"data:bad"}""");
+        lines[2] = message.ToJsonString();
+        File.WriteAllText(path, string.Join("\n", lines) + "\n");
+
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        string sessionBefore = repl.Session.SessionId;
+
+        Assert.False(repl.Resume(id, null));
+
+        string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Contains(errLines, l => l.StartsWith($"session file corrupt: {path}: line 3: unreadable message: ", StringComparison.Ordinal));
         foreach (string line in stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).Concat(errLines))
             McpSettingsTests.AssertSafeLabelText(line);
         Assert.Equal(sessionBefore, repl.Session.SessionId);

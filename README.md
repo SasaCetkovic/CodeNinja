@@ -197,7 +197,7 @@ REPL the same replacement applies to the model id in the `CodeNinja interactive 
 session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the child id in
 every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its `started:` line,
 and to the header `schema`, line type and message role that a `session file corrupt:` resume error quotes from the
-session file.
+session file and to the exception text after that error's `unreadable message:`.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
