@@ -1,0 +1,21 @@
+{
+  "description": "Browser sign-in whose code exchange fails with HTTP 500 and a raw body, which must never be quoted.",
+  "callback": { "code": "fixture-failing-authorization-code" },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/oauth/token",
+        "contentType": "application/x-www-form-urlencoded",
+        "fields": {
+          "grant_type": "authorization_code",
+          "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+          "code": "fixture-failing-authorization-code",
+          "redirect_uri": "<any>",
+          "code_verifier": "<any>"
+        }
+      },
+      "response": { "status": 500, "bodyText": "Internal error: upstream-raw-body-sentinel" }
+    }
+  ]
+}

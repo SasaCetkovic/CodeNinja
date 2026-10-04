@@ -14,7 +14,7 @@ public sealed class SensitiveFilesTests
     [Fact]
     public void DefaultsAndExceptions_AreTheDocumentedLists()
     {
-        Assert.Equal([".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*"], SensitiveFiles.DefaultPatterns);
+        Assert.Equal([".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"], SensitiveFiles.DefaultPatterns);
         Assert.Equal([".env.example", ".env.sample", ".env.template"], SensitiveFiles.TemplateExceptions);
     }
 
@@ -32,6 +32,7 @@ public sealed class SensitiveFilesTests
     [InlineData(".npmrc")]
     [InlineData("secrets.json")]
     [InlineData("secrets.yaml")]
+    [InlineData("auth.json")]
     public void DefaultPattern_MatchesFileName_AtRootAndNested(string name)
     {
         var matcher = Matcher();
@@ -50,6 +51,8 @@ public sealed class SensitiveFilesTests
     [InlineData("my-secrets.json")]
     [InlineData("ids.txt")]
     [InlineData("npmrc")]
+    [InlineData("oauth.json")]
+    [InlineData("auth.json.lock")]
     [InlineData(".env.example")]
     [InlineData(".env.sample")]
     [InlineData(".env.template")]

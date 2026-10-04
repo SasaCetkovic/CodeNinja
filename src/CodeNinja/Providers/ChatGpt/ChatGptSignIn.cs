@@ -1,0 +1,278 @@
+namespace CodeNinja.Providers.ChatGpt;
+
+/// <summary>
+/// No ChatGPT sign-in can sign a request. The message is <see cref="Detail"/> followed by what to do next
+/// (<c>codeninja login chatgpt</c>, or for an expired Codex sign-in also the Codex CLI); it never contains token text.
+/// </summary>
+public sealed class ChatGptSignInException(string detail, string nextStep, Exception? inner = null)
+    : Exception($"{detail}; {nextStep}", inner)
+{
+    /// <summary>What is wrong, without the next step.</summary>
+    public string Detail { get; } = detail;
+}
+
+/// <summary>
+/// A network-free snapshot of the sign-in for <c>codeninja login status</c>. <see cref="Source"/> is null when there is
+/// no usable sign-in; <see cref="Codex"/> then says why a Codex file could not be used (keyring or unusable).
+/// </summary>
+public sealed record ChatGptSignInStatus(
+    ChatGptSource? Source,
+    string? Path,
+    string? Email,
+    DateTimeOffset? ExpiresAt,
+    bool Expired,
+    CodexAuthStatus Codex);
+
+/// <summary>
+/// The one source of ChatGPT credentials (FR32, NFR23). <see cref="GetAccessAsync"/> returns CodeNinja's own sign-in
+/// when there is one, refreshing it shortly before it expires, and otherwise a usable Codex CLI sign-in, which it only
+/// ever reads: on expiry it reads the Codex file again in case Codex refreshed it. Story 14.2's Responses client signs
+/// its requests with it.
+/// </summary>
+public sealed class ChatGptSignIn
+{
+    /// <summary>A token that expires within this window is refreshed (own) or re-read (Codex).</summary>
+    public static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
+
+    /// <summary>An own sign-in without a known expiry is refreshed once its last refresh is older than this.</summary>
+    public static readonly TimeSpan UnknownExpiryRefreshAge = TimeSpan.FromDays(8);
+
+    /// <summary>How long a refresh waits for another process that holds the refresh lock.</summary>
+    public static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(2);
+
+    internal const string LoginHint = "run codeninja login chatgpt";
+    internal const string CodexHint = "run codeninja login chatgpt or refresh the sign-in through the Codex CLI";
+
+    private readonly ChatGptCredentialStore _store;
+    private readonly string _codexHome;
+    private readonly ChatGptOAuth _oauth;
+    private readonly TimeProvider _time;
+    private readonly Action<string>? _warn;
+    private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private ChatGptCredentials? _own;
+    private CodexAuthStatus? _codex;
+
+    /// <param name="store">CodeNinja's own credentials file.</param>
+    /// <param name="codexHome">The Codex CLI folder (see <c>AuthPaths.CodexHome</c>).</param>
+    /// <param name="oauth">The OAuth client refreshes go through.</param>
+    /// <param name="time">The clock; <see cref="TimeProvider.System"/> by default.</param>
+    /// <param name="warn">Receives each one-line <c>warning:</c> once, such as a corrupt credentials file.</param>
+    public ChatGptSignIn(ChatGptCredentialStore store, string codexHome, ChatGptOAuth oauth, TimeProvider? time = null,
+        Action<string>? warn = null)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentException.ThrowIfNullOrWhiteSpace(codexHome);
+        ArgumentNullException.ThrowIfNull(oauth);
+        _store = store;
+        _codexHome = codexHome;
+        _oauth = oauth;
+        _time = time ?? TimeProvider.System;
+        _warn = warn;
+    }
+
+    public ChatGptCredentialStore Store => _store;
+
+    public string CodexHome => _codexHome;
+
+    /// <summary>
+    /// The token to sign a request with. CodeNinja's own sign-in wins; otherwise a usable Codex sign-in is used.
+    /// </summary>
+    /// <exception cref="ChatGptSignInException">There is no usable sign-in, its refresh failed for good, or a transient
+    /// refresh failure left only an expired token.</exception>
+    public async Task<ChatGptAccess> GetAccessAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // A Codex token in hand that is not close to expiry is used as it is; once it is, the whole order is
+            // checked again, so a sign-in made meanwhile with codeninja login chatgpt takes over.
+            if (_own is null && _codex is { State: CodexAuthState.Usable, ExpiresAt: { } codexExpiry, AccessToken: { } codexToken }
+                && codexExpiry - _time.GetUtcNow() > RefreshWindow)
+            {
+                return new ChatGptAccess(codexToken, _codex.AccountId, ChatGptSource.Codex);
+            }
+
+            if (await GetOwnCoreAsync(cancellationToken).ConfigureAwait(false) is { } own)
+            {
+                return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
+            }
+
+            return GetCodexCore();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// CodeNinja's own sign-in, refreshed first when it expires within five minutes (or, without a known expiry, when
+    /// its last refresh is more than eight days old); null when there is none.
+    /// </summary>
+    /// <exception cref="ChatGptSignInException">The refresh failed for good, or failed while the token has expired.</exception>
+    public async Task<ChatGptCredentials?> GetOwnAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await GetOwnCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// What <c>codeninja login status</c> prints: the source, path, email and expiry of the sign-in
+    /// <see cref="GetAccessAsync"/> would use, read from the files with no network and no refresh.
+    /// </summary>
+    public ChatGptSignInStatus Describe()
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        var codex = CodexAuthReader.Read(_codexHome);
+        if (LoadOwn() is { } own)
+        {
+            return new ChatGptSignInStatus(ChatGptSource.CodeNinja, _store.FilePath, own.Identity.Email, own.ExpiresAt,
+                own.ExpiresAt is { } ownExpiry && ownExpiry <= now, codex);
+        }
+
+        if (codex.State == CodexAuthState.Usable)
+        {
+            return new ChatGptSignInStatus(ChatGptSource.Codex, codex.AuthPath, codex.Email, codex.ExpiresAt,
+                codex.ExpiresAt <= now, codex);
+        }
+
+        return new ChatGptSignInStatus(null, null, null, null, false, codex);
+    }
+
+    /// <summary>Whether CodeNinja's own sign-in needs a refresh at <paramref name="now"/>.</summary>
+    public static bool NeedsRefresh(ChatGptCredentials credentials, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(credentials);
+        if (credentials.ExpiresAt is { } expiresAt) return expiresAt - now <= RefreshWindow;
+        return credentials.LastRefresh is not { } lastRefresh || now - lastRefresh > UnknownExpiryRefreshAge;
+    }
+
+    private async Task<ChatGptCredentials?> GetOwnCoreAsync(CancellationToken cancellationToken)
+    {
+        _own ??= LoadOwn();
+        if (_own is null) return null;
+
+        if (!NeedsRefresh(_own, _time.GetUtcNow())) return _own;
+        _own = await RefreshAsync(_own, cancellationToken).ConfigureAwait(false);
+        return _own;
+    }
+
+    /// <summary>
+    /// Refreshes under the exclusive lock: re-read the file (another process may have refreshed it already), refresh,
+    /// then write. Returns null when the file is gone (signed out meanwhile).
+    /// </summary>
+    private async Task<ChatGptCredentials?> RefreshAsync(ChatGptCredentials held, CancellationToken cancellationToken)
+    {
+        IDisposable fileLock;
+        try
+        {
+            fileLock = await _store.AcquireLockAsync(LockTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ChatGptStoreException ex)
+        {
+            return KeepOrThrow(held, ex.Message, ex);
+        }
+
+        using (fileLock)
+        {
+            var current = LoadOwn();
+            if (current is null) return null;
+            DateTimeOffset now = _time.GetUtcNow();
+            if (!NeedsRefresh(current, now)) return current;
+
+            ChatGptTokenResponse tokens;
+            try
+            {
+                tokens = await _oauth.RefreshAsync(current.RefreshToken, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ChatGptOAuthException ex) when (ex.IsPermanent)
+            {
+                throw new ChatGptSignInException(
+                    $"the ChatGPT sign-in in {_store.FilePath} can no longer be refreshed ({ex.Message})", LoginHint, ex);
+            }
+            catch (ChatGptOAuthException ex)
+            {
+                return KeepOrThrow(current, ex.Message, ex);
+            }
+
+            string idToken = tokens.IdToken ?? current.IdToken;
+            string accessToken = tokens.AccessToken!;
+            var refreshed = new ChatGptCredentials(
+                idToken,
+                accessToken,
+                tokens.RefreshToken ?? current.RefreshToken,
+                ChatGptJwt.ReadIdentity(idToken).AccountId ?? current.AccountId,
+                ChatGptJwt.ReadExpiry(accessToken),
+                now);
+            try
+            {
+                _store.Save(refreshed);
+            }
+            catch (ChatGptStoreException ex)
+            {
+                // The new tokens still work for this process; the next process signs in again.
+                Warn($"warning: cannot save the refreshed ChatGPT sign-in: {ex.Message}");
+            }
+
+            return refreshed;
+        }
+    }
+
+    /// <summary>A transient refresh failure keeps the old token while it is unexpired, and otherwise fails.</summary>
+    private ChatGptCredentials KeepOrThrow(ChatGptCredentials held, string reason, Exception inner)
+    {
+        if (held.ExpiresAt is not { } expiresAt || expiresAt > _time.GetUtcNow()) return held;
+        throw new ChatGptSignInException(
+            $"the ChatGPT sign-in in {_store.FilePath} has expired and could not be refreshed ({reason})", LoginHint, inner);
+    }
+
+    private ChatGptAccess GetCodexCore()
+    {
+        DateTimeOffset now = _time.GetUtcNow();
+        // A token read earlier that now expires within the window is never refreshed (a rotated token would sign the
+        // Codex CLI out): the file is read again instead, in case Codex refreshed it meanwhile. A token read just now
+        // is used while it is unexpired.
+        var codex = _codex is { State: CodexAuthState.Usable } held && held.ExpiresAt!.Value - now > RefreshWindow
+            ? held
+            : CodexAuthReader.Read(_codexHome);
+
+        _codex = codex;
+        switch (codex.State)
+        {
+            case CodexAuthState.Usable when codex.ExpiresAt!.Value > now:
+                return new ChatGptAccess(codex.AccessToken!, codex.AccountId, ChatGptSource.Codex);
+            case CodexAuthState.Usable:
+                throw new ChatGptSignInException(
+                    $"the Codex CLI sign-in in {codex.AuthPath} expired {ChatGptCredentials.Format(codex.ExpiresAt)}", CodexHint);
+            case CodexAuthState.Keyring:
+                throw new ChatGptSignInException(
+                    "not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read", LoginHint);
+            case CodexAuthState.Unusable:
+                throw new ChatGptSignInException(
+                    $"not signed in to ChatGPT: the Codex CLI sign-in in {codex.AuthPath} is unusable ({codex.Reason})", LoginHint);
+            default:
+                throw new ChatGptSignInException("not signed in to ChatGPT", LoginHint);
+        }
+    }
+
+    private ChatGptCredentials? LoadOwn()
+    {
+        var load = _store.Load();
+        if (load.Warning is { } warning) Warn(warning);
+        return load.Credentials;
+    }
+
+    private void Warn(string message)
+    {
+        if (_warn is not null && _warned.Add(message)) _warn(message);
+    }
+}

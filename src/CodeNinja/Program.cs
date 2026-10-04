@@ -31,6 +31,12 @@ public class Program
     /// </summary>
     public static Func<Stream>? StandardOutputOverride { get; set; }
 
+    /// <summary>
+    /// Test seam: when set, <c>login</c> and <c>logout</c> use the environment it returns (HTTP handler, issuer, callback
+    /// ports, browser launcher and check, clock, poll delay and timeouts) instead of the real one. Unset in production.
+    /// </summary>
+    public static Func<ChatGptLoginEnvironment>? ChatGptLoginOverride { get; set; }
+
     private static bool IsInputRedirected() =>
         IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
 
@@ -58,7 +64,8 @@ public class Program
 
         var effectiveToken = CancellationTokenOverride?.Invoke() ?? cancellationToken;
         var rootCommand = CommandLineBuilder.BuildRootCommand(Run, effectiveToken,
-            () => StandardOutputOverride?.Invoke() ?? Console.OpenStandardOutput());
+            () => StandardOutputOverride?.Invoke() ?? Console.OpenStandardOutput(),
+            () => ChatGptLoginOverride?.Invoke() ?? new ChatGptLoginEnvironment());
 
         try
         {

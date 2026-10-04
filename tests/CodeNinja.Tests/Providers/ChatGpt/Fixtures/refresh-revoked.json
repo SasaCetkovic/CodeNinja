@@ -1,0 +1,21 @@
+{
+  "description": "Refresh rejected for good: 400 invalid_grant.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/oauth/token",
+        "contentType": "application/json",
+        "fields": {
+          "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+          "grant_type": "refresh_token",
+          "refresh_token": "fixture-old-refresh-token"
+        }
+      },
+      "response": {
+        "status": 400,
+        "body": { "error": "invalid_grant", "error_description": "The refresh token was revoked." }
+      }
+    }
+  ]
+}

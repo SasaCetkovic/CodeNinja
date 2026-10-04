@@ -138,6 +138,52 @@ running session never changes its prompt, so it stays cacheable. After an edit, 
 A missing or unknown subcommand, a missing name or an invalid name is a usage error with exit code 2. The editor runs
 as `/bin/sh -c '<editor> "$@"'` with the file path as its argument, so `"code --wait"` works.
 
+### Sign in with ChatGPT
+
+CodeNinja can sign in with a ChatGPT subscription instead of an API key, through the OAuth flow of OpenAI's Codex CLI,
+or reuse a sign-in the Codex CLI already has. Every `login chatgpt` run starts with this line on stderr:
+
+```text
+warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.
+```
+
+No built-in profile uses the sign-in yet, so for now it only stores and refreshes the credentials; the profile that
+sends requests with them comes in a later release.
+
+| Command | What it does | Exit codes |
+|---|---|---|
+| `login chatgpt` | Uses the first of these that works. CodeNinja's own sign-in: it reports it, with its expiry and the hint `codeninja logout chatgpt`, after refreshing it if it expires within 5 minutes. A Codex CLI sign-in that hasn't expired: it reports the reuse, with the file and the expiry, and opens no browser. Otherwise a new sign-in: it opens your browser, prints the sign-in URL in case the browser didn't open, and waits up to 10 minutes for the browser to return to `http://127.0.0.1:1455/auth/callback` (or port 1457). The credentials are then saved and it prints `Signed in with ChatGPT as <email> (<plan> plan); credentials saved to <path>`. | 0; 1 for a denial, a timeout, Ctrl+C, a network or HTTP failure, or credentials that can't be saved |
+| `login chatgpt --device` | The same, but a new sign-in uses a device code: open `https://auth.openai.com/codex/device`, enter the code shown, and CodeNinja waits up to 15 minutes for you to approve it. | as above |
+| `login status` | Prints one line on stdout, without any network request or refresh: `ChatGPT: signed in (CodeNinja, <path>)` or `(Codex CLI, <path>)` with the account email and `expires <UTC>`, or `expired <UTC>` and what to do next; or `ChatGPT: not signed in`, with the reason when a Codex sign-in can't be used, and `; run codeninja login chatgpt`. | 0 |
+| `logout chatgpt` | Deletes CodeNinja's credentials file and its lock file, and prints `Signed out of ChatGPT: removed <path>`, or `CodeNinja has no ChatGPT sign-in to remove`. A Codex CLI sign-in is left as is, and CodeNinja says that it keeps reusing it. | 0; 1 when the file can't be deleted, or when another CodeNinja process is still refreshing the sign-in after 10 seconds (nothing is deleted then) |
+
+A new sign-in uses the device code instead of the browser, after one line saying why, when no browser is available
+(on Linux when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, on macOS in an SSH session), when `open` or `xdg-open`
+fails, or when ports 1455 and 1457 are both in use. When a Codex sign-in has expired, is in the keyring or can't be
+used, `login chatgpt` says so in one line and signs in on its own. `login` and `logout` print plain lines on stderr,
+and no output ever contains a token, an authorization code or a verifier. A missing or unknown subcommand, or an
+unknown option, is a usage error with exit code 2.
+
+CodeNinja's own credentials live in `$XDG_STATE_HOME/codeninja/auth.json` (`~/.local/state/codeninja/auth.json` when
+`XDG_STATE_HOME` is unset, blank or a relative path). They belong in state, not config, because config folders are
+often synced into dotfiles repositories. The file is written with mode 0600 and replaced in one step, and a missing
+folder is created with mode 0700. CodeNinja refreshes the tokens before they expire: when the access token expires
+within 5 minutes, or, when its expiry is unknown, once the last refresh is more than 8 days old. A lock file beside
+it, `auth.json.lock`, makes CodeNinja processes that need a refresh at the same time refresh only once. If a refresh
+fails for good, run `codeninja login chatgpt` again, which then signs in anew rather than reuse a Codex sign-in; if it
+fails for now, the old token is used until it expires. A file that can't be read or parsed gets one `warning:` line
+naming it and is ignored. The stored `expiresAt` is authoritative, so setting it in the past makes the next
+`login chatgpt` refresh.
+
+A Codex CLI sign-in is read from `$CODEX_HOME/auth.json` (`~/.codex/auth.json` when `CODEX_HOME` is unset or blank).
+CodeNinja reuses it when it is a ChatGPT sign-in (`auth_mode` is `chatgpt`, or there is no `auth_mode` and no
+`OPENAI_API_KEY`) with an access token and a refresh token. CodeNinja's own sign-in takes precedence. The Codex file is
+opened read-only: CodeNinja never writes, refreshes, renames, re-permissions or deletes it, because a refresh rotates
+the tokens and would sign the Codex CLI out. When the Codex token is about to expire, CodeNinja reads the file again,
+in case the Codex CLI refreshed it; if it has still expired, run `codeninja login chatgpt` or refresh the sign-in
+through the Codex CLI. When Codex's `config.toml` sets `cli_auth_credentials_store = "keyring"` (or `"auto"` without an
+`auth.json`), Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read.
+
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
@@ -659,11 +705,13 @@ private keys in front of the model or into a Jev request. A file is sensitive wh
 built-in patterns:
 
 ```text
-.env*  *.pem  *.key  *.pfx  id_*  .npmrc  secrets.*
+.env*  *.pem  *.key  *.pfx  id_*  .npmrc  secrets.*  auth.json
 ```
 
 The env templates `.env.example`, `.env.sample` and `.env.template` are exempt from `.env*`, so they are still found.
-Other gitignored files, such as local notes, stay searchable, as `search.respectIgnore` describes.
+`auth.json` covers credential files such as the ChatGPT sign-ins of CodeNinja and the Codex CLI
+([Sign in with ChatGPT](#sign-in-with-chatgpt)). Other gitignored files, such as local notes, stay searchable, as
+`search.respectIgnore` describes.
 
 `search.sensitiveFiles` adds patterns. Any CodeNinja settings file can add some, and the lists of all layers are
 joined, so a project can add patterns but can never remove a default or a pattern from your user settings; there is

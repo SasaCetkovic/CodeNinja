@@ -34,7 +34,12 @@ namespace CodeNinja.Config;
 /// one-line <c>Unknown prompt variant</c> or <c>cannot read prompt</c> startup error, and to every other stderr line of
 /// <c>codeninja prompt</c>: its folder and file read warnings, the unknown, invalid and not-shipped name errors, the file
 /// write and editor failures, the <c>reset</c> confirmation and the <c>note: &lt;path&gt; overrides this prompt</c> line.
-/// <c>prompt show</c> writes the prompt bytes unlabelled, like <c>cat</c>.
+/// <c>prompt show</c> writes the prompt bytes unlabelled, like <c>cat</c>. For the ChatGPT sign-in (FR32), it applies to
+/// every stderr line of <c>codeninja login chatgpt</c> and <c>codeninja logout chatgpt</c> and to the <c>login status</c>
+/// stdout line: the credentials and Codex file paths, the account email and plan, the authorize URL, the OAuth
+/// <c>error</c> and <c>error_description</c> fields (from a token, device-code or refresh response, and from the
+/// browser callback), network failure messages, the Codex unusable reasons, the store write, delete and lock failures,
+/// and the <c>warning:</c> lines for an unreadable or corrupt credentials file or a refresh that could not be saved.
 /// </summary>
 internal static class DisplayText
 {

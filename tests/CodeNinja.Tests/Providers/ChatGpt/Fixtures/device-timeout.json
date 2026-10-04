@@ -1,0 +1,27 @@
+{
+  "description": "Device sign-in that is never approved: every poll answers 403 until the client gives up.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/usercode",
+        "contentType": "application/json",
+        "fields": { "client_id": "app_EMoamEEZ73f0CkXaXp7hrann" }
+      },
+      "response": {
+        "status": 200,
+        "body": { "device_auth_id": "fixture-timeout-device-auth-id", "user_code": "WAIT-0000", "interval": 5 }
+      }
+    },
+    {
+      "repeatForever": true,
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/token",
+        "contentType": "application/json",
+        "fields": { "device_auth_id": "fixture-timeout-device-auth-id", "user_code": "WAIT-0000" }
+      },
+      "response": { "status": 403, "body": { "error": "authorization_pending" } }
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "description": "Device sign-in: a user code (interval as a string), two pending polls (403, then 404), approval, then the code exchange with the deviceauth redirect URI.",
+  "jwts": {
+    "id": {
+      "exp": 3600,
+      "https://api.openai.com/profile": { "email": "device@example.com" },
+      "https://api.openai.com/auth": { "chatgpt_account_id": "acct-device-fixture", "chatgpt_plan_type": "pro" }
+    },
+    "access": { "exp": 3600 }
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/usercode",
+        "contentType": "application/json",
+        "fields": { "client_id": "app_EMoamEEZ73f0CkXaXp7hrann" }
+      },
+      "response": {
+        "status": 200,
+        "body": { "device_auth_id": "fixture-device-auth-id", "usercode": "NINJA-4821", "interval": "5" }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/token",
+        "contentType": "application/json",
+        "fields": { "device_auth_id": "fixture-device-auth-id", "user_code": "NINJA-4821" }
+      },
+      "response": { "status": 403, "body": { "error": "authorization_pending" } }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/token",
+        "contentType": "application/json",
+        "fields": { "device_auth_id": "fixture-device-auth-id", "user_code": "NINJA-4821" }
+      },
+      "response": { "status": 404, "bodyText": "" }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/token",
+        "contentType": "application/json",
+        "fields": { "device_auth_id": "fixture-device-auth-id", "user_code": "NINJA-4821" }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "authorization_code": "fixture-device-authorization-code",
+          "code_verifier": "fixture-device-code-verifier",
+          "code_challenge": "fixture-device-code-challenge"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/oauth/token",
+        "contentType": "application/x-www-form-urlencoded",
+        "fields": {
+          "grant_type": "authorization_code",
+          "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+          "code": "fixture-device-authorization-code",
+          "redirect_uri": "https://auth.openai.com/deviceauth/callback",
+          "code_verifier": "fixture-device-code-verifier"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id_token": "{{jwt:id}}",
+          "access_token": "{{jwt:access}}",
+          "refresh_token": "fixture-device-refresh-token"
+        }
+      }
+    }
+  ]
+}

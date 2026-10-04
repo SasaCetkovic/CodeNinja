@@ -19,7 +19,7 @@ public sealed class SensitiveFiles
 {
     /// <summary>The built-in patterns, always applied.</summary>
     public static readonly IReadOnlyList<string> DefaultPatterns =
-        [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*"];
+        [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"];
 
     /// <summary>Env templates exempt from the default <c>.env*</c> only; a pattern a user or project adds still applies.</summary>
     public static readonly IReadOnlyList<string> TemplateExceptions = [".env.example", ".env.sample", ".env.template"];

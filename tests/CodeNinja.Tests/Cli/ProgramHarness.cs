@@ -8,8 +8,9 @@ namespace CodeNinja.Tests.Cli;
 /// Virtual-terminal harness for <see cref="Program.Main"/> (DW-7, DW-20). It runs Main with stdin treated as a TTY and
 /// captured stdout/stderr. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
 /// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
-/// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root through
-/// <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings or <c>~/.claude</c> (DW-154).
+/// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
+/// <c>CODEX_HOME</c> through <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings,
+/// <c>~/.claude</c> (DW-154) or Codex CLI sign-in (<c>codeninja login</c> then reads <c>home/.codex</c> under the root).
 /// This shadows a caller's own isolation during Run, so user files seeded at a fixture's
 /// <see cref="HermeticUserConfig.UserSettingsPath"/> or <see cref="HermeticUserConfig.Home"/> are read by direct Main
 /// calls only. Each run also points <c>XDG_STATE_HOME</c> at its root's <c>state</c> directory, so sessions never land in

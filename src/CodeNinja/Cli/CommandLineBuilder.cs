@@ -32,8 +32,10 @@ public static class CommandLineBuilder
     /// <param name="cancellationToken">Cancellation token for CLI execution.</param>
     /// <param name="openStandardOutput">Opens the raw standard output <c>prompt show</c> writes to; defaults to
     /// <see cref="Console.OpenStandardOutput()"/>.</param>
+    /// <param name="chatGptLogin">Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
+    /// the real one.</param>
     public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default,
-        Func<Stream>? openStandardOutput = null)
+        Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 
@@ -123,6 +125,12 @@ public static class CommandLineBuilder
 
         // Subcommand: prompt (list, show, edit, reset). It loads no settings.
         rootCommand.Add(PromptCommand.Create(openStandardOutput ?? Console.OpenStandardOutput));
+
+        // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
+        var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()),
+            cancellationToken);
+        rootCommand.Add(loginCommand);
+        rootCommand.Add(logoutCommand);
 
         rootCommand.SetAction(parseResult =>
         {

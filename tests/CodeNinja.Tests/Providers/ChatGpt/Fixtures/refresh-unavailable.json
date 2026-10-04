@@ -1,0 +1,18 @@
+{
+  "description": "Refresh that fails for now: 503 with a raw HTML body, which must never be quoted.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/oauth/token",
+        "contentType": "application/json",
+        "fields": {
+          "client_id": "app_EMoamEEZ73f0CkXaXp7hrann",
+          "grant_type": "refresh_token",
+          "refresh_token": "fixture-old-refresh-token"
+        }
+      },
+      "response": { "status": 503, "bodyText": "<html><body>upstream-raw-body-sentinel</body></html>" }
+    }
+  ]
+}

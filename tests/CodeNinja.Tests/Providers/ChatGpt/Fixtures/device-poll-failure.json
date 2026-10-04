@@ -1,0 +1,26 @@
+{
+  "description": "Device sign-in whose poll fails with a status other than 403 or 404.",
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/usercode",
+        "contentType": "application/json",
+        "fields": { "client_id": "app_EMoamEEZ73f0CkXaXp7hrann" }
+      },
+      "response": {
+        "status": 200,
+        "body": { "device_auth_id": "fixture-failing-device-auth-id", "user_code": "FAIL-0001", "interval": 1 }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/api/accounts/deviceauth/token",
+        "contentType": "application/json",
+        "fields": { "device_auth_id": "fixture-failing-device-auth-id", "user_code": "FAIL-0001" }
+      },
+      "response": { "status": 500, "body": { "error": "server_error", "error_description": "device authorization failed" } }
+    }
+  ]
+}
