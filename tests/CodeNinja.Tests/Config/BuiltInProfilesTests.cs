@@ -124,7 +124,23 @@ public class BuiltInProfilesTests
             new[] { BuiltInProfiles.FireworksGlm53, BuiltInProfiles.FireworksDeepSeekV41Flash, BuiltInProfiles.FireworksKimiK3, BuiltInProfiles.FireworksQwen38 });
         Assert.Equal(20, profiles[BuiltInProfiles.FireworksQwen38].Extras!["top_k"]);
         Assert.Equal("high", profiles[BuiltInProfiles.FireworksDeepSeekV41Flash].ReasoningEffort);
-        Assert.Equal("GLM-5.3", BuiltInProfiles.GetDefaultSettings().DefaultProfile);
+    }
+
+    // The built-in settings choose no profile, so a start without --profile or defaultProfile can be told apart; such a
+    // start tries GLM-5.3 first, then the other built-in profiles in this order (aliases are not candidates).
+    [Fact]
+    public void DefaultSettings_ChooseNoProfile_AndStartCandidatesAreTheNineBuiltInsInOrder()
+    {
+        Assert.Null(BuiltInProfiles.GetDefaultSettings().DefaultProfile);
+        Assert.Equal("GLM-5.3", BuiltInProfiles.DefaultName);
+        Assert.Equal(
+            ["GLM-5.3", "DeepSeek-V4.1-Flash", "Kimi K3", "Qwen3.8", "fireworks/glm-5.3", "fireworks/deepseek-v4.1-flash",
+             "fireworks/kimi-k3", "fireworks/qwen3.8", "chatgpt/gpt-6.1-sol"],
+            BuiltInProfiles.StartCandidates);
+        var profiles = BuiltInProfiles.GetBuiltInProfiles();
+        // Every built-in profile is a candidate; the other keys are aliases of one.
+        Assert.All(BuiltInProfiles.StartCandidates, name => Assert.True(profiles.ContainsKey(name)));
+        Assert.Equal(BuiltInProfiles.StartCandidates.Count, profiles.Values.Distinct(ReferenceEqualityComparer.Instance).Count());
     }
 
     [Fact]
@@ -143,7 +159,8 @@ public class BuiltInProfilesTests
             Assert.Same(profile, merged.Profiles![name]);
         }
         Assert.True(merged.Profiles!.ContainsKey("my-profile"));
-        Assert.Equal("GLM-5.3", merged.DefaultProfile);
+        Assert.Null(merged.DefaultProfile);
+        Assert.Equal("my-profile", SettingsLoader.MergeSettings(defaults, new Settings(DefaultProfile: "my-profile")).DefaultProfile);
     }
 
     // Story 14.3: the built-in ChatGPT subscription profile, pinned field by field.
@@ -179,7 +196,7 @@ public class BuiltInProfilesTests
         Assert.Equal([BuiltInProfiles.ChatGptGpt61Sol], profiles.Where(e => ReferenceEquals(e.Value, profile) || e.Value.Equals(profile)).Select(e => e.Key));
         Assert.False(profiles.ContainsKey("gpt-6.1-sol"));
         Assert.Equal(profile, ProfileResolver.ResolveProfile(BuiltInProfiles.GetDefaultSettings(), BuiltInProfiles.ChatGptGpt61Sol));
-        Assert.Equal("GLM-5.3", BuiltInProfiles.GetDefaultSettings().DefaultProfile);
+        Assert.Equal(BuiltInProfiles.Glm53, BuiltInProfiles.StartCandidates[0]);
     }
 
     [Fact]

@@ -39,19 +39,36 @@ codeninja --version
 ### Model profiles
 
 CodeNinja ships built-in profiles for GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API
-(`GLM-5.3`, the default, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`) and on Fireworks (`fireworks/glm-5.3`,
-`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`). Select one
-with `--profile <name>`; `codeninja profiles` lists them. Each model request is logged as a `provider` line in the
-session diagnostics log, with token and cached-token counts. See [docs/model-profiles.md](docs/model-profiles.md)
-for each profile's settings, the provider findings, the tuning runs and how to reproduce them.
+(`GLM-5.3`, the default, using `ZHIPU_API_KEY`; `DeepSeek-V4.1-Flash`, using `DEEPSEEK_API_KEY`; `Kimi K3`, using
+`MOONSHOT_API_KEY`; `Qwen3.8`, using `DASHSCOPE_API_KEY`) and on Fireworks (`fireworks/glm-5.3`,
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`). Select one with
+`--profile <name>` or `defaultProfile`; `codeninja profiles` lists them. Each model request is logged as a `provider`
+line in the session diagnostics log, with token and cached-token counts. See
+[docs/model-profiles.md](docs/model-profiles.md) for each profile's settings, the provider findings, the tuning runs
+and how to reproduce them.
 
-One more built-in profile, `chatgpt/gpt-6.1-sol`, runs on a ChatGPT subscription instead of an API key: it speaks
-[the `responses` protocol](#the-responses-protocol), signs its requests with the
-[ChatGPT sign-in](#sign-in-with-chatgpt) and uses the `openai` [prompt](#prompts). Sign in once with
-`codeninja login chatgpt`, then pass `--profile chatgpt/gpt-6.1-sol`. It has no alias, and the default profile stays
-`GLM-5.3`. **The profile is not yet verified against the live service**: the test environment has no ChatGPT
-subscription, so it has only run against recorded streams. In particular, the Codex CLI drives this model in a
-different request shape than CodeNinja sends; see
+No key is required to start: each key is needed only by its own profiles, so set the keys of the profiles you use. A
+new session with no profile chosen (no `--profile` and no `defaultProfile` in any settings file) uses `GLM-5.3` when
+`ZHIPU_API_KEY` is set. Otherwise it uses the first usable built-in profile in this order: `GLM-5.3`,
+`DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
+`fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, and says so on stderr before the session starts, for
+example `note: no profile chosen and ZHIPU_API_KEY is not set for 'GLM-5.3'; using 'fireworks/glm-5.3'`. The session
+is then recorded under that profile, as if it had been passed with `--profile`. A profile is usable when every
+`${VAR}` it references is set and, for `chatgpt/gpt-6.1-sol`, there is a ChatGPT sign-in to try (the credential files
+are read; nothing is sent). A settings file that replaces one of these profiles is judged by its replacement. When
+none is usable, CodeNinja sends nothing and exits with code 2 after one line that says what each profile needs: `no
+model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; …; chatgpt/gpt-6.1-sol needs codeninja login chatgpt; set one,
+or choose a profile with --profile or defaultProfile`. A profile chosen with `--profile` or `defaultProfile` never
+falls back: an unset key still stops startup with `Environment variable '<variable>' referenced in profile '<name>' is
+not set.` and exit code 2.
+
+One more built-in profile, `chatgpt/gpt-6.1-sol`, runs on a ChatGPT subscription instead of an API key: it speaks [the
+`responses` protocol](#the-responses-protocol), signs its requests with the [ChatGPT sign-in](#sign-in-with-chatgpt)
+and uses the `openai` [prompt](#prompts). Sign in once with `codeninja login chatgpt`, then pass `--profile
+chatgpt/gpt-6.1-sol`. It has no alias, and the default profile stays `GLM-5.3`; a start with no profile chosen uses it
+only when no built-in profile before it is usable (see above). **The profile is not yet verified against the live
+service**: the test environment has no ChatGPT subscription, so it has only run against recorded streams. In
+particular, the Codex CLI drives this model in a different request shape than CodeNinja sends; see
 [docs/model-profiles.md](docs/model-profiles.md#the-chatgpt-subscription-profile) for the fields, their sources and
 what is unverified.
 
@@ -425,19 +442,19 @@ contains it. The loader reads every key name and string value at any depth of a 
 escape there fails at load rather than when a request is sent. The same replacement applies to the path and reason
 in the `.claude` hooks warning described above and to the `file` and `error` of that warning's `hook` diagnostics
 record, to the file path in the Jev `warning: ignoring '<key>' in '<file>'` line and in its `settings-warning`
-diagnostics record, and to the user settings path in the Jev `hint:` line. It also applies to the profile and
-variable names in profile errors: `Profile '<name>' not found in settings.`,
-`Environment variable '<variable>' referenced in profile '<name>' is not set.`, and the `--resume` and `/profile`
-messages that name a profile. A profile error exits with code 2 only when it stops startup; a failed `/profile`
-switch in the REPL keeps the current profile. The same replacement applies to the settings text printed by the
-profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`), after secret
-redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the interactive
-REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner and the bare
-`/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`, and to the
-session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the child id in
-every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its `started:` line,
-and to the header `schema`, line type and message role that a `session file corrupt:` resume error quotes from the
-session file and to the exception text after that error's `unreadable message:`.
+diagnostics record, and to the user settings path in the Jev `hint:` line. It also applies to the profile and variable
+names in profile errors: `Profile '<name>' not found in settings.`, `Environment variable '<variable>' referenced in
+profile '<name>' is not set.`, `no model profile is usable: …`, the `note: no profile chosen and …` line, and the
+`--resume` and `/profile` messages that name a profile. A profile error exits with code 2 only when it stops startup;
+a failed `/profile` switch in the REPL keeps the current profile. The same replacement applies to the settings text
+printed by the profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`),
+after secret redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the
+interactive REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner
+and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
+and to the session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the
+child id in every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its
+`started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
+quotes from the session file and to the exception text after that error's `unreadable message:`.
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
@@ -448,7 +465,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 
 | Key | Default | Meaning |
 |---|---|---|
-| `defaultProfile` | `GLM-5.3` | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile (see [Model profiles](#model-profiles)). |
+| `defaultProfile` | none | Profile of a new session when `--profile` is not given; a resumed session keeps its recorded profile. An unset key of the profile it names stops startup with exit code 2. Unset, a new session uses `GLM-5.3` when `ZHIPU_API_KEY` is set, else the first usable built-in profile with a `note:` on stderr, else exits with code 2 (see [Model profiles](#model-profiles)). |
 | `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |

@@ -13,6 +13,10 @@ namespace CodeNinja.Config;
 /// It also ships one ChatGPT subscription profile, <see cref="ChatGptGpt61Sol"/> (FR32): the Responses protocol signed
 /// with the ChatGPT sign-in (<c>codeninja login chatgpt</c>) instead of an API key, with the <c>openai</c> prompt
 /// variant. It is the only profile that sets <c>loopLimit</c>, which nothing enforces before Story 13.1.
+/// Every built-in profile is optional: its key (or sign-in) is needed only when it is used. The built-in settings choose
+/// no <c>defaultProfile</c>, so a start without <c>--profile</c> or <c>defaultProfile</c> can be told apart; such a start
+/// uses <see cref="DefaultName"/> when it is usable, else the first usable of <see cref="StartCandidates"/>
+/// (<see cref="StartProfileChooser"/>).
 /// </summary>
 public static class BuiltInProfiles
 {
@@ -27,6 +31,20 @@ public static class BuiltInProfiles
     public const string FireworksQwen38 = "fireworks/qwen3.8";
 
     public const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
+
+    /// <summary>The profile a start without a chosen profile uses when it is usable.</summary>
+    public const string DefaultName = Glm53;
+
+    /// <summary>
+    /// The profiles a start without a chosen profile tries, in order: <see cref="DefaultName"/> first, then each vendor
+    /// profile, each Fireworks profile and the ChatGPT profile. Aliases are not candidates.
+    /// </summary>
+    public static IReadOnlyList<string> StartCandidates { get; } =
+    [
+        Glm53, DeepSeekV41Flash, KimiK3, Qwen38,
+        FireworksGlm53, FireworksDeepSeekV41Flash, FireworksKimiK3, FireworksQwen38,
+        ChatGptGpt61Sol
+    ];
 
     /// <summary>The ChatGPT subscription endpoint the Codex CLI uses; the Responses client appends <c>/responses</c>.</summary>
     public const string ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
@@ -177,7 +195,8 @@ public static class BuiltInProfiles
     public static Settings GetDefaultSettings()
     {
         return new Settings(
-            DefaultProfile: Glm53,
+            // Null, so the merged defaultProfile is set only when a settings file or --profile chose one.
+            DefaultProfile: null,
             Profiles: GetBuiltInProfiles(),
             Tools: new ToolSettings(),
             Hooks: new HookSettings(),

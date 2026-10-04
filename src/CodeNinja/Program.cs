@@ -106,25 +106,60 @@ public class Program
     /// The ChatGPT sign-in of a new session, and its start check (FR32): a profile with <c>provider.auth: "chatgpt"</c>
     /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
     /// MCP server starts and before any request. The check reads the credential files only. <paramref name="signIn"/>
-    /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in. Its warnings go to
-    /// <paramref name="warnings"/>, which the caller points at the terminal once there is one.
+    /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in.
     /// </summary>
     /// <returns>False when the profile cannot be used; the one <c>Cannot use profile</c> line is already on stderr.</returns>
-    private static bool TryGetSignIn(Profile profile, string profileName, SignInWarnings warnings, out ChatGptSignIn? signIn)
+    private static bool TryGetSignIn(Profile profile, string profileName, SessionSignIn session, out ChatGptSignIn? signIn)
     {
-        ChatGptSignIn? created = null;
-        var problem = Repl.SignInProblem(profile,
-            () => created = ChatGptSignIn.CreateDefault(line => warnings.Write(DisplayText.Safe(line))));
-        signIn = created;
+        ChatGptSignIn? used = null;
+        var problem = Repl.SignInProblem(profile, () => used = session.Get());
+        signIn = used;
         if (problem is null) return true;
         Console.Error.WriteLine($"Cannot use profile '{DisplayText.Safe(profileName)}': {DisplayText.Safe(problem.Message)}");
         return false;
     }
 
-    /// <summary>Where a session's ChatGPT sign-in writes its warnings: stderr until the terminal exists, then its error output.</summary>
-    private sealed class SignInWarnings
+    /// <summary>
+    /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
+    /// always has, so an unset <c>${VAR}</c> still throws. Otherwise <see cref="StartProfileChooser"/> picks the first
+    /// usable built-in profile and its note goes to stderr; when none is usable, its one line goes to stderr instead.
+    /// </summary>
+    /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
+    private static bool TryGetStartProfile(CliRequest request, Settings settings, SessionSignIn session,
+        ref string profileName, out Profile profile)
     {
+        if (request.ProfileName != null || settings.DefaultProfile != null)
+        {
+            profile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+            return true;
+        }
+
+        var choice = StartProfileChooser.Choose(settings, p => Repl.SignInProblem(p, session.Get) is null, out var error);
+        if (choice is null)
+        {
+            Console.Error.WriteLine(error);
+            profile = new Profile();
+            return false;
+        }
+
+        if (choice.Note != null) Console.Error.WriteLine(choice.Note);
+        profileName = choice.Name;
+        profile = choice.Profile;
+        return true;
+    }
+
+    /// <summary>
+    /// The ChatGPT sign-in of a new session, made when a profile first needs it, so the start-profile choice and the
+    /// start check share one object and its warnings show once. They go to stderr until the terminal exists, then to
+    /// its error output.
+    /// </summary>
+    private sealed class SessionSignIn
+    {
+        private ChatGptSignIn? _signIn;
+
         public Action<string> Write { get; set; } = line => Console.Error.WriteLine(line);
+
+        public ChatGptSignIn Get() => _signIn ??= ChatGptSignIn.CreateDefault(line => Write(DisplayText.Safe(line)));
     }
 
     private static int Run(CliRequest request) =>
@@ -151,8 +186,10 @@ public class Program
 
             var settings = request.Settings;
             // DW-160: use the settings key, so a differently cased defaultProfile is named as configured in errors.
+            // With no profile chosen, a resume holds the default name as a placeholder until it binds the session's own,
+            // and a new session picks one in TryGetStartProfile.
             string profileName = ProfileResolver.CanonicalProfileName(
-                settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.Glm53);
+                settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
 
             bool isOneShot = request.Prompt != null;
             string? prompt = request.Prompt;
@@ -208,13 +245,13 @@ public class Program
                 }
                 else
                 {
-                    Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                    var signInSession = new SessionSignIn();
+                    if (!TryGetStartProfile(request, settings, signInSession, ref profileName, out var effectiveProfile)) return 2;
                     // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                     prompts.Resolve(effectiveProfile.PromptVariant);
-                    var signInWarnings = new SignInWarnings();
-                    if (!TryGetSignIn(effectiveProfile, profileName, signInWarnings, out var signIn)) return 2;
+                    if (!TryGetSignIn(effectiveProfile, profileName, signInSession, out var signIn)) return 2;
                     using var terminal = new OneShotTerminal();
-                    signInWarnings.Write = terminal.WriteError;
+                    signInSession.Write = terminal.WriteError;
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
@@ -240,14 +277,14 @@ public class Program
                     return 0;
                 }
 
-                Profile effectiveProfile = request.Profile ?? ProfileResolver.ResolveProfile(settings, profileName);
+                var signInSession = new SessionSignIn();
+                if (!TryGetStartProfile(request, settings, signInSession, ref profileName, out var effectiveProfile)) return 2;
                 // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                 prompts.Resolve(effectiveProfile.PromptVariant);
-                var signInWarnings = new SignInWarnings();
-                if (!TryGetSignIn(effectiveProfile, profileName, signInWarnings, out var signIn)) return 2;
+                if (!TryGetSignIn(effectiveProfile, profileName, signInSession, out var signIn)) return 2;
                 ITerminal terminal = CreateInteractiveTerminal();
                 using var terminalScope = terminal as IDisposable;
-                signInWarnings.Write = terminal.WriteError;
+                signInSession.Write = terminal.WriteError;
                 Repl repl;
                 using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 using (terminal.RegisterTurnCancellation(startupCts))

@@ -10,8 +10,23 @@ use it. The endpoint, key, model id, extras and context window are set per profi
 only. A settings override of, for example, `GLM-5.3` replaces that profile alone; `fireworks/glm-5.3` keeps the
 built-in tuning unless it is overridden too.
 
-Pick a profile with `--profile <name>` or `defaultProfile` (the default stays `GLM-5.3`). `codeninja profiles` lists
-them. A settings file that defines a profile with the same name replaces the built-in one as a whole.
+Pick a profile with `--profile <name>` or `defaultProfile`. `codeninja profiles` lists them. A settings file that
+defines a profile with the same name replaces the built-in one as a whole.
+
+Every built-in profile is optional: the API key in its `${VAR}` (or, for `chatgpt/gpt-6.1-sol`, the ChatGPT sign-in)
+is needed only when that profile is used. With no profile chosen (no `--profile` and no `defaultProfile` in any
+settings file), a new session uses `GLM-5.3`, the default, when `ZHIPU_API_KEY` is set. Otherwise it uses the first
+usable profile of `GLM-5.3`, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`,
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8` and `chatgpt/gpt-6.1-sol`, in that order,
+and prints `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` on stderr (or
+`there is no usable ChatGPT sign-in for 'GLM-5.3'` in place of `<VAR> is not set for 'GLM-5.3'` when a settings file
+replaces `GLM-5.3` with a `provider.auth: "chatgpt"` profile and there is no sign-in). Usable means every `${VAR}` the
+profile references is set and, for a `provider.auth: "chatgpt"` profile, there is a ChatGPT sign-in to try; it is
+decided from the environment and the credential files, without a request. Each candidate is taken from the merged
+settings, so a replaced built-in profile is judged by its replacement, and aliases are not candidates.
+When none is usable, CodeNinja exits with code 2 after one `no model profile is usable:` line that names what each
+profile needs. A profile chosen with `--profile` or `defaultProfile` is used as it is: an unset key stops startup with
+exit code 2 and never falls back.
 
 A profile holds the fields of one model on one provider. Settings outside `profiles` apply to every profile. One
 example is `codeIntel.repoMapTokens`, the size of the repository map in tokens by CodeNinja's estimate (default `4096`,
@@ -61,7 +76,8 @@ other), so the meter warns slightly early rather than late. A settings profile r
 so an override without `contextWindow` has no window, and `/context` and the meter show counts without percentages.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
-stay out of the way when `FIREWORKS_API_KEY` is unset. The same holds for a profile with `provider.auth: "chatgpt"`
+stay out of the way when `FIREWORKS_API_KEY` is unset. A start with no profile chosen skips it in the same way (see
+above). The same holds for a profile with `provider.auth: "chatgpt"`
 when there is no ChatGPT sign-in to try: `chatgpt/gpt-6.1-sol` is a candidate only after `codeninja login chatgpt`,
 or with a Codex CLI sign-in that has not expired.
 
@@ -83,7 +99,8 @@ workaround.
 
 `chatgpt/gpt-6.1-sol` runs on a ChatGPT subscription: no API key, the Responses protocol, and requests signed with the
 ChatGPT sign-in (`codeninja login chatgpt`, see [Sign in with ChatGPT](../README.md#sign-in-with-chatgpt)). It has no
-alias, and `defaultProfile` stays `GLM-5.3`.
+alias, and the default stays `GLM-5.3`: a start with no profile chosen uses this profile only when it is the first
+usable one, that is when no API key of the other built-in profiles is set.
 
 **This profile is unverified against the live service.** The test environment has no ChatGPT subscription and no
 OpenAI credential, so the profile, the sign-in and the Responses client have run only against recorded exchanges and
