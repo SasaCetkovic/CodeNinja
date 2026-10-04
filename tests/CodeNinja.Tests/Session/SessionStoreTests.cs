@@ -23,6 +23,14 @@ public sealed class SessionStoreTests : IDisposable
         return SessionStore.Create(_folder, sessionId, () => new SessionHeader(sessionId, "/repo", profile, Hashes));
     }
 
+    private static readonly string Tree = new('a', 40);
+
+    private SessionStore NewStoreWithBaseline(string? baselineTree)
+    {
+        string sessionId = Guid.CreateVersion7().ToString();
+        return SessionStore.Create(_folder, sessionId, () => new SessionHeader(sessionId, "/repo", "p", Hashes), baselineTree);
+    }
+
     private static ChatMessage ReasoningAssistant(string callId, string origin = "deepseek|deepseek-flash|chat-completions") =>
         new(ChatRole.Assistant,
         [
@@ -485,5 +493,133 @@ public sealed class SessionStoreTests : IDisposable
         Assert.Equal("p", loaded.ProfileName);
         Assert.Equal(Hashes, loaded.Prefix);
         Assert.Single(loaded.Units);
+    }
+
+    [Fact]
+    public void Baseline_IsWrittenRightAfterTheHeaderInTheWriteThatCreatesTheFile()
+    {
+        string path;
+        using (var store = NewStoreWithBaseline(Tree))
+        {
+            Assert.Equal(Tree, store.BaselineTree);
+            Assert.False(File.Exists(store.FilePath));
+
+            // The first write of the file holds both the header and the baseline line.
+            store.AppendModeEvent("edit");
+            string[] created = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            using (var header = JsonDocument.Parse(created[0]))
+            using (var baseline = JsonDocument.Parse(created[1]))
+            {
+                Assert.Equal("header", header.RootElement.GetProperty("t").GetString());
+                var root = baseline.RootElement;
+                Assert.Equal(["t", "ts", "kind", "tree"], root.EnumerateObject().Select(p => p.Name));
+                Assert.Equal("event", root.GetProperty("t").GetString());
+                Assert.True(DateTime.TryParse(root.GetProperty("ts").GetString(), out _));
+                Assert.Equal("baseline", root.GetProperty("kind").GetString());
+                Assert.Equal(Tree, root.GetProperty("tree").GetString());
+            }
+            Assert.Contains("\"kind\":\"mode\"", created[2]);
+
+            // It is never written again.
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            store.AppendModeEvent("ask");
+            path = store.FilePath;
+        }
+
+        Assert.Single(File.ReadAllLines(path), line => line.Contains("\"kind\":\"baseline\""));
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal(Tree, loaded.BaselineTree);
+            Assert.Equal(Tree, opened.BaselineTree);
+            Assert.Single(loaded.Units);
+            Assert.Equal("ask", loaded.Mode);
+
+            // An opened store keeps the loaded baseline and writes none.
+            opened.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "again")));
+        }
+        Assert.Single(File.ReadAllLines(path), line => line.Contains("\"kind\":\"baseline\""));
+    }
+
+    [Fact]
+    public void Baseline_HeaderAndBaselineAreOneWrite()
+    {
+        using var store = NewStoreWithBaseline(Tree);
+        store.Initialize();
+        string[] lines = ReadShared(store.FilePath).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.Contains("\"t\":\"header\"", lines[0]);
+        Assert.Contains("\"kind\":\"baseline\"", lines[1]);
+    }
+
+    [Fact]
+    public void Baseline_NoneGiven_WritesNoBaselineAndLoadsNull()
+    {
+        string path;
+        using (var store = NewStoreWithBaseline(null))
+        {
+            Assert.Null(store.BaselineTree);
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+
+        Assert.DoesNotContain(File.ReadAllLines(path), line => line.Contains("baseline"));
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Null(loaded.BaselineTree);
+            Assert.Null(opened.BaselineTree);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("gggggggggggggggggggggggggggggggggggggggg")]
+    public void Baseline_CreateRejectsAnythingButATreeId(string tree)
+    {
+        Assert.Throws<ArgumentException>(() => NewStoreWithBaseline(tree));
+    }
+
+    [Fact]
+    public void Baseline_Load_FirstValidTreeWins_OtherValuesAreIgnored()
+    {
+        string sha256 = new('b', 64);
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+        string Event(string tree) => "{\"t\":\"event\",\"ts\":\"2026-10-04T00:00:00Z\",\"kind\":\"baseline\",\"tree\":" + tree + "}\n";
+        File.AppendAllText(path, Event("\"" + new string('A', 40) + "\"") + Event("\"abc\"") + Event("null") + Event("42")
+            + Event("\"" + sha256 + "\"") + Event("\"" + Tree + "\""));
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal(sha256, loaded.BaselineTree);
+            Assert.Equal(sha256, opened.BaselineTree);
+            Assert.Single(loaded.Units);
+        }
+    }
+
+    [Fact]
+    public void Baseline_Load_EventWithoutTreeIsCorrupt()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+        File.AppendAllText(path, "{\"t\":\"event\",\"ts\":\"2026-10-04T00:00:00Z\",\"kind\":\"baseline\"}\n"
+            + "{\"t\":\"event\",\"ts\":\"2026-10-04T00:00:00Z\",\"kind\":\"mode\",\"mode\":\"edit\"}\n");
+
+        var ex = Assert.Throws<SessionCorruptException>(() => SessionStore.Open(path));
+        Assert.Equal(3, ex.LineNumber);
+        Assert.Contains("invalid event", ex.Message);
     }
 }

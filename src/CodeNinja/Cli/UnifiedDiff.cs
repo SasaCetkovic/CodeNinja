@@ -292,9 +292,10 @@ public static class UnifiedDiff
 
     /// <summary>
     /// A line as shown: without its <c>\n</c> or <c>\r\n</c> break, with Control, Format and line or paragraph
-    /// separator characters other than tab replaced by <c>_</c> (a surrogate pair is one character).
+    /// separator characters other than tab replaced by <c>_</c> (a surrogate pair is one character). <c>/diff</c> shows
+    /// its lines by the same rule (<see cref="WorkingTreeSnapshots.DisplayLines"/>).
     /// </summary>
-    private static string Shown(string line)
+    internal static string Shown(string line)
     {
         int length = line.EndsWith("\r\n", StringComparison.Ordinal) ? line.Length - 2
             : line.EndsWith('\n') ? line.Length - 1

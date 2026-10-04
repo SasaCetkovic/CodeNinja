@@ -16,8 +16,9 @@ public sealed record SessionHeader(string SessionId, string Cwd, string Profile,
 
 /// <summary>
 /// A session file as loaded for resume: its header, its committed units, and the latest profile name and
-/// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), and the latest
-/// recorded <c>mode</c> event's mode (null when there is none).
+/// prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), the latest
+/// recorded <c>mode</c> event's mode (null when there is none), and the <c>/diff</c> baseline tree id: the first
+/// <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none).
 /// </summary>
 public sealed record LoadedSession(
     string FilePath,
@@ -25,7 +26,8 @@ public sealed record LoadedSession(
     IReadOnlyList<ExchangeUnit> Units,
     string ProfileName,
     PrefixHashes Prefix,
-    string? Mode = null);
+    string? Mode = null,
+    string? BaselineTree = null);
 
 /// <summary>
 /// The session file is locked by another process or store.
@@ -50,7 +52,9 @@ public sealed class SessionCorruptException(string path, int lineNumber, string 
 /// The JSONL session store (AD-14): <c>&lt;folder&gt;/&lt;sessionId&gt;.jsonl</c>, one envelope per line
 /// <c>{"t":"header"|"msg"|"event","ts":…}</c>. Each exchange unit is one buffered write followed by a flush.
 /// The file is created lazily on the first unit or event and stays open with an exclusive lock
-/// (<see cref="FileShare.None"/>, flock on Unix) until disposed.
+/// (<see cref="FileShare.None"/>, flock on Unix) until disposed. A new session's <c>/diff</c> baseline (FR22) is
+/// written as a <c>{"t":"event","kind":"baseline","tree":"&lt;id&gt;"}</c> line right after the header, in the same
+/// buffered write that creates the file, and never later.
 /// </summary>
 public sealed class SessionStore : IDisposable
 {
@@ -68,6 +72,12 @@ public sealed class SessionStore : IDisposable
     public string SessionId { get; }
 
     /// <summary>
+    /// The session's <c>/diff</c> baseline tree id: the one given to <see cref="Create"/>, or the one <see cref="Open"/>
+    /// loaded from the file; null when the session has none.
+    /// </summary>
+    public string? BaselineTree { get; }
+
+    /// <summary>
     /// Whether the file exists and is held by this store.
     /// </summary>
     public bool IsCreated
@@ -75,12 +85,14 @@ public sealed class SessionStore : IDisposable
         get { lock (_lock) { return _stream != null; } }
     }
 
-    private SessionStore(string filePath, string sessionId, Func<SessionHeader>? headerFactory, FileStream? stream)
+    private SessionStore(string filePath, string sessionId, Func<SessionHeader>? headerFactory, FileStream? stream,
+        string? baselineTree)
     {
         FilePath = filePath;
         SessionId = sessionId;
         _headerFactory = headerFactory;
         _stream = stream;
+        BaselineTree = baselineTree;
     }
 
     public static string PathFor(string folder, string sessionId) => Path.Combine(folder, sessionId + ".jsonl");
@@ -89,12 +101,20 @@ public sealed class SessionStore : IDisposable
     /// A store for a new session. Nothing touches the disk until the first unit or event; the header is built
     /// by <paramref name="headerFactory"/> at that moment.
     /// </summary>
-    public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory)
+    /// <param name="baselineTree">The session's <c>/diff</c> baseline tree id (40 or 64 lowercase hex characters), written
+    /// as a <c>baseline</c> event right after the header when the file is created; null for none.</param>
+    /// <exception cref="ArgumentException"><paramref name="baselineTree"/> is not a tree id.</exception>
+    public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory,
+        string? baselineTree = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(headerFactory);
-        return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, stream: null);
+        if (baselineTree != null && !IsTreeId(baselineTree))
+        {
+            throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        }
+        return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, stream: null, baselineTree);
     }
 
     /// <summary>
@@ -120,7 +140,8 @@ public sealed class SessionStore : IDisposable
         try
         {
             var loaded = Load(path, stream);
-            var store = new SessionStore(path, loaded.Header.SessionId, headerFactory: null, stream);
+            // The file exists, so this store never writes a header or a baseline line.
+            var store = new SessionStore(path, loaded.Header.SessionId, headerFactory: null, stream, loaded.BaselineTree);
             return (store, loaded);
         }
         catch
@@ -281,7 +302,8 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    /// Creates the file (header first) before a unit's lines are stamped, so timestamps stay in file order.
+    /// Creates the file (header first, then the baseline event when there is one) before a unit's lines are stamped, so
+    /// timestamps stay in file order.
     /// </summary>
     private void EnsureCreated()
     {
@@ -335,6 +357,14 @@ public sealed class SessionStore : IDisposable
                 w.WritePropertyName("prefix");
                 header.Prefix.ToJson().WriteTo(w);
             });
+            if (BaselineTree is { } tree)
+            {
+                WriteLine(buffer, "event", w =>
+                {
+                    w.WriteString("kind", "baseline");
+                    w.WriteString("tree", tree);
+                });
+            }
             WriteAll(stream, buffer);
             return stream;
         }
@@ -416,6 +446,7 @@ public sealed class SessionStore : IDisposable
         string? profileName = null;
         PrefixHashes? prefix = null;
         string? mode = null;
+        string? baselineTree = null;
         var units = new List<ExchangeUnit>();
 
         long goodEnd = 0;
@@ -478,7 +509,7 @@ public sealed class SessionStore : IDisposable
                         {
                             throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
                         }
-                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix, ref mode);
+                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix, ref mode, ref baselineTree);
                         goodEnd = line.End;
                         break;
 
@@ -568,7 +599,7 @@ public sealed class SessionStore : IDisposable
         }
         stream.Seek(0, SeekOrigin.End);
 
-        return new LoadedSession(path, header, units, profileName!, prefix!, mode);
+        return new LoadedSession(path, header, units, profileName!, prefix!, mode, baselineTree);
     }
 
     private static SessionHeader ReadHeader(string path, int lineNumber, JsonElement root)
@@ -596,7 +627,13 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix, ref string? mode)
+    /// <summary>
+    /// Applies one event line: <c>profile</c>, <c>prefix</c> and <c>mode</c> update the latest values, and the first
+    /// <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field is corrupt;
+    /// other kinds (<c>planAccepted</c>, <c>childSpawned</c>, kinds of later versions) are ignored.
+    /// </summary>
+    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix,
+        ref string? mode, ref string? baselineTree)
     {
         try
         {
@@ -617,8 +654,16 @@ public sealed class SessionStore : IDisposable
                         mode = parsed.ToWire();
                     }
                     break;
+                case "baseline":
+                    // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
+                    var tree = root.GetProperty("tree");
+                    if (baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
+                    {
+                        baselineTree = tree.GetString();
+                    }
+                    break;
                 default:
-                    // Later epics add event kinds (planAccepted, …); unknown kinds are ignored.
+                    // Other kinds (planAccepted, childSpawned, kinds of later versions) are ignored.
                     break;
             }
         }
@@ -627,6 +672,10 @@ public sealed class SessionStore : IDisposable
             throw new SessionCorruptException(path, lineNumber, "invalid event: " + ex.Message);
         }
     }
+
+    /// <summary>A SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters, the only baseline ids written or loaded.</summary>
+    internal static bool IsTreeId(string? tree) =>
+        tree is { Length: 40 or 64 } && tree.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static bool IsBlank(byte[] bytes, int start, int length)
     {

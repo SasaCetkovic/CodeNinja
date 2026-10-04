@@ -436,6 +436,59 @@ whole, and when another line was written after a call's line, that line is print
 so each sits under its own call. Sub-agent `Agent <id>:` status lines are unchanged (see
 [Delegating to a sub-agent](#delegating-to-a-sub-agent)), and a child's own tool calls are not shown.
 
+### Session diff
+
+In the interactive REPL, `/diff` prints everything that changed in the project since the session started, as one
+unified diff in git's format (`diff --git` headers, `---`/`+++` file headers and `@@` hunks) on stdout. It covers new,
+changed and deleted files, whoever changed them: the agent, its sub-agents, or you outside CodeNinja. Files git
+ignores (through `.gitignore`, `.git/info/exclude` or `core.excludesFile`) are left out. `/diff` takes no argument;
+with one it prints `Usage: /diff` and does nothing else.
+
+The diff shows what git's index can see, so some changes are not shown in full. Files marked assume-unchanged or
+skip-worktree keep their indexed content, so edits to them are not shown. Submodules and nested repositories show only
+`Subproject commit` lines, and Git LFS files show changes to their pointers. Paths git cannot index, such as an
+unreadable file or a nested repository without a commit, are left out.
+
+When a new session starts in a git repository, CodeNinja records a baseline: a snapshot of the working tree at that
+moment, untracked files included and ignored files left out, stored as a git tree. `/diff` snapshots the working tree
+again and prints `git diff <baseline> <current>`. Instead of a diff, it prints one line:
+
+| Reply | When |
+|---|---|
+| `Not a git repository.` | The project root is not in a git work tree. |
+| `No baseline was recorded for this session.` | The session has no baseline: it started outside a git repository, its baseline could not be recorded, or it was saved by a version without `/diff`. |
+| `No changes since the session started.` | The working tree matches the baseline. |
+| `cannot show diff: <first line of reason>` (stderr) | git failed to snapshot the working tree or to diff, for example because the baseline's objects were deleted. |
+
+If the baseline cannot be recorded at startup, CodeNinja prints `warning: /diff baseline not recorded: <first line of
+reason>` to stderr, for example when a git command times out, and the session goes on without one. Outside a git
+repository no baseline is recorded and nothing is printed.
+
+The baseline is the session's: after `--resume` or `/resume`, `/diff` still compares against the baseline recorded
+when that session started, so changes made before the resume keep showing. A resume never records a new baseline,
+and sub-agent sessions have none. One-shot runs record a baseline too, so a later `--resume` can show their changes.
+
+The baseline is recorded in the session file as the line right after the header,
+`{"t":"event","ts":"…","kind":"baseline","tree":"<id>"}`, written together with the header when the file is created
+at the first prompt. When a session is loaded, the first `baseline` event whose `tree` is a git object id (40 or 64
+lowercase hex characters) is its baseline.
+
+Snapshots run git with a temporary copy of the index and write objects to `baseline-objects` in the
+[session folder](#tool-output-truncation), so git itself writes nothing into the repository's `.git` directory, and the
+repository's hooks are turned off. Clean filters the repository configures, such as Git LFS's, still run on new and
+changed files and may write their own data there. New and changed non-ignored files, at session start and at each
+`/diff`, are copied into `baseline-objects`, compressed. The folder keeps only what a snapshot copied: content already
+in the repository, often the baseline tree itself, is read from the repository's objects. git's garbage collection
+never prunes `baseline-objects`, and CodeNinja does not delete it either, but if the repository later prunes content a
+baseline still needs (for example after history is rewritten or staged content is dropped, and `git gc` runs),
+`/diff` fails with `cannot show diff:`. Deleting `baseline-objects` can make it fail the same way. Each git command
+has a 30-second timeout.
+
+Each diff line is printed whole: a trailing carriage return is dropped, and other control, format, line separator and
+paragraph separator characters except tab become `_`, as in [tool activity](#tool-activity) diffs. Lines are not cut,
+and the diff is not capped. Like tool activity, `/diff` output is for the terminal only: it never enters the
+transcript, a tool result, the session file or the model's context.
+
 ### Tool output truncation
 
 When a tool result is longer than `tools.maxResultChars` characters (UTF-16 code units), the model gets its first

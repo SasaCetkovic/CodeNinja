@@ -301,6 +301,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
+            // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead.
+            string? baselineTree = deferRepoMap ? null : CaptureBaseline(cancellationToken);
+
             // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
             string sessionId = Guid.CreateVersion7().ToString();
             _store = SessionStore.Create(_sessionFolder, sessionId, () =>
@@ -308,7 +311,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 var hashes = CurrentPrefixHashes();
                 _recordedPrefix = hashes;
                 return new SessionHeader(sessionId, _projectRoot, _profileName, hashes);
-            });
+            }, baselineTree);
             _session = new Session.Session(_projectRoot, _currentProfile, sessionId, _store, snapshot);
             _sessionCallIds = new HashSet<string>(StringComparer.Ordinal);
             var bound = BindSession(_session, _currentProfile, _sessionCallIds);
@@ -1066,6 +1069,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
                 return false;
 
+            case "/diff":
+                if (parts.Length > 1)
+                {
+                    _terminal.WriteLine("Usage: /diff");
+                    return false;
+                }
+
+                await ShowDiffAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+
             case "/resume":
                 string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
                 await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -1076,6 +1089,57 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 _terminal.WriteLine($"Unknown command: {command}");
                 PrintHelp();
                 return false;
+        }
+    }
+
+    /// <summary>
+    /// Snapshots the working tree as the new session's <c>/diff</c> baseline (FR22) and returns its tree id; null outside
+    /// a git work tree, or after a failure, which prints one warning to stderr. The session continues either way.
+    /// </summary>
+    private string? CaptureBaseline(CancellationToken cancellationToken)
+    {
+        var result = WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).GetAwaiter().GetResult();
+        if (result.Status == SnapshotStatus.Failed)
+        {
+            _terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
+        }
+        return result.Status == SnapshotStatus.Ok ? result.Text : null;
+    }
+
+    /// <summary>
+    /// <c>/diff</c> (FR22): every change between the current session's baseline (after a resume, the resumed session's
+    /// original one) and the working tree now, as git's unified diff on stdout; one line when the project is not a git
+    /// work tree, the session has no baseline or nothing changed, and one stderr line when the snapshot or the diff fails.
+    /// Display-only: nothing reaches the transcript, a tool result or the session file (NFR18).
+    /// </summary>
+    private async Task ShowDiffAsync(CancellationToken cancellationToken)
+    {
+        var check = await WorkingTreeSnapshots.CheckAsync(_projectRoot, cancellationToken).ConfigureAwait(false);
+        var result = check.Status != SnapshotStatus.Ok ? check
+            : _store.BaselineTree is { } baseline
+                ? await WorkingTreeSnapshots.DiffAsync(_projectRoot, _sessionFolder, baseline, cancellationToken).ConfigureAwait(false)
+                : null;
+
+        switch (result)
+        {
+            case null:
+                _terminal.WriteLine("No baseline was recorded for this session.");
+                break;
+            case { Status: SnapshotStatus.NotGit }:
+                _terminal.WriteLine("Not a git repository.");
+                break;
+            case { Status: SnapshotStatus.Failed }:
+                _terminal.WriteError($"cannot show diff: {DisplayText.Safe(result.Text)}");
+                break;
+            case { Text.Length: 0 }:
+                _terminal.WriteLine("No changes since the session started.");
+                break;
+            default:
+                foreach (string line in WorkingTreeSnapshots.DisplayLines(result.Text))
+                {
+                    _terminal.WriteLine(line);
+                }
+                break;
         }
     }
 
@@ -1511,6 +1575,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode");
         _terminal.WriteLine("                        (Enter/y accepts, n declines, other text becomes the instructions)");
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
+        _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /help                 Show this help message");
         _terminal.WriteLine("  /exit                 Exit the session");
