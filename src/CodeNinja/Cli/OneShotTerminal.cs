@@ -17,6 +17,9 @@ public class OneShotTerminal : ITerminal, IDisposable
     private readonly Action<int> _onExit;
     private readonly object _cancellationLock = new();
     private CancellationTokenSource? _activeCts;
+    // Text mode: the final answer is on stdout (DeliverFinalAnswer ran). Guarded by _cancellationLock, as Ctrl+C reads
+    // it on another thread. In jsonl mode the answered state is the stream's own (ClosedByResult).
+    private bool _answerDelivered;
     private bool _reasoningRendered;
     private readonly int? _width;
     private readonly JsonLinesOutput? _jsonLines;
@@ -184,20 +187,27 @@ public class OneShotTerminal : ITerminal, IDisposable
             else
             {
                 // Second Ctrl+C, or one with no turn to cancel: Exit with code 1 (AC); the event stream still ends with
-                // its error line.
+                // its error line. Once the run's successful outcome is on stdout (the text answer, or the jsonl
+                // result event), the run has succeeded and only its teardown remains (MCP shutdown, Repl dispose):
+                // exit with the run's own code 0 and write nothing (DW-200). The key still ends the process, as
+                // teardown can hang.
                 if (e != null)
                 {
                     e.Cancel = false;
                 }
+                // Error is dropped on a stream already closed, by result or by error, so nothing follows the last
+                // line. Reading ClosedByResult after it also covers a result the Repl wrote just before it.
                 _jsonLines?.Error("Exited on Ctrl+C.", cancelled: true);
-                _onExit(1);
+                bool answered = _jsonLines?.ClosedByResult ?? _answerDelivered;
+                _onExit(answered ? 0 : 1);
             }
         }
     }
 
     /// <summary>
     /// Delivers the final completed answer to stdout followed by a trailing newline if absent; in jsonl mode it is the
-    /// <c>result</c> event, written also when the answer is empty.
+    /// <c>result</c> event, written also when the answer is empty. Afterwards a Ctrl+C with no turn to cancel exits
+    /// with code 0, the run's own.
     /// </summary>
     public void DeliverFinalAnswer(string? answer)
     {
@@ -207,17 +217,20 @@ public class OneShotTerminal : ITerminal, IDisposable
             return;
         }
 
-        if (string.IsNullOrEmpty(answer))
+        if (!string.IsNullOrEmpty(answer))
         {
-            return;
+            _stdout.Write(answer);
+            if (!answer.EndsWith('\n'))
+            {
+                _stdout.WriteLine();
+            }
+            _stdout.Flush();
         }
 
-        _stdout.Write(answer);
-        if (!answer.EndsWith('\n'))
+        lock (_cancellationLock)
         {
-            _stdout.WriteLine();
+            _answerDelivered = true;
         }
-        _stdout.Flush();
     }
 
     public void Dispose()

@@ -458,7 +458,9 @@ switches the mode from the next prompt; `/mode` with no argument or an unknown o
 - One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
   Their stdout holds only the final answer; with `--output-format jsonl` it holds the run's events instead, one JSON
   object per line (tool calls and results, sub-agents, token use and the final answer; see
-  [JSON Lines output](docs/jsonl-output.md)).
+  [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels the running turn; a second Ctrl+C, or one while no turn
+  is running, exits with code 1. A Ctrl+C after the answer (or the jsonl `result`) was written, while the run shuts
+  down, exits with code 0 and writes nothing more.
 - An interactive `--resume` uses `--mode` when it is given. Otherwise it restores the mode of the session's last turn,
   or ask when the session recorded none.
 - `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded

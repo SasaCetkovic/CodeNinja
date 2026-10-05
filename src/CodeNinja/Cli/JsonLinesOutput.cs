@@ -46,6 +46,7 @@ public sealed class JsonLinesOutput
     private readonly object _lock = new();
     private bool _started;
     private bool _closed;
+    private bool _closedByResult;
 
     // The open root model response: what it has streamed so far, and whether its assistant event is written.
     private readonly StringBuilder _responseText = new();
@@ -211,11 +212,24 @@ public sealed class JsonLinesOutput
         });
 
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
-    public void Result(string text) => Close(new JsonObject { ["type"] = "result", ["text"] = text });
+    public void Result(string text) => Close(new JsonObject { ["type"] = "result", ["text"] = text }, isResult: true);
 
     /// <summary>A failed or cancelled run's last line; it closes the stream.</summary>
     public void Error(string message, bool cancelled) =>
-        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["cancelled"] = cancelled });
+        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["cancelled"] = cancelled }, isResult: false);
+
+    /// <summary>True once the stream was closed by <see cref="Result"/>: the run's successful outcome is on stdout.
+    /// False while it is open, before <see cref="Start"/>, and after <see cref="Error"/>.</summary>
+    public bool ClosedByResult
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _closedByResult;
+            }
+        }
+    }
 
     private static JsonObject AssistantEvent(string text, string? reasoning) =>
         new() { ["type"] = "assistant", ["text"] = text, ["reasoning"] = reasoning };
@@ -303,7 +317,7 @@ public sealed class JsonLinesOutput
         }
     }
 
-    private void Close(JsonObject last)
+    private void Close(JsonObject last, bool isResult)
     {
         lock (_lock)
         {
@@ -314,6 +328,7 @@ public sealed class JsonLinesOutput
 
             WriteLine(last);
             _closed = true;
+            _closedByResult = isResult;
         }
     }
 

@@ -363,6 +363,64 @@ public sealed class JsonLinesOutputTests
     }
 
     [Fact]
+    public void OneShotTerminal_Jsonl_CtrlCAfterResult_ExitsWithZero_WritesNothing()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(_stdout, new StringWriter(), onExit: code => exitCode = code,
+            jsonLines: output);
+        output.Start("s", "p", AgentMode.Ask);
+        // The Repl writes result straight to its stream, not through the terminal.
+        output.Result("done");
+        string before = _stdout.ToString();
+
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal(before, _stdout.ToString());
+        Assert.Equal(["start", "result"], Types(Lines()));
+    }
+
+    [Fact]
+    public void OneShotTerminal_Jsonl_CtrlCAfterError_ExitsWithOne_WritesNothing()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(_stdout, new StringWriter(), onExit: code => exitCode = code,
+            jsonLines: output);
+        output.Start("s", "p", AgentMode.Ask);
+        output.Error("Turn failed.", cancelled: false);
+        string before = _stdout.ToString();
+
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal(before, _stdout.ToString());
+        var last = Lines()[^1];
+        Assert.Equal("error", last.GetProperty("type").GetString());
+        Assert.Equal("Turn failed.", last.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_Jsonl_CtrlCBeforeOutcome_NoTurn_WritesErrorAndExitsWithOne()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(_stdout, new StringWriter(), onExit: code => exitCode = code,
+            jsonLines: output);
+        output.Start("s", "p", AgentMode.Ask);
+
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(1, exitCode);
+        Assert.False(output.ClosedByResult);
+        var lines = Lines();
+        Assert.Equal(["start", "error"], Types(lines));
+        Assert.True(lines[1].GetProperty("cancelled").GetBoolean());
+        Assert.Equal("Exited on Ctrl+C.", lines[1].GetProperty("message").GetString());
+    }
+
+    [Fact]
     public void OneShotTerminal_Jsonl_RejectedRepairAttempt_WritesNoAssistantForIt()
     {
         var output = new JsonLinesOutput(_stdout);

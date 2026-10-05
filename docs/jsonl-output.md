@@ -80,6 +80,9 @@ the stream as the `result` of the parent's `Agent` call.
 - After `start`, the run ends with exactly one `result` or `error`, and nothing follows it. This also holds when a
   `UserPromptSubmit` hook blocks the prompt, when the turn fails or is cancelled, when Ctrl+C exits the run and when
   an unexpected exception ends the run.
+- A Ctrl+C after `result`, while the run shuts down (MCP servers stopping, for example), writes nothing and exits with
+  code 0, as text mode does after it printed the answer. A Ctrl+C after `error` writes nothing either and exits with
+  code 1.
 - A call's `toolCall` comes before its `toolResult`.
 - A request's `usage` is written when its response has finished streaming, before the tool calls of that response
   run.

@@ -780,6 +780,47 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.Equal(1, exitCode);
     }
 
+    [Fact]
+    public void OneShotTerminal_HandleCancelKey_AfterAnswer_ExitsWithZero_WritesNothing()
+    {
+        var stdout = new StringWriter();
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(stdout, new StringWriter(), onExit: code => exitCode = code);
+
+        terminal.DeliverFinalAnswer("done");
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(0, exitCode);
+        Assert.Equal("done\n", stdout.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_HandleCancelKey_AfterEmptyAnswer_ExitsWithZero()
+    {
+        var stdout = new StringWriter();
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(stdout, new StringWriter(), onExit: code => exitCode = code);
+
+        terminal.DeliverFinalAnswer("");
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(0, exitCode);
+        Assert.Empty(stdout.ToString());
+    }
+
+    [Fact]
+    public void OneShotTerminal_HandleCancelKey_BeforeAnswer_NoTurn_ExitsWithOne()
+    {
+        var stdout = new StringWriter();
+        int? exitCode = null;
+        using var terminal = new OneShotTerminal(stdout, new StringWriter(), onExit: code => exitCode = code);
+
+        terminal.HandleCancelKey(null);
+
+        Assert.Equal(1, exitCode);
+        Assert.Empty(stdout.ToString());
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> SingleTextUpdate(string text)
     {
         yield return new ChatResponseUpdate
