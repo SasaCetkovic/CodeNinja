@@ -51,7 +51,7 @@ public sealed class ContextSettingsTests : IDisposable
         Assert.Equal(window, settings.Profiles!["p"].ContextWindow);
     }
 
-    // Story 14.3: loopLimit is validated like contextWindow; nothing enforces it before Story 13.1.
+    // Story 14.3: loopLimit is validated like contextWindow; Story 13.1 enforces it.
     [Theory]
     [InlineData("0")]
     [InlineData("-1")]

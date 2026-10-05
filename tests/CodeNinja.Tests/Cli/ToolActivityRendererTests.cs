@@ -200,6 +200,16 @@ public sealed class ToolActivityRendererTests : IDisposable
     }
 
     [Fact]
+    public void StoppedRepeatShowsItsLineAndTheRepeatCount()
+    {
+        var renderer = Renderer();
+        var call = Call("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "a.txt") });
+        renderer.Completed(Completed(call, "tool call blocked: this exact call (same tool, same arguments) already ran 3 times",
+            ToolCallOutcome.StoppedRepeated, started: false, reason: "repeated 3 times"));
+        Assert.Equal(["Read a.txt\n  stopped: repeated 3 times\n"], _terminal.Activity);
+    }
+
+    [Fact]
     public void GateBlockShowsTheGatesReason()
     {
         var renderer = Renderer();

@@ -45,6 +45,9 @@ Model-level tuning, shared by both profiles of a model:
 | Kimi K3 | temperature 1.0, top_p 0.95 | `high` | `kimi` | `searchReplace` (`Edit`) |
 | Qwen3.8 | temperature 1.0, top_p 0.95, top_k 20 | `high` | `qwen` | `searchReplace` (`Edit`) |
 
+Every model also sets `loopLimit: 3`, like the ChatGPT profile: the fourth identical tool call in a row within a turn
+is not run (README, [Model profiles](../README.md#model-profiles)).
+
 Provider-level settings:
 
 | Profile | Model id | Endpoint | API key | Extras | Context window |
@@ -125,10 +128,10 @@ recorded streams. Nothing below is a result. The live run is prepared ([commands
 | `contextWindow` | `272000` |
 | `loopLimit` | `3` |
 
-`loopLimit` is a new optional profile field, a positive integer. **Nothing enforces it yet**: Story 13.1 adds the
-behaviour and the value for the other built-in profiles. Until then it is loaded, validated (anything but a positive
-integer is a settings error) and printed by `codeninja profiles` as `Loop Limit: <n>`, and only this profile sets it.
-The value 3 is the one Story 13.1 names for built-in profiles.
+`loopLimit` is an optional profile field, a positive integer (anything else is a settings error), printed by
+`codeninja profiles` as `Loop Limit: <n>`. Once the model has made the same tool call `loopLimit` times in a row, each
+further identical call is not run and its result tells the model to change approach (README,
+[Model profiles](../README.md#model-profiles)). Every built-in profile sets it to `3`.
 
 `codeninja profiles` prints `Needs: codeninja login chatgpt` directly after the profile's `Provider Auth` line. The
 listing reads no credentials, so the line is there whether or not you are signed in. Using the profile without a
@@ -234,7 +237,8 @@ All of these are profile data or the prompt file, so none needs a code change:
 
 - **Sampling and effort:** `sampling` (none today) and `reasoningEffort` (`low`), from what the endpoint accepts and
   how the model behaves.
-- **`loopLimit`:** `3` is a placeholder until Story 13.1 gives the field behaviour.
+- **`loopLimit`:** `3`, the value every built-in profile ships; raise it if the model is stopped on calls it
+  legitimately repeats.
 - **The prompt:** `src/CodeNinja/Prompts/openai.md`, from the tool calls the model makes (calls to tools CodeNinja
   doesn't have, failed `Edit` calls, language drift).
 - **Request fields the endpoint rejects:** `parallel_tool_calls`, `reasoning.summary`, `originator` and `User-Agent`

@@ -28,8 +28,9 @@ public record Settings(
 /// <c>Protocol</c> <see cref="ResponsesProtocol"/> (any case) selects the Responses protocol client; every other value
 /// runs on Chat Completions. <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth"/>) signs each request with
 /// the ChatGPT sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
-/// <c>LoopLimit</c> (<c>loopLimit</c>) is a positive integer. Nothing enforces it yet: Story 13.1 adds the behaviour,
-/// so until then it is only loaded, validated and listed.
+/// <c>LoopLimit</c> (<c>loopLimit</c>) is a positive integer: once the model has made the same tool call (same tool, same
+/// arguments) that many times in a row within one turn, each further identical call is not run and its result tells the
+/// model to change approach (FR29). Null means calls are never stopped.
 /// </summary>
 public record Profile(
     [property: JsonPropertyName("modelId")] string? ModelId = null,

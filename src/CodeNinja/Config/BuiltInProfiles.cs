@@ -12,7 +12,9 @@ namespace CodeNinja.Config;
 /// reading.
 /// It also ships one ChatGPT subscription profile, <see cref="ChatGptGpt61Sol"/> (FR32): the Responses protocol signed
 /// with the ChatGPT sign-in (<c>codeninja login chatgpt</c>) instead of an API key, with the <c>openai</c> prompt
-/// variant. It is the only profile that sets <c>loopLimit</c>, which nothing enforces before Story 13.1.
+/// variant.
+/// Every built-in profile sets <c>loopLimit</c> 3 (NFR22), here only, never in other code; the Fireworks profiles inherit
+/// it from their vendor profile.
 /// Every built-in profile is optional: its key (or sign-in) is needed only when it is used. The built-in settings choose
 /// no <c>defaultProfile</c>, so a start without <c>--profile</c> or <c>defaultProfile</c> can be told apart; such a start
 /// uses <see cref="DefaultName"/> when it is usable, else the first usable of <see cref="StartCandidates"/>
@@ -72,7 +74,8 @@ public static class BuiltInProfiles
                     ["preserve_thinking"] = true
                 },
                 // Zhipu GLM-5.3 documentation: "1M".
-                ContextWindow: 1_000_000
+                ContextWindow: 1_000_000,
+                LoopLimit: 3
             ),
             [DeepSeekV41Flash] = new Profile(
                 ModelId: "deepseek-flash",
@@ -91,7 +94,8 @@ public static class BuiltInProfiles
                     ["preserve_thinking"] = true
                 },
                 // DeepSeek pricing page, deepseek-flash: "1M".
-                ContextWindow: 1_000_000
+                ContextWindow: 1_000_000,
+                LoopLimit: 3
             ),
             [KimiK3] = new Profile(
                 ModelId: "kimi-k3",
@@ -110,7 +114,8 @@ public static class BuiltInProfiles
                     ["preserve_thinking"] = true
                 },
                 // Moonshot GET /v1/models: context_length of kimi-k3.
-                ContextWindow: 1_048_576
+                ContextWindow: 1_048_576,
+                LoopLimit: 3
             ),
             [Qwen38] = new Profile(
                 ModelId: "qwen3.8",
@@ -129,7 +134,8 @@ public static class BuiltInProfiles
                     ["top_k"] = 20
                 },
                 // Model Studio, Qwen3.8 models: "1M".
-                ContextWindow: 1_000_000
+                ContextWindow: 1_000_000,
+                LoopLimit: 3
             )
         };
 
@@ -154,7 +160,6 @@ public static class BuiltInProfiles
             PromptVariant: "openai",
             EditFormat: EditFormats.SearchReplace,
             ContextWindow: 272_000,
-            // Inert until Story 13.1, which also adds it to the other built-in profiles.
             LoopLimit: 3
         );
 

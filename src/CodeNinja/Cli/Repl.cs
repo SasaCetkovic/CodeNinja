@@ -409,7 +409,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
                     p => SignInProblem(p) is null, _sessionFolder, () => _session?.SessionId, _sensitiveFiles);
             }
-            var bound = BindSession(_session, _currentProfile, _sessionCallIds);
+            var bound = BindSession(_session, _currentProfile, _profileName, _sessionCallIds);
             _diagnostics = bound.Diagnostics;
             _hookRunner = bound.HookRunner;
             _toolInvoker = bound.ToolInvoker;
@@ -1437,6 +1437,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _currentProfile = resolved;
         _profileName = canonicalName;
         _session.CurrentProfile = resolved;
+        _toolInvoker.SetLoopLimit(resolved.LoopLimit, canonicalName);
         _prefixParts = parts;
         _currentPrefix = prefix;
         _recordedPrefix = recordedPrefix;
@@ -1820,7 +1821,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store, snapshot);
             session.Restore(units);
 
-            var bound = BindSession(session, profile, callIds);
+            var bound = BindSession(session, profile, chosenName, callIds);
             newProvider = bound.Provider;
 
             // The commit point: profile and prefix events reach the file together or not at all.
@@ -2019,15 +2020,17 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Builds a session's diagnostics log, hook runner, tool invoker and client pipeline without touching any field.
-    /// The invoker reports its calls to the tool activity renderer; children build their own, unobserved invokers.
+    /// The invoker reports its calls to the tool activity renderer and stops repeats at the profile's <c>loopLimit</c>;
+    /// children build their own, unobserved invokers.
     /// </summary>
     private (DiagnosticsLog Diagnostics, HookRunner HookRunner, ToolInvoker ToolInvoker, IChatClient Client, IChatClient Provider) BindSession(
-        Session.Session session, Profile profile, ISet<string> callIds)
+        Session.Session session, Profile profile, string profileName, ISet<string> callIds)
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = _customHookRunner ?? new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics, askBrake: _askBrake);
         var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _gate, hookRunner,
-            displayReads: _displayReads);
+            displayReads: _displayReads, diagnostics: diagnostics);
+        toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, RecordRootProviderCall);

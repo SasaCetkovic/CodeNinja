@@ -121,6 +121,7 @@ public sealed class JsonLinesOutputTests
     [Theory]
     [InlineData(ToolCallOutcome.BlockedByGate, "blockedByGate")]
     [InlineData(ToolCallOutcome.BlockedByHook, "blockedByHook")]
+    [InlineData(ToolCallOutcome.StoppedRepeated, "stoppedRepeated")]
     [InlineData(ToolCallOutcome.Failed, "failed")]
     public void CallThatNeverStarted_StillWritesToolCallBeforeToolResult(ToolCallOutcome outcome, string expected)
     {

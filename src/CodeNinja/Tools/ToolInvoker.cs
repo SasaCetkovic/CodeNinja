@@ -11,16 +11,21 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 /// The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
-/// Order: sequence write/exec calls → validate arguments against the tool's JSON Schema → mode gate → PreToolUse hooks →
-/// re-validate/re-gate if updatedInput → report the call as it runs (<see cref="CallStarted"/>) and, with a
-/// <see cref="CallCompleted"/> observer, read a Write/Edit target's text within the invoker's <see cref="DisplayReadBudget"/>
+/// Order: sequence write/exec calls → stop a call the model already made <c>loopLimit</c> times in a row
+/// (<see cref="SetLoopLimit"/>), which returns a <c>tool call blocked:</c> notice and writes a <c>loop</c> diagnostics
+/// line, skipping validation, the gate, the hooks and the tool (its <see cref="ToolFunction.InvocationCompleted"/> and
+/// <see cref="CallCompleted"/> still run, as on every path) → validate arguments against the tool's JSON Schema →
+/// mode gate → PreToolUse hooks → re-validate/re-gate if updatedInput → report the call as it runs
+/// (<see cref="CallStarted"/>) and, with a <see cref="CallCompleted"/> observer, read a Write/Edit target's text within
+/// the invoker's <see cref="DisplayReadBudget"/>
 /// → invoke (with timeout) → read that target again after a non-<c>error:</c> result → check successful Write/Edit syntax →
 /// truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
 /// report a successful plan-mode write inside the plan scope (<see cref="PlanWritten"/>) only if PostToolUse did not block →
 /// append block reason and additionalContext → the tool's <see cref="ToolFunction.InvocationCompleted"/> → report the
 /// final result (<see cref="CallCompleted"/>), on every path.
-/// Every failure becomes a result string starting with <c>error:</c>, while gate blocks and PreToolUse hook blocks
-/// return <c>tool call blocked:</c>; nothing throws into FICC and <see cref="FunctionInvocationContext.Terminate"/> is never set.
+/// Every failure becomes a result string starting with <c>error:</c>, while gate blocks, PreToolUse hook blocks and
+/// stopped repeats return <c>tool call blocked:</c>; nothing throws into FICC and
+/// <see cref="FunctionInvocationContext.Terminate"/> is never set.
 /// The call reports are display-only: an observer's exception is swallowed, and a file read that fails, is over the
 /// budget's limits or is not started because too many are still running only drops the
 /// <see cref="ToolCallCompleted.Change"/>, so observing never changes a call or its result.
@@ -37,6 +42,8 @@ public sealed class ToolInvoker
     private readonly ISyntaxChecker _syntaxChecker;
     private readonly HookAgentIdentity? _agentIdentity;
     private readonly DisplayReadBudget _displayReads;
+    private readonly IHookDiagnostics? _diagnostics;
+    private readonly RepeatedCallGuard _repeats = new();
 
     static ToolInvoker()
     {
@@ -55,7 +62,8 @@ public sealed class ToolInvoker
         WriteSequencer? sequencer = null,
         ISyntaxChecker? syntaxChecker = null,
         HookAgentIdentity? agentIdentity = null,
-        DisplayReadBudget? displayReads = null)
+        DisplayReadBudget? displayReads = null,
+        IHookDiagnostics? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -68,7 +76,25 @@ public sealed class ToolInvoker
         _syntaxChecker = syntaxChecker ?? new SyntaxChecker();
         _agentIdentity = agentIdentity;
         _displayReads = displayReads ?? DisplayReadBudget.Shared;
+        _diagnostics = diagnostics;
     }
+
+    /// <summary>
+    /// The current profile's <c>loopLimit</c>; null (the default) means no call is stopped.
+    /// </summary>
+    public int? LoopLimit => _repeats.Limit;
+
+    /// <summary>
+    /// Sets the loop limit and the profile name its <c>loop</c> diagnostics lines carry (FR29): once the model has made
+    /// the same call (same tool, same arguments) <paramref name="limit"/> times in a row, each further identical call is
+    /// not run. Null means no call is stopped.
+    /// </summary>
+    public void SetLoopLimit(int? limit, string? profileName) => _repeats.SetLimit(limit, profileName);
+
+    /// <summary>
+    /// Starts a new count of identical consecutive calls; the turn loop calls it at the start of every turn.
+    /// </summary>
+    public void ResetRepeats() => _repeats.Reset();
 
     /// <summary>
     /// The write sequencer ordering non-read calls; never null.
@@ -100,8 +126,9 @@ public sealed class ToolInvoker
     /// <summary>
     /// Raised for each call just before its tool is invoked: after validation, the mode gate and <c>PreToolUse</c>, so
     /// it carries the arguments the tool runs with, including a hook's <c>updatedInput</c> (FR21). A call that never
-    /// starts (invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>, cancelled while
-    /// waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions are swallowed.
+    /// starts (a stopped repeat, invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>,
+    /// cancelled while waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions
+    /// are swallowed.
     /// </summary>
     public event Action<ToolCallStarted>? CallStarted;
 
@@ -173,7 +200,8 @@ public sealed class ToolInvoker
             ToolCallOutcome outcome = finished && report.Outcome is { } decided ? decided
                 : text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed
                 : ToolCallOutcome.Succeeded;
-            string? reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook ? report.Reason : null;
+            string? reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook
+                or ToolCallOutcome.StoppedRepeated ? report.Reason : null;
             Raise(observers, new ToolCallCompleted(context, context.Function,
                 report.Arguments ?? context.Arguments ?? new AIFunctionArguments(),
                 report.Started, outcome, reason, text, report.Change));
@@ -205,7 +233,7 @@ public sealed class ToolInvoker
     }
 
     /// <summary>
-    /// Records that the gate or a hook blocked the call, with the reason <see cref="CallCompleted"/> reports.
+    /// Records that the gate, a hook or the loop limit blocked the call, with the reason <see cref="CallCompleted"/> reports.
     /// </summary>
     private static void MarkBlocked(CallReport? report, ToolCallOutcome outcome, string reason)
     {
@@ -275,6 +303,15 @@ public sealed class ToolInvoker
             var function = context.Function;
             var arguments = context.Arguments ?? new AIFunctionArguments();
             if (report != null) report.Arguments = arguments;
+
+            // 0a. A call the model already made loopLimit times in a row runs nothing below (FR29).
+            if (_repeats.Decide(context) is { Stopped: true } repeat)
+            {
+                MarkBlocked(report, ToolCallOutcome.StoppedRepeated,
+                    $"repeated {repeat.Limit.ToString(CultureInfo.InvariantCulture)} times");
+                WriteLoopDiagnostics(function.Name, repeat);
+                return RepeatedCallGuard.BlockText(repeat.Limit);
+            }
 
             // 1. Validate arguments against the tool's JSON Schema.
             string? schemaError = Validate(function, arguments);
@@ -460,6 +497,18 @@ public sealed class ToolInvoker
         finally
         {
             turn?.Dispose();
+        }
+    }
+
+    private void WriteLoopDiagnostics(string tool, RepeatedCallGuard.Decision repeat)
+    {
+        try
+        {
+            _diagnostics?.Write("loop", new { tool, count = repeat.Count, limit = repeat.Limit, profile = repeat.Profile });
+        }
+        catch
+        {
+            // Diagnostics never change a call.
         }
     }
 

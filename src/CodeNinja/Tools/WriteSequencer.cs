@@ -124,7 +124,7 @@ public sealed class WriteSequencer
     /// <summary>
     /// The non-informational function calls of the trailing assistant-role messages: FICC's list for this iteration.
     /// </summary>
-    private static List<FunctionCallContent> CurrentBatch(IList<ChatMessage>? messages)
+    internal static List<FunctionCallContent> CurrentBatch(IList<ChatMessage>? messages)
     {
         var batch = new List<FunctionCallContent>();
         if (messages == null)
@@ -152,7 +152,7 @@ public sealed class WriteSequencer
         return batch;
     }
 
-    private static int IndexOf(List<FunctionCallContent> batch, FunctionCallContent? current, int functionCallIndex)
+    internal static int IndexOf(List<FunctionCallContent> batch, FunctionCallContent? current, int functionCallIndex)
     {
         if (current == null)
         {

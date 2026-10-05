@@ -84,6 +84,9 @@ public class TurnLoop
 
         ChatOptions? options = _tools is { Count: > 0 } ? new ChatOptions { Tools = _tools.ToList() } : null;
 
+        // A new prompt or a hook continuation is a change, so identical calls are counted per turn (FR29).
+        _toolInvoker?.ResetRepeats();
+
         // Register turn cancellation for Ctrl+C interception (AC)
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var cancelRegistration = _terminal.RegisterTurnCancellation(linkedCts);

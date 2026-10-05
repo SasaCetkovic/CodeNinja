@@ -202,6 +202,7 @@ public sealed class ToolActivityRenderer
         ToolCallOutcome.Failed => FirstLine(call.Result),
         ToolCallOutcome.BlockedByGate => "blocked by mode gate: " + FirstLine((call.Reason ?? call.Result).TrimStart()),
         ToolCallOutcome.BlockedByHook => "blocked by hook: " + FirstLine((call.Reason ?? call.Result).TrimStart()),
+        ToolCallOutcome.StoppedRepeated => "stopped: " + FirstLine((call.Reason ?? call.Result).TrimStart()),
         _ => null
     };
 

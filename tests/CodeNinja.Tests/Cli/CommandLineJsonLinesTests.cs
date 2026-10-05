@@ -336,6 +336,52 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.Equal("result", Types(events)[^1]);
     }
 
+    private static async IAsyncEnumerable<ChatResponseUpdate> RepeatThenAnswer(IEnumerable<ChatMessage> messages,
+        Func<int, FunctionCallContent> call, int repeats, string answer)
+    {
+        await Task.Yield();
+        int done = messages.Count(m => m.Role == ChatRole.Tool);
+        yield return done < repeats
+            ? new ChatResponseUpdate { Role = ChatRole.Assistant, FinishReason = ChatFinishReason.ToolCalls, Contents = [call(done + 1)] }
+            : new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(answer)] };
+    }
+
+    [Fact]
+    public void StoppedRepeat_WritesToolCallAndStoppedRepeatedResult_Exit0()
+    {
+        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
+        {
+            "defaultProfile": "mock",
+            "profiles": {
+                "mock": {
+                    "modelId": "mock-model",
+                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" },
+                    "loopLimit": 1
+                }
+            }
+        }
+        """);
+        Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => RepeatThenAnswer(m,
+            n => new FunctionCallContent($"call_{n}", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath }), 2, "done"));
+
+        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+
+        Assert.True(exitCode == 0, stderr);
+        var events = Events(stdout);
+        var calls = events.Where(e => e.GetProperty("type").GetString() == "toolCall").ToArray();
+        var results = events.Where(e => e.GetProperty("type").GetString() == "toolResult").ToArray();
+        Assert.Equal(["call_1", "call_2"], calls.Select(c => c.GetProperty("id").GetString()));
+        Assert.Equal(["call_1", "call_2"], results.Select(r => r.GetProperty("id").GetString()));
+        Assert.True(Array.IndexOf(events, calls[1]) < Array.IndexOf(events, results[1]));
+        Assert.Equal(NotesPath, calls[1].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("succeeded", results[0].GetProperty("outcome").GetString());
+        Assert.Equal("stoppedRepeated", results[1].GetProperty("outcome").GetString());
+        Assert.Equal("tool call blocked: this exact call (same tool, same arguments) already ran 1 times in a row with no change, " +
+            "so it was not run again. Try a different approach.", results[1].GetProperty("result").GetString());
+        Assert.Equal("result", Types(events)[^1]);
+        Assert.Contains("  stopped: repeated 1 times", stderr);
+    }
+
     [Fact]
     public void NoPrompt_Exits2_StdoutEmpty_OneStderrLineNamingPromptAndStdin()
     {

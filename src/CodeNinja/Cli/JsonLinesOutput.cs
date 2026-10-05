@@ -254,6 +254,7 @@ public sealed class JsonLinesOutput
         ToolCallOutcome.Failed => "failed",
         ToolCallOutcome.BlockedByGate => "blockedByGate",
         ToolCallOutcome.BlockedByHook => "blockedByHook",
+        ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
         _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null)
     };
 

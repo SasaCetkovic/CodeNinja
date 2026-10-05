@@ -26,7 +26,8 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 - Each line is written whole. Sub-agents and parallel tool calls run at the same time, so events from different calls
   can alternate, but two lines never mix.
 - The stream is versioned on its own: `start` carries `schemaVersion`, now `1`. It is unrelated to the session file
-  and the diagnostics log, which are JSON Lines too. Readers should skip event types and fields they do not know.
+  and the diagnostics log, which are JSON Lines too. Readers should skip event types and fields they do not know, and
+  accept `outcome` values they do not know.
 
 ## Events
 
@@ -34,7 +35,7 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 |--------|--------|---------|
 | `start` | `schemaVersion` (`1`), `sessionId`, `profile` (the profile's settings name), `mode` (`ask`, `plan` or `edit`) | Once, first. |
 | `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
-| `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate` or `blockedByHook`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path. A call never handed to a tool (the tool-call round limit was reached, or the turn was cancelled before it ran) gets no `toolCall` or `toolResult`, though the transcript records `error: not executed` for it. |
+| `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook` or `stoppedRepeated`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path. A call never handed to a tool (the tool-call round limit was reached, or the turn was cancelled before it ran) gets no `toolCall` or `toolResult`, though the transcript records `error: not executed` for it. |
 | `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
 | `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call), `description`, `profile` | When a child starts. |
 | `subagentFinish` | `agentId`, `outcome` (`completed`, `cancelled` or `failed`), `toolCalls` | When a child that started ends. |
@@ -48,8 +49,10 @@ Field notes:
 - `id` is the call id the model gave the call, so a `toolCall` and its `toolResult` share it.
 - `outcome` of a `toolResult`: `failed` covers invalid arguments, a tool error, a timeout and a cancelled call
   (`error: cancelled`). `blockedByGate` means the mode gate refused the call. `blockedByHook` means a `PreToolUse` hook
-  blocked it, or a `PostToolUse` hook blocked its result. `result` is the whole text the model got: truncated to
-  `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook context.
+  blocked it, or a `PostToolUse` hook blocked its result. `stoppedRepeated` means the model already made this exact call
+  (same tool, same arguments) the profile's `loopLimit` times in a row, so it was not run; its `toolCall` comes just
+  before its `toolResult`, and the run's exit code follows the usual rules. `result` is the whole text the model got:
+  truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook context.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
   Ctrl+C writes no `usage`.

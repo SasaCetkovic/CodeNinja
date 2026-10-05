@@ -20,6 +20,10 @@ public enum ToolCallOutcome
     /// <summary>A <c>PreToolUse</c> hook blocked the call before it ran, or a <c>PostToolUse</c> hook blocked the result
     /// of a call that ran, whether or not the tool's own result was an <c>error:</c>.</summary>
     BlockedByHook,
+
+    /// <summary>The model already made this exact call (same tool, same arguments) the profile's <c>loopLimit</c> times
+    /// in a row, so it was not run: no validation, gate, hook or tool ran.</summary>
+    StoppedRepeated,
 }
 
 /// <summary>
@@ -47,7 +51,8 @@ public sealed record ToolCallStarted(FunctionInvocationContext Context, AIFuncti
 /// <param name="Started">True when <see cref="ToolInvoker.CallStarted"/> was reached for this call.</param>
 /// <param name="Outcome">How the call ended.</param>
 /// <param name="Reason">The gate's or hook's reason for <see cref="ToolCallOutcome.BlockedByGate"/> and
-/// <see cref="ToolCallOutcome.BlockedByHook"/>; otherwise null.</param>
+/// <see cref="ToolCallOutcome.BlockedByHook"/>, or <c>repeated N times</c> (N the limit) for
+/// <see cref="ToolCallOutcome.StoppedRepeated"/>; otherwise null.</param>
 /// <param name="Result">The result text exactly as the model receives it.</param>
 /// <param name="Change">The target's text before and after a <c>Write</c> or <c>Edit</c> whose tool result was not
 /// <c>error:</c>, read just before the tool runs and just after it returns (before <c>PostToolUse</c>); null for other

@@ -164,7 +164,9 @@ public partial class Repl
             SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
             AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
-            agentIdentity: hookIdentity, displayReads: _displayReads);
+            agentIdentity: hookIdentity, displayReads: _displayReads, diagnostics: diagnostics);
+        // The child counts repeats against its own profile's limit and logs them to its own log (FR29).
+        invoker.SetLoopLimit(profile.LoopLimit, profileName);
         // In a jsonl one-shot run, the child's calls and requests are events tagged with its id; its text is not.
         var jsonLines = JsonLines;
         if (jsonLines != null)

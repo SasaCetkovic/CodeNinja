@@ -175,9 +175,18 @@ every field, not only `extras`. For the default profile:
 override without `contextWindow` has none, and its fill is shown without percentages.
 
 `loopLimit` is an optional profile field, a positive integer; any other value is a settings error that names the file
-and the key, with exit code 2. **Nothing enforces it yet.** A later release adds the behaviour and the value for the
-other built-in profiles; until then CodeNinja only loads it, validates it and prints it as `Loop Limit: <n>` in
-`codeninja profiles`. Only the built-in `chatgpt/gpt-6.1-sol` profile sets it (`3`).
+and the key, with exit code 2. It stops a model that repeats itself: once the model has made the same tool call (same
+tool, same arguments) `loopLimit` times in a row, each further identical call is not run. Its result instead tells the
+model `tool call blocked: this exact call (same tool, same arguments) already ran N times in a row with no change, so
+it was not run again. Try a different approach.`, where N is the limit. Arguments are compared as JSON, so key order
+and whitespace do not matter, and the arguments are the model's own, before any `PreToolUse` hook's `updatedInput`.
+Any different call in between starts a new count, and so does every turn: a new prompt, a one-shot prompt or a `Stop`
+or `SubagentStop` continuation. The terminal shows the call's line followed by `  stopped: repeated N times`
+([Tool activity](#tool-activity)), and the session diagnostics log (`<sessionId>.log.jsonl`) gets one `loop` line per
+stopped call with `tool`, `count` (the consecutive identical calls, this one included), `limit` and `profile`. A
+sub-agent counts against its own profile's `loopLimit` and logs to its own log. `tools.maxIterations` still bounds the
+turn. Every built-in profile sets `loopLimit` to `3`, printed as `Loop Limit: 3` in `codeninja profiles`; a profile
+without it never stops a call. A `/profile` switch applies the new profile's limit.
 
 Profile names match case-insensitively, so this also covers `--profile glm-5.3`. `deepseek-flash` and `kimi-k3` are
 separate names, not other spellings: a `DeepSeek-V4.1-Flash` or `Kimi K3` override leaves them on the built-in
@@ -656,7 +665,8 @@ through invalid arguments (an invalid `updatedInput` included), a gate block, a 
 conflict, a `tools.timeoutSeconds` timeout, an exception or cancellation, gets only its error or block message:
 `PostToolUse` does not run and the `PreToolUse` context is dropped (`Bash`'s own timeout is an ordinary `error:`
 result that still reaches `PostToolUse`). `tool_name` can also be `InvalidToolCall`, the read tool that answers a
-malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it.
+malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it. A call stopped by
+`loopLimit` reaches no `PreToolUse` or `PostToolUse` hook ([Model profiles](#model-profiles)).
 
 `Stop` runs only after a turn that succeeds and is not cancelled. Context added to a user message is a
 `<cn-context kind="hook">` block before the prompt. In a tool result the additions follow the output as plain lines,
@@ -742,10 +752,12 @@ A call that fails or is blocked prints an outcome line under its line, indented 
   scope.
 - `blocked by hook: <first line of reason>`: a `PreToolUse` hook blocked the call, or a `PostToolUse` hook blocked
   its result, also when the tool's own result was an error.
+- `stopped: repeated N times`: the model already made this exact call the profile's `loopLimit` (N) times in a row,
+  so it was not run ([Model profiles](#model-profiles)).
 
-A call that never runs (invalid arguments, a gate or `PreToolUse` block, conflicting `updatedInput`, or a Ctrl+C
-while it waits for its turn) prints its line and its outcome together. A successful `Write` or `Edit` prints a
-unified diff of the file's text before and after the call, indented two spaces: `@@` hunk headers with three lines of
+A call that never runs (invalid arguments, a gate or `PreToolUse` block, a stopped repeat, conflicting `updatedInput`,
+or a Ctrl+C while it waits for its turn) prints its line and its outcome together. A successful `Write` or `Edit` prints
+a unified diff of the file's text before and after the call, indented two spaces: `@@` hunk headers with three lines of
 context, `-`, `+` and space prefixes, and `\ No newline at end of file` where it applies, without `---`/`+++` file
 headers, since the call line names the file. A new file shows as added lines, and an unchanged file prints no diff.
 A diff longer than 16 lines prints its first 16 lines and then `… N more lines`. Diff lines are not cut, and their

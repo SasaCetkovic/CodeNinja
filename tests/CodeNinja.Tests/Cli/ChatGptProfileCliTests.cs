@@ -160,9 +160,16 @@ public sealed class ChatGptProfileCliTests : IDisposable
             ],
             lines[start..end]);
 
-        // Only the ChatGPT profile needs the sign-in or has a loop limit.
+        // Only the ChatGPT profile needs the sign-in; every built-in profile prints Loop Limit: 3 (Story 13.1).
         Assert.Single(lines, l => l.Contains("Needs:", StringComparison.Ordinal));
-        Assert.Single(lines, l => l.Contains("Loop Limit:", StringComparison.Ordinal));
+        foreach (string name in BuiltInProfiles.StartCandidates)
+        {
+            int header = Array.IndexOf(lines, $"  - {name}:");
+            Assert.True(header >= 0, result.Stdout);
+            Assert.Contains("      Loop Limit: 3", lines.Skip(header + 1).TakeWhile(l => l.StartsWith("      ", StringComparison.Ordinal)));
+        }
+        // The settings-only mock profile sets none.
+        Assert.Equal(BuiltInProfiles.StartCandidates.Count, lines.Count(l => l.Contains("Loop Limit:", StringComparison.Ordinal)));
         Assert.Equal("{ not json", File.ReadAllText(AuthFile));
         Assert.Empty(_requests);
         Assert.False(File.Exists(Marker));

@@ -200,12 +200,12 @@ public class BuiltInProfilesTests
     }
 
     [Fact]
-    public void OnlyTheChatGptProfile_SetsLoopLimit_UsesTheSignIn_OrSpeaksResponses()
+    public void EveryProfile_SetsLoopLimit3_AndOnlyTheChatGptProfile_UsesTheSignIn_OrSpeaksResponses()
     {
         foreach (var (name, profile) in BuiltInProfiles.GetBuiltInProfiles())
         {
             bool chatGpt = string.Equals(name, BuiltInProfiles.ChatGptGpt61Sol, StringComparison.OrdinalIgnoreCase);
-            Assert.Equal(chatGpt ? 3 : null, profile.LoopLimit);
+            Assert.Equal(3, profile.LoopLimit);
             Assert.Equal(chatGpt ? "chatgpt" : null, profile.Provider?.Auth);
             Assert.Equal(chatGpt ? "responses" : "chat-completions", profile.Protocol);
         }

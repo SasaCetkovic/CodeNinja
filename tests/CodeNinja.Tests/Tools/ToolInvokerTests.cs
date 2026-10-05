@@ -1983,4 +1983,254 @@ public sealed class ToolInvokerTests : IDisposable
         Assert.Equal("exit code: 3", result);
         Assert.Equal(ToolCallOutcome.Succeeded, Assert.Single(completed).Outcome);
     }
+
+    // ---- Loop limit (Story 13.1) ----
+
+    private const string ProbeSchema = """{"type":"object","properties":{"path":{"type":"string"}}}""";
+
+    private static readonly string StoppedAfter3 =
+        "tool call blocked: this exact call (same tool, same arguments) already ran 3 times in a row with no change, so it was not run again. Try a different approach.";
+
+    /// <summary>One assistant message holding a call per argument set, and each call's invocation context.</summary>
+    private static FunctionInvocationContext[] Batch(AIFunction function, params IDictionary<string, object?>[] calls)
+    {
+        var contents = calls.Select(args => new FunctionCallContent("c-" + Guid.NewGuid().ToString("N"), function.Name, args))
+            .ToArray();
+        var messages = new List<ChatMessage> { new(ChatRole.User, "go"), new(ChatRole.Assistant, [.. contents]) };
+        return contents.Select((call, index) => new FunctionInvocationContext
+        {
+            Function = function, CallContent = call, Messages = messages, FunctionCallIndex = index,
+            Arguments = new AIFunctionArguments(call.Arguments), Options = new ChatOptions { Tools = [function] }
+        }).ToArray();
+    }
+
+    private static Dictionary<string, object?> PathArgs(string path) => new() { ["path"] = path };
+
+    private static Dictionary<string, object?> JsonArgs(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone());
+    }
+
+    private async Task<object?> InvokeOne(ToolInvoker invoker, AIFunction function, IDictionary<string, object?> args) =>
+        await invoker.InvokeAsync(Batch(function, args)[0], CancellationToken.None);
+
+    private static string[] LoopLines(string logPath) => File.Exists(logPath)
+        ? File.ReadAllLines(logPath).Where(line => JsonDocument.Parse(line).RootElement.GetProperty("kind").GetString() == "loop").ToArray()
+        : [];
+
+    [Fact]
+    public async Task LoopLimit_FourthIdenticalCall_IsStopped_WithoutValidationGateHooksOrTool_AndLogsLoop()
+    {
+        int runs = 0, completions = 0;
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (_, _) => { runs++; return Task.FromResult("ok"); },
+            invocationCompleted: (_, _) => completions++);
+        var mock = new MockHookProcessExecutor();
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Probe", [new(Command: "pre")])],
+            PostToolUse: [new("Probe", [new(Command: "post")])]), mock);
+        var diagnostics = new DiagnosticsLog(_sessionFolder, "sess-1");
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit },
+            hooks, diagnostics: diagnostics);
+        invoker.SetLoopLimit(3, "p");
+        var (started, completed) = Observe(invoker);
+
+        var results = new List<object?>();
+        for (int i = 0; i < 5; i++) results.Add(await InvokeOne(invoker, probe, PathArgs("a.txt")));
+
+        Assert.Equal(["ok", "ok", "ok", StoppedAfter3, StoppedAfter3], results);
+        Assert.Equal(3, runs);
+        Assert.Equal(6, mock.Invocations.Count);
+        Assert.Equal(5, completions);
+        Assert.Equal(3, started.Count);
+        Assert.All(completed.Skip(3), call =>
+        {
+            Assert.False(call.Started);
+            Assert.Equal(ToolCallOutcome.StoppedRepeated, call.Outcome);
+            Assert.Equal("repeated 3 times", call.Reason);
+            Assert.Equal(StoppedAfter3, call.Result);
+            Assert.Equal("a.txt", call.Arguments["path"]?.ToString());
+        });
+        string[] loop = LoopLines(diagnostics.FilePath);
+        Assert.Equal(2, loop.Length);
+        for (int i = 0; i < loop.Length; i++)
+        {
+            var line = JsonDocument.Parse(loop[i]).RootElement;
+            Assert.Equal("Probe", line.GetProperty("tool").GetString());
+            Assert.Equal(4 + i, line.GetProperty("count").GetInt32());
+            Assert.Equal(3, line.GetProperty("limit").GetInt32());
+            Assert.Equal("p", line.GetProperty("profile").GetString());
+            Assert.Equal("sess-1", line.GetProperty("session").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task LoopLimit_StoppedCall_DoesNotRunValidation_EvenForInvalidArguments()
+    {
+        int runs = 0;
+        var probe = new ToolFunction("Probe", "d", EmptyObjectSchema, "read", (_, _) => { runs++; return Task.FromResult("ok"); });
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(1, "p");
+
+        Assert.StartsWith("error: invalid arguments for Probe:", (string)(await InvokeOne(invoker, probe, PathArgs("x")))!);
+        Assert.Equal(StoppedAfter3.Replace("ran 3 times", "ran 1 times"), await InvokeOne(invoker, probe, PathArgs("x")));
+        Assert.Equal(0, runs);
+    }
+
+    [Fact]
+    public async Task LoopLimit_SameMessageBatch_IsDecidedInCallOrder_WhateverTheExecutionOrder()
+    {
+        var ran = new List<int>();
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (args, _) =>
+        {
+            lock (ran) ran.Add(int.Parse(ToolArgs.GetString(args, "path")![1..]));
+            return Task.FromResult("ok");
+        });
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(3, "p");
+        // The model's arguments decide identity; the run-time arguments below only say which call ran.
+        var contexts = Batch(probe, PathArgs("a"), PathArgs("a"), PathArgs("a"), PathArgs("a"));
+        for (int i = 0; i < contexts.Length; i++) contexts[i].Arguments = new AIFunctionArguments(PathArgs("a" + i));
+
+        var results = new object?[4];
+        foreach (int i in new[] { 3, 1, 0, 2 }) results[i] = await invoker.InvokeAsync(contexts[i], CancellationToken.None);
+
+        Assert.Equal(["ok", "ok", "ok", StoppedAfter3], results);
+        Assert.Equal([1, 0, 2], ran);
+    }
+
+    [Fact]
+    public async Task LoopLimit_ConcurrentBatch_StopsOnlyTheLastIndex()
+    {
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", async (_, _) => { await Task.Yield(); return "ok"; });
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(3, "p");
+        var contexts = Batch(probe, PathArgs("a"), PathArgs("a"), PathArgs("a"), PathArgs("a"));
+
+        var results = await Task.WhenAll(contexts.Reverse().Select(c => Task.Run(() => invoker.InvokeAsync(c, CancellationToken.None).AsTask())));
+
+        Assert.Equal(["ok", "ok", "ok", StoppedAfter3], results.Reverse());
+    }
+
+    [Fact]
+    public async Task LoopLimit_ArgumentsAreComparedAsCanonicalJson_AndTheToolNameOrdinally()
+    {
+        var probe = new ToolFunction("Probe", "d", EmptyObjectSchema.Replace("false", "true"), "read", (_, _) => Task.FromResult("ok"));
+        var lower = new ToolFunction("probe", "d", EmptyObjectSchema.Replace("false", "true"), "read", (_, _) => Task.FromResult("ok"));
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(1, "p");
+
+        Assert.Equal("ok", await InvokeOne(invoker, probe, JsonArgs("""{"a":1,"b":{"x":[{"m":1,"n":2}],"y":2}}""")));
+        Assert.Equal(StoppedAfter3.Replace("ran 3 times", "ran 1 times"),
+            await InvokeOne(invoker, probe, JsonArgs("""{ "b" : { "y":2, "x":[ {"n":2,"m":1} ] }, "a" : 1 }""")));
+        // A different value, nested key or tool name case is another call.
+        Assert.Equal("ok", await InvokeOne(invoker, probe, JsonArgs("""{"a":1,"b":{"x":[{"m":1,"n":3}],"y":2}}""")));
+        Assert.Equal("ok", await InvokeOne(invoker, lower, JsonArgs("""{"a":1,"b":{"x":[{"m":1,"n":3}],"y":2}}""")));
+        // Array order matters.
+        Assert.Equal("ok", await InvokeOne(invoker, lower, JsonArgs("""{"a":[1,2]}""")));
+        Assert.Equal("ok", await InvokeOne(invoker, lower, JsonArgs("""{"a":[2,1]}""")));
+    }
+
+    [Fact]
+    public async Task LoopLimit_NullOrUnset_NeverStops()
+    {
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (_, _) => Task.FromResult("ok"));
+        var unset = CreateInvoker();
+        var cleared = CreateInvoker();
+        cleared.SetLoopLimit(1, "p");
+        cleared.SetLoopLimit(null, "q");
+
+        Assert.Null(unset.LoopLimit);
+        Assert.Null(cleared.LoopLimit);
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.Equal("ok", await InvokeOne(unset, probe, PathArgs("a")));
+            Assert.Equal("ok", await InvokeOne(cleared, probe, PathArgs("a")));
+        }
+        Assert.Equal(["ok", "ok", "ok", "ok", "ok"],
+            await Task.WhenAll(Batch(probe, PathArgs("a"), PathArgs("a"), PathArgs("a"), PathArgs("a"), PathArgs("a"))
+                .Select(c => unset.InvokeAsync(c, CancellationToken.None).AsTask())));
+    }
+
+    [Fact]
+    public async Task LoopLimit_ADifferentCallInBetween_StartsANewRun_InRoundsAndInOneMessage()
+    {
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (_, _) => Task.FromResult("ok"));
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(3, "p");
+
+        foreach (string path in new[] { "test", "test", "test", "edit", "test" })
+        {
+            Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs(path)));
+        }
+        Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs("test")));
+        Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs("test")));
+        Assert.Equal(StoppedAfter3, await InvokeOne(invoker, probe, PathArgs("test")));
+
+        invoker.ResetRepeats();
+        var contexts = Batch(probe, PathArgs("x"), PathArgs("x"), PathArgs("x"), PathArgs("y"), PathArgs("x"), PathArgs("x"));
+        var results = await Task.WhenAll(contexts.Select(c => invoker.InvokeAsync(c, CancellationToken.None).AsTask()));
+        Assert.All(results, result => Assert.Equal("ok", result));
+    }
+
+    [Fact]
+    public async Task LoopLimit_Reset_StartsANewRun_AndANewLimitAppliesToTheNextDecision()
+    {
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (_, _) => Task.FromResult("ok"));
+        var diagnostics = new DiagnosticsLog(_sessionFolder, "sess-1");
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), diagnostics: diagnostics);
+        invoker.SetLoopLimit(3, "p");
+        for (int i = 0; i < 3; i++) Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs("a")));
+
+        invoker.ResetRepeats();
+        for (int i = 0; i < 3; i++) Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs("a")));
+        Assert.Equal(StoppedAfter3, await InvokeOne(invoker, probe, PathArgs("a")));
+
+        // The run continues across a limit change: the 5th identical call is over the new limit 2.
+        invoker.SetLoopLimit(2, "q");
+        Assert.Equal(2, invoker.LoopLimit);
+        Assert.Equal(StoppedAfter3.Replace("ran 3 times", "ran 2 times"), await InvokeOne(invoker, probe, PathArgs("a")));
+        var last = JsonDocument.Parse(LoopLines(diagnostics.FilePath)[^1]).RootElement;
+        Assert.Equal(5, last.GetProperty("count").GetInt32());
+        Assert.Equal(2, last.GetProperty("limit").GetInt32());
+        Assert.Equal("q", last.GetProperty("profile").GetString());
+    }
+
+    [Fact]
+    public async Task LoopLimit_StoppedWriteCall_WaitsForItsTurn_AndIdentityUsesTheModelsArgumentsBeforeUpdatedInput()
+    {
+        var order = new List<string>();
+        int index = 0;
+        var mock = new MockHookProcessExecutor
+        {
+            // Every PreToolUse rewrites the command differently; identity still uses the model's arguments.
+            Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(0,
+                JsonSerializer.Serialize(new { hookSpecificOutput = new { updatedInput = new { command = $"run {Interlocked.Increment(ref index)}" } } }),
+                "", false, TimeSpan.Zero))
+        };
+        var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Bash", [new(Command: "rewrite")])]), mock);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bash = BashMock(async (args, _) =>
+        {
+            string command = ToolArgs.GetString(args, "command")!;
+            if (command == "run 1") await release.Task;
+            lock (order) order.Add(command);
+            return "done";
+        });
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks);
+        invoker.SetLoopLimit(1, "p");
+        var (_, completed) = Observe(invoker);
+        var contexts = Batch(bash, new Dictionary<string, object?> { ["command"] = "same" },
+            new Dictionary<string, object?> { ["command"] = "same" });
+
+        var second = invoker.InvokeAsync(contexts[1], CancellationToken.None).AsTask();
+        var first = invoker.InvokeAsync(contexts[0], CancellationToken.None).AsTask();
+        await Task.Delay(100);
+        Assert.False(second.IsCompleted);
+        release.SetResult();
+
+        Assert.Equal("done", await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(StoppedAfter3.Replace("ran 3 times", "ran 1 times"), await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(["run 1"], order);
+        Assert.Equal([ToolCallOutcome.Succeeded, ToolCallOutcome.StoppedRepeated], completed.Select(c => c.Outcome));
+    }
 }
