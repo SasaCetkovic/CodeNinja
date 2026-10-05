@@ -244,6 +244,12 @@ cannot read prompt '/repo/.codeninja/prompts/glm.md': Access to the path '/repo/
 A session then doesn't start and exits with code 2, before any request is sent. `prompt show` and
 `prompt edit --project` exit with code 1.
 
+A copy that exists wins whatever it holds. An empty file, or one with only whitespace, still wins its tier: the next
+one in the list is not used, and the session runs without that part of the system prompt. No warning is printed.
+`prompt edit <new-name>` creates such an empty file for a name that isn't built in: the user copy, or with
+`--project` the project copy when no copy and no built-in prompt has the name. The file is created before the editor
+opens, and it stays if the editor fails or you save nothing. To get a prompt back, save text in the file or delete it.
+
 When a session starts, and before every `codeninja prompt` command, CodeNinja writes each missing user copy from the
 built-in text. Help, `--version` and profile listing write nothing. CodeNinja records the SHA-256 of what it wrote in
 `.written.json` in the same folder, so it can tell an unedited copy from an edited one. When a release changes a
