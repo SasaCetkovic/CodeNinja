@@ -721,11 +721,21 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// map, catalog, tools or baseline), so it runs at once while the load is still in progress.
     /// </summary>
     private static bool RunsBeforeLoad(string input) =>
-        input.Split(' ', 2)[0].ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit";
+        CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit";
 
     /// <summary>Whether the command word of <paramref name="input"/> is <c>/edit</c>, ignoring case.</summary>
     private static bool IsEditCommand(string input) =>
-        string.Equals(input.Split(' ', 2)[0], "/edit", StringComparison.OrdinalIgnoreCase);
+        string.Equals(CommandWord(input), "/edit", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The command word of <paramref name="input"/>: its text up to the first whitespace character
+    /// (<see cref="char.IsWhiteSpace(char)"/>, e.g. a space, tab or line break), so a pasted <c>/command</c> followed by
+    /// a line break names the command alone.
+    /// </summary>
+    private static string CommandWord(string input) => input.Split((char[]?)null, 2)[0];
+
+    /// <summary>The whitespace-separated words of <paramref name="input"/>, the command word first.</summary>
+    private static string[] CommandWords(string input) => input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>
     /// Waits for a background start's load (map, catalogs, tools, prefix and baseline), which is adopted by the time its
@@ -803,7 +813,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         name = null;
         prompt = null;
-        string word = input.Split(' ', 2)[0];
+        string word = CommandWord(input);
         string command = word.ToLowerInvariant();
         if (command.Length < 2 || ReplSuggestions.IsBuiltInCommand(command))
         {
@@ -1457,7 +1467,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     private string? EditPrompt(string input)
     {
-        if (input.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1)
+        if (CommandWords(input).Length > 1)
         {
             _terminal.WriteLine("Usage: /edit");
             return null;
@@ -1542,7 +1552,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
-        string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = CommandWords(input);
         string command = parts[0].ToLowerInvariant();
 
         switch (command)

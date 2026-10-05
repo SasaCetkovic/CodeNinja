@@ -60,6 +60,22 @@ public sealed class ReplSkillCommandTests : IDisposable
 
     private static JsonElement[] Messages(JsonElement request) => request.GetProperty("messages").EnumerateArray().ToArray();
 
+    private static readonly ConsoleKeyInfo Enter = new('\r', ConsoleKey.Enter, false, false, false);
+    private static readonly ConsoleKeyInfo Esc = new('\u001b', ConsoleKey.Escape, false, false, false);
+
+    /// <summary>
+    /// A terminal whose line editor reads <paramref name="pasted"/> as one bracketed paste, then <c>/exit</c>; inside the
+    /// paste a line break is kept as <c>\n</c> and a tab as is.
+    /// </summary>
+    private static ConsoleTerminal PasteTerminal(string pasted, StringWriter output, StringWriter errors)
+    {
+        var keys = new Queue<ConsoleKeyInfo>(new object[] { Esc, "[200~" + pasted, Esc, "[201~", Enter, "/exit", Enter }
+            .SelectMany(k => k is string text ? text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false)) : [(ConsoleKeyInfo)k]));
+        return new ConsoleTerminal(new StringReader(""), output, errors, onExit: _ => { }, width: 80,
+            readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"),
+            keyAvailable: () => keys.Count > 0);
+    }
+
     [Fact]
     public async Task ASkillCommandAddsTheSkillCallAndResultBeforeTheModelIsCalled()
     {
@@ -134,6 +150,95 @@ public sealed class ReplSkillCommandTests : IDisposable
 
         Assert.Empty(handler.Requests);
         Assert.Contains("Unknown command: /zzz", output.ToString());
+    }
+
+    [Fact]
+    public async Task ASkillCommandFollowedByALineBreakActivatesTheSkillAndKeepsTheLineBreaks()
+    {
+        WriteSkill("review-guide");
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors,
+            terminal: PasteTerminal("/review-guide\nfocus on the parser\nline two", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var messages = Messages(Assert.Single(handler.Requests));
+        Assert.Equal(["system", "user", "assistant", "tool"], messages.Select(m => m.GetProperty("role").GetString()));
+        Assert.EndsWith("\nfocus on the parser\nline two", messages[1].GetProperty("content").GetString());
+        Assert.DoesNotContain("/review-guide", messages[1].GetProperty("content").GetString());
+        var call = Assert.Single(messages[2].GetProperty("tool_calls").EnumerateArray());
+        Assert.Equal("Skill", call.GetProperty("function").GetProperty("name").GetString());
+        Assert.Equal("{\"name\":\"review-guide\"}", call.GetProperty("function").GetProperty("arguments").GetString());
+        Assert.StartsWith("Skill activated: \"review-guide\"", messages[3].GetProperty("content").GetString());
+        Assert.DoesNotContain("Unknown command", output.ToString());
+    }
+
+    [Fact]
+    public async Task ASkillCommandFollowedByATabActivatesTheSkill()
+    {
+        WriteSkill("review-guide");
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/review-guide\tcheck Foo", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var messages = Messages(Assert.Single(handler.Requests));
+        Assert.EndsWith("\ncheck Foo", messages[1].GetProperty("content").GetString());
+        Assert.Equal("Skill", Assert.Single(messages[2].GetProperty("tool_calls").EnumerateArray())
+            .GetProperty("function").GetProperty("name").GetString());
+        Assert.DoesNotContain("Unknown command", output.ToString());
+    }
+
+    [Fact]
+    public async Task ABuiltInCommandFollowedByALineBreakRunsTheCommand()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/help\nx", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        Assert.Contains("Available commands:", output.ToString());
+        Assert.DoesNotContain("Unknown command", output.ToString());
+    }
+
+    [Fact]
+    public async Task AnEditCommandFollowedByALineBreakPrintsItsUsage()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/edit\nfoo", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        Assert.Contains("Usage: /edit", output.ToString());
+        Assert.DoesNotContain("/edit needs an editor", output.ToString());
+        Assert.DoesNotContain("Unknown command", output.ToString());
+    }
+
+    [Fact]
+    public async Task AnUnknownCommandFollowedByALineBreakNamesTheWordOnly()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/zzz\nx", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        string stdout = output.ToString();
+        Assert.Contains("Unknown command: /zzz" + Environment.NewLine, stdout);
+        Assert.DoesNotContain("Unknown command: /zzz" + Environment.NewLine + "x", stdout);
+        Assert.Contains("Available commands:", stdout);
     }
 
     [Fact]

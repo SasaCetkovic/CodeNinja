@@ -283,6 +283,22 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     }
 
     [Fact]
+    public async Task BuiltInCommandsFollowedByALineBreakOrTabRunWithoutWaitingForTheLoad()
+    {
+        var factory = new BlockingMapFactory();
+        var handler = new Handler();
+        var input = new ScriptedInput("/help\nx", "/mode\tplan", "/exit");
+        using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+        // A built-in that waited for the held load would never return.
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+        Assert.False(factory.Released);
+        Assert.Contains("Available commands:", _stdout.ToString());
+        Assert.Contains("Mode 'plan' applies from the next prompt.", _stdout.ToString());
+        Assert.DoesNotContain(Loading, _stderr.ToString());
+        Assert.Empty(handler.Bodies);
+    }
+
+    [Fact]
     public async Task EditRunsTheEditorWithoutWaitingForTheLoad()
     {
         string? originalVisual = Environment.GetEnvironmentVariable("VISUAL");

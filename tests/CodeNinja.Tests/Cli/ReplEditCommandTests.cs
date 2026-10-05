@@ -228,6 +228,19 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
+    public void SavedTextWhoseCommandWordIsFollowedByALineBreakRunsTheCommand()
+    {
+        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '/help\\nx\\n' > \"$1\""));
+
+        var result = Run("/edit");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Contains("Available commands:", result.Stdout);
+        Assert.DoesNotContain("Unknown command", result.Stdout);
+        Assert.Empty(_client.RequestsReceived);
+    }
+
+    [Fact]
     public async Task CtrlCWhileTheEditorRunsSendsNothingAndDoesNotExit()
     {
         string started = Path.Combine(_root, "started");
