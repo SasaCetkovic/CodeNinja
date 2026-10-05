@@ -339,22 +339,19 @@ public static class SettingsLoader
     }
 
     /// <summary>
-    /// Resolves the user XDG configuration path.
+    /// Resolves the user XDG configuration path. An XDG config home, from the override or from <c>XDG_CONFIG_HOME</c>,
+    /// is used only when it is nonblank and fully qualified; a relative one is ignored like an unset one, and the path
+    /// falls back to <c>~/.config</c>. A nonblank override stands in for the environment variable, and so does a
+    /// <paramref name="userHomeOverride"/>.
     /// </summary>
     public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
-        if (!string.IsNullOrWhiteSpace(xdgConfigHomeOverride))
+        string? xdgConfigHome = !string.IsNullOrWhiteSpace(xdgConfigHomeOverride) ? xdgConfigHomeOverride
+            : string.IsNullOrWhiteSpace(userHomeOverride) ? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")
+            : null;
+        if (!string.IsNullOrWhiteSpace(xdgConfigHome) && Path.IsPathFullyQualified(xdgConfigHome))
         {
-            return Path.Combine(xdgConfigHomeOverride, "codeninja", "settings.json");
-        }
-
-        if (string.IsNullOrWhiteSpace(userHomeOverride))
-        {
-            string? envXdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-            if (!string.IsNullOrWhiteSpace(envXdg))
-            {
-                return Path.Combine(envXdg, "codeninja", "settings.json");
-            }
+            return Path.Combine(xdgConfigHome, "codeninja", "settings.json");
         }
 
         string home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -1120,9 +1117,18 @@ public static class SettingsLoader
 
     private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
     {
+        // Case-only name clashes within one profiles object are rejected (as for mcp.servers): the last one would
+        // otherwise silently win. Across files a case-only match is an override and stays allowed.
+        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var profileProp in Properties(filePath, "profiles", profilesElement))
         {
             string profileName = profileProp.Name;
+            if (!spellings.TryAdd(profileName, profileName) && spellings[profileName] != profileName)
+            {
+                string name = DisplayText.Safe(profileName);
+                throw new SettingsValidationException(filePath, $"profiles.{name}",
+                    $"Profile name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[profileName])}'");
+            }
             if (profileProp.Value.ValueKind != JsonValueKind.Object)
             {
                 throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");

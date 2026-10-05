@@ -175,6 +175,40 @@ public class UserSettingsFileTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(cwd, "relative-home")));
     }
 
+    // DW-193: a relative XDG config home is ignored, so the file is seeded under the home folder, not the current one.
+    [Fact]
+    public void Seed_RelativeXdgConfigHome_WritesUnderHomeConfig_AndNothingUnderCurrentFolder()
+    {
+        using var stderr = new StringWriter();
+        string cwd = Directory.GetCurrentDirectory();
+        string relative = "relative-xdg-" + Guid.NewGuid().ToString("N");
+        string home = Path.Combine(_root, "home");
+
+        bool written = UserSettingsFile.Seed(stderr, xdgConfigHomeOverride: relative, userHomeOverride: home);
+
+        Assert.True(written);
+        string seeded = Path.Combine(home, ".config", "codeninja", "settings.json");
+        Assert.Equal(UserSettingsFile.DefaultContent(), File.ReadAllText(seeded));
+        Assert.Equal(string.Empty, stderr.ToString());
+        Assert.False(Directory.Exists(Path.Combine(cwd, relative)));
+    }
+
+    // DW-193: with a relative XDG config home, user settings are loaded from the home folder's .config.
+    [Fact]
+    public void Load_RelativeXdgConfigHome_ReadsUserSettingsFromHomeConfig()
+    {
+        string project = Path.Combine(_root, "project");
+        Directory.CreateDirectory(project);
+        string home = Path.Combine(_root, "home");
+        string folder = Path.Combine(home, ".config", "codeninja");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "settings.json"), """{ "tools": { "maxIterations": 7 } }""");
+
+        var loaded = SettingsLoader.Load(project, xdgConfigHomeOverride: "relative/config", userHomeOverride: home);
+
+        Assert.Equal(7, loaded.Tools!.MaxIterations);
+    }
+
     [Fact]
     public void DefaultContent_IsCamelCase_TwoSpaceIndented_WithTrailingNewline_AndNoProfiles()
     {

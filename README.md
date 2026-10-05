@@ -229,7 +229,7 @@ because CodeNinja has no patch tool, no other shell tool and no plan-update tool
 
 1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
 2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
-   `XDG_CONFIG_HOME` is unset);
+   `XDG_CONFIG_HOME` is unset, blank or not an absolute path);
 3. the text built into CodeNinja.
 
 A copy that doesn't exist is skipped, and so is a dangling link or a folder of that name. A copy CodeNinja may not
@@ -448,7 +448,8 @@ next run. Layers, from lowest to highest precedence:
 
 1. Built-in defaults.
 2. User: `<config dir>/settings.json`, where `<config dir>` is `$XDG_CONFIG_HOME/codeninja` when `XDG_CONFIG_HOME` is
-   set to a nonblank value and `~/.config/codeninja` otherwise.
+   set to an absolute path and `~/.config/codeninja` otherwise. A blank or relative value is ignored, like an unset
+   one.
 3. Project: `.codeninja/settings.json` in the project root (the git repository root, or the current directory outside
    a repository).
 4. Project local: `.codeninja/settings.local.json` in the project root.
@@ -482,7 +483,8 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 - `profiles.<name>` and `mcp.servers.<name>` replace whole definitions by name, matched case-insensitively. No field
   of the lower definition is kept. A profile whose name differs only in case from a lower layer's takes the highest
   layer's spelling, so a project `KIMI K3` over the built-in `Kimi K3` is listed and named in messages as `KIMI K3`.
-  An MCP server keeps the lowest layer's spelling instead (see [docs/mcp.md](docs/mcp.md)).
+  An MCP server keeps the lowest layer's spelling instead (see [docs/mcp.md](docs/mcp.md)). One file that defines two
+  profile names differing only in case is rejected with a settings error, as it is for two such MCP server names.
 - Hook lists are the exception to list replacement. For each event they concatenate, the higher layer's entries
   first, then the lower layers'.
 - `search.sensitiveFiles` is the other exception. The lists of all layers are joined, the lower layer's patterns
@@ -1009,7 +1011,7 @@ Each decision is logged as a `jev` line in the session diagnostics log. See [doc
 
 ## Skills
 
-A skill is a folder containing a `SKILL.md` file: YAML frontmatter with a `name` and a `description`, followed by a Markdown body of instructions. Skills come from project `.agents/skills`, project `.claude/skills`, user `<config dir>/skills`, and user `~/.claude/skills`, in that priority order, where `<config dir>` is `$XDG_CONFIG_HOME/codeninja` when `XDG_CONFIG_HOME` is set to a nonblank value and `~/.config/codeninja` otherwise. Unlike agent types, there is no `~/.agents/skills` root; user native skills go in `<config dir>/skills`. Set `claude.skills` to `false` to disable both `.claude` roots. Each skill root is scanned recursively, depth first with entries in ordinal name order, and every file named exactly `SKILL.md` at any depth is read, so skills can be grouped in subfolders. The first valid skill with a given name wins; a later valid skill with the same name, in the same root or a lower-priority one, is ignored silently, without a warning. An invalid `SKILL.md` never claims its name, so a later valid skill can still use it.
+A skill is a folder containing a `SKILL.md` file: YAML frontmatter with a `name` and a `description`, followed by a Markdown body of instructions. Skills come from project `.agents/skills`, project `.claude/skills`, user `<config dir>/skills`, and user `~/.claude/skills`, in that priority order, where `<config dir>` is `$XDG_CONFIG_HOME/codeninja` when `XDG_CONFIG_HOME` is set to an absolute path and `~/.config/codeninja` otherwise. Unlike agent types, there is no `~/.agents/skills` root; user native skills go in `<config dir>/skills`. Set `claude.skills` to `false` to disable both `.claude` roots. Each skill root is scanned recursively, depth first with entries in ordinal name order, and every file named exactly `SKILL.md` at any depth is read, so skills can be grouped in subfolders. The first valid skill with a given name wins; a later valid skill with the same name, in the same root or a lower-priority one, is ignored silently, without a warning. An invalid `SKILL.md` never claims its name, so a later valid skill can still use it.
 
 Skills are discovered at startup and when a resume succeeds, and the catalog stays frozen in between: `name`/`description` edits and added or removed skills wait for the next startup or successful resume, while body edits apply the next time the skill is activated. The system prompt lists each skill's name and description under `Available skills`; the body is not read until the model calls the `Skill` tool with a skill's name, which reads the file and returns a `Skill activated: "<name>"` line, a `Base directory:` line naming the skill's folder, and the body (everything after the closing `---`).
 

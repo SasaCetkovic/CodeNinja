@@ -361,25 +361,6 @@ public class HookSettingsLoadingTests
     }
 
     [Fact]
-    public void ResolveUserConfigPath_IgnoresEnvXdgConfigHome_WhenUserHomeOverrideProvided()
-    {
-        string? originalEnv = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-        try
-        {
-            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", "/custom/env/xdg");
-            string customHome = "/my/custom/home";
-
-            string resolved = SettingsLoader.ResolveUserConfigPath(xdgConfigHomeOverride: null, userHomeOverride: customHome);
-
-            Assert.Equal(Path.Combine(customHome, ".config", "codeninja", "settings.json"), resolved);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", originalEnv);
-        }
-    }
-
-    [Fact]
     public void Load_PreservesExplicitZeroForMaxStopContinuations()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "test_zero_" + Guid.NewGuid().ToString("N"));

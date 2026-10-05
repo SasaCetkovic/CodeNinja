@@ -782,6 +782,20 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Contains("      Model ID: project-kimi", lines);
     }
 
+    // DW-192: one file with two profile names that differ only in case is a settings error, not a silent last-wins.
+    [Fact]
+    public void Program_ListProfiles_CaseOnlyDuplicateProfilesInOneFile_ExitsWithSettingsError()
+    {
+        string settingsJson =
+            """{ "profiles": { "Kimi K3": { "modelId": "first" }, "KIMI K3": { "modelId": "second" } } }""";
+
+        var result = RunInProject(settingsJson, ["--list-profiles"], out string projectRoot);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains(Path.Combine(projectRoot, ".codeninja", "settings.json"), result.Stderr);
+        Assert.Contains("Profile name 'KIMI K3' differs only in letter case from 'Kimi K3'", result.Stderr);
+    }
+
     // DW-160: a defaultProfile in a different case than its settings key names the key in the unset-variable error,
     // on the one-shot and the interactive startup path.
     [Theory]

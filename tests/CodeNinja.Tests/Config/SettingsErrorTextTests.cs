@@ -251,6 +251,56 @@ public sealed class SettingsErrorTextTests : IDisposable
         Assert.Equal("{}", ((JsonElement)extras["z"]!).GetRawText());
     }
 
+    // DW-192: two profile names in one file that differ only in letter case are a settings error naming both.
+    [Fact]
+    public void CaseOnlyProfileDuplicateInProjectFileIsRejected()
+    {
+        string path = Write(".codeninja/settings.json",
+            """{"profiles":{"Kimi K3":{"modelId":"a"},"KIMI K3":{"modelId":"b"}}}""");
+        AssertExactError(() => LoadProject(), path, "profiles.KIMI K3",
+            "Profile name 'KIMI K3' differs only in letter case from 'Kimi K3'");
+    }
+
+    [Fact]
+    public void CaseOnlyProfileDuplicateInUserFileIsRejected()
+    {
+        string path = Write("codeninja/settings.json",
+            """{"profiles":{"Kimi K3":{"modelId":"a"},"KIMI K3":{"modelId":"b"}}}""", Path.Combine(_root, "xdg"));
+        AssertExactError(() => LoadProject(), path, "profiles.KIMI K3",
+            "Profile name 'KIMI K3' differs only in letter case from 'Kimi K3'");
+    }
+
+    [Fact]
+    public void CaseOnlyProfileDuplicateErrorSanitizesProfileNames()
+    {
+        string path = Write(".codeninja/settings.json",
+            """{"profiles":{"a\u001bb":{"modelId":"a"},"A\u001bB":{"modelId":"b"}}}""");
+        var ex = AssertError(() => LoadProject(), path, "profiles.A_B");
+        Assert.Equal(
+            $"Error in settings file '{path}': Profile name 'A_B' differs only in letter case from 'a_b' (key 'profiles.A_B')",
+            ex.Message);
+        Assert.DoesNotContain('\u001b', ex.Message);
+    }
+
+    [Fact]
+    public void SameProfileSpellingTwiceInOneFileIsAcceptedAndLastWins()
+    {
+        Write(".codeninja/settings.json", """{"profiles":{"p":{"modelId":"first"},"p":{"modelId":"second"}}}""");
+        Assert.Equal("second", LoadProject().Profiles!["p"].ModelId);
+    }
+
+    [Fact]
+    public void CaseOnlyProfileOverrideAcrossFilesIsAcceptedWithHighestSpelling()
+    {
+        Write("codeninja/settings.json", """{"profiles":{"Kimi K3":{"modelId":"user"}}}""",
+            Path.Combine(_root, "xdg"));
+        Write(".codeninja/settings.json", """{"profiles":{"KIMI K3":{"modelId":"project"}}}""");
+        var profiles = LoadProject().Profiles!;
+        Assert.Contains("KIMI K3", profiles.Keys);
+        Assert.DoesNotContain("Kimi K3", profiles.Keys);
+        Assert.Equal("project", profiles["KIMI K3"].ModelId);
+    }
+
     // DW-137: the .claude hooks parse warning and its hook record label the path and the reason.
     [Fact]
     public void ClaudeHooksWarningAndRecordLabelPathAndReason()
