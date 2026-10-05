@@ -60,10 +60,13 @@ public enum LineEditorOutcome
 /// <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
 /// that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
 /// every other control character is dropped, and the block is inserted at the cursor, with one redraw, when the end
-/// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c>, a tab as a
-/// space and a Format character that does not join a grapheme cluster (a bidi control such as U+202E, for example) as
-/// <c>_</c>, one per UTF-16 unit; the submitted line keeps them all. No list is shown while the text holds a line
-/// break.
+/// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c> and a tab as a
+/// space. It shows a <c>_</c>, one per UTF-16 unit, for every other control character (one in an accepted suggestion,
+/// for example), for U+2028 and U+2029, and for every Format character outside its joining context. A bidi control
+/// such as U+202E is always a <c>_</c>. A ZWJ or ZWNJ shows only between two characters that are not control, Format,
+/// space or separator characters (nor a line edge), a Prepend sign only before such a character, and a tag character
+/// only inside an emoji tag sequence such as a subdivision flag. The submitted line keeps them all. No list is shown
+/// while the text holds a line break.
 /// </para>
 /// </remarks>
 public sealed class LineEditor
@@ -509,41 +512,82 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    /// The line as the row shows it: a line break as <c>↵</c>, a tab as a space and a Format character that does not
-    /// join a grapheme cluster (<see cref="JoinsCluster"/>; a bidi control, for example) as one <c>_</c> per UTF-16
-    /// unit, so the terminal gets none of them. The result has the line's length, so indices into the line are indices
-    /// into this.
+    /// The line as the row shows it: a line break as <c>↵</c>, a tab as a space, and as one <c>_</c> per UTF-16 unit
+    /// every other Control character (an ESC from an accepted suggestion, for example), U+2028, U+2029 and every Format
+    /// character outside its joining context (<see cref="Hidden"/>; a bidi control, for example), so the terminal gets
+    /// none of them. A whole emoji tag sequence (<see cref="TagSequenceLength"/>) shows as it is. The result has the
+    /// line's length, so indices into the line are indices into this.
     /// </summary>
     private static string Displayed(string text)
     {
         var builder = new StringBuilder(text.Length);
         for (int i = 0; i < text.Length;)
         {
-            int length = char.IsSurrogatePair(text, i) ? 2 : 1;
+            int sequence = TagSequenceLength(text, i);
+            int length = sequence > 0 ? sequence : char.IsSurrogatePair(text, i) ? 2 : 1;
             char c = text[i];
             if (c == '\n')
                 builder.Append('↵');
             else if (c == '\t')
                 builder.Append(' ');
-            else if (CharUnicodeInfo.GetUnicodeCategory(text, i) == UnicodeCategory.Format && !JoinsCluster(char.ConvertToUtf32(text, i)))
-                builder.Append('_', length);
-            else
+            else if (sequence > 0 || !Hidden(text, i))
                 builder.Append(text, i, length);
+            else
+                builder.Append('_', length);
             i += length;
         }
         return builder.ToString();
     }
 
     /// <summary>
-    /// Whether a Format character joins a neighbouring character into one grapheme cluster (UAX #29 Extend, ZWJ or
-    /// Prepend), so the row keeps it: ZWNJ, ZWJ, the emoji tag characters and the Prepend number signs. The list is the
-    /// Format (Cf) characters with Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29
-    /// GraphemeBreakProperty); <c>LineEditorTests.TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster</c>
-    /// checks it against the runtime's <see cref="StringInfo"/>.
+    /// Whether the row shows the character at <paramref name="index"/> as placeholders: a Control character (the
+    /// caller handles <c>\n</c> and tab), U+2028, U+2029, and a Format character outside its joining context. ZWNJ and
+    /// ZWJ show only between two <see cref="Joinable"/> characters, a Prepend number sign only before one, and the emoji
+    /// tag characters only inside a whole tag sequence, which the caller copies before asking; every other Format
+    /// character (a bidi control, for example) is hidden. These candidates are the Format (Cf) characters with
+    /// Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29 GraphemeBreakProperty);
+    /// <c>LineEditorTests.TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster</c> checks them against the
+    /// runtime's <see cref="StringInfo"/>.
     /// </summary>
-    private static bool JoinsCluster(int scalar) => scalar is 0x200C or 0x200D
-        or (>= 0xE0020 and <= 0xE007F)
-        or (>= 0x0600 and <= 0x0605) or 0x06DD or 0x070F or 0x0890 or 0x0891 or 0x08E2 or 0x110BD or 0x110CD;
+    private static bool Hidden(string text, int index)
+    {
+        var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
+        if (category is UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return true;
+        if (category != UnicodeCategory.Format) return false;
+        int after = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
+        int before = index >= 2 && char.IsSurrogatePair(text[index - 2], text[index - 1]) ? index - 2 : index - 1;
+        return char.ConvertToUtf32(text, index) switch
+        {
+            0x200C or 0x200D => !Joinable(text, before) || !Joinable(text, after),
+            (>= 0x0600 and <= 0x0605) or 0x06DD or 0x070F or 0x0890 or 0x0891 or 0x08E2 or 0x110BD or 0x110CD => !Joinable(text, after),
+            _ => true
+        };
+    }
+
+    /// <summary>
+    /// Whether the scalar at <paramref name="index"/> is one a joiner or a Prepend sign can join: any but a Control,
+    /// Format, space or line or paragraph separator character or a lone surrogate. The line's start and end are not.
+    /// </summary>
+    private static bool Joinable(string text, int index) =>
+        index >= 0 && index < text.Length && CharUnicodeInfo.GetUnicodeCategory(text, index) is not (UnicodeCategory.Control
+            or UnicodeCategory.Format or UnicodeCategory.SpaceSeparator or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Surrogate);
+
+    /// <summary>
+    /// The UTF-16 length of the emoji tag sequence at <paramref name="index"/> (U+1F3F4, one or more tag characters
+    /// U+E0020–U+E007E, then the cancel tag U+E007F, as in a subdivision flag), or 0 when none starts there.
+    /// </summary>
+    private static int TagSequenceLength(string text, int index)
+    {
+        if (ScalarAt(text, index) != 0x1F3F4) return 0;
+        int end = index + 2;
+        while (ScalarAt(text, end) is >= 0xE0020 and <= 0xE007E) end += 2;
+        return end > index + 2 && ScalarAt(text, end) == 0xE007F ? end + 2 - index : 0;
+    }
+
+    /// <summary>The scalar value at <paramref name="index"/>, or -1 past the end or at a lone surrogate.</summary>
+    private static int ScalarAt(string text, int index) =>
+        index < text.Length && Rune.TryGetRuneAt(text, index, out var rune) ? rune.Value : -1;
 
     /// <summary>
     /// Moves <see cref="_scroll"/>, the text index where the visible input starts, so that the cursor is within

@@ -793,13 +793,110 @@ public sealed class LineEditorTests : IDisposable
             string c = char.ConvertFromUtf32(scalar);
             if (CharUnicodeInfo.GetUnicodeCategory(c, 0) != UnicodeCategory.Format) continue;
 
-            bool joins = StringInfo.GetNextTextElementLength("a" + c) > 1
-                || StringInfo.GetNextTextElementLength(c + "a") > c.Length;
-            var run = PasteKeys(null, Paste("a" + c + "a"), Enter);
-            Assert.Equal("a" + c + "a", run.Read().Line);
-            string expected = "a" + (joins ? c : new string('_', c.Length)) + "a";
+            // A tag character joins only inside an emoji tag sequence, so it is probed in one.
+            (string before, string after) = scalar switch
+            {
+                >= 0xE0020 and <= 0xE007E => ("\U0001F3F4", "\U000E007F"),
+                0xE007F => ("\U0001F3F4\U000E0067", ""),
+                _ => ("a", "a")
+            };
+            bool joins = scalar is >= 0xE0020 and <= 0xE007F
+                ? StringInfo.GetNextTextElementLength(before + c + after) == before.Length + c.Length + after.Length
+                : StringInfo.GetNextTextElementLength("a" + c) > 1
+                    || StringInfo.GetNextTextElementLength(c + "a") > c.Length;
+            var run = PasteKeys(null, Paste(before + c + after), Enter);
+            Assert.Equal(before + c + after, run.Read().Line);
+            string expected = before + (joins ? c : new string('_', c.Length)) + after;
             Assert.True(expected == LastRow(run.Output.ToString()), $"U+{scalar:X4}");
         }
+    }
+
+    [Fact]
+    public void TheRowShowsTheControlCharactersOfAnAcceptedSuggestionAsPlaceholders()
+    {
+        const string item = "/x\u001b[2J\u0007\u009b";
+        var source = new FixedSource((line, _) => line == "/p" ? new SuggestionList(0, 2, [new(item)], false) : null);
+        var run = Keys(source, "/p", Tab);
+        var editor = run.Pause();
+        Assert.Equal((item, item.Length), (editor.Text, editor.Cursor));
+        string row = LastRow(run.Output.ToString());
+        Assert.Equal("/x_[2J__", row);
+        Assert.DoesNotContain('\u001b', row);
+        Assert.DoesNotContain('\u0007', row);
+        Assert.DoesNotContain('\u009b', row);
+        // "> /x_[2J__" before the cursor.
+        Assert.Equal(2 + 8, CursorColumn(run.Output.ToString()));
+
+        Assert.Equal(item, Keys(source, "/p", Tab, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void TheRowShowsLineAndParagraphSeparatorsAsPlaceholders()
+    {
+        const string text = "a\u2028b\u2029c";
+        foreach (var run in new[] { Keys(null, text, Enter), PasteKeys(null, Paste(text), Enter) })
+        {
+            Assert.Equal(text, run.Read().Line);
+            Assert.Equal("a_b_c", LastRow(run.Output.ToString()));
+            Assert.DoesNotContain('\u2028', run.Output.ToString());
+            Assert.DoesNotContain('\u2029', run.Output.ToString());
+        }
+    }
+
+    [Theory]
+    [InlineData("a\U000E0041\U000E0042b", "a____b")]
+    [InlineData("\U0001F3F4\U000E0067b", "\U0001F3F4__b")]
+    [InlineData("a\U000E007F", "a__")]
+    [InlineData("\U0001F3F4\U000E007F", "\U0001F3F4__")]
+    [InlineData("\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F",
+        "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F")]
+    public void TheRowShowsTagCharactersOnlyInsideAnEmojiTagSequence(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Theory]
+    [InlineData("\u200da", "_a")]
+    [InlineData("a\u200d", "a_")]
+    [InlineData("a \u200cb", "a _b")]
+    [InlineData("a\u200c\u200db", "a__b")]
+    [InlineData("a\u200d\nb", "a_↵b")]
+    [InlineData("a\u200c\u2028b", "a__b")]
+    [InlineData("a\u2029\u200db", "a__b")]
+    [InlineData("\U0001F468\u200d\U0001F469", "\U0001F468\u200d\U0001F469")]
+    [InlineData("\U0001F3F3\ufe0f\u200d\U0001F308", "\U0001F3F3\ufe0f\u200d\U0001F308")]
+    [InlineData("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645")]
+    public void TheRowShowsAJoinerOnlyBetweenTwoJoinableCharacters(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheRowShowsAJoinerNextToALoneSurrogateAsAPlaceholder()
+    {
+        // A lone surrogate cannot be xUnit inline data.
+        foreach (var (text, row) in new[] { ("a\u200d\ud800", "a_\ud800"), ("\ud800\u200da", "\ud800_a"), ("\udc00\u200da", "\udc00_a") })
+        {
+            var run = PasteKeys(null, Paste(text), Enter);
+            Assert.Equal(text, run.Read().Line);
+            Assert.Equal(row, LastRow(run.Output.ToString()));
+        }
+    }
+
+    [Theory]
+    [InlineData("\u06001", "\u06001")]
+    [InlineData("\u0600 1", "_ 1")]
+    [InlineData("1\u0600", "1_")]
+    [InlineData("\u0600\n1", "_↵1")]
+    public void TheRowShowsAPrependSignOnlyBeforeAJoinableCharacter(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
     }
 
     [Fact]
