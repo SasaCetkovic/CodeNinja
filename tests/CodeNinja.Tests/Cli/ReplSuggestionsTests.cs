@@ -63,6 +63,32 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
+    public void TheCommandWordAndItsArgumentEndAtAnyWhitespaceAsTheCommandReadsThem()
+    {
+        var source = Create(settings: new Settings(Profiles: new Dictionary<string, Profile>
+        {
+            ["ds"] = new(ModelId: "ds-model"),
+            ["other"] = new(ModelId: "other-model")
+        }));
+
+        var lineBreak = source.Suggest("/pro\nrest", 2);
+        Assert.Equal(["/profile"], Items(lineBreak));
+        Assert.Equal((0, 4), (lineBreak!.Start, lineBreak.End));
+
+        var tab = source.Suggest("/pro\trest", 4);
+        Assert.Equal(["/profile"], Items(tab));
+        Assert.Equal((0, 4), (tab!.Start, tab.End));
+
+        var leading = source.Suggest("\n/pro", 5);
+        Assert.Equal(["/profile"], Items(leading));
+        Assert.Equal((1, 5), (leading!.Start, leading.End));
+
+        var argument = source.Suggest("/profile\nd", 10);
+        Assert.Equal(["ds"], Items(argument));
+        Assert.Equal((9, 10), (argument!.Start, argument.End));
+    }
+
+    [Fact]
     public void ASlashWordListsSkillsAsSoonAsTheCatalogGetterReturnsThem()
     {
         // A background start's REPL gives the suggestions a getter over its catalog field: built-ins only while the

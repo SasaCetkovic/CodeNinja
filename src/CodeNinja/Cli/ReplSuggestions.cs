@@ -103,9 +103,9 @@ public sealed class ReplSuggestions : ISuggestionSource
         if (cursor < 0 || cursor > line.Length) return null;
 
         int firstStart = 0;
-        while (firstStart < line.Length && line[firstStart] == ' ') firstStart++;
+        while (firstStart < line.Length && char.IsWhiteSpace(line[firstStart])) firstStart++;
         int firstEnd = firstStart;
-        while (firstEnd < line.Length && line[firstEnd] != ' ') firstEnd++;
+        while (firstEnd < line.Length && !char.IsWhiteSpace(line[firstEnd])) firstEnd++;
         string first = line[firstStart..firstEnd];
 
         if (cursor >= firstStart && cursor <= firstEnd && first.StartsWith('/'))
@@ -124,9 +124,10 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         if (cursor > firstEnd && ArgumentItems(first.ToLowerInvariant()) is { } arguments)
         {
-            // The argument is the rest of the line, as the command reads it, so a profile name may contain spaces.
+            // The argument is the rest of the line after the whitespace that ends the command word, as the command
+            // reads it, so a profile name may contain spaces.
             int argumentStart = firstEnd;
-            while (argumentStart < line.Length && line[argumentStart] == ' ') argumentStart++;
+            while (argumentStart < line.Length && char.IsWhiteSpace(line[argumentStart])) argumentStart++;
             argumentStart = Math.Min(argumentStart, cursor);
             return List(argumentStart, line.Length, Filter(arguments(), line[argumentStart..]), appendSpace: true);
         }
