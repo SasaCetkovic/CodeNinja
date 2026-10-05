@@ -165,6 +165,13 @@ public partial class Repl
             AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
             agentIdentity: hookIdentity, displayReads: _displayReads);
+        // In a jsonl one-shot run, the child's calls and requests are events tagged with its id; its text is not.
+        var jsonLines = JsonLines;
+        if (jsonLines != null)
+        {
+            invoker.CallStarted += call => jsonLines.ToolCallStarted(call, child.SessionId);
+            invoker.CallCompleted += call => jsonLines.ToolCallCompleted(call, child.SessionId);
+        }
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.MaxResultChars,
@@ -182,7 +189,8 @@ public partial class Repl
         }));
         int toolCount = 0;
         string outcome = "failed";
-        var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics);
+        var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics,
+            jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
         try
         {
             var ficc = (FunctionInvokingChatClient)bound.Pipeline;
@@ -193,6 +201,7 @@ public partial class Repl
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
             ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (profile '{DisplayText.Safe(profileName)}')");
+            jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, profileName);
             var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock() };
             if (!fork)
             {
@@ -255,7 +264,11 @@ public partial class Repl
         }
         finally
         {
-            try { ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))"); }
+            try
+            {
+                ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))");
+                jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
+            }
             finally { DisposeIfNotCurrent(bound.Provider); }
         }
     }

@@ -345,6 +345,7 @@ public class TurnLoop
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);
+        _terminal.ResponseCompleted(round.Text.ToString(), round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
         return assistantMessage;
     }
 }

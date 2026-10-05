@@ -905,17 +905,53 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// Executes a single one-shot prompt turn over <see cref="TurnLoop"/> (AD-14), persisting the exchange
     /// units to <see cref="SessionStore"/>.
     /// Returns 0 on success (with the final answer delivered to stdout via terminal) or 1 on turn failure/cancellation.
+    /// With <c>--output-format jsonl</c>, the event stream starts here and ends with exactly one <c>result</c> or
+    /// <c>error</c>, also when an exception escapes.
     /// </summary>
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
         string trimmedPrompt = prompt.Trim();
 
+        var jsonLines = JsonLines;
+        if (jsonLines == null)
+        {
+            return await RunOneShotCoreAsync(trimmedPrompt, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        jsonLines.Start(_session.SessionId, _profileName, _requestedMode);
+        Action<ToolCallStarted> onStarted = call => jsonLines.ToolCallStarted(call);
+        Action<ToolCallCompleted> onCompleted = call => jsonLines.ToolCallCompleted(call);
+        var invoker = _toolInvoker;
+        invoker.CallStarted += onStarted;
+        invoker.CallCompleted += onCompleted;
+        try
+        {
+            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The stream is closed already when the run ended normally; this only covers an escaping exception.
+            bool cancelled = ex is OperationCanceledException;
+            jsonLines.Error(cancelled ? "Turn cancelled." : ex.Message, cancelled);
+            throw;
+        }
+        finally
+        {
+            invoker.CallStarted -= onStarted;
+            invoker.CallCompleted -= onCompleted;
+        }
+    }
+
+    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines,
+        CancellationToken cancellationToken)
+    {
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
         var promptHookResult = await RunUserPromptSubmitHookAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
         if (promptHookResult.IsBlocked)
         {
+            jsonLines?.Error(PromptBlockReason(promptHookResult), cancelled: false);
             return 1;
         }
 
@@ -948,7 +984,22 @@ public partial class Repl : IDisposable, IAsyncDisposable
             return 0;
         }
 
+        jsonLines?.Error(result.IsCancelled ? "Turn cancelled." : result.Error?.Message ?? "Turn failed.",
+            cancelled: result.IsCancelled);
         return 1;
+    }
+
+    /// <summary>The one-shot event stream with <c>--output-format jsonl</c>; null in text mode and in the REPL.</summary>
+    private JsonLinesOutput? JsonLines => (_terminal as OneShotTerminal)?.JsonLines;
+
+    /// <summary>
+    /// Records a root-session request's prompt tokens for the context meter and, in a jsonl one-shot run, writes its
+    /// <c>usage</c> event.
+    /// </summary>
+    private void RecordRootProviderCall(ProviderCallRecord record)
+    {
+        _promptTokens.Record(record);
+        JsonLines?.Usage(record);
     }
 
     private async Task EnsureSessionStartAsync(string source, CancellationToken cancellationToken)
@@ -998,14 +1049,14 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var promptHookResult = await _hookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
         if (promptHookResult.IsBlocked)
         {
-            string reason = !string.IsNullOrWhiteSpace(promptHookResult.Reason)
-                ? promptHookResult.Reason
-                : "Prompt blocked by hook.";
-            _terminal.WriteError(reason);
+            _terminal.WriteError(PromptBlockReason(promptHookResult));
         }
 
         return promptHookResult;
     }
+
+    private static string PromptBlockReason(MergedHookResult result) =>
+        !string.IsNullOrWhiteSpace(result.Reason) ? result.Reason : "Prompt blocked by hook.";
 
     /// <summary>
     /// The <c>skill.hint</c> block (FR12) for a user prompt that starts a turn, or null. Runs after an unblocked
@@ -1258,7 +1309,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// provider-diagnostics decorator (innermost: one <c>provider</c> event per request), the repair decorator and FICC. Returns the pipeline and the raw provider (which the REPL owns and disposes).
     /// No field is changed; if wrapping fails the new provider is disposed (unless it is the one in use).
     /// </summary>
-    /// <param name="onProviderCall">Also gets each request's record; only root-session pipelines pass one (FR26).</param>
+    /// <param name="onProviderCall">Also gets each request's record: root-session pipelines pass one for the context meter
+    /// (FR26) and the jsonl <c>usage</c> events, and a child's pipeline passes one for its own <c>usage</c> events.</param>
     private (IChatClient Pipeline, IChatClient Provider) CreateClient(
         Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics,
         Action<ProviderCallRecord>? onProviderCall = null)
@@ -1322,7 +1374,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text,
                 prompts: _prompts);
             prefix = PromptAssembler.BuildStablePrefix(parts);
-            (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics, _promptTokens.Record);
+            (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics, RecordRootProviderCall);
         }
         catch (Exception ex)
         {
@@ -1864,7 +1916,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             displayReads: _displayReads);
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
-        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, _promptTokens.Record);
+        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, RecordRootProviderCall);
         return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
 

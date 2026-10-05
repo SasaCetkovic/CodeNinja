@@ -5,6 +5,8 @@ namespace CodeNinja.Cli;
 /// Keeps stdout reserved exclusively for the model's final response text.
 /// Reasoning, retries, errors and tool activity are routed to stderr.
 /// Intermediate output before tool execution is suppressed from stdout.
+/// With <c>--output-format jsonl</c>, stdout carries the run's <see cref="JsonLinesOutput"/> event stream instead, and
+/// the final answer becomes its <c>result</c> event.
 /// </summary>
 public class OneShotTerminal : ITerminal, IDisposable
 {
@@ -17,17 +19,24 @@ public class OneShotTerminal : ITerminal, IDisposable
     private CancellationTokenSource? _activeCts;
     private bool _reasoningRendered;
     private readonly int? _width;
+    private readonly JsonLinesOutput? _jsonLines;
 
     public bool ReasoningVisible { get; set; } = false;
 
+    /// <summary>The run's stdout event stream with <c>--output-format jsonl</c>; null in text mode.</summary>
+    public JsonLinesOutput? JsonLines => _jsonLines;
+
     /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
     /// otherwise 80.</param>
+    /// <param name="jsonLines">The event stream that replaces the plain final answer on stdout; null in text mode.</param>
     public OneShotTerminal(
         TextWriter? stdout = null,
         TextWriter? stderr = null,
         Action<int>? onExit = null,
-        int? width = null)
+        int? width = null,
+        JsonLinesOutput? jsonLines = null)
     {
+        _jsonLines = jsonLines;
         _stdout = stdout ?? Console.Out;
         _stderr = stderr ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
@@ -52,7 +61,8 @@ public class OneShotTerminal : ITerminal, IDisposable
     /// </summary>
     public void Write(string text)
     {
-        // Suppressed from stdout
+        // Suppressed from stdout; in jsonl mode it is held for the response's assistant event.
+        _jsonLines?.ResponseText(text);
     }
 
     /// <summary>
@@ -65,6 +75,7 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public void WriteReasoningDelta(string delta)
     {
+        _jsonLines?.ResponseReasoning(delta);
         if (!ReasoningVisible || string.IsNullOrEmpty(delta))
         {
             return;
@@ -89,8 +100,17 @@ public class OneShotTerminal : ITerminal, IDisposable
         _stderr.Flush();
     }
 
+    /// <summary>
+    /// Writes the committed response's <c>assistant</c> event in jsonl mode; nothing in text mode.
+    /// </summary>
+    public void ResponseCompleted(string text, string? reasoning)
+    {
+        _jsonLines?.Assistant(text, reasoning);
+    }
+
     public void WriteRetry(string reason)
     {
+        _jsonLines?.ResponseDiscarded();
         _stderr.WriteLine($"↻ retrying: {reason}");
         _stderr.Flush();
     }
@@ -163,21 +183,30 @@ public class OneShotTerminal : ITerminal, IDisposable
             }
             else
             {
-                // Second Ctrl+C: Exit with code 1 (AC)
+                // Second Ctrl+C, or one with no turn to cancel: Exit with code 1 (AC); the event stream still ends with
+                // its error line.
                 if (e != null)
                 {
                     e.Cancel = false;
                 }
+                _jsonLines?.Error("Exited on Ctrl+C.", cancelled: true);
                 _onExit(1);
             }
         }
     }
 
     /// <summary>
-    /// Delivers the final completed answer to stdout followed by a trailing newline if absent.
+    /// Delivers the final completed answer to stdout followed by a trailing newline if absent; in jsonl mode it is the
+    /// <c>result</c> event, written also when the answer is empty.
     /// </summary>
     public void DeliverFinalAnswer(string? answer)
     {
+        if (_jsonLines != null)
+        {
+            _jsonLines.Result(answer ?? string.Empty);
+            return;
+        }
+
         if (string.IsNullOrEmpty(answer))
         {
             return;

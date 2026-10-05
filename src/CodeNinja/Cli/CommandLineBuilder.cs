@@ -11,8 +11,8 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 /// What the root command was invoked with: the resolved project root and settings, the explicit
-/// <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c> and the explicit
-/// <c>--mode</c> (null when not given).
+/// <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>, the explicit
+/// <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given).
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -24,7 +24,8 @@ public sealed record CliRequest(
     string? Prompt = null,
     AgentMode? Mode = null,
     BufferedHookDiagnostics? DiagnosticsBuffer = null,
-    CancellationToken CancellationToken = default);
+    CancellationToken CancellationToken = default,
+    OutputFormat OutputFormat = OutputFormat.Text);
 
 public static class CommandLineBuilder
 {
@@ -69,6 +70,12 @@ public static class CommandLineBuilder
             Description = "Mode: ask, plan or edit (default: ask)"
         };
         rootCommand.Add(modeOption);
+
+        var outputFormatOption = new Option<string?>("--output-format")
+        {
+            Description = "One-shot stdout: text (the final answer) or jsonl (one JSON event per line; default: text)"
+        };
+        rootCommand.Add(outputFormatOption);
 
         // Subcommand: profiles
         var profilesCommand = new Command("profiles", "List and manage model profiles");
@@ -189,6 +196,23 @@ public static class CommandLineBuilder
                     mode = parsedMode;
                 }
 
+                OutputFormat outputFormat = OutputFormat.Text;
+                if (parseResult.GetResult(outputFormatOption) != null)
+                {
+                    string? formatText = parseResult.GetValue(outputFormatOption);
+                    switch (formatText?.Trim().ToLowerInvariant())
+                    {
+                        case "text":
+                            break;
+                        case "jsonl":
+                            outputFormat = OutputFormat.Jsonl;
+                            break;
+                        default:
+                            Console.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
+                            return 2;
+                    }
+                }
+
                 return onExecute(new CliRequest(
                     projectRoot,
                     settings,
@@ -199,7 +223,8 @@ public static class CommandLineBuilder
                     prompt,
                     mode,
                     diagnosticsBuffer,
-                    cancellationToken));
+                    cancellationToken,
+                    outputFormat));
             }
             catch (SettingsValidationException ex)
             {

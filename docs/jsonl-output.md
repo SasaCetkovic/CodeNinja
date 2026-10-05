@@ -1,0 +1,103 @@
+# JSON Lines output for one-shot runs
+
+`--output-format jsonl` makes a one-shot run (`--prompt`, or a prompt piped on stdin) write its events to stdout as
+JSON Lines, so scripts and CI can follow tool calls, results, sub-agents and token use without reading the
+human-readable stderr text. The default, `--output-format text`, prints only the final answer on stdout, exactly as
+before.
+
+```bash
+codeninja -p "Read README.md and tell me its first heading" --output-format jsonl | jq -c .type
+```
+
+- The value is `text` or `jsonl`, in any letter case. Any other value prints
+  `Unknown output format '<value>'; must be text or jsonl` to stderr and exits with code 2.
+- `jsonl` needs a one-shot prompt. Without `--prompt` and without a prompt on stdin, one line on stderr says so and
+  the run exits with code 2.
+- Only stdout changes. stderr carries the same status, tool, warning and error lines as in text mode, and the session
+  file and the diagnostics log keep their own formats. Exit codes are the same as in text mode: 0 for success, 1 for
+  a provider or turn failure or a cancellation, 2 for a usage, config or prerequisite error. A tool call blocked by a
+  hook or by the mode gate is not a failure.
+
+## Line format
+
+- Every line is one compact JSON object, UTF-8, ending in `\n`. Line breaks inside strings are escaped, so a line
+  never spans two.
+- Every object has a `type`. Field names are camelCase.
+- Each line is written whole. Sub-agents and parallel tool calls run at the same time, so events from different calls
+  can alternate, but two lines never mix.
+- The stream is versioned on its own: `start` carries `schemaVersion`, now `1`. It is unrelated to the session file
+  and the diagnostics log, which are JSON Lines too. Readers should skip event types and fields they do not know.
+
+## Events
+
+| `type` | Fields | Written |
+|--------|--------|---------|
+| `start` | `schemaVersion` (`1`), `sessionId`, `profile` (the profile's settings name), `mode` (`ask`, `plan` or `edit`) | Once, first. |
+| `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
+| `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate` or `blockedByHook`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path. A call never handed to a tool (the tool-call round limit was reached, or the turn was cancelled before it ran) gets no `toolCall` or `toolResult`, though the transcript records `error: not executed` for it. |
+| `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
+| `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call), `description`, `profile` | When a child starts. |
+| `subagentFinish` | `agentId`, `outcome` (`completed`, `cancelled` or `failed`), `toolCalls` | When a child that started ends. |
+| `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
+| `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
+| `error` | `message`, `cancelled` (`true` for a cancellation) | Last, when the run fails or is cancelled. |
+| `handoff` | Reserved | Never written yet. |
+
+Field notes:
+
+- `id` is the call id the model gave the call, so a `toolCall` and its `toolResult` share it.
+- `outcome` of a `toolResult`: `failed` covers invalid arguments, a tool error, a timeout and a cancelled call
+  (`error: cancelled`). `blockedByGate` means the mode gate refused the call. `blockedByHook` means a `PreToolUse` hook
+  blocked it, or a `PostToolUse` hook blocked its result. `result` is the whole text the model got: truncated to
+  `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook context.
+- `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
+  `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
+  Ctrl+C writes no `usage`.
+- `error.message` is the provider or turn error, `Turn cancelled.` for a cancelled turn, the hook's reason when a
+  `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
+  first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example).
+
+### Root and child events
+
+Root events have no `agentId` key. Every `toolCall`, `toolResult` and `usage` of a sub-agent carries `agentId`, the
+child's session id (`<parentId>.<n>`), the same id as in the `Agent <childId>:` stderr lines. A child writes no
+`assistant` event: its text and reasoning stay out of the stream, as they stay out of the terminal. Its answer reaches
+the stream as the `result` of the parent's `Agent` call.
+
+## Order and termination
+
+- Nothing is written before `start`. `start` is written just before the `SessionStart` hooks run. A failure or a
+  Ctrl+C before that point (usage, config, prerequisite or resume errors with exit 2, or a Ctrl+C while the session
+  is set up) leaves stdout empty; anything after it ends the stream with `error`.
+- After `start`, the run ends with exactly one `result` or `error`, and nothing follows it. This also holds when a
+  `UserPromptSubmit` hook blocks the prompt, when the turn fails or is cancelled, when Ctrl+C exits the run and when
+  an unexpected exception ends the run.
+- A call's `toolCall` comes before its `toolResult`.
+- A request's `usage` is written when its response has finished streaming, before the tool calls of that response
+  run.
+- A response's `assistant` comes after its `usage` and before the `toolCall` of its first call. A repair attempt
+  that was rejected and retried writes a `usage` but no `assistant`.
+- `result` carries the text of the last committed response. Usually that response's `assistant` comes just before
+  it. When the provider's last response streams nothing after the tool results, no new `assistant` is written, and
+  `result` repeats the text of the last response that was committed, the one whose calls just ran.
+- For a sub-agent: the parent's `toolCall` for `Agent`, then `subagentStart`, the child's `usage`, `toolCall` and
+  `toolResult` events, `subagentFinish`, and then the parent's `toolResult` for `Agent`. An `Agent` call that fails
+  before the child starts (an unknown type or an unusable profile, for example) writes no `subagentStart`.
+
+A run where the model reads one file and then answers:
+
+```
+{"type":"start","schemaVersion":1,"sessionId":"0199…","profile":"fireworks/kimi-k3","mode":"ask"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":5120,"cachedInputTokens":0,"outputTokens":40,"reasoningTokens":null}
+{"type":"assistant","text":"","reasoning":"I should read it."}
+{"type":"toolCall","id":"call_1","name":"Read","input":{"file_path":"/work/README.md"}}
+{"type":"toolResult","id":"call_1","outcome":"succeeded","result":"1\t# CodeNinja\n…"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5300,"cachedInputTokens":5120,"outputTokens":12,"reasoningTokens":null}
+{"type":"assistant","text":"The title is CodeNinja.","reasoning":null}
+{"type":"result","text":"The title is CodeNinja."}
+```
+
+## Reserved: `handoff`
+
+`handoff` is reserved for long sessions, where one run can continue in a new session. That event will name the new
+session id. This is why `sessionId` appears only on `start`. No `handoff` event is written yet.

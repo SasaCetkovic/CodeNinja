@@ -429,6 +429,9 @@ switches the mode from the next prompt; `/mode` with no argument or an unknown o
 `Usage: /mode ask|plan|edit` and the current mode and changes nothing.
 
 - One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
+  Their stdout holds only the final answer; with `--output-format jsonl` it holds the run's events instead, one JSON
+  object per line (tool calls and results, sub-agents, token use and the final answer; see
+  [JSON Lines output](docs/jsonl-output.md)).
 - An interactive `--resume` uses `--mode` when it is given. Otherwise it restores the mode of the session's last turn,
   or ask when the session recorded none.
 - `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded
@@ -763,7 +766,8 @@ Fixed the typo in src/greet.py.
 ```
 
 In the interactive REPL these lines go to stdout, on a new line when the model's streamed text left the cursor
-mid-line. In one-shot runs they go to stderr, and stdout holds only the final answer. They are for the terminal only:
+mid-line. In one-shot runs they go to stderr, and stdout holds only the final answer, or with `--output-format jsonl`
+the `toolCall` and `toolResult` events of [JSON Lines output](docs/jsonl-output.md). They are for the terminal only:
 they never enter the transcript, a tool result, the session file or the model's context.
 
 Calls in one batch can run at the same time, and so can `Agent` children. Each line, outcome and diff is written
@@ -1085,7 +1089,7 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
-Once initialized, each child writes several status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), one per tool call (a running count), and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count). Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+Once initialized, each child writes several status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), one per tool call (a running count), and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count). Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
 ## Running the tests
 

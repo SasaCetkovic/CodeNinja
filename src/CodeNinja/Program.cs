@@ -216,6 +216,14 @@ public class Program
                 prompt = stdinContent.TrimEnd('\r', '\n');
             }
 
+            // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
+            bool jsonl = request.OutputFormat == OutputFormat.Jsonl;
+            if (jsonl && !isOneShot)
+            {
+                Console.Error.WriteLine("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+                return 2;
+            }
+
             if (isOneShot)
             {
                 if (string.IsNullOrWhiteSpace(prompt))
@@ -234,7 +242,7 @@ public class Program
                     Profile resumeProfile = request.Profile
                         ?? settings.Profiles?.GetValueOrDefault(profileName)
                         ?? new Profile();
-                    using var terminal = new OneShotTerminal();
+                    using var terminal = new OneShotTerminal(jsonLines: jsonl ? new JsonLinesOutput(Console.Out) : null);
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
@@ -260,7 +268,7 @@ public class Program
                     // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                     prompts.Resolve(effectiveProfile.PromptVariant);
                     if (!TryGetSignIn(effectiveProfile, profileName, signInSession, out var signIn)) return 2;
-                    using var terminal = new OneShotTerminal();
+                    using var terminal = new OneShotTerminal(jsonLines: jsonl ? new JsonLinesOutput(Console.Out) : null);
                     signInSession.Write = terminal.WriteError;
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))

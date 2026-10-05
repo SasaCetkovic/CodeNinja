@@ -27,6 +27,14 @@ public interface ITurnTerminal
     void CollapseReasoning(TimeSpan duration);
 
     /// <summary>
+    /// Reports one committed model response: its text (possibly empty) and its reasoning text, null when it had none.
+    /// Called once per committed round, never for a rejected repair attempt. Does nothing by default.
+    /// </summary>
+    void ResponseCompleted(string text, string? reasoning)
+    {
+    }
+
+    /// <summary>
     /// Writes the line <c>↻ retrying: &lt;reason&gt;</c> to standard output after a rejected attempt.
     /// </summary>
     void WriteRetry(string reason);

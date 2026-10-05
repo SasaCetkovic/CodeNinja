@@ -2621,4 +2621,52 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.False(c.Payload.TryGetProperty("agent_type", out _));
         });
     }
+
+    [Fact]
+    public async Task JsonlOneShot_ChildToolEventsCarryTheChildId_BetweenSubagentStartAndFinish()
+    {
+        string file = Path.Combine(Project, "read.txt");
+        Directory.CreateDirectory(Project);
+        File.WriteAllText(file, "file text");
+        var parent = new Handler(Agent(), Text("root answer"));
+        var child = new Handler(Call("Read", new { file_path = file }, "child-read", "CHILD INTERMEDIATE", "CHILD REASONING"), Text("CHILD FINAL"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        using var repl = Create(parent, [child], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        string childId = repl.Session.SessionId + ".1";
+        string AgentIdOf(JsonElement e) => e.TryGetProperty("agentId", out var id) ? id.GetString()! : "";
+        Assert.Equal(new[]
+        {
+            "start:", "usage:", "assistant:", "toolCall:", "subagentStart:" + childId,
+            "usage:" + childId, "toolCall:" + childId, "toolResult:" + childId, "usage:" + childId, "subagentFinish:" + childId,
+            "toolResult:", "usage:", "assistant:", "result:"
+        }, events.Select(e => e.GetProperty("type").GetString() + ":" + AgentIdOf(e)));
+
+        var spawnCall = events[3];
+        Assert.Equal("spawn", spawnCall.GetProperty("id").GetString());
+        Assert.Equal("Agent", spawnCall.GetProperty("name").GetString());
+        var start = events[4];
+        Assert.Equal("spawn", start.GetProperty("parentCallId").GetString());
+        Assert.Equal("inspect repository", start.GetProperty("description").GetString());
+        Assert.Equal("parent", start.GetProperty("profile").GetString());
+        Assert.Equal("child-read", events[6].GetProperty("id").GetString());
+        Assert.Equal("Read", events[6].GetProperty("name").GetString());
+        Assert.Equal(file, events[6].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("succeeded", events[7].GetProperty("outcome").GetString());
+        Assert.Contains("file text", events[7].GetProperty("result").GetString());
+        Assert.Equal("completed", events[9].GetProperty("outcome").GetString());
+        Assert.Equal(1, events[9].GetProperty("toolCalls").GetInt32());
+        Assert.Equal("spawn", events[10].GetProperty("id").GetString());
+        Assert.Equal("CHILD FINAL", events[10].GetProperty("result").GetString());
+        // The child's own text and reasoning never reach the stream.
+        Assert.DoesNotContain("CHILD INTERMEDIATE", _stdout.ToString());
+        Assert.DoesNotContain("CHILD REASONING", _stdout.ToString());
+        Assert.Equal("root answer", events[^1].GetProperty("text").GetString());
+        // stderr keeps the child status lines.
+        Assert.Contains($"Agent {childId}: completed (1 tool call(s))", _stderr.ToString());
+    }
 }
