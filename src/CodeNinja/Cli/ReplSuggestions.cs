@@ -9,9 +9,10 @@ namespace CodeNinja.Cli;
 /// <summary>
 /// The REPL's suggestions for the <see cref="LineEditor"/>: built-in commands then skills for a <c>/word</c> at the
 /// start of the line; the argument of <c>/profile</c>, <c>/mode</c>, <c>/reasoning</c> and <c>/resume</c>; and project
-/// files for a word starting with <c>@</c>. Items match case-insensitively by prefix; files by substring of the relative
-/// path, ordered by a match at a path-segment start, then length, then ordinal. Every match is returned (files up to
-/// 200, sessions the 8 most recent); the editor shows them 8 rows at a time.
+/// files for a word starting with <c>@</c>. Items match case-insensitively by prefix, an exact match first and the rest
+/// in their own order; files by substring of the relative path, ordered by a match at a path-segment start, then
+/// length, then ordinal. Every match is returned (files up to 200, sessions the 8 most recent); the editor shows them
+/// 8 rows at a time.
 /// </summary>
 /// <remarks>
 /// Profiles are resolved, sessions listed and files discovered at most once per prompt, when their list first opens.
@@ -124,12 +125,15 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         if (cursor > firstEnd && ArgumentItems(first.ToLowerInvariant()) is { } arguments)
         {
-            // The argument is the rest of the line after the whitespace that ends the command word, as the command
-            // reads it, so a profile name may contain spaces.
+            // The argument is the rest of the line after the command word with surrounding whitespace trimmed, as the
+            // command reads it, so a profile name may contain spaces. The span is exactly that argument, so an accepted
+            // item equals it (Enter then submits) and a space is appended only when none follows it already.
             int argumentStart = firstEnd;
             while (argumentStart < line.Length && char.IsWhiteSpace(line[argumentStart])) argumentStart++;
-            argumentStart = Math.Min(argumentStart, cursor);
-            return List(argumentStart, line.Length, Filter(arguments(), line[argumentStart..]), appendSpace: true);
+            int argumentEnd = line.Length;
+            while (argumentEnd > argumentStart && char.IsWhiteSpace(line[argumentEnd - 1])) argumentEnd--;
+            return List(argumentStart, argumentEnd, Filter(arguments(), line[argumentStart..argumentEnd]),
+                appendSpace: argumentEnd == line.Length);
         }
 
         return null;
@@ -138,8 +142,12 @@ public sealed class ReplSuggestions : ISuggestionSource
     private static SuggestionList? List(int start, int end, IReadOnlyList<Suggestion> items, bool appendSpace) =>
         items.Count == 0 ? null : new SuggestionList(start, end, items, appendSpace);
 
+    // An exact match comes first, so the editor's Enter submits it rather than accepting a longer item; the rest keep
+    // their order (OrderBy is stable).
     private static IReadOnlyList<Suggestion> Filter(IEnumerable<Suggestion> items, string prefix) =>
-        items.Where(s => s.Item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
+        items.Where(s => s.Item.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(s => !string.Equals(s.Item, prefix, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
 
     /// <summary>The built-in commands, then a <c>/&lt;name&gt;</c> for each skill no built-in shadows.</summary>
     private IEnumerable<Suggestion> CommandItems() => Commands.Concat(_skills().Entries

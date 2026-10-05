@@ -89,6 +89,59 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
+    public void TheArgumentIsTheTrimmedRestOfTheLineWhereverTheCursorIsPastTheCommandWord()
+    {
+        var source = Create(settings: new Settings(Profiles: new Dictionary<string, Profile>
+        {
+            ["ds"] = new(ModelId: "ds-model"),
+            ["ds-2"] = new(ModelId: "ds-2-model"),
+            ["other"] = new(ModelId: "other-model"),
+            ["Kimi K3"] = new(ModelId: "kimi-model")
+        }));
+        // The items joined with '|', the span and whether accepting appends a space.
+        static (string, int, int, bool) Shape(SuggestionList? list) =>
+            (string.Join('|', Items(list)), list!.Start, list.End, list.AppendSpace);
+
+        // DW-234: trailing whitespace is not part of the argument, and accepting adds no second space.
+        Assert.Equal(("ds|ds-2", 9, 11, false), Shape(source.Suggest("/profile ds ", 12)));
+        Assert.Equal(("ds|ds-2", 9, 11, false), Shape(source.Suggest("/profile ds\t", 12)));
+        Assert.Equal(("ds|ds-2", 9, 11, false), Shape(source.Suggest("/profile ds \t", 13)));
+
+        // DW-235: the cursor inside the whitespace run before the argument reads the same argument.
+        Assert.Equal(("ds|ds-2", 10, 12, true), Shape(source.Suggest("/profile\t\tds", 9)));
+        Assert.Equal(("ds|ds-2", 10, 12, true), Shape(source.Suggest("/profile  ds", 9)));
+        Assert.Equal(("ds|ds-2", 10, 12, false), Shape(source.Suggest("/profile\t\tds\t", 9)));
+
+        // A whitespace-only argument lists every item with an empty span at the line end.
+        const string all = "ds|ds-2|other|Kimi K3";
+        Assert.Equal((all, 11, 11, true), Shape(source.Suggest("/profile \t ", 9)));
+        Assert.Equal((all, 11, 11, true), Shape(source.Suggest("/profile \t ", 11)));
+        Assert.Equal((all, 10, 10, true), Shape(source.Suggest("/profile\t\t", 10)));
+
+        // A name with a space keeps matching up to the last non-whitespace character.
+        Assert.Equal(("Kimi K3", 9, 16, false), Shape(At(source, "/profile Kimi K3 ")));
+        Assert.Equal(("Kimi K3", 9, 16, false), Shape(At(source, "/profile Kimi K3\t")));
+        Assert.Equal(("Kimi K3", 10, 17, true), Shape(source.Suggest("/profile\t\tKimi K3", 9)));
+
+        // An exact value followed by whitespace is still offered, so the editor's Enter submits it.
+        Assert.Equal(("ask", 6, 9, false), Shape(At(source, "/mode ask ")));
+        Assert.Equal(("ask", 6, 9, false), Shape(At(source, "/mode ask\t")));
+        Assert.Equal(("off", 11, 14, false), Shape(At(source, "/reasoning\toff\t")));
+        Assert.Equal(("plan", 7, 9, true), Shape(source.Suggest("/mode\t\tpl", 6)));
+
+        // An exact match comes first, ahead of a longer name listed before it, so the editor's Enter submits it.
+        var prefixFirst = Create(settings: new Settings(Profiles: new Dictionary<string, Profile>
+        {
+            ["ds-2"] = new(ModelId: "ds-2-model"),
+            ["other"] = new(ModelId: "other-model"),
+            ["ds"] = new(ModelId: "ds-model")
+        }));
+        Assert.Equal(("ds|ds-2", 9, 11, false), Shape(At(prefixFirst, "/profile ds ")));
+        Assert.Equal(("ds|ds-2", 9, 11, true), Shape(At(prefixFirst, "/profile DS")));
+        Assert.Equal(("ds-2|ds", 9, 10, true), Shape(At(prefixFirst, "/profile d")));
+    }
+
+    [Fact]
     public void ASlashWordListsSkillsAsSoonAsTheCatalogGetterReturnsThem()
     {
         // A background start's REPL gives the suggestions a getter over its catalog field: built-ins only while the
@@ -125,10 +178,14 @@ public sealed class ReplSuggestionsTests : IDisposable
             [("zeta", "zeta-model"), ("GLM-5.3", "needs " + variable), ("Kimi K3", "kimi-model"), ("chat", "needs codeninja login chatgpt")],
             list.Items.Select(i => (i.Item, i.Description)));
 
-        // The argument is the rest of the line, so a name with a space keeps matching; an exact name with a space after it is done.
+        // The argument is the trimmed rest of the line, so a name with a space keeps matching, and trailing whitespace
+        // is not part of it.
         Assert.Equal(["Kimi K3"], Items(At(source, "/PROFILE   kimi ")));
-        Assert.Equal((11, 16), (At(source, "/profile   kimi ")!.Start, At(source, "/profile   kimi ")!.End));
-        Assert.Null(At(source, "/profile Kimi K3 "));
+        var kimi = At(source, "/profile   kimi ");
+        Assert.Equal((11, 15, false), (kimi!.Start, kimi.End, kimi.AppendSpace));
+        var exact = At(source, "/profile Kimi K3 ");
+        Assert.Equal(["Kimi K3"], Items(exact));
+        Assert.Equal((9, 16, false), (exact!.Start, exact.End, exact.AppendSpace));
         Assert.Null(At(source, "/profilx "));
 
         // Computed once when the list opens, and again for the next prompt.
@@ -148,7 +205,10 @@ public sealed class ReplSuggestionsTests : IDisposable
         Assert.Equal(["plan"], Items(At(source, "/mode P")));
         Assert.Equal(["on", "off"], Items(At(source, "/reasoning ")));
         Assert.Equal(["off"], Items(At(source, "/reasoning of")));
-        Assert.Null(At(source, "/mode ask "));
+        var exact = At(source, "/mode ask ");
+        Assert.Equal(["ask"], Items(exact));
+        Assert.Equal((6, 9, false), (exact!.Start, exact.End, exact.AppendSpace));
+        Assert.Null(At(source, "/mode askx "));
         Assert.Null(At(source, "/diff "));
         Assert.Null(At(source, "hello "));
     }

@@ -346,6 +346,35 @@ public sealed class LineEditorTests : IDisposable
     }
 
     [Fact]
+    public void AnArgumentListReadsTheTrimmedArgumentSoEnterSubmitsAndTabAcceptsWhatTheCommandParses()
+    {
+        // DW-234: whitespace after the exact argument keeps the list, and Enter submits the line unchanged.
+        var trailing = Keys(Suggestions(), "/profile alpha ").Pause();
+        Assert.Equal(["alpha"], trailing.List!.Items.Select(i => i.Item));
+        Assert.Equal("/profile alpha ", Keys(Suggestions(), "/profile alpha ", Enter).Read().Line);
+
+        // DW-235: with the cursor in the tab run before the argument, the list matches it and Tab accepts over it.
+        var inRun = PasteKeys(Suggestions(), Paste("/profile\t\tal"), Left, Left, Left).Pause();
+        Assert.Equal(9, inRun.Cursor);
+        Assert.Equal(["alpha"], inRun.List!.Items.Select(i => i.Item));
+
+        string? line = PasteKeys(Suggestions(), Paste("/profile\t\tal"), Left, Left, Left, Tab, Enter).Read().Line;
+        Assert.Equal("/profile\t\talpha ", line);
+        Assert.Equal("alpha", line!["/profile".Length..].Trim());
+
+        // With a longer name listed first, the exact name is highlighted, so Enter still submits the line unchanged.
+        string project = Directory.CreateDirectory(Path.Combine(_root, "prefix-project")).FullName;
+        ReplSuggestions PrefixSharing() => new(project, new Settings(Profiles: new Dictionary<string, Profile>
+            {
+                ["ds-2"] = new(ModelId: "ds-2-model"),
+                ["ds"] = new(ModelId: "ds-model")
+            }), () => SkillCatalog.Empty, _ => true, Path.Combine(_root, "sessions"), () => null,
+            new SensitiveFiles(project), _ => Task.FromResult(new List<string>()));
+        Assert.Equal(["ds", "ds-2"], Keys(PrefixSharing(), "/profile ds ").Pause().List!.Items.Select(i => i.Item));
+        Assert.Equal("/profile ds ", Keys(PrefixSharing(), "/profile ds ", Enter).Read().Line);
+    }
+
+    [Fact]
     public void ArrowsMoveTheHighlightAndWrap()
     {
         var editor = Keys(Suggestions(), "/mode ", Down, Down, Down, Up).Pause();
