@@ -245,9 +245,10 @@ public class UserSettingsFileTests : IDisposable
     }
 
     // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, providers.maxRepairs,
-    // context.warnPercent, handoff.testCommands, mcp.connectTimeout, jev.enabled) spelled out; the in-memory default
-    // tree leaves those null and every consumer falls back to the same constant. So the loaded tree equals the
-    // no-user-file tree with exactly those constants filled in, and nothing else differs.
+    // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
+    // jev.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
+    // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
+    // else differs.
     [Fact]
     public void Load_WithSeededUserFile_EqualsLoadWithoutOne()
     {
@@ -272,7 +273,10 @@ public class UserSettingsFileTests : IDisposable
             },
             Jev = bare.Jev! with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),
-            Context = new ContextSettings(WarnPercent: ContextSettings.DefaultWarnPercent),
+            Context = new ContextSettings(
+                WarnPercent: ContextSettings.DefaultWarnPercent,
+                HandoffPercent: ContextSettings.DefaultHandoffPercent,
+                MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands)
         };
         Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(seeded));

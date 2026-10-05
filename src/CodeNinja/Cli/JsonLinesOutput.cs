@@ -197,6 +197,19 @@ public sealed class JsonLinesOutput
         Write(usage);
     }
 
+    /// <summary>
+    /// An automatic handoff (FR28): the project-relative handoff <paramref name="file"/>, and the session the run left
+    /// and the one it continues in.
+    /// </summary>
+    public void Handoff(string file, string from, string to) =>
+        Write(new JsonObject
+        {
+            ["type"] = "handoff",
+            ["file"] = file,
+            ["from"] = from,
+            ["to"] = to
+        });
+
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
     public void Result(string text) => Close(new JsonObject { ["type"] = "result", ["text"] = text });
 

@@ -83,7 +83,10 @@ public static class UserSettingsFile
             },
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),
-            Context = new ContextSettings(WarnPercent: ContextSettings.DefaultWarnPercent),
+            Context = new ContextSettings(
+                WarnPercent: ContextSettings.DefaultWarnPercent,
+                HandoffPercent: ContextSettings.DefaultHandoffPercent,
+                MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands)
         };
         return JsonSerializer.Serialize(settings, WriteOptions) + "\n";

@@ -31,8 +31,9 @@ exit code 2 and never falls back.
 
 A profile holds the fields of one model on one provider. Settings outside `profiles` apply to every profile. One
 example is `codeIntel.repoMapTokens`, the size of the repository map in tokens by CodeNinja's estimate (default `4096`,
-`0` or less turns the map off); another is `context.warnPercent`, the fill of the profile's context window that prints
-a warning (default `60`). See the [settings table](../README.md#settings) in the README.
+`0` or less turns the map off); others are `context.warnPercent`, the fill of the profile's context window that prints
+a warning (default `60`), and `context.handoffPercent`, the fill above which a one-shot run hands off to a fresh session
+(default `80`). See the [settings table](../README.md#settings) in the README.
 
 ## Profiles
 
@@ -62,8 +63,9 @@ Provider-level settings:
 | `fireworks/qwen3.8` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` | `262144` |
 
 The context window is the profile's `contextWindow`: the model's window in tokens on that provider, a positive
-integer. It is never sent; only `/context`, the context meter and its `context.warnPercent` warning use it (see
-[Context](../README.md#context) in the README). It is a provider-level field because a provider can serve a model with
+integer. It is never sent; only `/context`, the context meter, its `context.warnPercent` warning and a one-shot run's
+`context.handoffPercent` [automatic handoff](../README.md#automatic-handoff) use it (see [Context](../README.md#context)
+in the README). A profile without it never hands off automatically by fill. It is a provider-level field because a provider can serve a model with
 a smaller window than its vendor, as Fireworks does for Qwen3.8. The values come from each provider's documentation
 or model API, checked on 2026-10-04:
 
@@ -76,8 +78,9 @@ or model API, checked on 2026-10-04:
 | `fireworks/*` | `contextLength` of each model in the Fireworks model API (`GET /v1/accounts/fireworks/models/<model>`). |
 
 Where a provider gives the window as "1M", the value is 1,000,000, the lower of its two readings (1,048,576 is the
-other), so the meter warns slightly early rather than late. A settings profile replaces the built-in one as a whole,
-so an override without `contextWindow` has no window, and `/context` and the meter show counts without percentages.
+other), so the meter warns, and a one-shot run hands off, slightly early rather than late. A settings profile replaces
+the built-in one as a whole, so an override without `contextWindow` has no window: `/context` and the meter show counts
+without percentages, and one-shot runs never hand off by fill.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
 stay out of the way when `FIREWORKS_API_KEY` is unset. A start with no profile chosen skips it in the same way (see

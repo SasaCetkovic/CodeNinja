@@ -42,7 +42,7 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
 | `error` | `message`, `cancelled` (`true` for a cancellation) | Last, when the run fails or is cancelled. |
-| `handoff` | Reserved | Never written yet. |
+| `handoff` | `file` (the project-relative handoff file), `from` (the session the run leaves), `to` (the fresh session it continues in) | When the run hands off automatically (see [Automatic handoff](../README.md#automatic-handoff)), once both session files record the link and before any event of the fresh session. |
 
 Field notes:
 
@@ -58,7 +58,12 @@ Field notes:
   Ctrl+C writes no `usage`.
 - `error.message` is the provider or turn error, `Turn cancelled.` for a cancelled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
-  first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example).
+  first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic
+  handoff it is `the run reached context.maxHandoffs (<N>) and cannot hand off again`, the reason a handoff file or
+  the session switch failed, or `Handoff cancelled.` (with `cancelled: true`) after a Ctrl+C while the handoff gathers
+  the files changed or waits for the notes; then no file is written and no fresh session starts. A Ctrl+C at any other
+  point of the handoff (writing the file, recording the baseline, switching sessions or running `SessionStart`) gives
+  `Exited on Ctrl+C.`, possibly after the file or the fresh session already exists. The exit code is 1 either way.
 
 ### Root and child events
 
@@ -100,7 +105,22 @@ A run where the model reads one file and then answers:
 {"type":"result","text":"The title is CodeNinja."}
 ```
 
-## Reserved: `handoff`
+## `handoff`
 
-`handoff` is reserved for long sessions, where one run can continue in a new session. That event will name the new
-session id. This is why `sessionId` appears only on `start`. No `handoff` event is written yet.
+A run whose context fills up continues in a fresh session (see [Automatic handoff](../README.md#automatic-handoff)).
+The stream stays one stream with one `start`, so `sessionId` appears only there, and each later session is named by a
+`handoff` event's `to`. The schema version stays `1`: readers that do not know `handoff` skip it.
+
+Around a handoff, the stream has the old session's last round (its `usage`, `assistant`, `toolCall` and `toolResult`
+events), then the notes request's `usage` and `assistant` (none when the notes were skipped), then `handoff`, then the
+fresh session's events, whose tool calls keep their `toolCall` and `toolResult` events:
+
+```
+{"type":"toolResult","id":"call_7","outcome":"succeeded","result":"…"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":851200,"cachedInputTokens":850000,"outputTokens":310,"reasoningTokens":null}
+{"type":"assistant","text":"### Decisions\n…","reasoning":null}
+{"type":"handoff","file":".agents/handoffs/20261005T130405Z-fix-login.md","from":"0199…","to":"019a…"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":9100,"cachedInputTokens":5120,"outputTokens":52,"reasoningTokens":null}
+```
+
+A run that reaches `context.maxHandoffs` ends with an `error` event and exit code 1 instead of another `handoff`.

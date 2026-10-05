@@ -109,6 +109,71 @@ public sealed class ContextSettingsTests : IDisposable
         Assert.Equal(percent, LoadFile($$"""{ "context": { "warnPercent": {{percent}} } }""").Context!.WarnPercent);
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("101")]
+    [InlineData("1.5")]
+    [InlineData("\"80\"")]
+    [InlineData("null")]
+    public void HandoffPercent_OutsideOneToHundred_IsAnErrorNamingTheKey(string value)
+    {
+        var ex = Rejected($$"""{ "context": { "handoffPercent": {{value}} } }""");
+        Assert.Equal("context.handoffPercent", ex.Key);
+        Assert.Contains("Expected an integer from 1 to 100", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(80)]
+    [InlineData(100)]
+    public void HandoffPercent_FromOneToHundred_Loads(int percent)
+    {
+        Assert.Equal(percent, LoadFile($$"""{ "context": { "handoffPercent": {{percent}} } }""").Context!.HandoffPercent);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("101")]
+    [InlineData("2.5")]
+    [InlineData("\"3\"")]
+    [InlineData("true")]
+    public void MaxHandoffs_OutsideZeroToHundred_IsAnErrorNamingTheKey(string value)
+    {
+        var ex = Rejected($$"""{ "context": { "maxHandoffs": {{value}} } }""");
+        Assert.Equal("context.maxHandoffs", ex.Key);
+        Assert.Contains("Expected an integer from 0 to 100", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(100)]
+    public void MaxHandoffs_FromZeroToHundred_Loads(int count)
+    {
+        Assert.Equal(count, LoadFile($$"""{ "context": { "maxHandoffs": {{count}} } }""").Context!.MaxHandoffs);
+    }
+
+    [Fact]
+    public void HandoffDefaults_Are80And3()
+    {
+        Assert.Equal(80, ContextSettings.DefaultHandoffPercent);
+        Assert.Equal(3, ContextSettings.DefaultMaxHandoffs);
+        var empty = LoadFile("""{ "context": {} }""").Context!;
+        Assert.Null(empty.HandoffPercent);
+        Assert.Null(empty.MaxHandoffs);
+    }
+
+    [Fact]
+    public void Merge_HandoffKeysMergeKeyByKey_HigherWins()
+    {
+        var lower = new Settings(Context: new ContextSettings(WarnPercent: 70, HandoffPercent: 85, MaxHandoffs: 2));
+
+        var merged = SettingsLoader.MergeSettings(lower, new Settings(Context: new ContextSettings(MaxHandoffs: 0))).Context!;
+        Assert.Equal(new ContextSettings(70, 85, 0), merged);
+        merged = SettingsLoader.MergeSettings(lower, new Settings(Context: new ContextSettings(HandoffPercent: 50))).Context!;
+        Assert.Equal(new ContextSettings(70, 50, 2), merged);
+    }
+
     [Fact]
     public void UnknownKeyUnderContext_IsAnError()
     {

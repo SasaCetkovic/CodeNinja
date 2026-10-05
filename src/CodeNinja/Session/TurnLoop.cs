@@ -16,6 +16,15 @@ public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = nu
     public static TurnResult Failed(Exception error) => new(false, false, error, null);
 
     /// <summary>
+    /// A turn stopped after a completed round so the run can hand off to a fresh session (FR28); neither a success nor
+    /// a cancellation. <paramref name="message"/> is the last committed assistant message.
+    /// </summary>
+    public static TurnResult HandedOff(ChatMessage message) => new(false, false, null, message) { IsHandedOff = true };
+
+    /// <summary>Whether the turn stopped for a handoff (<see cref="HandedOff"/>).</summary>
+    public bool IsHandedOff { get; init; }
+
+    /// <summary>
     /// Full path of the last plan the turn wrote in plan mode (FR17); set only on a successful turn.
     /// </summary>
     public string? PlanPath { get; init; }
@@ -37,11 +46,17 @@ public class TurnLoop
     private readonly ITurnTerminal _terminal;
     private readonly IReadOnlyList<AITool>? _tools;
     private readonly ToolInvoker? _toolInvoker;
+    private readonly Func<bool>? _handOffAfterRound;
 
     /// <param name="toolInvoker">The choke point whose plan-write reports are collected for <see cref="TurnResult.PlanPath"/>.</param>
-    public TurnLoop(Session session, IChatClient chatClient, ITurnTerminal terminal, IReadOnlyList<AITool>? tools = null, ToolInvoker? toolInvoker = null)
+    /// <param name="handOffAfterRound">Asked each time a round ends with every call answered, so the model would be
+    /// called again: true stops the turn there, before the next request, with <see cref="TurnResult.HandedOff"/>. A
+    /// response without calls ends the turn and never asks. Null never stops (FR28).</param>
+    public TurnLoop(Session session, IChatClient chatClient, ITurnTerminal terminal, IReadOnlyList<AITool>? tools = null,
+        ToolInvoker? toolInvoker = null, Func<bool>? handOffAfterRound = null)
     {
         _toolInvoker = toolInvoker;
+        _handOffAfterRound = handOffAfterRound;
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
@@ -93,6 +108,7 @@ public class TurnLoop
 
         var round = new Round();
         ChatMessage? lastCommitted = null;
+        bool handOff = false;
 
         // The last plan written during this turn wins.
         string? planPath = null;
@@ -152,14 +168,25 @@ public class TurnLoop
                     {
                         lastCommitted = CommitRound(round);
                         round = new Round();
+                        handOff = _handOffAfterRound?.Invoke() == true;
                     }
 
                     // A Ctrl+C during a tool arrives as `error: cancelled` results; stop before the next round.
                     linkedCts.Token.ThrowIfCancellationRequested();
+                    if (handOff)
+                    {
+                        // Leaving the loop disposes the stream, so the function-invoking client sends no next request.
+                        break;
+                    }
                     continue;
                 }
 
                 ProcessAssistantUpdate(round, update);
+            }
+
+            if (handOff)
+            {
+                return TurnResult.HandedOff(lastCommitted!);
             }
 
             // Stream end: commit any pending round (missing results → not executed) and the final message.

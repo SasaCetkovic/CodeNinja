@@ -102,8 +102,8 @@ public sealed class ContextMeterTests
     [Fact]
     public void WarningLine_NamesThePercentAndTheSetting()
     {
-        Assert.Equal("warning: the context is 62% full (context.warnPercent is 60)", ContextMeter.WarningLine(62, 60));
-        Assert.Equal("warning: the context is 81% full (context.handoffPercent is 80)",
+        Assert.Equal("warning: the context is 62% full (context.warnPercent is 60); type /handoff to continue in a fresh session", ContextMeter.WarningLine(62, 60));
+        Assert.Equal("warning: the context is 81% full (context.handoffPercent is 80); type /handoff to continue in a fresh session",
             ContextMeter.WarningLine(81, 80, "context.handoffPercent"));
     }
 

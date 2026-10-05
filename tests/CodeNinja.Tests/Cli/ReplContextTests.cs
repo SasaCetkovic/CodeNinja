@@ -364,11 +364,11 @@ public sealed class ReplContextTests : IDisposable
         [
             "context 50% · 50k / 100k",
             "context 62% · 62k / 100k",
-            "warning: the context is 62% full (context.warnPercent is 60)",
+            "warning: the context is 62% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 70% · 70k / 100k",
             "context 55% · 55k / 100k",
             "context 61% · 61k / 100k",
-            "warning: the context is 61% full (context.warnPercent is 60)"
+            "warning: the context is 61% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], ContextLines);
     }
 
@@ -381,7 +381,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 109% · 140k / 128k",
-            "warning: the context is 109% full (context.warnPercent is 60)"
+            "warning: the context is 109% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], ContextLines);
     }
 
@@ -431,7 +431,7 @@ public sealed class ReplContextTests : IDisposable
         [
             "context 42% \u00b7 54k / 128k",
             "context 78% \u00b7 200k / 256k",
-            "warning: the context is 78% full (context.warnPercent is 60)"
+            "warning: the context is 78% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], ContextLines);
         Assert.Equal("200,000", Row(LastListing()[^2]).Count);
     }
@@ -448,9 +448,9 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 75% · 150k / 200k",
-            "warning: the context is 75% full (context.warnPercent is 60)"
+            "warning: the context is 75% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], StderrLines);
         var listing = LastListing();
         Assert.Equal("Context window of profile 'wide': 200,000 tokens", listing[0]);
@@ -468,7 +468,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 72% · 80k / 110k"
         ], StderrLines);
     }
@@ -486,7 +486,7 @@ public sealed class ReplContextTests : IDisposable
         [
             "context 50% · 50k / 100k",
             "context 83% · 50k / 60k",
-            "warning: the context is 83% full (context.warnPercent is 60)"
+            "warning: the context is 83% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], StderrLines);
     }
 
@@ -502,7 +502,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 75k",
             "context 80% · 80k / 100k"
         ], StderrLines);
@@ -528,7 +528,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 70% · 70k / 100k"
         ], ContextLines);
         Assert.Equal(2, handler.Bodies.Count);
@@ -547,9 +547,9 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 85% · 85k / 100k",
-            "warning: the context is 85% full (context.warnPercent is 80)",
+            "warning: the context is 85% full (context.warnPercent is 80); type /handoff to continue in a fresh session",
             "context 84% · 105k / 125k",
-            "warning: the context is 84% full (context.warnPercent is 80)"
+            "warning: the context is 84% full (context.warnPercent is 80); type /handoff to continue in a fresh session"
         ], StderrLines);
     }
 
@@ -564,7 +564,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 72% · 72k / 100k",
-            "warning: the context is 72% full (context.warnPercent is 60)",
+            "warning: the context is 72% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 65% · 78k / 120k"
         ], StderrLines);
     }
@@ -592,7 +592,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 70% · 70k / 100k"
         ], ContextLines);
         Assert.Equal(2, handler.Bodies.Count);
@@ -613,7 +613,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(4, lines.Length);
         Assert.All(new[] { lines[0], lines[2] }, meter => Assert.Matches(@"^context ~\d+% · ~[\d.]+[kM]? / 1k \(estimate\)$", meter));
         Assert.All(new[] { lines[1], lines[3] }, warning =>
-            Assert.Matches(@"^warning: the context is \d+% full \(context\.warnPercent is 60\)$", warning));
+            Assert.Matches(@"^warning: the context is \d+% full \(context\.warnPercent is 60\); type /handoff to continue in a fresh session$", warning));
     }
 
     [Fact]
@@ -642,9 +642,9 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)"
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], ContextLines);
     }
 
@@ -842,7 +842,7 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains("context 42% · 54k / 128k", StderrLines);
-        Assert.Contains("warning: the context is 42% full (context.warnPercent is 40)", StderrLines);
+        Assert.Contains("warning: the context is 42% full (context.warnPercent is 40); type /handoff to continue in a fresh session", StderrLines);
         Assert.Contains(StdoutLines, line => line.StartsWith("Context window of profile ", StringComparison.Ordinal));
 
         // Every meter and warning line actually printed, every /context header and total note, and the footer; each

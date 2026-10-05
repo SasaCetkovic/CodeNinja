@@ -56,6 +56,16 @@ public static class Handoff
         "### Next steps\nWhat remains to be done, in order.\n\n" +
         "Be brief and specific: name files, functions and commands.";
 
+    /// <summary>The user prompt a one-shot run's fresh session runs after an automatic handoff (FR28).</summary>
+    public const string ContinuePrompt =
+        "Continue the original task from the handoff above. When it is done, give your final answer.";
+
+    /// <summary>
+    /// The missing-notes reason when the context is too full for the notes request: it was skipped, or the provider
+    /// rejected it as too long.
+    /// </summary>
+    public const string NotesTooFull = "the context is too full for the model to write them";
+
     private const string ContextOpen = "<cn-context";
     private const string ContextClose = "</cn-context>";
     private const string HandoffBlockOpen = "<cn-context kind=\"handoff\">";
@@ -354,13 +364,14 @@ public static class Handoff
     }
 
     /// <summary>
-    /// The handoff file's text: front matter (<c>sourceSession</c>, <c>created</c>, <c>reviewed: true</c>), the five
-    /// facts sections and <c>## Notes</c>, holding <paramref name="notes"/> or, when it is null,
+    /// The handoff file's text: front matter (<c>sourceSession</c>, <c>created</c>, <c>reviewed</c>), the five facts
+    /// sections and <c>## Notes</c>, holding <paramref name="notes"/> or, when it is null,
     /// <c>The model's notes are missing: &lt;reason&gt;</c>.
     /// </summary>
     /// <param name="filesChanged">The files-changed fact as it is shown: lines, or one <c>Not available: …</c>/<c>None.</c> line.</param>
+    /// <param name="reviewed">False for an automatic handoff nobody has read yet (FR28); <c>/handoff</c> writes true.</param>
     public static string Render(string sourceSession, DateTime createdUtc, HandoffFacts facts, string filesChanged,
-        string? notes, string? notesMissingReason)
+        string? notes, string? notesMissingReason, bool reviewed = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceSession);
         ArgumentNullException.ThrowIfNull(facts);
@@ -370,7 +381,7 @@ public static class Handoff
         text.Append("---\n")
             .Append("sourceSession: ").Append(sourceSession).Append('\n')
             .Append("created: ").Append(createdUtc.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)).Append('\n')
-            .Append("reviewed: true\n")
+            .Append(reviewed ? "reviewed: true\n" : "reviewed: false\n")
             .Append("---\n\n");
 
         Section(text, OriginalTaskHeading, facts.OriginalTask.Length > 0 ? facts.OriginalTask : "None.");
@@ -425,6 +436,106 @@ public static class Handoff
             longest = Math.Max(longest, run);
         }
         return longest;
+    }
+
+    /// <summary>
+    /// Whether a handoff file's front matter, between its leading <c>---</c> lines, has <c>reviewed: false</c>, the value
+    /// matched ignoring case.
+    /// </summary>
+    public static bool IsUnreviewed(string fileText)
+    {
+        ArgumentNullException.ThrowIfNull(fileText);
+        var lines = SplitLines(fileText);
+        if (FrontMatter(lines) is not { } range)
+        {
+            return false;
+        }
+
+        for (int i = range.Start; i < range.End; i++)
+        {
+            if (ReviewedValue(lines[i]) is { } value)
+            {
+                return string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="fileText"/> with its front matter's <c>reviewed:</c> line set to <c>reviewed: true</c>, inserted
+    /// before the closing <c>---</c> when there is none; null when the text has no front matter. Every other line,
+    /// line breaks included, is kept as it is.
+    /// </summary>
+    public static string? MarkReviewed(string fileText)
+    {
+        ArgumentNullException.ThrowIfNull(fileText);
+        var lines = SplitLines(fileText);
+        if (FrontMatter(lines) is not { } range)
+        {
+            return null;
+        }
+
+        string newline = LineBreak(lines[0]);
+        bool found = false;
+        for (int i = range.Start; i < range.End; i++)
+        {
+            if (ReviewedValue(lines[i]) is not null)
+            {
+                lines[i] = "reviewed: true" + LineBreak(lines[i]);
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            lines.Insert(range.End, "reviewed: true" + newline);
+        }
+        return string.Concat(lines);
+    }
+
+    /// <summary>The lines of <paramref name="text"/>, each with its own line break (the last one may have none).</summary>
+    private static List<string> SplitLines(string text)
+    {
+        var lines = new List<string>();
+        int start = 0;
+        while (start < text.Length)
+        {
+            int end = text.IndexOf('\n', start);
+            end = end < 0 ? text.Length : end + 1;
+            lines.Add(text[start..end]);
+            start = end;
+        }
+        return lines;
+    }
+
+    private static string LineBreak(string line) => line.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+
+    private static string Content(string line) => line.TrimEnd('\r', '\n');
+
+    /// <summary>
+    /// The front matter's lines, from after the opening <c>---</c> to before the closing one; null when the first line
+    /// is not <c>---</c> or nothing closes it.
+    /// </summary>
+    private static (int Start, int End)? FrontMatter(List<string> lines)
+    {
+        if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---")
+        {
+            return null;
+        }
+        for (int i = 1; i < lines.Count; i++)
+        {
+            if (Content(lines[i]).TrimEnd() == "---")
+            {
+                return (1, i);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The value of a <c>reviewed:</c> front matter line, trimmed; null for any other line.</summary>
+    private static string? ReviewedValue(string line)
+    {
+        string content = Content(line).Trim();
+        return content.StartsWith("reviewed:", StringComparison.Ordinal) ? content["reviewed:".Length..].Trim() : null;
     }
 
     /// <summary>

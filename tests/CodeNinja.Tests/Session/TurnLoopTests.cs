@@ -311,6 +311,83 @@ public class TurnLoopTests
         Assert.Equal(2, units[1].Messages.Count);
     }
 
+    /// <summary>FR28: a script through FICC with the hand-off predicate: its result, the requests, how often the predicate was asked.</summary>
+    private async Task<(TurnResult Result, int Requests, int Asked, CodeNinja.Session.Session Session)> RunWithHandOff(
+        bool firstRoundHasCalls, bool handOff)
+    {
+        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
+        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", "read",
+            (_, _) => Task.FromResult("file body"));
+        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
+        int requests = 0;
+        model.OnGetStreamingResponse = (_, _) => Stream(Interlocked.Increment(ref requests), firstRoundHasCalls);
+
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream(int req, bool calls)
+        {
+            await Task.Yield();
+            if (req == 1 && calls)
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("Reading.")] };
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("call_1", "Read", new Dictionary<string, object?>())] };
+            }
+            else
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("The answer.")] };
+            }
+        }
+
+        var settings = new ToolSettings();
+        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings));
+        var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
+        int asked = 0;
+        var result = await new TurnLoop(session, client, terminal, [readTool], handOffAfterRound: () =>
+        {
+            asked++;
+            return handOff;
+        }).RunTurnAsync("Q", _dummyPrefix);
+        return (result, requests, asked, session);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_HandOffAfterAnAnsweredRound_StopsBeforeTheNextRequest()
+    {
+        var (result, requests, asked, session) = await RunWithHandOff(firstRoundHasCalls: true, handOff: true);
+
+        Assert.True(result.IsHandedOff);
+        Assert.False(result.IsSuccess);
+        Assert.False(result.IsCancelled);
+        Assert.Null(result.Error);
+        Assert.Equal(1, requests);
+        Assert.Equal(1, asked);
+        // The completed round stays committed: user, assistant with its call, the results.
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+        Assert.Same(session.Transcript[1], result.AssistantMessage);
+        Assert.Equal("file body", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_HandOffDeclined_ContinuesToTheAnswer()
+    {
+        var (result, requests, asked, session) = await RunWithHandOff(firstRoundHasCalls: true, handOff: false);
+
+        Assert.True(result.IsSuccess);
+        Assert.False(result.IsHandedOff);
+        Assert.Equal(2, requests);
+        Assert.Equal(1, asked);
+        Assert.Equal("The answer.", session.Transcript[^1].Text);
+    }
+
+    [Fact]
+    public async Task RunTurnAsync_AFinalAnswer_NeverAsksToHandOff()
+    {
+        var (result, requests, asked, _) = await RunWithHandOff(firstRoundHasCalls: false, handOff: true);
+
+        Assert.True(result.IsSuccess);
+        Assert.False(result.IsHandedOff);
+        Assert.Equal(1, requests);
+        Assert.Equal(0, asked);
+    }
+
     [Fact]
     public async Task RunTurnAsync_ToolsPassedAsChatOptions()
     {

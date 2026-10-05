@@ -10,37 +10,78 @@ namespace CodeNinja.Cli;
 /// <c>/handoff</c> (FR27): writes <c>.agents/handoffs/&lt;timestamp&gt;-&lt;slug&gt;.md</c> with the harness's facts and the
 /// model's notes, then offers to continue in a fresh session that carries the file in its first user message. History
 /// is never summarized or replaced: the current session stays as it was, plus the notes request and its answer.
+/// A one-shot run hands off the same way by itself, with <c>reviewed: false</c> and no offer (FR28), and
+/// <c>/handoff review &lt;file&gt;</c> marks such a file reviewed after the user has read it in the editor.
 /// </summary>
 public partial class Repl
 {
     public const string HandoffOffer = "Start a fresh session from it? [Y/e/n]";
 
+    public const string HandoffUsage = "Usage: /handoff, or /handoff review <file>";
+
     private async Task HandoffAsync(CancellationToken cancellationToken)
     {
-        var transcript = _session.Transcript;
-        if (transcript.Count == 0)
+        if (_session.Transcript.Count == 0)
         {
             _terminal.WriteLine("Nothing to hand off: this session has no messages yet.");
             return;
         }
 
+        var written = await WriteHandoffAsync(reviewed: true, skipNotes: false, cancellationToken).ConfigureAwait(false);
+        if (written.Path is not { } path || written.Relative is not { } relative)
+        {
+            return;
+        }
+
+        _terminal.WriteLine($"Handoff written to {DisplayText.Safe(relative)}");
+
+        string? fileText = OfferFreshSession(path, relative);
+        if (fileText != null)
+        {
+            await StartFreshSessionAsync(relative, fileText,
+                sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} " +
+                    $"(profile '{DisplayText.Safe(_profileName)}', mode '{_requestedMode.ToWire()}'). Your next prompt carries the handoff."),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// What <see cref="WriteHandoffAsync"/> did: the file's path, project-relative path and text once written; otherwise
+    /// the reason it printed, or <see cref="Cancelled"/> after a Ctrl+C.
+    /// </summary>
+    private sealed record HandoffWritten(string? Path, string? Relative, string? Content, string? Failure, bool Cancelled)
+    {
+        public static readonly HandoffWritten WasCancelled = new(null, null, null, null, Cancelled: true);
+    }
+
+    /// <summary>
+    /// The handoff writer <c>/handoff</c> and the automatic handoff share: the facts, the files changed, the model's
+    /// notes (or, with <paramref name="skipNotes"/>, <see cref="Handoff.NotesTooFull"/> without a request), then a new
+    /// file under <see cref="Handoff.Folder"/>. A Ctrl+C cancels it before anything is written.
+    /// </summary>
+    /// <param name="reviewed">The front matter's <c>reviewed</c> value: false for an automatic handoff.</param>
+    private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, bool skipNotes, CancellationToken cancellationToken)
+    {
         // The facts describe the session before the notes request joins it.
-        var facts = Handoff.ExtractFacts(transcript, _projectRoot,
+        var facts = Handoff.ExtractFacts(_session.Transcript, _projectRoot,
             _settings.Handoff?.TestCommands ?? HandoffSettings.DefaultTestCommands, ReadSpill);
         string? filesChanged = await FilesChangedFactAsync(cancellationToken).ConfigureAwait(false);
         if (filesChanged == null)
         {
-            return;
+            return HandoffWritten.WasCancelled;
         }
 
-        var notes = await RequestHandoffNotesAsync(cancellationToken).ConfigureAwait(false);
+        var notes = skipNotes
+            ? new HandoffNotes(null, Handoff.NotesTooFull, Cancelled: false)
+            : await RequestHandoffNotesAsync(cancellationToken).ConfigureAwait(false);
         if (notes.Cancelled)
         {
-            return;
+            return HandoffWritten.WasCancelled;
         }
 
         DateTime created = DateTime.UtcNow;
-        string content = Handoff.Render(_session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason);
+        string content = Handoff.Render(_session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason,
+            reviewed);
         string folder = Path.Combine(_projectRoot, Handoff.Folder);
         string path;
         try
@@ -49,18 +90,53 @@ public partial class Repl
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            _terminal.WriteError(DisplayText.Safe($"cannot write handoff in {folder}: {ex.Message}"));
-            return;
+            string reason = DisplayText.Safe($"cannot write handoff in {folder}: {ex.Message}");
+            _terminal.WriteError(reason);
+            return new HandoffWritten(null, null, null, reason, Cancelled: false);
         }
 
-        string relative = Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/');
-        _terminal.WriteLine($"Handoff written to {DisplayText.Safe(relative)}");
+        return new HandoffWritten(path, RelativeToProject(path), content, null, Cancelled: false);
+    }
 
-        string? fileText = OfferFreshSession(path, relative);
-        if (fileText != null)
+    private string RelativeToProject(string path) =>
+        Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/');
+
+    /// <summary>How an automatic handoff ended: <see cref="Continued"/> in a fresh session, or not, with the reason.</summary>
+    private sealed record AutoHandoffOutcome(bool Continued, string? Failure, bool Cancelled);
+
+    /// <summary>
+    /// A one-shot run's automatic handoff (FR28): writes the file with <c>reviewed: false</c> through the shared writer,
+    /// then switches to a fresh session exactly as <c>/handoff</c>'s <c>Y</c> does, with the file as written and no
+    /// offer. The switch is announced on stderr in text mode, and as the <c>handoff</c> event in jsonl mode once both
+    /// session files hold the link. A failure has printed its reason; a Ctrl+C leaves no fresh session.
+    /// </summary>
+    /// <param name="skipNotes">True when the context is too full for the notes request (see <see cref="WriteHandoffAsync"/>).</param>
+    private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines,
+        CancellationToken cancellationToken)
+    {
+        var written = await WriteHandoffAsync(reviewed: false, skipNotes, cancellationToken).ConfigureAwait(false);
+        if (written.Cancelled)
         {
-            await StartFreshSessionAsync(relative, fileText, cancellationToken).ConfigureAwait(false);
+            return new AutoHandoffOutcome(false, null, Cancelled: true);
         }
+        if (written.Relative is not { } relative || written.Content is not { } content)
+        {
+            return new AutoHandoffOutcome(false, written.Failure ?? "cannot write handoff", Cancelled: false);
+        }
+
+        string from = _session.SessionId;
+        string? failure = await StartFreshSessionAsync(relative, content, to =>
+            {
+                if (jsonLines != null)
+                {
+                    jsonLines.Handoff(relative, from, to);
+                }
+                else
+                {
+                    _terminal.WriteError($"handoff: wrote {DisplayText.Safe(relative)}; continuing in session {to}");
+                }
+            }, cancellationToken).ConfigureAwait(false);
+        return new AutoHandoffOutcome(failure == null, failure, Cancelled: false);
     }
 
     /// <summary>
@@ -125,8 +201,8 @@ public partial class Repl
     /// The model's notes: one request with the stable prefix, the transcript and <see cref="Handoff.NotesPrompt"/>, sent
     /// with the session's tools and <c>tool_choice: none</c> through the provider-diagnostics decorator only, so no
     /// tool runs (a call the model makes anyway is committed as <c>error: not executed</c>), no hook runs and nothing is
-    /// repaired. The request and its answer are committed like a turn. A failure gives the missing-notes reason; a
-    /// Ctrl+C cancels the handoff.
+    /// repaired. The request and its answer are committed like a turn. A failure gives the missing-notes reason
+    /// (<see cref="Handoff.NotesTooFull"/> for a too-long rejection); a Ctrl+C cancels the handoff.
     /// </summary>
     private async Task<HandoffNotes> RequestHandoffNotesAsync(CancellationToken cancellationToken)
     {
@@ -145,7 +221,12 @@ public partial class Repl
         }
         if (!result.IsSuccess)
         {
-            return new HandoffNotes(null, result.Error?.Message ?? "the request failed", Cancelled: false);
+            // Text a failed response streamed was never committed, so it gets no assistant event.
+            JsonLines?.ResponseDiscarded();
+            // The same transcript plus a prompt was too long: the notes cannot fit.
+            return new HandoffNotes(null, ContextOverflow.IsContextTooLong(result.Error)
+                ? Handoff.NotesTooFull
+                : result.Error?.Message ?? "the request failed", Cancelled: false);
         }
 
         string text = result.AssistantMessage?.Text ?? string.Empty;
@@ -217,7 +298,11 @@ public partial class Repl
     /// handoff block rides on the fresh session's first user message, after its <c>mode</c> block, and
     /// <c>SessionStart</c> runs with source <c>startup</c>.
     /// </summary>
-    private async Task StartFreshSessionAsync(string relative, string fileText, CancellationToken cancellationToken)
+    /// <param name="announce">Called with the fresh session's id right after the switch, before <c>SessionStart</c>
+    /// runs, to print its status line (a one-shot terminal's stdout lines are suppressed, so it picks its own output).</param>
+    /// <returns>Null once switched; otherwise the reason it printed, and the current session stays.</returns>
+    private async Task<string?> StartFreshSessionAsync(string relative, string fileText, Action<string> announce,
+        CancellationToken cancellationToken)
     {
         string? baselineTree = await CaptureBaselineAsync(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -248,8 +333,7 @@ public partial class Repl
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 deleteFile = ex is not SessionInUseException;
-                _terminal.WriteError(DisplayText.Safe($"cannot create session file {store.FilePath}: {ex.Message}"));
-                return;
+                return Fail($"cannot create session file {store.FilePath}: {ex.Message}");
             }
 
             try
@@ -258,8 +342,7 @@ public partial class Repl
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ObjectDisposedException)
             {
-                _terminal.WriteError(DisplayText.Safe($"cannot record handoff in {_store.FilePath}: {ex.Message}"));
-                return;
+                return Fail($"cannot record handoff in {_store.FilePath}: {ex.Message}");
             }
 
             // Switch over: bind the fresh session, then release what it replaced.
@@ -291,8 +374,7 @@ public partial class Repl
         }
         catch (Exception ex) when (!committed && ex is not OperationCanceledException)
         {
-            _terminal.WriteError(DisplayText.Safe($"cannot start a fresh session: {ex.Message}"));
-            return;
+            return Fail($"cannot start a fresh session: {ex.Message}");
         }
         finally
         {
@@ -307,11 +389,18 @@ public partial class Repl
             }
         }
 
-        _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} (profile '{DisplayText.Safe(profileName)}', " +
-            $"mode '{_requestedMode.ToWire()}'). Your next prompt carries the handoff.");
+        announce(sessionId);
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+        return null;
+
+        string Fail(string reason)
+        {
+            reason = DisplayText.Safe(reason);
+            _terminal.WriteError(reason);
+            return reason;
+        }
     }
 
     private static void TryDeleteSessionFile(string path)
@@ -323,6 +412,132 @@ public partial class Repl
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Best effort: a stray file holds only a header, a baseline and the handoff event.
+        }
+    }
+
+    /// <summary>
+    /// The unreviewed handoffs (FR28): one stdout line <c>Unreviewed handoff: &lt;relative path&gt; (/handoff review
+    /// &lt;file name&gt;)</c> for each <c>*.md</c> file directly in <see cref="Handoff.Folder"/> whose front matter has
+    /// <c>reviewed: false</c>, sorted by file name. Unreadable files are skipped. Display-only: nothing reaches the
+    /// transcript.
+    /// </summary>
+    private void ShowUnreviewedHandoffs()
+    {
+        string folder = Path.Combine(_projectRoot, Handoff.Folder);
+        List<string> files;
+        try
+        {
+            if (!Directory.Exists(folder))
+            {
+                return;
+            }
+            files = Directory.EnumerateFiles(folder, "*.md")
+                .Where(file => file.EndsWith(".md", StringComparison.Ordinal))
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return;
+        }
+
+        foreach (string file in files)
+        {
+            string text;
+            try
+            {
+                text = File.ReadAllText(file, System.Text.Encoding.UTF8);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+                or System.Security.SecurityException)
+            {
+                continue;
+            }
+
+            if (Handoff.IsUnreviewed(text))
+            {
+                _terminal.WriteLine($"Unreviewed handoff: {DisplayText.Safe(RelativeToProject(file))} " +
+                    $"(/handoff review {DisplayText.Safe(Path.GetFileName(file))})");
+            }
+        }
+    }
+
+    /// <summary>
+    /// <c>/handoff review &lt;file&gt;</c> (FR28): opens a handoff file in <c>$VISUAL</c>, else <c>$EDITOR</c>, and after
+    /// a saved edit sets its front matter to <c>reviewed: true</c>. <paramref name="name"/> is a file name inside
+    /// <see cref="Handoff.Folder"/>, or a project-relative or absolute path to a <c>.md</c> file directly in it. Without
+    /// an editor, or when the editor fails or is cancelled, the file is not marked.
+    /// </summary>
+    private void ReviewHandoff(string name)
+    {
+        if (ResolveHandoffFile(name) is not { } path)
+        {
+            _terminal.WriteLine($"No handoff file {DisplayText.Safe(name)} in {Handoff.Folder}.");
+            return;
+        }
+
+        string? editor = ExternalEditor.Resolve();
+        if (editor is null)
+        {
+            _terminal.WriteLine("Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            return;
+        }
+        if (RunEditor(editor, path) != EditorRun.Saved)
+        {
+            return;
+        }
+
+        string relative = RelativeToProject(path);
+        if (ReadHandoffFile(path, relative) is not { } text)
+        {
+            return;
+        }
+        if (Handoff.MarkReviewed(text) is not { } marked)
+        {
+            _terminal.WriteLine($"{DisplayText.Safe(relative)} has no front matter; not marked reviewed.");
+            return;
+        }
+
+        try
+        {
+            if (!string.Equals(marked, text, StringComparison.Ordinal))
+            {
+                File.WriteAllText(path, marked, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+            or System.Security.SecurityException)
+        {
+            _terminal.WriteError(DisplayText.Safe($"cannot write handoff {relative}: {ex.Message}"));
+            return;
+        }
+        _terminal.WriteLine($"Marked {DisplayText.Safe(relative)} reviewed.");
+    }
+
+    /// <summary>
+    /// The full path of the existing <c>.md</c> file <paramref name="name"/> names directly in
+    /// <see cref="Handoff.Folder"/>: a bare file name is looked up there, any other path is taken relative to the
+    /// project root (or as it is, when absolute). Null for anything else.
+    /// </summary>
+    private string? ResolveHandoffFile(string name)
+    {
+        try
+        {
+            string folder = Path.GetFullPath(Path.Combine(_projectRoot, Handoff.Folder));
+            string full = Path.GetFullPath(Path.GetFileName(name) == name
+                ? Path.Combine(folder, name)
+                : Path.Combine(_projectRoot, name));
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(Path.GetDirectoryName(full), Path.TrimEndingDirectorySeparator(folder), comparison)
+                && full.EndsWith(".md", StringComparison.Ordinal)
+                && File.Exists(full)
+                    ? full
+                    : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
+            or System.Security.SecurityException)
+        {
+            return null;
         }
     }
 }

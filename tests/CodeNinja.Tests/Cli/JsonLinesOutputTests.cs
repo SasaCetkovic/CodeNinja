@@ -45,6 +45,22 @@ public sealed class JsonLinesOutputTests
     }
 
     [Fact]
+    public void Handoff_NamesTheFileAndBothSessions()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Handoff(".agents/handoffs/early.md", "a", "b");
+        output.Start("a", "p", AgentMode.Ask);
+
+        output.Handoff(".agents/handoffs/20261005T120000Z-fix.md", "a", "b");
+        output.Result("done");
+        output.Handoff(".agents/handoffs/late.md", "b", "c");
+
+        Assert.Equal(["start", "handoff", "result"], Types(Lines()));
+        Assert.Equal("""{"type":"handoff","file":".agents/handoffs/20261005T120000Z-fix.md","from":"a","to":"b"}""",
+            _stdout.ToString().Split('\n')[1]);
+    }
+
+    [Fact]
     public void StartCarriesSchemaVersionSessionProfileAndMode()
     {
         var output = new JsonLinesOutput(_stdout);

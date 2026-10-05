@@ -459,7 +459,7 @@ public sealed class ReplHandoffTests : IDisposable
 
         Assert.Equal(0, await repl.RunAsync());
 
-        Assert.Contains("Usage: /handoff\n", _stdout.ToString());
+        Assert.Contains("Usage: /handoff, or /handoff review <file>\n", _stdout.ToString());
         Assert.Contains("Nothing to hand off: this session has no messages yet.\n", _stdout.ToString());
         Assert.Empty(handler.Bodies);
         Assert.Empty(HandoffFiles());
@@ -567,9 +567,9 @@ public sealed class ReplHandoffTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)"
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], _stderr.ToString().Split('\n')
             .Where(line => line.StartsWith("context ", StringComparison.Ordinal) ||
                            line.StartsWith("warning: the context", StringComparison.Ordinal)));

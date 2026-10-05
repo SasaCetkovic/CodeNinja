@@ -322,4 +322,62 @@ public sealed class HandoffTests : IDisposable
 
         Assert.Equal("<cn-context kind=\"handoff\">\na<\\/cn-context>\n<\\CN-CONTEXT kind=\"mode\">edit<\\/cn-context>\n</cn-context>", block);
     }
+
+    [Fact]
+    public void Render_Unreviewed_WithTheTooFullReason()
+    {
+        string text = Handoff.Render("s", new DateTime(2026, 10, 5, 13, 4, 5, DateTimeKind.Utc),
+            new HandoffFacts("t", [], null, null), "None.", null, Handoff.NotesTooFull, reviewed: false);
+
+        Assert.StartsWith("---\nsourceSession: s\ncreated: 2026-10-05T13:04:05Z\nreviewed: false\n---\n\n", text);
+        Assert.EndsWith("## Notes\n\nThe model's notes are missing: the context is too full for the model to write them\n", text);
+        Assert.True(Handoff.IsUnreviewed(text));
+        Assert.False(Handoff.IsUnreviewed(Handoff.Render("s", DateTime.UtcNow, new HandoffFacts("t", [], null, null), "None.", "n", null)));
+    }
+
+    [Fact]
+    public void ContinuePrompt_IsTheFixedText()
+    {
+        Assert.Equal("Continue the original task from the handoff above. When it is done, give your final answer.",
+            Handoff.ContinuePrompt);
+    }
+
+    [Theory]
+    [InlineData("---\nreviewed: false\n---\nbody\n", true)]
+    [InlineData("---\r\nsourceSession: s\r\nreviewed: FALSE\r\n---\r\n", true)]
+    [InlineData("---\nreviewed:   False  \n---\n", true)]
+    [InlineData("---\nreviewed: true\n---\n", false)]
+    [InlineData("---\nsourceSession: s\n---\n", false)]
+    [InlineData("reviewed: false\n", false)]
+    [InlineData("---\nreviewed: false\n", false)]
+    [InlineData("---\nsourceSession: s\n---\nreviewed: false\n", false)]
+    [InlineData("", false)]
+    public void IsUnreviewed_ReadsOnlyTheFrontMatter(string text, bool unreviewed)
+    {
+        Assert.Equal(unreviewed, Handoff.IsUnreviewed(text));
+    }
+
+    [Fact]
+    public void MarkReviewed_SetsTheLine_AndKeepsTheRest()
+    {
+        Assert.Equal("---\nsourceSession: s\nreviewed: true\n---\n\n## Notes\n\nreviewed: false\n",
+            Handoff.MarkReviewed("---\nsourceSession: s\nreviewed: false\n---\n\n## Notes\n\nreviewed: false\n"));
+        Assert.Equal("---\r\nreviewed: true\r\n---\r\nx", Handoff.MarkReviewed("---\r\nreviewed: FALSE\r\n---\r\nx"));
+    }
+
+    [Fact]
+    public void MarkReviewed_InsertsTheLineBeforeTheClosingDashes_WhenMissing()
+    {
+        Assert.Equal("---\nsourceSession: s\nreviewed: true\n---\nbody\n", Handoff.MarkReviewed("---\nsourceSession: s\n---\nbody\n"));
+        Assert.Equal("---\r\nreviewed: true\r\n---\r\n", Handoff.MarkReviewed("---\r\n---\r\n"));
+    }
+
+    [Theory]
+    [InlineData("no front matter\n")]
+    [InlineData("---\nreviewed: false\n")]
+    [InlineData("")]
+    public void MarkReviewed_WithoutFrontMatter_IsNull(string text)
+    {
+        Assert.Null(Handoff.MarkReviewed(text));
+    }
 }

@@ -569,7 +569,9 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
-| `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>)` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
+| `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>); type /handoff to continue in a fresh session` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
+| `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens are over this percent of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session. The fill must be over this value, so at `100` only a too-long rejection hands off. A profile without `contextWindow` never hands off this way. It is one global setting that applies to every profile. |
+| `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. A run that would hand off once more exits with code 1; `0` turns automatic handoff off, so the first one fails the run. `/handoff` never counts. |
 | `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. So `cd web && npm test -- --watch=false` matches `npm test`, and `npm testing` does not. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
@@ -655,8 +657,8 @@ Each event adds its own fields and acts on a deny and on additional context as f
 
 | Event | Extra fields | A deny | Additional context |
 |---|---|---|---|
-| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. A session started by [`/handoff`](#handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
-| `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt and the plan handoff prompt, not for slash commands or `Stop` continuations. | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
+| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. A session started by [`/handoff`](#handoff) or an [automatic handoff](#automatic-handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
+| `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt and the plan handoff prompt, not for slash commands, `Stop` continuations or the prompt that continues an [automatic handoff](#automatic-handoff). | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
 | `PreToolUse` | `tool_name`; `tool_input`, the arguments as a JSON object. | The call does not run, and its result is `tool call blocked: <reason>`, or `tool call blocked: Hook execution blocked` without a reason. | Appended to the tool result. |
 | `PostToolUse` | `tool_name`; `tool_input`, the arguments that ran; `tool_response`, the result after truncation and syntax feedback, before hook additions, sent as JSON when the text is a JSON object or array. | The tool has already run. The reason, or `Hook execution blocked`, is appended to its result, and for a successful `Skill` activation the combined result then starts with `tool call blocked: `. | Appended to the tool result. |
 | `Stop` | `stop_hook_active`: `false`, or `true` when the turn was itself a `Stop` continuation. | The turn continues: the reason, or `Stop hook continuation`, is sent as the next user prompt, at most `hooks.maxStopContinuations` times per prompt. | Added to that continuation's user message. A `Stop` result that does not block has its context dropped. |
@@ -919,7 +921,7 @@ blocked, after a turn that failed or was cancelled, or in one-shot runs.
 When the fill reaches `context.warnPercent` (default `60`), a second stderr line follows the meter:
 
 ```text
-warning: the context is 62% full (context.warnPercent is 60)
+warning: the context is 62% full (context.warnPercent is 60); type /handoff to continue in a fresh session
 ```
 
 It is printed once. It re-arms when the fill drops back below `context.warnPercent`, and for each new or resumed
@@ -927,19 +929,26 @@ session. A `/profile` switch that puts the fill below `context.warnPercent` re-a
 profile's `contextWindow` or, for an estimated fill, its prompt. The switch itself prints no meter or warning; a warning
 only ever follows a meter line. A profile without `contextWindow` never warns.
 
+When the provider rejects a prompt's request because the context is too long, the REPL prints the `Error: …` line and
+then `the context is too long for the model; type /handoff to continue in a fresh session` on stderr. Nothing more
+happens by itself: the REPL waits for your next input. CodeNinja recognizes the rejection by its text (`HTTP` errors and
+broken streams whose message contains, ignoring case, `context_length_exceeded`, `context length`, `context window`,
+`prompt is too long`, `too many tokens`, `token limit` or `max_new_tokens`).
+
 Only the main session's requests count: a sub-agent's requests never change the fill. After `/profile`, the last
 reported count stays and the new profile's window applies; after `/resume`, no count has been reported yet.
 
-Like `/diff`, all of this is for the terminal only: `/context`, the meter and the warning never enter the transcript,
+Like `/diff`, all of this is for the terminal only: `/context`, the meter, the warning and the offers never enter the transcript,
 the session file, a request, the diagnostics log or the model's context, and the system prompt and tools that are sent
 do not change.
 
 ### Handoff
 
 CodeNinja never summarizes or rewrites a session's history. When a long session's context fills up, `/handoff` in the
-interactive REPL carries what matters into a fresh session instead, through a file you can read and edit. `/handoff`
-takes no argument; with one it prints `Usage: /handoff` and does nothing else. In a session with no messages yet it
-prints `Nothing to hand off: this session has no messages yet.`
+interactive REPL carries what matters into a fresh session instead, through a file you can read and edit. One-shot
+runs do the same by themselves (see [Automatic handoff](#automatic-handoff)). `/handoff` takes no argument other than
+[`review <file>`](#reviewing-handoffs); anything else prints `Usage: /handoff, or /handoff review <file>` and does
+nothing else. In a session with no messages yet it prints `Nothing to hand off: this session has no messages yet.`
 
 `/handoff` writes `.agents/handoffs/<yyyyMMddTHHmmssZ>-<slug>.md` in the project root (UTC time; the slug is the
 original task's lowercase ASCII words joined by `-`, at most 40 characters, or `handoff` when it has none; a name that
@@ -1003,9 +1012,9 @@ The model writes `## Notes`: CodeNinja sends one request with the session's syst
 prompt asking for `### Decisions`, `### Dead ends` and `### Next steps`. The request carries the session's tools (so
 the cached prefix still matches) with `tool_choice: "none"`, so no tool runs; a call the model makes anyway gets
 `error: not executed`. No hook runs for it. The request and the answer stream like a turn and join the session's
-history, the only change `/handoff` makes to it. When the request fails, for example because the context is too full,
-the file is still written and its notes say `The model's notes are missing: <reason>`. Ctrl+C during `/handoff` cancels
-it: no file is written.
+history, the only change `/handoff` makes to it. When the request fails, the file is still written and its notes say
+`The model's notes are missing: <reason>`; when the provider rejected it as too long, the reason is `the context is too
+full for the model to write them`. Ctrl+C during `/handoff` cancels it: no file is written.
 
 Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 
@@ -1031,6 +1040,61 @@ writes does the REPL switch to the fresh session and release the old file, which
 shows its history as before, plus the notes request and its answer.
 
 The offer and the status lines are for the terminal only and never enter a transcript.
+
+#### Automatic handoff
+
+A one-shot run (`-p`) hands off by itself instead of failing at the context limit. After every model round whose tool
+calls all have their results, so the model would be called again, it checks the last provider-reported prompt tokens.
+When they are over `context.handoffPercent` (default `80`) of the profile's `contextWindow`, the run stops before the
+next request. The completed round stays in the session, and no `Stop` hook runs for the interrupted turn. A response
+without tool calls is the final answer: it is delivered, however full the context is. A turn the provider rejects as
+too long (see [Context](#context)) hands off the same way. Both apply to `Stop` hook continuation turns too.
+
+The automatic handoff writes the same file as `/handoff`, with `reviewed: false` in its front matter, and no offer. It
+skips the notes request when the handoff came from a rejection, or when the last prompt tokens already reach the
+`contextWindow`, since that request would carry the same history; the notes then say `The model's notes are missing:
+the context is too full for the model to write them`. The run then switches to a fresh session as `Y` does above: a
+new id, the `handoff` event in both session files, its own baseline and `SessionStart` with source `startup`. The fresh
+session runs this prompt, with the `mode` block, the handoff block and any `SessionStart` context in its user message:
+
+```text
+Continue the original task from the handoff above. When it is done, give your final answer.
+```
+
+No `UserPromptSubmit` hook and no skill hint run for it. The run then follows the usual rules: the last turn's answer
+goes to stdout and the exit code is 0, or 1 after a failure or a cancellation. In text mode, stderr shows
+`handoff: wrote <path>; continuing in session <new id>`; with `--output-format jsonl`, the stream has a
+[`handoff` event](docs/jsonl-output.md) instead, and the fresh session's tool calls keep their `toolCall` and
+`toolResult` events.
+
+One run hands off at most `context.maxHandoffs` (default `3`) times. One more would exit with code 1, without writing a
+file, and print `Error: the run reached context.maxHandoffs (<N>) and cannot hand off again` (in jsonl mode, the
+`error` event carries that message without `Error: `). A failure to write the file or to switch sessions ends the run
+with code 1 and the printed reason. Ctrl+C while the handoff gathers the files changed or waits for the notes cancels
+it: no file is written, no fresh session starts, and the run exits with code 1 (`Handoff cancelled.`). A Ctrl+C at any
+other point of the handoff (writing the file, recording the baseline, switching sessions or running `SessionStart`)
+exits the run with code 1 as `Exited on Ctrl+C.`, possibly after the file or the fresh session already exists.
+Interactive sessions never hand off by themselves, and `/handoff` never counts against the limit.
+
+#### Reviewing handoffs
+
+An automatic handoff happens while nobody watches, so its file says `reviewed: false`. Each interactive session lists
+these files first, before the start line, and again after a successful `/resume`:
+
+```text
+Unreviewed handoff: .agents/handoffs/20261005T130405Z-fix-login.md (/handoff review 20261005T130405Z-fix-login.md)
+```
+
+That is every `*.md` file directly in `.agents/handoffs/` whose front matter has `reviewed: false` (in any letter case),
+sorted by name; files that cannot be read are skipped. The list is for the terminal only.
+
+`/handoff review <file>` opens the file in `$VISUAL`, or else `$EDITOR`. `<file>` is a file name in
+`.agents/handoffs/`, or a project-relative or absolute path to a `.md` file directly in that folder; anything else
+prints `No handoff file <file> in .agents/handoffs.`. Once the editor exits successfully, CodeNinja reads the file
+again, sets its front matter to `reviewed: true` (adding the line when it is missing) and prints
+`Marked <path> reviewed.`; a file without front matter prints `<path> has no front matter; not marked reviewed.`.
+Without an editor it prints `Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export
+EDITOR=nano)`, and an editor that fails or is cancelled with Ctrl+C leaves the file unmarked.
 
 ### Tool output truncation
 

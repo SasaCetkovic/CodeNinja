@@ -75,6 +75,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private string? _pendingSessionStartContext;
     // The <cn-context kind="handoff"> block a session started by /handoff carries in its first user message (FR27).
     private string? _pendingHandoffContext;
+    // FR28: during a one-shot run, asked after each answered round whether to stop the turn for a handoff; null in the REPL.
+    private Func<bool>? _handOffAfterRound;
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
     private readonly ModeGate _gate;
@@ -589,6 +591,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
+        // FR28: handoffs written by unattended runs come first.
+        ShowUnreviewedHandoffs();
         _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(_currentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
@@ -713,10 +717,18 @@ public partial class Repl : IDisposable, IAsyncDisposable
             {
                 ShowContextMeter();
             }
+            else if (!result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error))
+            {
+                // FR28: TurnLoop has printed the error; only offer the handoff, never start one here.
+                _terminal.WriteError(ContextTooLongOffer);
+            }
         }
 
         return 0;
     }
+
+    /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
+    public const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
 
     /// <summary>
     /// Whether <paramref name="input"/> is a built-in command that reads nothing the background load builds (no prefix,
@@ -898,8 +910,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// FR26: after an interactive prompt's post-turn path, one meter line on stderr and, with a window, the warning when
-    /// the fill crosses <c>context.warnPercent</c>. Display-only (NFR18): never in the transcript, the session file, a
-    /// request or a diagnostics record.
+    /// the fill crosses <c>context.warnPercent</c>, which offers <c>/handoff</c> (FR28). Display-only (NFR18): never in
+    /// the transcript, the session file, a request or a diagnostics record.
     /// </summary>
     private void ShowContextMeter()
     {
@@ -931,7 +943,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// units to <see cref="SessionStore"/>.
     /// Returns 0 on success (with the final answer delivered to stdout via terminal) or 1 on turn failure/cancellation.
     /// With <c>--output-format jsonl</c>, the event stream starts here and ends with exactly one <c>result</c> or
-    /// <c>error</c>, also when an exception escapes.
+    /// <c>error</c>, also when an exception escapes. A run whose context fills up hands off to a fresh session and
+    /// continues there (FR28); the stream's tool events follow it.
     /// </summary>
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
@@ -941,7 +954,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var jsonLines = JsonLines;
         if (jsonLines == null)
         {
-            return await RunOneShotCoreAsync(trimmedPrompt, null, cancellationToken).ConfigureAwait(false);
+            return await RunOneShotCoreAsync(trimmedPrompt, null, onSessionSwitched: null, cancellationToken).ConfigureAwait(false);
         }
 
         jsonLines.Start(_session.SessionId, _profileName, _requestedMode);
@@ -950,9 +963,20 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var invoker = _toolInvoker;
         invoker.CallStarted += onStarted;
         invoker.CallCompleted += onCompleted;
+
+        // A handoff binds a fresh session with its own tool invoker; the stream moves to it.
+        void FollowToolInvoker()
+        {
+            invoker.CallStarted -= onStarted;
+            invoker.CallCompleted -= onCompleted;
+            invoker = _toolInvoker;
+            invoker.CallStarted += onStarted;
+            invoker.CallCompleted += onCompleted;
+        }
+
         try
         {
-            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, cancellationToken).ConfigureAwait(false);
+            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, FollowToolInvoker, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -968,7 +992,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
     }
 
-    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines,
+    /// <summary>
+    /// The one-shot run: the prompt's turn and its Stop hooks, then, while a turn stops for a handoff or fails as too
+    /// long, an automatic handoff (at most <c>context.maxHandoffs</c>) and <see cref="Handoff.ContinuePrompt"/> in the
+    /// fresh session, which follows the same rules (FR28). The last turn's answer is delivered.
+    /// </summary>
+    /// <param name="onSessionSwitched">Called after each handoff, once the fresh session is bound.</param>
+    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines, Action? onSessionSwitched,
         CancellationToken cancellationToken)
     {
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
@@ -981,12 +1011,69 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
 
         string? skillHint = await SkillHintAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
+        string prompt = trimmedPrompt;
         var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
-        var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
-        var result = await turnLoop.RunTurnAsync(trimmedPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+        int maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
+        int handoffs = 0;
+        TurnResult result;
+        // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff.
+        _handOffAfterRound = IsOverHandoffPercent;
+        try
+        {
+            while (true)
+            {
+                var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker, _handOffAfterRound);
+                result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
 
-        result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
+                result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
+
+                bool tooLong = !result.IsSuccess && !result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error);
+                if (!result.IsHandedOff && !tooLong)
+                {
+                    break;
+                }
+
+                if (handoffs >= maxHandoffs)
+                {
+                    string message = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"the run reached context.maxHandoffs ({maxHandoffs}) and cannot hand off again");
+                    _terminal.WriteError("Error: " + message);
+                    jsonLines?.Error(message, cancelled: false);
+                    return 1;
+                }
+                handoffs++;
+
+                if (tooLong)
+                {
+                    // Text the rejected response streamed was never committed, so it gets no assistant event.
+                    jsonLines?.ResponseDiscarded();
+                }
+
+                // The notes request carries the same transcript, so it is skipped when the context is already full.
+                var outcome = await AutoHandoffAsync(skipNotes: tooLong || IsContextFull(), jsonLines, cancellationToken)
+                    .ConfigureAwait(false);
+                if (outcome.Cancelled)
+                {
+                    jsonLines?.Error("Handoff cancelled.", cancelled: true);
+                    return 1;
+                }
+                if (!outcome.Continued)
+                {
+                    jsonLines?.Error(outcome.Failure ?? "Handoff failed.", cancelled: false);
+                    return 1;
+                }
+
+                onSessionSwitched?.Invoke();
+                // No UserPromptSubmit hook and no skill hint: the blocks are the mode, the handoff and SessionStart's.
+                prompt = Handoff.ContinuePrompt;
+                contextBlocks = PrepareTurnContextBlocks();
+            }
+        }
+        finally
+        {
+            _handOffAfterRound = null;
+        }
 
         if (result.IsSuccess)
         {
@@ -1013,6 +1100,21 @@ public partial class Repl : IDisposable, IAsyncDisposable
             cancelled: result.IsCancelled);
         return 1;
     }
+
+    /// <summary>The effective <c>context.handoffPercent</c>: the setting, or its default.</summary>
+    private int HandoffPercent => _settings.Context?.HandoffPercent ?? ContextSettings.DefaultHandoffPercent;
+
+    /// <summary>
+    /// FR28: whether the last provider-reported prompt tokens are over <c>context.handoffPercent</c> of the current
+    /// profile's <c>contextWindow</c>; false without a window or a report.
+    /// </summary>
+    private bool IsOverHandoffPercent() =>
+        _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens &&
+        tokens * 100 > (long)HandoffPercent * window;
+
+    /// <summary>Whether the last provider-reported prompt tokens already fill the current profile's <c>contextWindow</c>.</summary>
+    private bool IsContextFull() =>
+        _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens && tokens >= window;
 
     /// <summary>The one-shot event stream with <c>--output-format jsonl</c>; null in text mode and in the REPL.</summary>
     private JsonLinesOutput? JsonLines => (_terminal as OneShotTerminal)?.JsonLines;
@@ -1175,7 +1277,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 ? HookModels.EscapeContextTags(stopResult.Reason)
                 : "Stop hook continuation";
 
-            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker);
+            var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker, _handOffAfterRound);
             // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
             // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
             var contextBlocks = BeginTurn().ToList();
@@ -1658,9 +1760,14 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 return false;
 
             case "/handoff":
+                if (parts.Length == 3 && string.Equals(parts[1], "review", StringComparison.OrdinalIgnoreCase))
+                {
+                    ReviewHandoff(parts[2]);
+                    return false;
+                }
                 if (parts.Length > 1)
                 {
-                    _terminal.WriteLine("Usage: /handoff");
+                    _terminal.WriteLine(HandoffUsage);
                     return false;
                 }
 
@@ -1669,7 +1776,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             case "/resume":
                 string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
-                await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null, cancellationToken: cancellationToken).ConfigureAwait(false))
+                {
+                    ShowUnreviewedHandoffs();
+                }
                 return false;
 
             default:
@@ -2249,6 +2359,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
         _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
+        _terminal.WriteLine("                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed");
         _terminal.WriteLine("  /edit                 Write a multi-line prompt in $VISUAL or $EDITOR");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");

@@ -820,6 +820,22 @@ public static class SettingsLoader
                         throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
                     }
                     break;
+                case "handoffpercent":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int handoffPercent) ||
+                        handoffPercent < 1 || handoffPercent > 100)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
+                    }
+                    break;
+                case "maxhandoffs":
+                    if (property.Value.ValueKind != JsonValueKind.Number ||
+                        !property.Value.TryGetInt32(out int maxHandoffs) ||
+                        maxHandoffs < 0 || maxHandoffs > 100)
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 0 to 100 for key '{key}'");
+                    }
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
             }
@@ -1591,7 +1607,10 @@ public static class SettingsLoader
     {
         if (lower == null) return higher;
         if (higher == null) return lower;
-        return new ContextSettings(WarnPercent: higher.WarnPercent ?? lower.WarnPercent);
+        return new ContextSettings(
+            WarnPercent: higher.WarnPercent ?? lower.WarnPercent,
+            HandoffPercent: higher.HandoffPercent ?? lower.HandoffPercent,
+            MaxHandoffs: higher.MaxHandoffs ?? lower.MaxHandoffs);
     }
 
     private static HandoffSettings? MergeHandoff(HandoffSettings? lower, HandoffSettings? higher)

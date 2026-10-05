@@ -164,11 +164,11 @@ public sealed class ContextCliTests : IDisposable
         Assert.Equal(
         [
             "context 42% · 42k / 100k",
-            "warning: the context is 42% full (context.warnPercent is 40)",
+            "warning: the context is 42% full (context.warnPercent is 40); type /handoff to continue in a fresh session",
             "context 45% · 45k / 100k",
             "context 30% · 30k / 100k",
             "context 41% · 41k / 100k",
-            "warning: the context is 41% full (context.warnPercent is 40)"
+            "warning: the context is 41% full (context.warnPercent is 40); type /handoff to continue in a fresh session"
         ], ContextLines(result.Stderr));
     }
 
@@ -185,9 +185,9 @@ public sealed class ContextCliTests : IDisposable
         Assert.Equal(
         [
             "context 70% · 70k / 100k",
-            "warning: the context is 70% full (context.warnPercent is 60)",
+            "warning: the context is 70% full (context.warnPercent is 60); type /handoff to continue in a fresh session",
             "context 75% · 150k / 200k",
-            "warning: the context is 75% full (context.warnPercent is 60)"
+            "warning: the context is 75% full (context.warnPercent is 60); type /handoff to continue in a fresh session"
         ], ContextLines(result.Stderr));
         var stdout = Lines(result.Stdout);
         Assert.Contains("Switched to profile 'wide' for the next turn.", stdout);
@@ -221,7 +221,7 @@ public sealed class ContextCliTests : IDisposable
         var result = Run("hi", "/context", "again", "/context", "/exit");
 
         Assert.Contains("context 42% · 54k / 128k", Lines(result.Stderr));
-        Assert.Contains("warning: the context is 42% full (context.warnPercent is 40)", Lines(result.Stderr));
+        Assert.Contains("warning: the context is 42% full (context.warnPercent is 40); type /handoff to continue in a fresh session", Lines(result.Stderr));
         Assert.Contains("Context window of profile 't': 128,000 tokens", Lines(result.Stdout));
 
         string sessionPath = SessionStore.FindLatest(SessionPaths.GetSessionFolder(Project, StateHome), null)!;

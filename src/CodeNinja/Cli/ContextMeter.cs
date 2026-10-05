@@ -33,8 +33,7 @@ public sealed record ContextFill(long Tokens, bool Estimated, int? Window)
 
 /// <summary>
 /// The context meter line printed on stderr after each interactive prompt, its compact token format, and the warning
-/// line. Story 13.3 reuses the fill, <see cref="ContextWarningLatch"/> and <see cref="WarningLine"/> with
-/// <c>context.handoffPercent</c>.
+/// line with its <c>/handoff</c> offer.
 /// </summary>
 public static class ContextMeter
 {
@@ -80,17 +79,22 @@ public static class ContextMeter
         return fill.Estimated ? line + " (estimate)" : line;
     }
 
+    /// <summary>What the warning line ends with: the offer to hand off (FR28).</summary>
+    public const string HandoffOfferSuffix = "; type /handoff to continue in a fresh session";
+
     /// <summary>
-    /// The warning line: <c>warning: the context is &lt;percent&gt;% full (&lt;settingKey&gt; is &lt;threshold&gt;)</c>.
+    /// The warning line: <c>warning: the context is &lt;percent&gt;% full (&lt;settingKey&gt; is &lt;threshold&gt;)</c>
+    /// followed by <see cref="HandoffOfferSuffix"/>.
     /// </summary>
     public static string WarningLine(long percent, int threshold, string settingKey = WarnPercentKey) =>
-        string.Create(CultureInfo.InvariantCulture, $"warning: the context is {percent}% full ({settingKey} is {threshold})");
+        string.Create(CultureInfo.InvariantCulture,
+            $"warning: the context is {percent}% full ({settingKey} is {threshold}){HandoffOfferSuffix}");
 }
 
 /// <summary>
 /// Warns once each time the fill crosses a threshold: it starts armed, a fill at or above the threshold while armed
 /// warns and disarms it, and a fill below the threshold re-arms it. It takes any threshold, so one latch per setting
-/// (<c>context.warnPercent</c>, later <c>context.handoffPercent</c>). The REPL's prompt loop evaluates each fill; the
+/// (<c>context.warnPercent</c>). The REPL's prompt loop evaluates each fill; the
 /// REPL also calls <see cref="Rearm"/> for a resumed session and after a <c>/profile</c> switch that puts the fill below
 /// the threshold (through the new profile's window or, for an estimated fill, its prompt), never warning there.
 /// </summary>
