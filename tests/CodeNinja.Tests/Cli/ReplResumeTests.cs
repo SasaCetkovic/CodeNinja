@@ -102,12 +102,15 @@ public sealed class ReplResumeTests : IDisposable
         },
         Tools: new ToolSettings(MaxIterations: 5));
 
+    private static readonly ConsoleKeyInfo Enter = new('\r', ConsoleKey.Enter, false, false, false);
+    private static readonly ConsoleKeyInfo Esc = new('\u001b', ConsoleKey.Escape, false, false, false);
+
     private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null,
-        PromptLibrary? prompts = null)
+        PromptLibrary? prompts = null, ConsoleTerminal? terminal = null)
     {
         settings ??= CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles![profile],
-            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
+            terminal ?? new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             p => new ChatCompletionsClient(new HttpClient(handler), p),
             sessionFolder: sessionFolder ?? _sessionFolder,
             profileName: profile,
@@ -1213,6 +1216,48 @@ public sealed class ReplResumeTests : IDisposable
         Assert.False(repl.Resume("abc", null));
 
         Assert.Contains("session not found: abc", stderr.ToString());
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
+    [Theory]
+    [InlineData("a\u001b\u202e", "session not found: a__")]
+    [InlineData("a\u001b\nb", "session not found: a_ b")]
+    public void Resume_IdWithControlAndFormatCharacters_EchoesASafeId(string id, string expected)
+    {
+        var stderr = new StringWriter();
+        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        string sessionBefore = repl.Session.SessionId;
+
+        Assert.False(repl.Resume(id, null));
+
+        string line = Assert.Single(stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')), l => l.Length > 0);
+        Assert.Equal(expected, line);
+        McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Equal(sessionBefore, repl.Session.SessionId);
+    }
+
+    [Fact]
+    public async Task SlashResume_PastedIdWithAFormatCharacterAndALineBreak_EchoesASafeIdOnOneLine()
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var handler = new ScriptedHandler();
+        var keys = new Queue<ConsoleKeyInfo>(new object[] { Esc, "[200~/resume a\u202e\nb", Esc, "[201~", Enter, "/exit", Enter }
+            .SelectMany(k => k is string text ? text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false)) : [(ConsoleKeyInfo)k]));
+        var terminal = new ConsoleTerminal(new StringReader(""), stdout, stderr, onExit: _ => { }, width: 80,
+            readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"),
+            keyAvailable: () => keys.Count > 0);
+        using var repl = CreateRepl(handler, "", terminal: terminal);
+        string sessionBefore = repl.Session.SessionId;
+
+        await repl.RunAsync();
+
+        string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
+        Assert.Equal("session not found: a_ b", Assert.Single(errLines, l => l.Contains("session not found", StringComparison.Ordinal)));
+        Assert.DoesNotContain("b", errLines);
+        foreach (string line in errLines)
+            McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Empty(handler.Bodies);
         Assert.Equal(sessionBefore, repl.Session.SessionId);
     }
 

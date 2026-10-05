@@ -1784,7 +1784,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             default:
                 // Unknown command prints /help's list without sending anything to the model (AC)
-                _terminal.WriteLine($"Unknown command: {command}");
+                _terminal.WriteLine($"Unknown command: {DisplayText.Safe(command)}");
                 PrintHelp();
                 return false;
         }
@@ -1893,7 +1893,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             if (!Guid.TryParse(id, out var parsedId) ||
                 !File.Exists(path = SessionStore.PathFor(_sessionFolder, parsedId.ToString())))
             {
-                _terminal.WriteError($"session not found: {id}");
+                _terminal.WriteError($"session not found: {DisplayText.Safe(id)}");
                 return false;
             }
         }

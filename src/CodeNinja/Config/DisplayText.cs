@@ -24,10 +24,12 @@ namespace CodeNinja.Config;
 /// list</c> and <c>--list-profiles</c>): profile names, model ids, endpoints, the other profile strings, and
 /// <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the project root in the
 /// <c>CodeNinja initialized for repository:</c> startup line; to the session id, read from the session file's header,
-/// in the <c>Resumed session</c> line; to the child id in every sub-agent <c>Agent &lt;id&gt;:</c> status line and the
-/// model-written description in its <c>started:</c> line, in the REPL and in one-shot runs; to the header
-/// <c>schema</c>, line type and message role that the <c>session file corrupt:</c> resume error quotes from the session
-/// file, and to the exception text after that error's <c>unreadable message:</c>; to every tool activity call line
+/// in the <c>Resumed session</c> line; to the user-typed id in the <c>session not found:</c> error of
+/// <c>/resume</c> and <c>--resume</c>; to the command word in the REPL's <c>Unknown command:</c> line; to
+/// the child id in every sub-agent <c>Agent &lt;id&gt;:</c> status line and the model-written description
+/// in its <c>started:</c> line, in the REPL and in one-shot runs; to the header <c>schema</c>, line type
+/// and message role that the <c>session file corrupt:</c> resume error quotes from the session file, and
+/// to the exception text after that error's <c>unreadable message:</c>; to every tool activity call line
 /// and outcome line (<c>ToolActivityRenderer</c>, FR21), before it is cut to the terminal width; and, for prompt files
 /// (FR23, FR24), to the paths and reasons in the seeding warnings (<c>warning: cannot write prompt folder</c>,
 /// <c>cannot lock prompt folder</c>, <c>cannot write prompt</c> and <c>cannot write prompt manifest</c>) of sessions and

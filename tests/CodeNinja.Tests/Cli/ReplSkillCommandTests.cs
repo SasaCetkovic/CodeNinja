@@ -7,6 +7,7 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Skills;
+using CodeNinja.Tests.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
@@ -238,6 +239,44 @@ public sealed class ReplSkillCommandTests : IDisposable
         string stdout = output.ToString();
         Assert.Contains("Unknown command: /zzz" + Environment.NewLine, stdout);
         Assert.DoesNotContain("Unknown command: /zzz" + Environment.NewLine + "x", stdout);
+        Assert.Contains("Available commands:", stdout);
+    }
+
+    [Fact]
+    public async Task AnUnknownCommandWithControlAndFormatCharactersEchoesASafeWord()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "/zz\u001b\u202e\n/exit\n", output, errors);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        string stdout = output.ToString();
+        string line = Assert.Single(stdout.Split('\n').Select(l => l.TrimEnd('\r')), l => l.Contains("Unknown command:", StringComparison.Ordinal));
+        Assert.EndsWith("Unknown command: /zz__", line);
+        McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Contains("Available commands:", stdout);
+    }
+
+    [Fact]
+    public async Task APastedUnknownCommandWithAFormatCharacterAndALineBreakEchoesASafeWordOnOneLine()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        var errors = new StringWriter();
+        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/zz\u202e\nx", output, errors));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        string stdout = output.ToString();
+        string line = Assert.Single(stdout.Split('\n').Select(l => l.TrimEnd('\r')), l => l.Contains("Unknown command:", StringComparison.Ordinal));
+        // The line editor's own escapes may precede the reply on the same line; the reply itself must be safe.
+        string reply = line[line.IndexOf("Unknown command:", StringComparison.Ordinal)..];
+        Assert.Equal("Unknown command: /zz_", reply);
+        McpSettingsTests.AssertSafeLabelText(reply);
         Assert.Contains("Available commands:", stdout);
     }
 
