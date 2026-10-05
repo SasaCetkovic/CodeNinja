@@ -1508,7 +1508,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             default:
                 // Unknown command prints /help's list without sending anything to the model (AC)
-                _terminal.WriteLine($"Unknown command: {DisplayText.Safe(command)}");
+                _terminal.WriteLine($"Unknown command: {DisplayText.Safe(parts[0])}");
                 PrintHelp();
                 return false;
         }

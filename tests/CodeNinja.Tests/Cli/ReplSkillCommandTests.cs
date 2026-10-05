@@ -261,6 +261,51 @@ public sealed class ReplSkillCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task AMixedCaseUnknownCommandIsEchoedAsTyped()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        using var repl = Create(handler, "/ZZ\n/exit\n", output, new StringWriter());
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        Assert.Contains("Unknown command: /ZZ" + Environment.NewLine, output.ToString());
+        Assert.Contains("Available commands:", output.ToString());
+    }
+
+    [Fact]
+    public async Task AMixedCaseKnownCommandStillRuns()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        using var repl = Create(handler, "/HELP\n/exit\n", output, new StringWriter());
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        Assert.DoesNotContain("Unknown command:", output.ToString());
+        Assert.Contains("Available commands:", output.ToString());
+    }
+
+    [Fact]
+    public async Task AMixedCaseUnknownCommandWithControlAndFormatCharactersEchoesASafeWordAsTyped()
+    {
+        var handler = new Handler();
+        var output = new StringWriter();
+        using var repl = Create(handler, "/Zz\u001b\u202e\n/exit\n", output, new StringWriter());
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Empty(handler.Requests);
+        string stdout = output.ToString();
+        string line = Assert.Single(stdout.Split('\n').Select(l => l.TrimEnd('\r')), l => l.Contains("Unknown command:", StringComparison.Ordinal));
+        Assert.EndsWith("Unknown command: /Zz__", line);
+        McpSettingsTests.AssertSafeLabelText(line);
+        Assert.Contains("Available commands:", stdout);
+    }
+
+    [Fact]
     public async Task APastedUnknownCommandWithAFormatCharacterAndALineBreakEchoesASafeWordOnOneLine()
     {
         var handler = new Handler();

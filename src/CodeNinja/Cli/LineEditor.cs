@@ -60,8 +60,10 @@ public enum LineEditorOutcome
 /// <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
 /// that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
 /// every other control character is dropped, and the block is inserted at the cursor, with one redraw, when the end
-/// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c> and a tab as a
-/// space, and no list is shown while the text holds a line break.
+/// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c>, a tab as a
+/// space and a Format character that does not join a grapheme cluster (a bidi control such as U+202E, for example) as
+/// <c>_</c>, one per UTF-16 unit; the submitted line keeps them all. No list is shown while the text holds a line
+/// break.
 /// </para>
 /// </remarks>
 public sealed class LineEditor
@@ -357,7 +359,9 @@ public sealed class LineEditor
 
     /// <summary>
     /// The UTF-16 length from the last grapheme cluster boundary of the whole line before <paramref name="index"/> to
-    /// it; 0 at the start. The boundaries are those <see cref="Scroll"/> uses, found by walking the line from its start.
+    /// it; 0 at the start. The boundaries are the line's own, found by walking the line from its start.
+    /// <see cref="Scroll"/> walks the displayed line instead, whose clusters can differ (a <c>_</c> placeholder can
+    /// join a following combining mark); it already handles a cursor inside a displayed cluster.
     /// </summary>
     private int ClusterLengthBefore(int index)
     {
@@ -505,10 +509,41 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    /// The line as the row shows it: a line break as <c>↵</c> and a tab as a space, so the terminal gets neither. Each
-    /// stays one UTF-16 unit, so indices into the line are indices into this.
+    /// The line as the row shows it: a line break as <c>↵</c>, a tab as a space and a Format character that does not
+    /// join a grapheme cluster (<see cref="JoinsCluster"/>; a bidi control, for example) as one <c>_</c> per UTF-16
+    /// unit, so the terminal gets none of them. The result has the line's length, so indices into the line are indices
+    /// into this.
     /// </summary>
-    private static string Displayed(string text) => text.Replace('\n', '↵').Replace('\t', ' ');
+    private static string Displayed(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        for (int i = 0; i < text.Length;)
+        {
+            int length = char.IsSurrogatePair(text, i) ? 2 : 1;
+            char c = text[i];
+            if (c == '\n')
+                builder.Append('↵');
+            else if (c == '\t')
+                builder.Append(' ');
+            else if (CharUnicodeInfo.GetUnicodeCategory(text, i) == UnicodeCategory.Format && !JoinsCluster(char.ConvertToUtf32(text, i)))
+                builder.Append('_', length);
+            else
+                builder.Append(text, i, length);
+            i += length;
+        }
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Whether a Format character joins a neighbouring character into one grapheme cluster (UAX #29 Extend, ZWJ or
+    /// Prepend), so the row keeps it: ZWNJ, ZWJ, the emoji tag characters and the Prepend number signs. The list is the
+    /// Format (Cf) characters with Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29
+    /// GraphemeBreakProperty); <c>LineEditorTests.TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster</c>
+    /// checks it against the runtime's <see cref="StringInfo"/>.
+    /// </summary>
+    private static bool JoinsCluster(int scalar) => scalar is 0x200C or 0x200D
+        or (>= 0xE0020 and <= 0xE007F)
+        or (>= 0x0600 and <= 0x0605) or 0x06DD or 0x070F or 0x0890 or 0x0891 or 0x08E2 or 0x110BD or 0x110CD;
 
     /// <summary>
     /// Moves <see cref="_scroll"/>, the text index where the visible input starts, so that the cursor is within

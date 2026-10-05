@@ -190,7 +190,7 @@ public static class CommandLineBuilder
                     string? modeText = parseResult.GetValue(modeOption);
                     if (!AgentModes.TryParse(modeText, out var parsedMode))
                     {
-                        Console.Error.WriteLine($"Unknown mode '{modeText}'; must be ask, plan or edit");
+                        Console.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
                         return 2;
                     }
                     mode = parsedMode;

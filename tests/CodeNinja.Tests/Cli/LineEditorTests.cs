@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using CodeNinja.Cli;
 using CodeNinja.Config;
@@ -734,6 +735,71 @@ public sealed class LineEditorTests : IDisposable
         run.Pause();
         // "> a↵b c" with the cursor before c.
         Assert.Equal(6, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheRowShowsBidiControlsAsPlaceholders()
+    {
+        var typed = Keys(null, "a\u202eb\u2066c", Enter);
+        Assert.Equal("a\u202eb\u2066c", typed.Read().Line);
+        Assert.Equal("a_b_c", LastRow(typed.Output.ToString()));
+        Assert.DoesNotContain('\u202e', typed.Output.ToString());
+        Assert.DoesNotContain('\u2066', typed.Output.ToString());
+
+        var pasted = PasteKeys(null, Paste("a\u202eb\u2066c"), Enter);
+        Assert.Equal("a\u202eb\u2066c", pasted.Read().Line);
+        Assert.Equal("a_b_c", LastRow(pasted.Output.ToString()));
+        Assert.DoesNotContain('\u202e', pasted.Output.ToString());
+        Assert.DoesNotContain('\u2066', pasted.Output.ToString());
+    }
+
+    [Fact]
+    public void TheCursorColumnCountsABidiPlaceholder()
+    {
+        var run = Keys(null, "a\u202eb", Left);
+        var editor = run.Pause();
+        Assert.Equal(("a\u202eb", 2), (editor.Text, editor.Cursor));
+        // "> a_" before the cursor.
+        Assert.Equal(4, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheRowKeepsTheJoinersOfEmojiSequences()
+    {
+        const string family = "\U0001F468\u200d\U0001F469";
+        const string flag = "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F";
+        foreach (string text in new[] { family, flag })
+        {
+            var run = PasteKeys(null, Paste(text), Enter);
+            Assert.Equal(text, run.Read().Line);
+            Assert.Equal(text, LastRow(run.Output.ToString()));
+        }
+    }
+
+    [Fact]
+    public void TheRowShowsASupplementaryFormatCharacterAsOnePlaceholderPerUnit()
+    {
+        var run = PasteKeys(null, Paste("a\U000E0001b"), Enter);
+        Assert.Equal("a\U000E0001b", run.Read().Line);
+        Assert.Equal("a__b", LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster()
+    {
+        for (int scalar = 0; scalar <= 0x10FFFF; scalar++)
+        {
+            if (scalar is >= 0xD800 and <= 0xDFFF) continue;
+            string c = char.ConvertFromUtf32(scalar);
+            if (CharUnicodeInfo.GetUnicodeCategory(c, 0) != UnicodeCategory.Format) continue;
+
+            bool joins = StringInfo.GetNextTextElementLength("a" + c) > 1
+                || StringInfo.GetNextTextElementLength(c + "a") > c.Length;
+            var run = PasteKeys(null, Paste("a" + c + "a"), Enter);
+            Assert.Equal("a" + c + "a", run.Read().Line);
+            string expected = "a" + (joins ? c : new string('_', c.Length)) + "a";
+            Assert.True(expected == LastRow(run.Output.ToString()), $"U+{scalar:X4}");
+        }
     }
 
     [Fact]

@@ -292,6 +292,18 @@ public sealed class CommandLineOneShotTests : IDisposable
         Assert.Contains("Unknown mode 'foo'; must be ask, plan or edit", stderr);
     }
 
+    [Fact]
+    public void OneShot_UnknownModeWithControlAndFormatCharacters_EchoesASafeValue()
+    {
+        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "x\u001b[2J\u202e");
+
+        Assert.Equal(2, exitCode);
+        Assert.Empty(stdout);
+        Assert.Contains("Unknown mode 'x_[2J_'; must be ask, plan or edit", stderr);
+        Assert.DoesNotContain('\u001b', stderr);
+        Assert.DoesNotContain('\u202e', stderr);
+    }
+
     private static async IAsyncEnumerable<ChatResponseUpdate> WriteThenAnswer(IEnumerable<ChatMessage> messages, string filePath)
     {
         await Task.Yield();
