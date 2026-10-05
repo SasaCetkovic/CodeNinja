@@ -14,8 +14,8 @@ public sealed record HandoffCommand(string Command, string Outcome, string Outpu
 
 /// <summary>
 /// The facts of a handoff the harness takes from a transcript (FR27): the original task, every model <c>Bash</c> call,
-/// the latest one that ran a test command (null when none did) and the active plan's project-relative path (null when
-/// there is none).
+/// the latest one that ran a test command (null when none did; a call that was blocked or not executed did not run)
+/// and the active plan's project-relative path (null when there is none).
 /// </summary>
 public sealed record HandoffFacts(string OriginalTask, IReadOnlyList<HandoffCommand> Commands, HandoffCommand? LatestTest,
     string? ActivePlan);
@@ -117,7 +117,7 @@ public static class Handoff
                         string command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
                         var ran = Command(command, result, readSpill);
                         commands.Add(ran);
-                        if (testCommands.Any(entry => MatchesTestCommand(command, entry)))
+                        if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry)))
                         {
                             latestTest = ran;
                         }
@@ -261,6 +261,10 @@ public static class Handoff
     /// <summary>Whether a <c>Write</c> or <c>Edit</c> result reports success.</summary>
     private static bool Succeeded(string result) =>
         !result.StartsWith("error:", StringComparison.Ordinal) && !result.StartsWith("tool call blocked:", StringComparison.Ordinal);
+
+    /// <summary>Whether a <c>Bash</c> result shows the command ran: it was not blocked and was not left unexecuted.</summary>
+    private static bool Ran(string result) =>
+        !result.StartsWith("tool call blocked:", StringComparison.Ordinal) && result != TurnLoop.NotExecutedResult;
 
     /// <summary>The project-relative path of <paramref name="filePath"/> when it is inside <c>.agents/plans/</c>, else null.</summary>
     private static string? PlanPath(string projectRoot, string? filePath)

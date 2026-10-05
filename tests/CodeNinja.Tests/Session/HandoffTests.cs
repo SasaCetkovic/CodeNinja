@@ -12,6 +12,10 @@ namespace CodeNinja.Tests.Session;
 /// </summary>
 public sealed class HandoffTests : IDisposable
 {
+    /// <summary>What <c>RepeatedCallGuard.BlockText(3)</c> returns for a stopped repeat.</summary>
+    private const string StoppedRepeat =
+        "tool call blocked: this exact call (same tool, same arguments) already ran 3 times in a row with no change, so it was not run again. Try a different approach.";
+
     private readonly string _root = Directory.CreateTempSubdirectory("cn-handoff-unit-").FullName;
     private int _nextCall;
 
@@ -142,6 +146,86 @@ public sealed class HandoffTests : IDisposable
 
         Assert.Equal("make check", Facts(transcript, ["make check"]).LatestTest!.Command);
         Assert.Null(Facts(transcript, []).LatestTest);
+    }
+
+    [Fact]
+    public void LatestTest_SkipsACallStoppedAsARepeat_ButCommandsKeepsIt()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("dotnet test", "PASS\nexit code: 0"),
+            .. Bash("dotnet test", "PASS\nexit code: 0"),
+            .. Bash("dotnet test", "PASS\nexit code: 0"),
+            .. Bash("dotnet test", StoppedRepeat)
+        ]);
+
+        Assert.Same(facts.Commands[2], facts.LatestTest);
+        Assert.Equal("exit code 0", facts.LatestTest!.Outcome);
+        Assert.Equal("PASS", Handoff.Tail(facts.LatestTest.Output));
+        Assert.Equal(4, facts.Commands.Count);
+        Assert.Equal(StoppedRepeat, facts.Commands[3].Outcome);
+
+        string text = Handoff.Render("s", DateTime.UtcNow, facts, "None.", "notes", null);
+        Assert.Contains($"- `dotnet test` ({StoppedRepeat})\n\n## Latest test output\n", text);
+        Assert.Contains("## Latest test output\n\n`dotnet test` (exit code 0)\n\n```text\nPASS\n```\n\n## Active plan", text);
+    }
+
+    [Fact]
+    public void LatestTest_SkipsACallTheModeGateBlocked()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("dotnet test", "Failed a\nexit code: 1"),
+            .. Bash("npm test", "tool call blocked: not available in ask mode: Bash runs only read-only commands starting with " +
+                "one of: ls, cat (without $(, backticks, or unquoted ; | & > < or newlines)")
+        ]);
+
+        Assert.Equal("dotnet test", facts.LatestTest!.Command);
+        Assert.Equal("exit code 1", facts.LatestTest.Outcome);
+    }
+
+    [Fact]
+    public void LatestTest_SkipsAHookBlockAndANotExecutedCall()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("pytest", "1 passed\nexit code: 0"),
+            .. Bash("npm test", "tool call blocked: tests are frozen"),
+            .. Bash("dotnet test", TurnLoop.NotExecutedResult)
+        ]);
+
+        Assert.Equal("pytest", facts.LatestTest!.Command);
+        Assert.Equal(3, facts.Commands.Count);
+        Assert.Equal(TurnLoop.NotExecutedResult, facts.Commands[2].Outcome);
+    }
+
+    [Fact]
+    public void LatestTest_IsNull_WhenNoMatchingCallRan()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("git status", "clean\nexit code: 0"),
+            .. Bash("npm test", "tool call blocked: not available in ask mode"),
+            .. Bash("dotnet test", TurnLoop.NotExecutedResult)
+        ]);
+
+        Assert.Null(facts.LatestTest);
+        Assert.Equal(3, facts.Commands.Count);
+        Assert.Contains("## Latest test output\n\nNo test command was run.\n",
+            Handoff.Render("s", DateTime.UtcNow, facts, "None.", "notes", null));
+    }
+
+    [Fact]
+    public void LatestTest_CountsACallThatRanAndTimedOut()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("dotnet test", "PASS\nexit code: 0"),
+            .. Bash("dotnet test --no-build", "error: timed out after 120s\npartial output")
+        ]);
+
+        Assert.Equal("dotnet test --no-build", facts.LatestTest!.Command);
+        Assert.Equal("error: timed out after 120s", facts.LatestTest.Outcome);
     }
 
     [Fact]
