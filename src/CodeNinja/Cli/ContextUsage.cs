@@ -163,7 +163,7 @@ public static class ContextUsage
     /// The <c>/context</c> lines: a header naming the profile and its window (or that it has none), one row per part
     /// (label, <c>~</c> count and, with a window, the share), the total row with its source, and the footer explaining
     /// <c>~</c>. Counts are invariant <c>N0</c>; shares have one decimal, rounded down like the meter's percent.
-    /// Columns are aligned, separated by two spaces.
+    /// Columns are aligned by display width (<see cref="DisplayWidth"/>), separated by two spaces.
     /// </summary>
     public static IReadOnlyList<string> FormatLines(string profileName, IReadOnlyList<ContextPart> parts, ContextFill fill)
     {
@@ -184,15 +184,15 @@ public static class ContextUsage
             .Append((Label: TotalLabel, Count: (fill.Estimated ? "~" : "") + Count(fill.Tokens), Share: Share(fill.Tokens, window),
                 Note: fill.Estimated ? EstimateNote : ProviderNote))
             .ToList();
-        int labelWidth = rows.Max(r => r.Label.Length);
-        int countWidth = rows.Max(r => r.Count.Length);
-        int shareWidth = rows.Max(r => r.Share.Length);
+        int labelWidth = rows.Max(r => DisplayWidth.Of(r.Label));
+        int countWidth = rows.Max(r => DisplayWidth.Of(r.Count));
+        int shareWidth = rows.Max(r => DisplayWidth.Of(r.Share));
         foreach (var row in rows)
         {
-            string line = row.Label.PadRight(labelWidth) + "  " + row.Count.PadLeft(countWidth);
+            string line = row.Label + Padding(row.Label, labelWidth) + "  " + Padding(row.Count, countWidth) + row.Count;
             if (window is not null)
             {
-                line += "  " + row.Share.PadLeft(shareWidth);
+                line += "  " + Padding(row.Share, shareWidth) + row.Share;
             }
             if (row.Note.Length > 0)
             {
@@ -204,6 +204,9 @@ public static class ContextUsage
         lines.Add(Footer);
         return lines;
     }
+
+    // The spaces that bring a cell to the column's width in terminal columns (DisplayWidth), never negative.
+    private static string Padding(string cell, int width) => new(' ', Math.Max(0, width - DisplayWidth.Of(cell)));
 
     private static string Count(long tokens) => tokens.ToString("N0", CultureInfo.InvariantCulture);
 

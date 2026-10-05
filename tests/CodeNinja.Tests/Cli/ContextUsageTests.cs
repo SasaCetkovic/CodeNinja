@@ -245,6 +245,30 @@ public sealed class ContextUsageTests
         ], lines);
     }
 
+    // DW-198: columns are measured and padded by display width, so a wide (CJK) or combining-mark label lines up.
+    [Fact]
+    public void FormatLines_PadsByDisplayWidth()
+    {
+        // "MCP server '数据库'" is 16 code units but 19 columns; "MCP server 'e\u0301'" is 15 code units but 14 columns.
+        ContextPart[] parts =
+        [
+            new("system prompt", 1234), new(ContextUsage.McpServerLabel("数据库"), 300),
+            new(ContextUsage.McpServerLabel("e\u0301"), 50), new("history", 12000)
+        ];
+        var lines = ContextUsage.FormatLines("p", parts, new ContextFill(54_321, Estimated: false, 128_000));
+
+        Assert.Equal(
+        [
+            "Context window of profile 'p': 128,000 tokens",
+            "system prompt         ~1,234   0.9%",
+            "MCP server '数据库'     ~300   0.2%",
+            "MCP server 'e\u0301'           ~50   0.0%",
+            "history              ~12,000   9.3%",
+            "total                 54,321  42.4%  (provider-reported prompt tokens of the last request)",
+            "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer."
+        ], lines);
+    }
+
     [Fact]
     public void FormatLines_EstimatedTotal_IsMarked()
     {

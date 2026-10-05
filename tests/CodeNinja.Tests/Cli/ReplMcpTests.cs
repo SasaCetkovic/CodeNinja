@@ -410,6 +410,35 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Empty(handler.Bodies);
     }
 
+    // DW-198: a server name with wide (CJK) characters keeps the /context count column aligned on the terminal.
+    [Fact]
+    public async Task ContextAlignsTheCountColumnForAWideServerName()
+    {
+        using var stdio = new StdioMcpFixture(["a"]);
+        var output = new StringWriter();
+        var handler = new Handler();
+        using var repl = Create(Settings(new() { ["数据库"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
+        Assert.Equal(0, await repl.RunAsync());
+
+        string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
+            .Select(line => { while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..]; return line; }).ToArray();
+        int header = Array.FindIndex(lines, line => line.StartsWith("Profile 'first' ", StringComparison.Ordinal)
+            || line.StartsWith("Context window of profile 'first'", StringComparison.Ordinal));
+        int footer = Array.IndexOf(lines, ContextUsage.Footer);
+        Assert.True(header >= 0 && footer > header + 1, output.ToString());
+        string[] rows = lines[(header + 1)..footer];
+        Assert.Contains(rows, row => row.StartsWith("MCP server '数据库' ", StringComparison.Ordinal));
+        // The count is the first run of digits and commas after the label's two-space separator; it ends each row's column.
+        var countEnds = rows.Select(row =>
+        {
+            var count = System.Text.RegularExpressions.Regex.Match(row, @"  +~?[\d,]+");
+            Assert.True(count.Success, row);
+            return DisplayWidth.Of(row.AsSpan(0, count.Index + count.Length));
+        }).ToArray();
+        Assert.Single(countEnds.Distinct());
+        Assert.Empty(handler.Bodies);
+    }
+
     [Fact]
     public async Task FreshCliResumeDiscoversUpdatesWhileInteractiveResumeRetainsFrozenTools()
     {
