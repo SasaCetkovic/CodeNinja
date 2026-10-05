@@ -550,4 +550,54 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Assert.Equal(printed, last.GetProperty("message").GetString());
         Assert.False(last.GetProperty("cancelled").GetBoolean());
     }
+
+    [Fact]
+    public async Task OneShot_FreshFileFirstWriteFails_Exits1_DeletesTheFreshFile_AndTheSessionStays()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
+        var handler = new ScriptedHandler(ReadNotes("c1", 900), [Content(Notes)]);
+        var stdout = new StringWriter();
+        var jsonLines = new JsonLinesOutput(stdout);
+        var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
+        string? freshPath = null;
+        bool freshFileCreated = false;
+        string id;
+        string oldPath;
+        using (var repl = CreateRepl(handler, terminal,
+            CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)), jsonLines: jsonLines))
+        {
+            // The fault fires only once the fresh file exists, so its deletion is not trivially true.
+            repl.FreshSessionStoreCreated = store =>
+            {
+                freshPath = store.FilePath;
+                SessionStoreFaults.FailWritesFromCreation(store, () => new IOException("disk full"));
+                freshFileCreated = File.Exists(store.FilePath);
+            };
+            id = repl.Session.SessionId;
+            oldPath = repl.SessionFilePath;
+
+            Assert.Equal(1, await repl.RunOneShotAsync("Read notes"));
+
+            Assert.Equal(id, repl.Session.SessionId);
+        }
+
+        Assert.NotNull(freshPath);
+        Assert.True(freshFileCreated);
+        string expected = $"cannot create session file {freshPath}: disk full";
+        Assert.Equal(expected, _stderr.ToString().ReplaceLineEndings("\n").Split('\n')
+            .Single(line => line.StartsWith("cannot create session file ", StringComparison.Ordinal)));
+        Assert.Equal(2, handler.Bodies.Count);
+        string[] stdoutLines = stdout.ToString().TrimEnd('\n').Split('\n');
+        Assert.Single(stdoutLines, line => line.Contains("\"type\":\"error\""));
+        var last = JsonDocument.Parse(stdoutLines[^1]).RootElement;
+        Assert.Equal("error", last.GetProperty("type").GetString());
+        Assert.Equal(expected, last.GetProperty("message").GetString());
+        Assert.False(last.GetProperty("cancelled").GetBoolean());
+        Assert.DoesNotContain("\"type\":\"handoff\"", stdout.ToString());
+        Assert.Single(HandoffFiles());
+        Assert.False(File.Exists(freshPath));
+        Assert.Equal([id + ".jsonl"], Directory.GetFiles(Sessions, "*.jsonl").Select(Path.GetFileName)
+            .Where(name => !name!.EndsWith(".log.jsonl", StringComparison.Ordinal)));
+        Assert.DoesNotContain("\"kind\":\"handoff\"", File.ReadAllText(oldPath));
+    }
 }
