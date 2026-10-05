@@ -57,6 +57,24 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 ← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
 sequence such as 👨‍👩‍👧, counts as one.
 
+Pasting a block of several lines keeps it as one prompt. While the line editor reads, it turns on the terminal's
+bracketed paste, so it can tell a paste from typing: the pasted text, line breaks included, is inserted at the cursor
+and held until you press Enter, which sends it all as one prompt. A line break shows as `↵` and a tab as a space on
+the input row, and no suggestion list opens while the input holds a line break. Bracketed paste is switched off again
+whenever the line editor stops reading: when you submit, at Ctrl+D or Ctrl+C, and when CodeNinja exits. If the end of
+a paste never arrives, Ctrl+C ends it and clears the line. A terminal without bracketed paste ignores the switch; there
+each pasted line arrives as a line of its own, as before, and `/edit` is the way to write a multi-line prompt.
+
+`/edit` opens `$VISUAL`, or else `$EDITOR`, on an empty temporary file (`codeninja-prompt-<id>.md` in the temp folder,
+readable only by you) and waits for the editor to exit. The saved text, trimmed, is then the next input, exactly as if
+you had typed it: a prompt (one user message, line breaks kept), or a command when it starts with `/`. The file is
+deleted afterwards. Nothing is sent when the file is left empty (`Nothing sent: the edited prompt is empty.`), when
+neither variable is set (`/edit needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), when the
+editor fails (`editor '<editor>' exited with code <n>` or `cannot start editor '<editor>': <reason>`, on stderr), when
+the temporary file cannot be created or read back (`cannot create '<path>': <reason>` or `cannot read '<path>':
+<reason>`, on stderr), or when you press Ctrl+C while the editor runs. `/edit` takes no argument; with one it prints `Usage: /edit`. The editor
+value may include arguments (for example `code --wait`), as for [`codeninja prompt edit`](#prompts).
+
 While you type, a list of suggestions (`<item>  <description>`, the highlighted one in inverse) opens under the input,
 filtered as you type (by prefix, ignoring case), and closes when nothing matches. It shows up to 8 rows at a time and
 scrolls to keep the highlight visible:

@@ -11,6 +11,7 @@ using CodeNinja.Session;
 using CodeNinja.Search;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
+using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 
@@ -590,7 +591,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
-        // A skill command answered at the plan offer runs as the next input, once the turn it answered has finished.
+        // The next input when it is not typed: a skill command or /edit answered at the plan offer, run once the turn it
+        // answered has finished, or the text saved by /edit.
         string? pending = null;
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -624,6 +626,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
             if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
             {
                 await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // The text saved in the editor is the next input, dispatched as if typed.
+            if (IsEditCommand(trimmed))
+            {
+                pending = EditPrompt(trimmed);
+                continue;
             }
 
             string prompt = trimmed;
@@ -682,7 +691,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
 
                 var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
-                if (command != null && TryParseSkillCommand(command, out _, out _))
+                if (command != null && (TryParseSkillCommand(command, out _, out _) || IsEditCommand(command)))
                 {
                     pending = command;
                     break;
@@ -712,7 +721,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// map, catalog, tools or baseline), so it runs at once while the load is still in progress.
     /// </summary>
     private static bool RunsBeforeLoad(string input) =>
-        input.Split(' ', 2)[0].ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode";
+        input.Split(' ', 2)[0].ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit";
+
+    /// <summary>Whether the command word of <paramref name="input"/> is <c>/edit</c>, ignoring case.</summary>
+    private static bool IsEditCommand(string input) =>
+        string.Equals(input.Split(' ', 2)[0], "/edit", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Waits for a background start's load (map, catalogs, tools, prefix and baseline), which is adopted by the time its
@@ -1436,6 +1449,97 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }
 
+    /// <summary>
+    /// <c>/edit</c>: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new empty <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode
+    /// 0600) in the temp folder and returns the saved text, trimmed, as the next input. Returns null, sending nothing,
+    /// for an argument, no editor, an editor that fails or cannot start (one stderr line), a Ctrl+C while it runs, and an
+    /// empty file. The file is deleted on every path.
+    /// </summary>
+    private string? EditPrompt(string input)
+    {
+        if (input.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length > 1)
+        {
+            _terminal.WriteLine("Usage: /edit");
+            return null;
+        }
+
+        string? editor = ExternalEditor.Resolve();
+        if (editor is null)
+        {
+            _terminal.WriteLine("/edit needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            return null;
+        }
+
+        string path = Path.Combine(Path.GetTempPath(), $"codeninja-prompt-{Guid.NewGuid()}.md");
+        try
+        {
+            try
+            {
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using var created = new FileStream(path, options);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _terminal.WriteError(DisplayText.Safe($"cannot create '{path}': {ex.Message}"));
+                return null;
+            }
+
+            // A Ctrl+C while the editor runs cancels this, as it would a turn, instead of exiting CodeNinja.
+            using var cts = new CancellationTokenSource();
+            int exitCode;
+            using (_terminal.RegisterTurnCancellation(cts))
+            {
+                try
+                {
+                    exitCode = ExternalEditor.Run(editor, path);
+                }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+                {
+                    _terminal.WriteError(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
+                    return null;
+                }
+            }
+            if (cts.IsCancellationRequested)
+            {
+                return null;
+            }
+            if (exitCode != 0)
+            {
+                _terminal.WriteError(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
+                return null;
+            }
+
+            string text;
+            try
+            {
+                text = File.ReadAllText(path, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)).Trim();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _terminal.WriteError(DisplayText.Safe($"cannot read '{path}': {ex.Message}"));
+                return null;
+            }
+            if (text.Length == 0)
+            {
+                _terminal.WriteLine("Nothing sent: the edited prompt is empty.");
+                return null;
+            }
+            return text;
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: the file is in the temp folder and readable only by this user.
+            }
+        }
+    }
+
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
         string[] parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -2086,6 +2190,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
+        _terminal.WriteLine("  /edit                 Write a multi-line prompt in $VISUAL or $EDITOR");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");
         _terminal.WriteLine("  /help                 Show this help message");

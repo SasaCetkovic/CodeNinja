@@ -9,6 +9,8 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
+// SequentialCli: the /edit answer test sets VISUAL and EDITOR.
+[Collection("SequentialCli")]
 public sealed class ReplPlanHandoffTests : IDisposable
 {
     private const string Offer = "Implement in edit mode? [Y/n or type instructions]";
@@ -280,6 +282,42 @@ public sealed class ReplPlanHandoffTests : IDisposable
         Assert.Equal(AgentMode.Plan, repl.Mode);
         repl.Dispose();
         Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
+    }
+
+    [Fact]
+    public async Task SlashEditAtOffer_Declines_SendsTheEditedTextAsTheNextPrompt()
+    {
+        string? originalVisual = Environment.GetEnvironmentVariable("VISUAL");
+        string? originalEditor = Environment.GetEnvironmentVariable("EDITOR");
+        string script = Path.Combine(_root, "visual.sh");
+        File.WriteAllText(script, "#!/bin/sh\nprintf 'edited one\\nedited two\\n' > \"$1\"\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        try
+        {
+            Environment.SetEnvironmentVariable("VISUAL", script);
+            Environment.SetEnvironmentVariable("EDITOR", null);
+            var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("answered")]);
+            var stdout = new StringWriter();
+            using var repl = CreateRepl(handler, new StringReader("go\n/edit\n/exit\n"), stdout);
+
+            await repl.RunAsync();
+
+            Assert.Contains(Offer, stdout.ToString());
+            Assert.DoesNotContain("Unknown command: /edit", stdout.ToString());
+            Assert.Equal(3, handler.Bodies.Count);
+            Assert.Equal("edited one\nedited two", LastUserText(handler.Bodies[2]));
+            Assert.Equal(AgentMode.Plan, repl.Mode);
+            repl.Dispose();
+            Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VISUAL", originalVisual);
+            Environment.SetEnvironmentVariable("EDITOR", originalEditor);
+        }
     }
 
     [Fact]

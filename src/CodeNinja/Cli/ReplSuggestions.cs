@@ -27,6 +27,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("/resume", "Resume a saved session"),
         new("/diff", "Show every change since the session started"),
         new("/context", "Show what fills the model's context"),
+        new("/edit", "Write the next prompt in $VISUAL or $EDITOR"),
         new("/reasoning", "Toggle reasoning display"),
         new("/help", "Show the commands"),
         new("/exit", "Exit the session")

@@ -1,6 +1,5 @@
 using System.CommandLine;
 using System.ComponentModel;
-using System.Diagnostics;
 using CodeNinja.Config;
 using CodeNinja.Prompts;
 
@@ -165,9 +164,7 @@ internal static class PromptCommand
             return 2;
         }
 
-        string? editor = new[] { "VISUAL", "EDITOR" }
-            .Select(Environment.GetEnvironmentVariable)
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        string? editor = ExternalEditor.Resolve();
         if (editor is null)
         {
             stderr.WriteLine(NoEditorMessage);
@@ -188,7 +185,7 @@ internal static class PromptCommand
         int exitCode;
         try
         {
-            exitCode = RunEditor(editor, path);
+            exitCode = ExternalEditor.Run(editor, path);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
@@ -207,24 +204,6 @@ internal static class PromptCommand
             WriteOverrideNote(library, name, stderr);
         }
         return 0;
-    }
-
-    /// <summary>
-    /// Runs <c>/bin/sh -c '&lt;editor&gt; "$@"' codeninja &lt;path&gt;</c> with inherited standard streams and waits for it,
-    /// so an editor value with arguments (for example <c>code --wait</c>) works and the path is never re-split.
-    /// </summary>
-    private static int RunEditor(string editor, string path)
-    {
-        Console.Out.Flush();
-        Console.Error.Flush();
-        var startInfo = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add(editor + " \"$@\"");
-        startInfo.ArgumentList.Add("codeninja");
-        startInfo.ArgumentList.Add(path);
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("no process was started");
-        process.WaitForExit();
-        return process.ExitCode;
     }
 
     private static int Reset(PromptLibrary library, string? argument, TextWriter stderr)

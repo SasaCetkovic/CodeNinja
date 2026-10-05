@@ -13,7 +13,9 @@ namespace CodeNinja.Tests.Cli;
 /// The interactive start that shows its prompt before the repository map, catalogs and <c>/diff</c> baseline exist
 /// (<c>backgroundLoad</c>): the load runs on a background task, a prompt submitted before it completes waits for it,
 /// the result is byte-for-byte the synchronous start's, and its warnings reach the session log only.
+/// SequentialCli: the <c>/edit</c> test sets <c>VISUAL</c> and <c>EDITOR</c>.
 /// </summary>
+[Collection("SequentialCli")]
 public sealed class ReplBackgroundStartupTests : IDisposable
 {
     private const string Loading = "loading repository map…";
@@ -278,6 +280,44 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Equal(stderr, _stderr.ToString());
         Assert.Empty(handler.Bodies);
         Assert.False(File.Exists(Path.Combine(Sessions, repl.Session.SessionId + ".jsonl")));
+    }
+
+    [Fact]
+    public async Task EditRunsTheEditorWithoutWaitingForTheLoad()
+    {
+        string? originalVisual = Environment.GetEnvironmentVariable("VISUAL");
+        string? originalEditor = Environment.GetEnvironmentVariable("EDITOR");
+        string ran = Path.Combine(_root, "editor-ran");
+        string script = Path.Combine(_root, "visual.sh");
+        File.WriteAllText(script, $"#!/bin/sh\n: > '{ran}'\nprintf '/help\\n' > \"$1\"\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        try
+        {
+            Environment.SetEnvironmentVariable("VISUAL", script);
+            Environment.SetEnvironmentVariable("EDITOR", null);
+            var factory = new BlockingMapFactory();
+            var handler = new Handler();
+            bool ranBeforeRelease = false;
+            var input = new ScriptedInput("/edit", (Action)(() => ranBeforeRelease = File.Exists(ran) && !factory.Released), "/exit");
+            using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+
+            Assert.Equal(0, await repl.RunAsync());
+
+            Assert.True(ranBeforeRelease, "the editor did not run before the load was released");
+            Assert.False(factory.Released);
+            // The saved /help ran as the next input, also without waiting.
+            Assert.Contains("Available commands:", _stdout.ToString());
+            Assert.DoesNotContain(Loading, _stderr.ToString());
+            Assert.Empty(handler.Bodies);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VISUAL", originalVisual);
+            Environment.SetEnvironmentVariable("EDITOR", originalEditor);
+        }
     }
 
     [Fact]

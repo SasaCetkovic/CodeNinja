@@ -9,6 +9,9 @@ namespace CodeNinja.Cli;
 /// On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine"/>
 /// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>; there, Ctrl+C at the prompt is a key (it
 /// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line.
+/// While the line editor reads, bracketed paste is on (<c>ESC[?2004h</c>), so a pasted block stays one line; it is
+/// switched off (<c>ESC[?2004l</c>) when the read ends on any path, and by a process-exit handler if the process exits
+/// during a read. The plain reader writes no escape sequences.
 /// </summary>
 public class ConsoleTerminal : ITerminal, IDisposable
 {
@@ -18,6 +21,13 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly bool _isRealConsole;
     private readonly bool _useLineEditor;
     private readonly Func<ConsoleKeyInfo>? _readKey;
+    // Whether a key can be read without waiting; null when the line editor does not take bracketed paste.
+    private readonly Func<bool>? _keyAvailable;
+    // Whether bracketed paste is on now, so the process-exit handler switches it off.
+    private volatile bool _pasteModeOn;
+
+    private const string PasteModeOn = "\u001b[?2004h";
+    private const string PasteModeOff = "\u001b[?2004l";
 
     private readonly Action<int> _onExit;
     private readonly object _cancellationLock = new();
@@ -41,13 +51,17 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// <param name="readKey">Test seam: when set, <see cref="ReadLine"/> reads with the line editor, taking its keys from
     /// this function and writing to the output writer, whether or not a console is attached; the console's Ctrl+C mode
     /// is left alone unless this is a real console. Unset in production.</param>
+    /// <param name="keyAvailable">Test seam: with the line editor in use, whether a key can be read without waiting; when
+    /// set, the editor takes bracketed paste and the terminal switches paste mode on around each read, as it does on a
+    /// real console (where <see cref="Console.KeyAvailable"/> is used). Unset in production.</param>
     public ConsoleTerminal(
         TextReader? inReader = null,
         TextWriter? outWriter = null,
         TextWriter? errorWriter = null,
         Action<int>? onExit = null,
         int? width = null,
-        Func<ConsoleKeyInfo>? readKey = null)
+        Func<ConsoleKeyInfo>? readKey = null,
+        Func<bool>? keyAvailable = null)
     {
         _in = inReader ?? Console.In;
         _out = outWriter ?? Console.Out;
@@ -57,6 +71,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
         _width = width;
         _readKey = readKey;
         _useLineEditor = readKey != null || (_isRealConsole && IsInteractiveTerminal());
+        if (_useLineEditor)
+        {
+            _keyAvailable = keyAvailable ?? (_isRealConsole ? () => Console.KeyAvailable : null);
+        }
 
         if (_isRealConsole)
         {
@@ -68,6 +86,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             {
                 // In environments where Console.CancelKeyPress is not supported, ignore
             }
+            AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
         }
     }
 
@@ -219,13 +238,14 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// <summary>
     /// Reads the line with a <see cref="LineEditor"/> after the prompt already on the current line. Ctrl+C reaches the
     /// editor as a key while it reads; on an empty line it exits with code 1, as Ctrl+C at the prompt always has.
+    /// Bracketed paste, when taken, is on only during the read: it is switched off before that exit.
     /// </summary>
     private string? ReadEditedLine()
     {
         string prompt;
         lock (_writeLock) prompt = _currentLine;
         var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(intercept: true)), WriteEditorOutput, () => Width,
-            Suggestions);
+            Suggestions, _keyAvailable);
 
         bool treatControlCAsInput = false;
         if (_isRealConsole)
@@ -236,6 +256,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
         (LineEditorOutcome Outcome, string? Line) result;
         try
         {
+            if (_keyAvailable != null)
+            {
+                _pasteModeOn = true;
+                WriteEditorOutput(PasteModeOn);
+            }
             result = editor.ReadLine(prompt);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
@@ -245,6 +270,12 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
         finally
         {
+            if (_pasteModeOn)
+            {
+                try { WriteEditorOutput(PasteModeOff); }
+                catch (IOException) { }
+                _pasteModeOn = false;
+            }
             if (_isRealConsole)
             {
                 try { Console.TreatControlCAsInput = treatControlCAsInput; }
@@ -265,6 +296,30 @@ public class ConsoleTerminal : ITerminal, IDisposable
         {
             _out.Write(text);
             _out.Flush();
+        }
+    }
+
+    /// <summary>
+    /// Switches bracketed paste off when the process exits during a read. It waits only briefly for the write lock, so a
+    /// thread that exits while holding it cannot hang the exit.
+    /// </summary>
+    private void OnProcessExit(object? sender, EventArgs e)
+    {
+        if (!_pasteModeOn) return;
+        bool locked = Monitor.TryEnter(_writeLock, TimeSpan.FromMilliseconds(200));
+        try
+        {
+            _out.Write(PasteModeOff);
+            _out.Flush();
+            _pasteModeOn = false;
+        }
+        catch
+        {
+            // The terminal is gone; there is nothing left to restore.
+        }
+        finally
+        {
+            if (locked) Monitor.Exit(_writeLock);
         }
     }
 
@@ -333,6 +388,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             catch
             {
             }
+            AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
         }
     }
 

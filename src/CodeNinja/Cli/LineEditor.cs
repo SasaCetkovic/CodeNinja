@@ -55,6 +55,14 @@ public enum LineEditorOutcome
 /// <see cref="MaxRows"/> rows show, scrolled to keep the highlight visible), Tab accepts, Enter accepts unless the
 /// token already equals the highlighted item (then it submits), and Esc hides the list until the token changes. The
 /// list is erased before the line is submitted.
+/// <para>
+/// With a key-availability check, the editor takes bracketed paste: after an Esc it reads ahead for the paste markers
+/// <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
+/// that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
+/// every other control character is dropped, and the block is inserted at the cursor, with one redraw, when the end
+/// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c> and a tab as a
+/// space, and no list is shown while the text holds a line break.
+/// </para>
 /// </remarks>
 public sealed class LineEditor
 {
@@ -74,6 +82,17 @@ public sealed class LineEditor
     private readonly Action<string> _write;
     private readonly Func<int> _width;
     private readonly ISuggestionSource? _suggestions;
+    private readonly Func<bool>? _keyAvailable;
+
+    private const string PasteStart = "[200~";
+    private const string PasteEnd = "[201~";
+
+    // Keys read ahead for a paste marker that did not complete it, read again before the key source.
+    private readonly List<ConsoleKeyInfo> _replay = [];
+    private bool _pasting;
+    private readonly StringBuilder _paste = new();
+    // Whether the last pasted key was a \r, so a \n right after it adds no second line break.
+    private bool _pastedReturn;
 
     private string _prompt = string.Empty;
     private string _text = string.Empty;
@@ -91,12 +110,16 @@ public sealed class LineEditor
     /// <param name="write">Writes output to the terminal.</param>
     /// <param name="width">The terminal width in columns, read at every redraw.</param>
     /// <param name="suggestions">The suggestion source; none shows no list.</param>
-    public LineEditor(Func<ConsoleKeyInfo> readKey, Action<string> write, Func<int> width, ISuggestionSource? suggestions = null)
+    /// <param name="keyAvailable">Whether a key can be read without waiting; with none, an Esc reads nothing ahead and
+    /// bracketed paste is not recognized.</param>
+    public LineEditor(Func<ConsoleKeyInfo> readKey, Action<string> write, Func<int> width, ISuggestionSource? suggestions = null,
+        Func<bool>? keyAvailable = null)
     {
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _width = width ?? throw new ArgumentNullException(nameof(width));
         _suggestions = suggestions;
+        _keyAvailable = keyAvailable;
     }
 
     /// <summary>The line as typed so far.</summary>
@@ -130,6 +153,9 @@ public sealed class LineEditor
         _dismissedToken = null;
         _highlight = 0;
         _top = 0;
+        _replay.Clear();
+        _pasting = false;
+        _paste.Clear();
         try
         {
             _suggestions?.BeginPrompt();
@@ -141,11 +167,23 @@ public sealed class LineEditor
 
         while (true)
         {
-            var key = _readKey();
+            var key = Next();
             char c = key.KeyChar;
             bool control = (key.Modifiers & ConsoleModifiers.Control) != 0;
+            bool escape = key.Key == ConsoleKey.Escape || c == '\u001b';
 
-            if (key.Key == ConsoleKey.Enter || c is '\r' or '\n')
+            if (_pasting)
+            {
+                if (ReadPasteKey(key, escape, control)) continue;
+            }
+            else if (escape && ReadMarker(PasteStart, wait: false))
+            {
+                _pasting = true;
+                _pastedReturn = false;
+                _paste.Clear();
+                continue;
+            }
+            else if (key.Key == ConsoleKey.Enter || c is '\r' or '\n')
             {
                 if (_list is { } list && !TokenEquals(list, list.Items[_highlight].Item))
                 {
@@ -182,7 +220,7 @@ public sealed class LineEditor
                 if (_list is not { } list) continue;
                 Accept(list);
             }
-            else if (key.Key == ConsoleKey.Escape || c == '\u001b')
+            else if (escape)
             {
                 if (_list is null) continue;
                 _dismissedToken = _listToken;
@@ -239,6 +277,84 @@ public sealed class LineEditor
         }
     }
 
+    /// <summary>The next key: one read ahead and not used first, then one from the key source.</summary>
+    private ConsoleKeyInfo Next()
+    {
+        if (_replay.Count == 0) return _readKey();
+        var key = _replay[0];
+        _replay.RemoveAt(0);
+        return key;
+    }
+
+    /// <summary>
+    /// After an Esc, reads ahead while the keys match <paramref name="marker"/>: only while keys are available, or, with
+    /// <paramref name="wait"/>, waiting for each one. True when they complete it; otherwise every key read ahead is put
+    /// back to be read next, in order.
+    /// </summary>
+    private bool ReadMarker(string marker, bool wait)
+    {
+        if (_keyAvailable is null) return false;
+        var read = new List<ConsoleKeyInfo>();
+        foreach (char expected in marker)
+        {
+            if (!wait && _replay.Count == 0 && !_keyAvailable()) break;
+            var next = Next();
+            read.Add(next);
+            if (next.KeyChar != expected) break;
+            if (read.Count == marker.Length) return true;
+        }
+        _replay.InsertRange(0, read);
+        return false;
+    }
+
+    /// <summary>
+    /// Handles one key inside a paste. Returns true while the paste goes on; false when it ended (the end marker inserted
+    /// the block, or Ctrl+C cleared the line), so the caller updates the list and redraws.
+    /// </summary>
+    private bool ReadPasteKey(ConsoleKeyInfo key, bool escape, bool control)
+    {
+        char c = key.KeyChar;
+        bool afterReturn = _pastedReturn;
+        _pastedReturn = false;
+        if (escape)
+        {
+            // An Esc that does not start the end marker is a control character, and dropped. The rest of the marker may
+            // arrive in a later chunk of a large paste, so it is waited for.
+            if (!ReadMarker(PasteEnd, wait: true)) return true;
+            string block = _paste.ToString();
+            _text = _text.Insert(_cursor, block);
+            _cursor += block.Length;
+        }
+        else if (c == '\u0003' || (control && key.Key == ConsoleKey.C))
+        {
+            // The way out when the end marker never arrives.
+            _text = string.Empty;
+            _cursor = 0;
+            _dismissedToken = null;
+        }
+        else
+        {
+            if (c == '\n')
+            {
+                if (!afterReturn) _paste.Append('\n');
+            }
+            else if (c == '\r' || key.Key == ConsoleKey.Enter)
+            {
+                _paste.Append('\n');
+                _pastedReturn = true;
+            }
+            else if (c == '\t' || (c != '\0' && !char.IsControl(c)))
+            {
+                _paste.Append(c);
+            }
+            return true;
+        }
+
+        _pasting = false;
+        _paste.Clear();
+        return false;
+    }
+
     /// <summary>
     /// The UTF-16 length from the last grapheme cluster boundary of the whole line before <paramref name="index"/> to
     /// it; 0 at the start. The boundaries are those <see cref="Scroll"/> uses, found by walking the line from its start.
@@ -286,6 +402,13 @@ public sealed class LineEditor
     private void UpdateList()
     {
         _list = null;
+        if (_text.Contains('\n'))
+        {
+            // A multi-line prompt is not a command or a single word.
+            _listToken = null;
+            _dismissedToken = null;
+            return;
+        }
         SuggestionList? suggested;
         try
         {
@@ -353,8 +476,9 @@ public sealed class LineEditor
         int promptColumns = DisplayWidth.Of(prompt);
         int columns = Math.Max(1, width - 1 - promptColumns);
 
-        Scroll(columns);
-        ReadOnlySpan<char> rest = _text.AsSpan(_scroll);
+        string text = Displayed(_text);
+        Scroll(text, columns);
+        ReadOnlySpan<char> rest = text.AsSpan(_scroll);
         int shown = DisplayWidth.PrefixLength(rest, columns);
         string visible = rest[..shown].ToString();
 
@@ -381,29 +505,35 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    /// Moves <see cref="_scroll"/>, the text index where the visible input starts, so that the cursor is within
-    /// <paramref name="columns"/> columns of it. It always lands on a grapheme cluster boundary, and never leaves
-    /// columns empty that text before it could fill.
+    /// The line as the row shows it: a line break as <c>↵</c> and a tab as a space, so the terminal gets neither. Each
+    /// stays one UTF-16 unit, so indices into the line are indices into this.
     /// </summary>
-    private void Scroll(int columns)
+    private static string Displayed(string text) => text.Replace('\n', '↵').Replace('\t', ' ');
+
+    /// <summary>
+    /// Moves <see cref="_scroll"/>, the text index where the visible input starts, so that the cursor is within
+    /// <paramref name="columns"/> columns of it. It always lands on a grapheme cluster boundary of
+    /// <paramref name="text"/>, the displayed line, and never leaves columns empty that text before it could fill.
+    /// </summary>
+    private void Scroll(string text, int columns)
     {
         // The start of every cluster, then the end of the text.
         var bounds = new List<int>();
-        for (int i = 0; i < _text.Length; i += DisplayWidth.ClusterLength(_text.AsSpan(i)))
+        for (int i = 0; i < text.Length; i += DisplayWidth.ClusterLength(text.AsSpan(i)))
         {
             bounds.Add(i);
         }
-        bounds.Add(_text.Length);
+        bounds.Add(text.Length);
         int last = bounds.Count - 1;
 
         // The cluster that starts at or holds an index: an edit that joins the characters around the cursor (typing, or
         // deleting what separated them) can leave it inside one.
         int ClusterOf(int index)
         {
-            int found = bounds.BinarySearch(Math.Clamp(index, 0, _text.Length));
+            int found = bounds.BinarySearch(Math.Clamp(index, 0, text.Length));
             return found >= 0 ? found : ~found - 1;
         }
-        int Columns(int cluster) => DisplayWidth.Of(_text.AsSpan(bounds[cluster], bounds[cluster + 1] - bounds[cluster]));
+        int Columns(int cluster) => DisplayWidth.Of(text.AsSpan(bounds[cluster], bounds[cluster + 1] - bounds[cluster]));
 
         int start = ClusterOf(_scroll);
 
@@ -419,7 +549,7 @@ public sealed class LineEditor
 
         // Forward, a cluster at a time, until the text up to the cursor fits; a cluster holding the cursor counts whole.
         int end = _cursor > bounds[cursor] ? bounds[cursor + 1] : _cursor;
-        int before = DisplayWidth.Of(_text.AsSpan(bounds[start], end - bounds[start]));
+        int before = DisplayWidth.Of(text.AsSpan(bounds[start], end - bounds[start]));
         while (before > columns && start < cursor)
         {
             before -= Columns(start);

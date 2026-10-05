@@ -32,29 +32,54 @@ public sealed class LineEditorTests : IDisposable
     /// <summary>Thrown when the keys run out, so a test can inspect the editor mid-line.</summary>
     private sealed class OutOfKeys : Exception;
 
+    /// <summary>In a <see cref="Run"/> with a key-availability check: the next key is not available until it is read.</summary>
+    private sealed class Idle
+    {
+        public static readonly Idle Gap = new();
+    }
+
     private sealed class Run
     {
-        private readonly Queue<ConsoleKeyInfo> _keys;
+        private readonly Queue<(ConsoleKeyInfo Key, bool Waits)> _keys = new();
         public StringBuilder Output { get; } = new();
         public int Width { get; set; } = 80;
         public Action<int>? OnKey { get; set; }
         public LineEditor Editor { get; }
 
-        public Run(ISuggestionSource? source, IEnumerable<object> keys)
+        /// <param name="keyAvailable">Whether the editor gets a key-availability check (true while a key is queued and
+        /// no <see cref="Idle.Gap"/> comes before it), so it takes bracketed paste.</param>
+        public Run(ISuggestionSource? source, IEnumerable<object> keys, bool keyAvailable = false)
         {
-            _keys = new Queue<ConsoleKeyInfo>(keys.SelectMany(k => k switch
+            static IEnumerable<object> Flatten(IEnumerable<object> items) =>
+                items.SelectMany(item => item is object[] nested ? Flatten(nested) : [item]);
+
+            bool waits = false;
+            foreach (object k in Flatten(keys))
             {
-                string text => Type(text),
-                ConsoleKeyInfo key => [key],
-                _ => throw new ArgumentException("key")
-            }));
+                if (k is Idle)
+                {
+                    waits = true;
+                    continue;
+                }
+                foreach (var key in k switch
+                {
+                    string text => Type(text),
+                    ConsoleKeyInfo one => [one],
+                    _ => throw new ArgumentException("key")
+                })
+                {
+                    _keys.Enqueue((key, waits));
+                    waits = false;
+                }
+            }
             int read = 0;
             Editor = new LineEditor(() =>
             {
                 if (_keys.Count == 0) throw new OutOfKeys();
                 OnKey?.Invoke(++read);
-                return _keys.Dequeue();
-            }, text => Output.Append(text), () => Width, source);
+                return _keys.Dequeue().Key;
+            }, text => Output.Append(text), () => Width, source,
+                keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null);
         }
 
         public (LineEditorOutcome Outcome, string? Line) Read(string prompt = "> ") => Editor.ReadLine(prompt);
@@ -68,6 +93,15 @@ public sealed class LineEditorTests : IDisposable
     }
 
     private static Run Keys(ISuggestionSource? source, params object[] keys) => new(source, keys);
+
+    /// <summary>Keys for an editor that takes bracketed paste.</summary>
+    private static Run PasteKeys(ISuggestionSource? source, params object[] keys) => new(source, keys, keyAvailable: true);
+
+    private static readonly object[] PasteStart = [Esc, "[200~"];
+    private static readonly object[] PasteEnd = [Esc, "[201~"];
+
+    /// <summary>A bracketed paste of <paramref name="text"/>, its keys arriving together.</summary>
+    private static object[] Paste(string text) => [.. PasteStart, text, .. PasteEnd];
 
     private sealed class FixedSource(Func<string, int, SuggestionList?> suggest) : ISuggestionSource
     {
@@ -251,20 +285,24 @@ public sealed class LineEditorTests : IDisposable
         Assert.Equal(LineEditor.MaxRows, Rows(first).Length);
         Assert.DoesNotContain("/review-guide", first);
 
-        var down = Keys(Suggestions("review-guide"), "/", Down, Down, Down, Down, Down, Down, Down, Down);
+        // The skill comes after every built-in command, the last of the list.
+        int skill = ReplSuggestions.Commands.Count;
+        int top = skill + 1 - LineEditor.MaxRows;
+        object[] downs = Enumerable.Repeat<object>(Down, skill).ToArray();
+        var down = Keys(Suggestions("review-guide"), ["/", .. downs]);
         var editor = down.Pause();
-        Assert.Equal(8, editor.Highlight);
+        Assert.Equal(skill, editor.Highlight);
         Assert.Equal("/review-guide", editor.List!.Items[editor.Highlight].Item);
-        Assert.Equal(1, editor.Top);
+        Assert.Equal(top, editor.Top);
         string[] rows = Rows(down.Output.ToString());
         Assert.Equal(LineEditor.MaxRows, rows.Length);
-        Assert.StartsWith("/mode", rows[0]);
+        Assert.StartsWith(ReplSuggestions.Commands[top].Item, rows[0]);
         Assert.StartsWith("\u001b[7m/review-guide", rows[^1]);
-        Assert.Equal("/review-guide ", Keys(Suggestions("review-guide"), "/", Down, Down, Down, Down, Down, Down, Down, Down, Tab, Enter).Read().Line);
+        Assert.Equal("/review-guide ", Keys(Suggestions("review-guide"), ["/", .. downs, Tab, Enter]).Read().Line);
 
         // Wrapping goes to the bottom and back to the top.
         var up = Keys(Suggestions("review-guide"), "/", Up).Pause();
-        Assert.Equal((8, 1), (up.Highlight, up.Top));
+        Assert.Equal((skill, top), (up.Highlight, up.Top));
         var back = Keys(Suggestions("review-guide"), "/", Up, Down).Pause();
         Assert.Equal((0, 0), (back.Highlight, back.Top));
     }
@@ -634,5 +672,162 @@ public sealed class LineEditorTests : IDisposable
     {
         int start = output.LastIndexOf("\r> ", StringComparison.Ordinal) + 3;
         return output[start..output.IndexOf("\u001b[K", start, StringComparison.Ordinal)];
+    }
+
+    [Fact]
+    public void APastedBlockIsHeldUntilEnterAndShownWithArrows()
+    {
+        var run = PasteKeys(null, Paste("a\rb"), Idle.Gap, Enter);
+        var (outcome, line) = run.Read();
+        Assert.Equal(LineEditorOutcome.Submitted, outcome);
+        Assert.Equal("a\nb", line);
+        Assert.Equal("a↵b", LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void APasteIsInsertedAtTheCursorBetweenTypedText()
+    {
+        Assert.Equal("x1\n2y", PasteKeys(null, "x", Paste("1\r2"), "y", Enter).Read().Line);
+        Assert.Equal("a1\n2b", PasteKeys(null, "ab", Left, Paste("1\n2"), Enter).Read().Line);
+    }
+
+    [Fact]
+    public void APasteKeepsTabsJoinsCrLfAndDropsOtherControlCharacters()
+    {
+        var run = PasteKeys(null, Paste("a\r\n\tb\u0007"), Enter);
+        Assert.Equal("a\n\tb", run.Read().Line);
+        Assert.Equal("a↵ b", LastRow(run.Output.ToString()));
+        Assert.Equal("a\n\nb", PasteKeys(null, Paste("a\n\nb"), Enter).Read().Line);
+        Assert.Equal("a\n\nb", PasteKeys(null, Paste("a\r\rb"), Enter).Read().Line);
+        Assert.Equal("ab", PasteKeys(null, Paste("a\u0004\u0001\u007fb"), Enter).Read().Line);
+        // Enter and Tab keys inside a paste are a line break and a tab, not a submit or an accept.
+        Assert.Equal("a\n\tb", PasteKeys(Suggestions(), PasteStart, "a", Enter, Tab, "b", PasteEnd, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void APasteIsDrawnOnceWhenItEnds()
+    {
+        var run = PasteKeys(null, PasteStart, "abc\rdef\tghi");
+        run.Pause();
+        Assert.Equal(string.Empty, run.Output.ToString());
+
+        var ended = PasteKeys(null, Paste("abc\rdef"));
+        var editor = ended.Pause();
+        Assert.Equal(1, ended.Output.ToString().Split("\r> ").Length - 1);
+        Assert.Equal(("abc\ndef", 7), (editor.Text, editor.Cursor));
+    }
+
+    [Fact]
+    public void TheRowGetsNoRawLineBreakOrTab()
+    {
+        var run = PasteKeys(Suggestions(), "/", Paste("\tx\ry\r\nz\t"), Left, Left, Enter);
+        Assert.Equal("/\tx\ny\nz\t", run.Read().Line);
+        string output = run.Output.ToString();
+        Assert.DoesNotContain('\t', output);
+        Assert.DoesNotContain('\n', output.Replace("\r\n", string.Empty));
+    }
+
+    [Fact]
+    public void TheCursorColumnIsMeasuredOnTheShownText()
+    {
+        var run = PasteKeys(null, Paste("a\rb\tc"), Left);
+        run.Pause();
+        // "> a↵b c" with the cursor before c.
+        Assert.Equal(6, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void AMultiLineTextShowsNoList()
+    {
+        var run = PasteKeys(Suggestions(), "/", Paste("a\rb"));
+        var editor = run.Pause();
+        Assert.Null(editor.List);
+        Assert.Equal("/h\ne", PasteKeys(Suggestions(), Paste("/h\re"), Enter).Read().Line);
+
+        // Deleting the line break brings the list back.
+        var joined = PasteKeys(Suggestions(), Paste("/h\re"), Backspace, Backspace).Pause();
+        Assert.Equal("/h", joined.Text);
+        Assert.NotNull(joined.List);
+    }
+
+    [Fact]
+    public void ALoneEscStillHidesTheList()
+    {
+        var editor = PasteKeys(Suggestions(), "/", Esc, Idle.Gap, "x").Pause();
+        Assert.Null(PasteKeys(Suggestions(), "/", Esc).Pause().List);
+        Assert.Equal("/x", editor.Text);
+    }
+
+    [Fact]
+    public void AnEscWithKeysThatAreNotAMarkerIsHandledThenTheKeysAreTyped()
+    {
+        var source = new FixedSource((line, _) => line == "/p" ? new SuggestionList(0, 2, [new("/profile")], true) : null);
+        var run = PasteKeys(source, "/p", Esc, "[x", Idle.Gap, "y");
+        var editor = run.Pause();
+        Assert.Equal(("/p[xy", 5), (editor.Text, editor.Cursor));
+        // The Esc redrew the line without its list before [ was typed.
+        Assert.Contains("\r> /p\u001b[K\u001b[J", run.Output.ToString());
+
+        // A marker cut short by a pause, and one with a wrong last key, are typed too.
+        Assert.Equal("[20z", PasteKeys(null, Esc, "[20", Idle.Gap, "z").Pause().Text);
+        Assert.Equal("[201~a", PasteKeys(null, Esc, "[201~a", Enter).Read().Line);
+        // An Esc right before a real marker is handled, and the paste still starts.
+        Assert.Equal("a\nb", PasteKeys(null, Esc, Paste("a\rb"), Enter).Read().Line);
+    }
+
+    [Fact]
+    public void WithoutAKeyAvailabilityCheckNoPasteIsRecognized()
+    {
+        var source = new FixedSource((line, _) => line == "/p" ? new SuggestionList(0, 2, [new("/profile")], true) : null);
+        var run = Keys(source, "/p", Esc, "[200~a", Enter);
+        Assert.Equal("/p[200~a", run.Read().Line);
+    }
+
+    [Fact]
+    public void AnEscInsideAPasteThatIsNotTheEndMarkerIsDropped()
+    {
+        Assert.Equal("a[xb", PasteKeys(null, PasteStart, "a", Esc, "[xb", PasteEnd, Enter).Read().Line);
+        Assert.Equal("a[200~b", PasteKeys(null, PasteStart, "a", Esc, "[200~b", PasteEnd, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void AnEndMarkerSplitAcrossChunksStillEndsThePaste()
+    {
+        // A large paste arrives in chunks; the Esc is the last key of one, the rest of the marker starts the next.
+        Assert.Equal("a\nb", PasteKeys(null, PasteStart, "a\rb", Esc, Idle.Gap, "[201~", Enter).Read().Line);
+        Assert.Equal("a\nb", PasteKeys(null, PasteStart, "a\rb", Esc, "[20", Idle.Gap, "1~", Enter).Read().Line);
+        // A split Esc whose keys turn out not to be the marker are pasted text.
+        Assert.Equal("a[xb", PasteKeys(null, PasteStart, "a", Esc, Idle.Gap, "[xb", PasteEnd, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlCInsideAPasteEndsItAndClearsTheLine()
+    {
+        var run = PasteKeys(null, "x", PasteStart, "abc", CtrlC);
+        var editor = run.Pause();
+        Assert.Equal((string.Empty, 0), (editor.Text, editor.Cursor));
+
+        // Still reading, and no longer in a paste: Enter submits.
+        Assert.Equal("z", PasteKeys(null, PasteStart, "abc", CtrlC, "z", Enter).Read().Line);
+        // On an empty line too it only ends the paste; a second Ctrl+C interrupts.
+        Assert.Equal(LineEditorOutcome.Interrupted, PasteKeys(null, PasteStart, "abc", CtrlC, CtrlC).Read().Outcome);
+    }
+
+    [Fact]
+    public void EachReadStartsOutsideAPaste()
+    {
+        // The key reader fails mid-paste; the next read takes Enter as a submit.
+        var run = PasteKeys(null, PasteStart, "ab", "c", Enter);
+        bool failed = false;
+        run.OnKey = read =>
+        {
+            if (read == 9 && !failed)
+            {
+                failed = true;
+                throw new IOException("hang-up");
+            }
+        };
+        Assert.Throws<IOException>(() => run.Read());
+        Assert.Equal("c", run.Read().Line);
     }
 }

@@ -113,6 +113,17 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
+    public void PlainReader_TakesEachLineAsTypedAndWritesNoPasteMode()
+    {
+        var result = Run([], "\u001b[200~first", "second\u001b[201~");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(2, _client.RequestsReceived.Count);
+        Assert.DoesNotContain("\u001b[?2004", result.Stdout);
+        Assert.DoesNotContain("\u001b[?2004", result.Stderr);
+    }
+
+    [Fact]
     public void Fresh_ModePlan_IsPlan()
     {
         var result = Run(["--mode", "plan"], "/mode", "hi");
