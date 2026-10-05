@@ -366,6 +366,202 @@ public sealed class LineEditorTests : IDisposable
         Assert.Equal(new string('p', 11) + "efghijkl", row);
     }
 
+    /// <summary>The column the last redraw left the cursor at.</summary>
+    private static int CursorColumn(string output)
+    {
+        int start = output.LastIndexOf('\r') + 1;
+        if (start == output.Length) return 0;
+        Assert.StartsWith("\u001b[", output[start..]);
+        Assert.EndsWith("C", output);
+        return int.Parse(output[(start + 2)..^1], System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    [Fact]
+    public void TheCursorColumnCountsWideCharactersAsTwo()
+    {
+        var run = Keys(null, "日本語");
+        run.Pause();
+        Assert.Equal("日本語", LastRow(run.Output.ToString()));
+        Assert.Equal(8, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheCursorColumnCountsACombiningMarkAsNone()
+    {
+        var run = Keys(null, "e\u0301x");
+        run.Pause();
+        Assert.Equal(4, CursorColumn(run.Output.ToString()));
+
+        // The cursor steps by scalar, so it can sit between the letter and its mark.
+        var inside = Keys(null, "e\u0301x", Left, Left);
+        Assert.Equal(1, inside.Pause().Cursor);
+        Assert.Equal("e\u0301x", LastRow(inside.Output.ToString()));
+        Assert.Equal(3, CursorColumn(inside.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheCursorColumnCountsAnEmojiAsTwo()
+    {
+        var run = Keys(null, "a\U0001F600");
+        run.Pause();
+        Assert.Equal(5, CursorColumn(run.Output.ToString()));
+
+        var left = Keys(null, "a\U0001F600", Left);
+        Assert.Equal(1, left.Pause().Cursor);
+        Assert.Equal(3, CursorColumn(left.Output.ToString()));
+    }
+
+    [Fact]
+    public void WideCharacterInputScrollsByColumns()
+    {
+        string text = string.Concat(Enumerable.Range(0, 60).Select(i => (char)(0x4E00 + i)));
+        var run = Keys(null, text);
+        run.Pause();
+        string output = run.Output.ToString();
+        Assert.DoesNotContain("\n", output);
+        Assert.Equal(text[^38..], LastRow(output));
+        Assert.Equal(78, CursorColumn(output));
+
+        var home = Keys(null, text, Home);
+        home.Pause();
+        Assert.Equal(text[..38], LastRow(home.Output.ToString()));
+        Assert.Equal(2, CursorColumn(home.Output.ToString()));
+    }
+
+    [Fact]
+    public void AShortenedWideLineRefillsTheRow()
+    {
+        string text = string.Concat(Enumerable.Range(0, 60).Select(i => (char)(0x4E00 + i)));
+        var run = Keys(null, text, Backspace, Backspace);
+        run.Pause();
+        Assert.Equal(text[20..58], LastRow(run.Output.ToString()));
+        Assert.Equal(78, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheVisibleInputStartsAtAClusterBoundary()
+    {
+        // 100 clusters of a letter and a combining mark, one column each; 77 fit.
+        string text = string.Concat(Enumerable.Repeat("e\u0301", 100));
+        var run = Keys(null, text);
+        run.Pause();
+        string row = LastRow(run.Output.ToString());
+        Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), row);
+        Assert.Equal(79, CursorColumn(run.Output.ToString()));
+
+        // With the cursor between a letter and its mark, the row still starts with the whole cluster.
+        var inside = Keys(null, text, Home, Right);
+        inside.Pause();
+        Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), LastRow(inside.Output.ToString()));
+        Assert.Equal(3, CursorColumn(inside.Output.ToString()));
+
+        // Scrolling left onto a cursor inside a cluster starts the row with that whole cluster, not its bare mark.
+        var scrolled = Keys(null, [text, .. Enumerable.Repeat<object>(Left, 155)]);
+        Assert.Equal(45, scrolled.Pause().Cursor);
+        Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), LastRow(scrolled.Output.ToString()));
+        Assert.StartsWith("e\u0301", LastRow(scrolled.Output.ToString()));
+        Assert.Equal(3, CursorColumn(scrolled.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheClusterHoldingTheCursorIsOnTheRow()
+    {
+        // 75 letters and a skin-tone modifier fill the 77 columns; the thumbs-up typed before the modifier joins it
+        // into one 4-column cluster and leaves the cursor inside it.
+        string letters = new('a', 75);
+        var run = Keys(null, letters + "\U0001F3FD", Left, "\U0001F44D");
+        Assert.Equal(77, run.Pause().Cursor);
+        Assert.Equal(letters[2..] + "\U0001F44D\U0001F3FD", LastRow(run.Output.ToString()));
+        Assert.Equal(77, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void AShortenedLineThatExactlyFillsTheRowRefillsIt()
+    {
+        string text = string.Concat(Enumerable.Range(0, 100).Select(i => (char)('a' + i % 26)));
+        var run = Keys(null, text, Backspace);
+        run.Pause();
+        Assert.Equal(text[22..99], LastRow(run.Output.ToString()));
+        Assert.Equal(79, CursorColumn(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void AWidePromptIsCutByColumns()
+    {
+        string prompt = string.Concat(Enumerable.Range(0, 10).Select(i => (char)(0x4E00 + i)));
+        var run = Keys(null, "abcdefghijkl");
+        run.Width = 20;
+        run.Pause(prompt);
+        string output = run.Output.ToString();
+        int end = output.LastIndexOf("\u001b[K", StringComparison.Ordinal);
+        string row = output[(output.LastIndexOf('\r', end) + 1)..end];
+        // 11 columns are left for the prompt: five wide characters, the sixth would not fit.
+        Assert.Equal(prompt[..5] + "defghijkl", row);
+        Assert.Equal(19, CursorColumn(output));
+    }
+
+    [Fact]
+    public void RowItemsArePaddedByColumns()
+    {
+        var source = new FixedSource((line, _) => line.Length == 0 ? null : new SuggestionList(0, line.Length,
+        [
+            new("日本", "first"),
+            new("abc", "second")
+        ], true));
+        var run = Keys(source, "x");
+        run.Pause();
+        string output = run.Output.ToString();
+        // Both descriptions start at column 6: the items are padded to 4 columns.
+        Assert.Contains("\r\n\u001b[7m日本  first\u001b[0m\u001b[K", output);
+        Assert.Contains("\r\nabc\u001b[2m   second\u001b[0m\u001b[K", output);
+    }
+
+    [Theory]
+    [InlineData(30, 10)] // 8 + 20 columns, then the ellipsis: 29
+    [InlineData(31, 10)] // one more column cannot hold half a character
+    [InlineData(32, 11)]
+    public void RowsAreCutByColumnsWithoutHalfACharacter(int width, int kept)
+    {
+        string description = new('語', 40);
+        var source = new FixedSource((line, _) => line.Length == 0 ? null : new SuggestionList(0, line.Length,
+            [new("日本語", description), new("b", "")], true));
+        var run = Keys(source, "x", Down);
+        run.Width = width;
+        run.Pause();
+        string row = Rows(run.Output.ToString())[0];
+        Assert.Equal("日本語\u001b[2m  " + description[..kept] + "…\u001b[0m", row);
+        Assert.True(DisplayWidth.Of("日本語  " + description[..kept] + "…") <= width - 1);
+    }
+
+    [Theory]
+    [InlineData("日本語のテキストを入力しています。これは長い行です。")]
+    [InlineData("a\U0001F600b\U0001F468\u200D\U0001F469\u200D\U0001F467c\U0001F977\U0001F977\U0001F977\U0001F977\U0001F977")]
+    [InlineData("e\u0301e\u0301日e\u0301本\u3099x\u0301\u0302語語語語語語")]
+    [InlineData("plain ascii text that is long enough to scroll on narrow rows")]
+    [InlineData("\u1100\u1161\u11A8한글ＡＢab\u00ADcd")]
+    public void NoRowIsWiderThanTheWidthLessOne(string text)
+    {
+        var source = new FixedSource((line, _) => line.Length == 0 ? null : new SuggestionList(0, line.Length,
+            [new(line, line), new("日本" + line, "説明" + line), new("x", "")], true));
+        foreach (string prompt in new[] { "> ", "", "プロンプト: ", new string('界', 30) })
+        {
+            for (int width = 0; width <= 45; width++)
+            {
+                var run = Keys(source, text, Left, Left, Left, Down, Home, Right, Right, Right, Delete, End, Backspace, CtrlA, Up);
+                run.Width = width;
+                run.Pause(prompt);
+                int limit = Math.Max(2, width) - 1;
+                foreach (string piece in run.Output.ToString().Split('\r', '\n'))
+                {
+                    string row = System.Text.RegularExpressions.Regex.Replace(piece, "\u001b\\[[0-9]*[A-Za-z]", "");
+                    Assert.True(DisplayWidth.Of(row) <= limit, $"width {width}, prompt '{prompt}': '{row}' takes {DisplayWidth.Of(row)} columns");
+                }
+                // The cursor stays on the row too.
+                Assert.True(CursorColumn(run.Output.ToString()) <= limit);
+            }
+        }
+    }
+
     /// <summary>The input shown by the last redraw of a <c>&gt; </c> prompt.</summary>
     private static string LastRow(string output)
     {

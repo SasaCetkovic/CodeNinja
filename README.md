@@ -42,7 +42,8 @@ An interactive session shows its prompt before the repository map, skills and ag
 any command that needs them) waits for that work, printing `loading repository map…` when it has to. When stdin and
 stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
 plan offer) with a small line editor; otherwise, for example with piped input, it reads plain lines as before. The
-input stays on one row and scrolls sideways when it is wider than the terminal.
+input stays on one row and scrolls sideways when it is wider than the terminal. Widths count terminal columns: a
+wide character (CJK, most emoji) takes two and a combining mark none.
 
 | Key | Effect |
 |---|---|
@@ -705,8 +706,9 @@ main argument, or the tool name alone when there is none.
 
 The line is printed after validation, the mode gate and `PreToolUse` hooks, so it shows the input that actually runs,
 including a hook's `updatedInput`. In call lines and outcome lines, line breaks become spaces and other control and
-format characters become `_`. A line longer than the terminal is cut to its width and ends with `…`; the width is 80
-when it cannot be read.
+format characters become `_`. A line wider than the terminal is cut to its width and ends with `…`; the width is 80
+when it cannot be read. The cut counts columns (a wide character such as CJK or most emoji takes two, a combining mark
+none) and never splits a character from its combining marks.
 
 A call that fails or is blocked prints an outcome line under its line, indented two spaces:
 

@@ -14,7 +14,8 @@ public interface ITerminal : ITurnTerminal
     bool ReasoningVisible { get; set; }
 
     /// <summary>
-    /// The width tool activity lines are cut to, in characters (UTF-16 code units); always positive.
+    /// The terminal width in columns (a wide character such as a CJK ideograph or an emoji takes two, a combining mark
+    /// none) that tool activity lines and the line editor's rows are measured against; always positive.
     /// </summary>
     int Width { get; }
 

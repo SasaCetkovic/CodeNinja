@@ -45,9 +45,12 @@ public enum LineEditorOutcome
 /// Printable characters insert at the cursor (not with Alt); Backspace, Delete, ←/→, Home/End and Ctrl+A/Ctrl+E edit,
 /// stepping over a surrogate pair as one character; Enter submits;
 /// Ctrl+D on an empty line ends input; Ctrl+C clears a typed line and, on an empty one, interrupts. Input wider than
-/// the terminal scrolls horizontally on its one row, and the width is read again at every redraw. With the list shown,
-/// ↑/↓ move the highlight (wrapping around; at most <see cref="MaxRows"/> rows show, scrolled to keep the highlight
-/// visible), Tab accepts, Enter accepts unless the token already equals the highlighted item (then it
+/// the terminal scrolls horizontally on its one row, and the width is read again at every redraw. The row, the cursor
+/// position and the suggestion rows are measured in terminal columns (<see cref="DisplayWidth"/>: a wide character
+/// such as a CJK ideograph or an emoji takes two, a combining mark none), and the visible input starts at a grapheme
+/// cluster boundary; the editing keys still step by Unicode scalar, so the cursor can sit inside a cluster. With the
+/// list shown, ↑/↓ move the highlight (wrapping around; at most <see cref="MaxRows"/> rows show, scrolled to keep the
+/// highlight visible), Tab accepts, Enter accepts unless the token already equals the highlighted item (then it
 /// submits), and Esc hides the list until the token changes. The list is erased before the line is submitted.
 /// </remarks>
 public sealed class LineEditor
@@ -313,29 +316,32 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    /// Redraws the prompt row (scrolled so the cursor is visible), the list under it, and puts the cursor back.
+    /// Redraws the prompt row (scrolled so the cursor is visible), the list under it, and puts the cursor back. No row
+    /// takes more than <c>width - 1</c> columns; the cursor column is the width of the prompt plus the input shown
+    /// before the cursor.
     /// </summary>
     private void Render()
     {
         int width = Math.Max(2, _width());
         string prompt = _prompt;
         int maxPrompt = Math.Max(0, width - 1 - MinInputColumns);
-        if (prompt.Length > maxPrompt) prompt = prompt[..maxPrompt];
-        int columns = Math.Max(1, width - 1 - prompt.Length);
+        if (DisplayWidth.Of(prompt) > maxPrompt) prompt = prompt[..DisplayWidth.PrefixLength(prompt, maxPrompt)];
+        int promptColumns = DisplayWidth.Of(prompt);
+        int columns = Math.Max(1, width - 1 - promptColumns);
 
-        _scroll = Math.Min(_scroll, Math.Max(0, _text.Length - columns));
-        if (_cursor < _scroll) _scroll = _cursor;
-        if (_cursor > _scroll + columns) _scroll = _cursor - columns;
-        string visible = _text.Substring(_scroll, Math.Min(columns, _text.Length - _scroll));
+        Scroll(columns);
+        ReadOnlySpan<char> rest = _text.AsSpan(_scroll);
+        int shown = DisplayWidth.PrefixLength(rest, columns);
+        string visible = rest[..shown].ToString();
 
         var output = new StringBuilder();
         output.Append('\r').Append(prompt).Append(visible).Append(ClearLineEnd);
         int rows = 0;
         if (_list is { } list)
         {
-            var shown = list.Items.Skip(_top).Take(MaxRows).ToArray();
-            int itemWidth = shown.Max(s => DisplayText.Safe(s.Item).Length);
-            for (int i = _top; i < _top + shown.Length; i++)
+            var items = list.Items.Skip(_top).Take(MaxRows).ToArray();
+            int itemWidth = items.Max(s => DisplayWidth.Of(DisplayText.Safe(s.Item)));
+            for (int i = _top; i < _top + items.Length; i++)
             {
                 output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width - 1, i == _highlight)).Append(ClearLineEnd);
                 rows++;
@@ -344,17 +350,70 @@ public sealed class LineEditor
         output.Append(ClearScreenEnd);
         if (rows > 0) output.Append("\u001b[").Append(rows).Append('A');
         output.Append('\r');
-        int column = prompt.Length + _cursor - _scroll;
+        // The input shown before the cursor; the cursor is past the shown part only when not even its own cluster fits.
+        int column = promptColumns + DisplayWidth.Of(rest[..Math.Clamp(_cursor - _scroll, 0, shown)]);
         if (column > 0) output.Append("\u001b[").Append(column).Append('C');
         _write(output.ToString());
     }
 
-    /// <summary><c>&lt;item&gt;  &lt;description&gt;</c>, made safe and cut to <paramref name="width"/>; inverse when highlighted.</summary>
+    /// <summary>
+    /// Moves <see cref="_scroll"/>, the text index where the visible input starts, so that the cursor is within
+    /// <paramref name="columns"/> columns of it. It always lands on a grapheme cluster boundary, and never leaves
+    /// columns empty that text before it could fill.
+    /// </summary>
+    private void Scroll(int columns)
+    {
+        // The start of every cluster, then the end of the text.
+        var bounds = new List<int>();
+        for (int i = 0; i < _text.Length; i += DisplayWidth.ClusterLength(_text.AsSpan(i)))
+        {
+            bounds.Add(i);
+        }
+        bounds.Add(_text.Length);
+        int last = bounds.Count - 1;
+
+        // The cluster that starts at or holds an index: the cursor steps by scalar, so it can be inside one.
+        int ClusterOf(int index)
+        {
+            int found = bounds.BinarySearch(Math.Clamp(index, 0, _text.Length));
+            return found >= 0 ? found : ~found - 1;
+        }
+        int Columns(int cluster) => DisplayWidth.Of(_text.AsSpan(bounds[cluster], bounds[cluster + 1] - bounds[cluster]));
+
+        int start = ClusterOf(_scroll);
+
+        // Not after the first boundary from which the rest of the text fits, so a shortened line refills the row.
+        int fits = last;
+        for (int used = 0; fits > 0 && (used += Columns(fits - 1)) <= columns; fits--)
+        {
+        }
+        start = Math.Min(start, fits);
+
+        int cursor = ClusterOf(_cursor);
+        if (cursor < start) start = cursor;
+
+        // Forward, a cluster at a time, until the text up to the cursor fits; a cluster holding the cursor counts whole.
+        int end = _cursor > bounds[cursor] ? bounds[cursor + 1] : _cursor;
+        int before = DisplayWidth.Of(_text.AsSpan(bounds[start], end - bounds[start]));
+        while (before > columns && start < cursor)
+        {
+            before -= Columns(start);
+            start++;
+        }
+        _scroll = bounds[start];
+    }
+
+    /// <summary>
+    /// <c>&lt;item&gt;  &lt;description&gt;</c>, made safe, the item padded to <paramref name="itemWidth"/> columns and
+    /// the row cut to <paramref name="width"/> columns; inverse when highlighted.
+    /// </summary>
     private static string Row(Suggestion suggestion, int itemWidth, int width, bool highlighted)
     {
         string item = DisplayText.Safe(suggestion.Item);
         string description = DisplayText.Safe(suggestion.Description);
-        string line = description.Length == 0 ? item : item.PadRight(itemWidth) + "  " + description;
+        string line = description.Length == 0
+            ? item
+            : item + new string(' ', Math.Max(0, itemWidth - DisplayWidth.Of(item))) + "  " + description;
         line = ToolActivityRenderer.Fit(line, width);
         if (highlighted)
         {

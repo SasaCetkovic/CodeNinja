@@ -112,6 +112,57 @@ public sealed class ToolActivityRendererTests : IDisposable
     }
 
     [Fact]
+    public void CutCountsWideCharactersAsTwoColumns()
+    {
+        string line = Line("Grep", new Dictionary<string, object?> { ["pattern"] = new string('語', 30) }, width: 20);
+        // "Grep " and seven wide characters take 19 columns; the ellipsis is the 20th.
+        Assert.Equal("Grep " + new string('語', 7) + "…", line);
+        Assert.Equal(20, DisplayWidth.Of(line));
+
+        // An odd budget leaves a column empty instead of half a character.
+        line = Line("Grep", new Dictionary<string, object?> { ["pattern"] = new string('語', 30) }, width: 21);
+        Assert.Equal("Grep " + new string('語', 7) + "…", line);
+        Assert.Equal(20, DisplayWidth.Of(line));
+
+        // 12 code units, but 19 columns.
+        line = Line("Grep", new Dictionary<string, object?> { ["pattern"] = new string('語', 7) }, width: 18);
+        Assert.Equal("Grep " + new string('語', 6) + "…", line);
+    }
+
+    [Fact]
+    public void CutNeverSplitsAClusterFromItsCombiningMark()
+    {
+        // The wide character and its mark need two columns and one is left: the whole cluster is dropped.
+        var arguments = new Dictionary<string, object?> { ["pattern"] = "ab日\u0301xyz" };
+        Assert.Equal("Grep ab…", Line("Grep", arguments, width: 9));
+        Assert.Equal("Grep ab日\u0301…", Line("Grep", arguments, width: 10));
+
+        // A letter and its mark are kept or dropped together.
+        arguments = new Dictionary<string, object?> { ["pattern"] = "abe\u0301\u0302xyz" };
+        Assert.Equal("Grep ab…", Line("Grep", arguments, width: 8));
+        Assert.Equal("Grep abe\u0301\u0302…", Line("Grep", arguments, width: 9));
+    }
+
+    [Fact]
+    public void ALineWithMoreCodeUnitsThanColumnsIsPrintedWhole()
+    {
+        string pattern = string.Concat(Enumerable.Repeat("e\u0301", 15));
+        string line = Line("Grep", new Dictionary<string, object?> { ["pattern"] = pattern }, width: 20);
+        Assert.Equal("Grep " + pattern, line);
+        Assert.Equal(35, line.Length);
+    }
+
+    [Fact]
+    public void WideOutcomeLinesAreCutByColumns()
+    {
+        var renderer = Renderer(width: 20);
+        var call = Call("Read", new Dictionary<string, object?> { ["file_path"] = "x" });
+        renderer.Completed(Completed(call, "error: " + new string('語', 20), ToolCallOutcome.Failed, started: false));
+        // Two spaces, "error: " and five wide characters take 19 columns.
+        Assert.Equal(["Read x\n  error: " + new string('語', 5) + "…\n"], _terminal.Activity);
+    }
+
+    [Fact]
     public void McpAndOtherToolsShowTheirFirstArgument()
     {
         Assert.Equal("mcp__fs__read x", Line("mcp__fs__read", new Dictionary<string, object?> { ["path"] = "x", ["n"] = 2 }));

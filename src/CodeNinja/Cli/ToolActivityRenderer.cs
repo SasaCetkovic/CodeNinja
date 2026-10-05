@@ -18,7 +18,8 @@ namespace CodeNinja.Cli;
 /// Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus"/>:
 /// sub-agent status lines, a <c>Skill</c> warning) also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
 /// is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
-/// <see cref="DisplayText.Safe"/> and are cut to <see cref="ITerminal.Width"/>; diff lines are not cut. A change over the
+/// <see cref="DisplayText.Safe"/> and are cut to <see cref="ITerminal.Width"/> columns (<see cref="DisplayWidth"/>: a
+/// wide character counts two, a combining mark none); diff lines are not cut. A change over the
 /// <see cref="UnifiedDiff"/> budget (<see cref="UnifiedDiff.MaxInputLines"/>, <see cref="UnifiedDiff.MaxInputChars"/>)
 /// prints no diff and no note, the same as a change that could not be read, so a started call without an outcome line
 /// writes nothing more.
@@ -232,8 +233,10 @@ public sealed class ToolActivityRenderer
     }
 
     /// <summary>
-    /// Makes a line safe to show and cuts it to <paramref name="width"/>: a longer line keeps <c>width - 1</c>
-    /// characters, never half of a surrogate pair, and ends with <c>…</c>.
+    /// Makes a line safe to show and cuts it to <paramref name="width"/> terminal columns, as
+    /// <see cref="DisplayWidth"/> counts them (a wide character takes two, a combining mark none): a wider line keeps
+    /// the whole grapheme clusters that fit in <c>width - 1</c> columns and ends with <c>…</c>. A cluster that
+    /// does not fit is left out, so the result can be narrower than <paramref name="width"/>.
     /// </summary>
     internal static string Fit(string line, int width)
     {
@@ -242,17 +245,12 @@ public sealed class ToolActivityRenderer
         {
             width = TerminalWidth.Default;
         }
-        if (safe.Length <= width)
+        if (DisplayWidth.Of(safe) <= width)
         {
             return safe;
         }
 
-        int keep = width - 1;
-        if (keep > 0 && char.IsHighSurrogate(safe[keep - 1]) && char.IsLowSurrogate(safe[keep]))
-        {
-            keep--;
-        }
-        return safe[..keep] + "…";
+        return safe[..DisplayWidth.PrefixLength(safe, width - 1)] + "…";
     }
 }
 
