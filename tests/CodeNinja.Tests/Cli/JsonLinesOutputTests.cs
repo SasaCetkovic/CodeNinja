@@ -155,6 +155,40 @@ public sealed class JsonLinesOutputTests
     }
 
     [Fact]
+    public void EveryDefinedOutcome_WritesADocumentedName()
+    {
+        // docs/jsonl-output.md lists these; a new member needs an explicit case in OutcomeName and a doc entry.
+        string[] documented = ["succeeded", "failed", "blockedByGate", "blockedByHook", "stoppedRepeated"];
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+        var outcomes = Enum.GetValues<ToolCallOutcome>();
+        foreach (var (outcome, i) in outcomes.Select((o, i) => (o, i)))
+        {
+            var context = Context($"call_{i}", "Read", new AIFunctionArguments(new Dictionary<string, object?> { ["file_path"] = "x" }));
+            output.ToolCallCompleted(Completed(context, started: false, outcome, "r"));
+        }
+
+        var written = Lines().Where(l => l.GetProperty("type").GetString() == "toolResult")
+            .Select(l => l.GetProperty("outcome").GetString()).ToArray();
+        Assert.Equal(outcomes.Length, written.Length);
+        Assert.All(written, name => Assert.Contains(name, documented));
+    }
+
+    [Fact]
+    public void UnknownOutcome_WritesItsNameInsteadOfThrowing()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+        var context = Context("call_u", "Read", new AIFunctionArguments(new Dictionary<string, object?> { ["file_path"] = "x" }));
+
+        output.ToolCallCompleted(Completed(context, started: false, (ToolCallOutcome)99, "done"));
+
+        var lines = Lines();
+        Assert.Equal(["start", "assistant", "toolCall", "toolResult"], Types(lines));
+        Assert.Equal("99", lines[3].GetProperty("outcome").GetString());
+    }
+
+    [Fact]
     public void RootToolEvent_WritesTheOpenResponseFirst_OncePerResponse()
     {
         var output = new JsonLinesOutput(_stdout);

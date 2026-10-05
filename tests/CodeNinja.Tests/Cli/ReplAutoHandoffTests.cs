@@ -178,13 +178,14 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Context: context);
 
     private Repl CreateRepl(ScriptedHandler handler, ITerminal terminal, Settings? settings = null,
-        IHookProcessExecutor? hookExecutor = null)
+        IHookProcessExecutor? hookExecutor = null, JsonLinesOutput? jsonLines = null)
     {
         settings ??= CreateSettings();
         return new Repl(Project, settings, settings.Profiles!["p"], terminal,
             p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
             initialMode: AgentMode.Edit, hookExecutor: hookExecutor,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"));
+            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"),
+            jsonLines: jsonLines);
     }
 
     private Repl CreateRepl(ScriptedHandler handler, TextReader input, Settings? settings = null) =>
@@ -509,8 +510,10 @@ public sealed class ReplAutoHandoffTests : IDisposable
             }
         };
         var stdout = new StringWriter();
-        terminal = new OneShotTerminal(stdout, _stderr, jsonLines: new JsonLinesOutput(stdout));
-        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)));
+        var jsonLines = new JsonLinesOutput(stdout);
+        terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
+        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
+            jsonLines: jsonLines);
         string id = repl.Session.SessionId;
 
         Assert.Equal(1, await repl.RunOneShotAsync("Read notes"));
@@ -532,8 +535,10 @@ public sealed class ReplAutoHandoffTests : IDisposable
         File.WriteAllText(Handoffs, "a file where the folder should be");
         var handler = new ScriptedHandler(ReadNotes("c1", 900), [Content(Notes)]);
         var stdout = new StringWriter();
-        var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: new JsonLinesOutput(stdout));
-        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)));
+        var jsonLines = new JsonLinesOutput(stdout);
+        var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
+        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
+            jsonLines: jsonLines);
         string id = repl.Session.SessionId;
 
         Assert.Equal(1, await repl.RunOneShotAsync("Read notes"));

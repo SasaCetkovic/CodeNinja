@@ -314,6 +314,38 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
+    public void BlockingStopHook_ContinuationAppearsAsAnotherTurn_ResultIsItsAnswer_Exit0()
+    {
+        string marker = Path.Combine(_root, "stop-blocked");
+        WriteSettings($$"""
+        ,
+            "hooks": {
+                "Stop": [ { "hooks": [ { "type": "command",
+                    "command": "if [ -e '{{marker}}' ]; then exit 0; fi; touch '{{marker}}'; echo 'Count the lines too.' >&2; exit 2" } ] } ]
+            }
+        """);
+        Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) =>
+            m.Any(message => message.Role == ChatRole.User && message.Text.Contains("Count the lines too.", StringComparison.Ordinal))
+                ? Answer("It has one line.")
+                : CallThenAnswer(m, ReadCall(), "The first line is 'first line'."));
+
+        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.True(File.Exists(marker));
+        var events = Events(stdout);
+        // No marker event and no second start: the continuation is one more root turn after the stopped turn's answer.
+        Assert.Equal(["start", "usage", "assistant", "toolCall", "toolResult", "usage", "assistant", "usage", "assistant", "result"],
+            Types(events));
+        Assert.Equal("The first line is 'first line'.", events[6].GetProperty("text").GetString());
+        Assert.Equal("It has one line.", events[8].GetProperty("text").GetString());
+        Assert.Equal("It has one line.", events[9].GetProperty("text").GetString());
+        // The hook's reason is the continuation's user prompt, which the stream never carries.
+        Assert.DoesNotContain("Count the lines too.", stdout);
+        Assert.All(events, e => Assert.False(e.TryGetProperty("agentId", out _)));
+    }
+
+    [Fact]
     public void GateBlock_InAskMode_WritesToolCallAndBlockedResult_Exit0()
     {
         string file = Path.Combine(_projectRoot, "out.txt");

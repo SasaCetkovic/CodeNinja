@@ -242,12 +242,13 @@ public class Program
                     Profile resumeProfile = request.Profile
                         ?? settings.Profiles?.GetValueOrDefault(profileName)
                         ?? new Profile();
-                    using var terminal = new OneShotTerminal(jsonLines: jsonl ? new JsonLinesOutput(Console.Out) : null);
+                    var jsonLines = jsonl ? new JsonLinesOutput(Console.Out) : null;
+                    using var terminal = new OneShotTerminal(jsonLines: jsonLines);
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, jsonLines: jsonLines).ConfigureAwait(false);
 
                         if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token).ConfigureAwait(false))
                         {
@@ -268,13 +269,14 @@ public class Program
                     // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                     prompts.Resolve(effectiveProfile.PromptVariant);
                     if (!TryGetSignIn(effectiveProfile, profileName, signInSession, out var signIn)) return 2;
-                    using var terminal = new OneShotTerminal(jsonLines: jsonl ? new JsonLinesOutput(Console.Out) : null);
+                    var jsonLines = jsonl ? new JsonLinesOutput(Console.Out) : null;
+                    using var terminal = new OneShotTerminal(jsonLines: jsonLines);
                     signInSession.Write = terminal.WriteError;
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, jsonLines: jsonLines).ConfigureAwait(false);
                     }
 
                     await using (repl)

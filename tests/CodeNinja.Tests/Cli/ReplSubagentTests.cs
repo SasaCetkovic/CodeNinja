@@ -46,7 +46,8 @@ public sealed class ReplSubagentTests : IDisposable
 
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
-        IChildRouter? router = null, string profileName = "parent", PromptLibrary? prompts = null)
+        IChildRouter? router = null, string profileName = "parent", PromptLibrary? prompts = null,
+        JsonLinesOutput? jsonLines = null)
     {
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
@@ -65,7 +66,7 @@ public sealed class ReplSubagentTests : IDisposable
                     return new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids, disposeHttpClient: true);
                 }
             }, sessionFolder: Sessions, initialMode: mode, profileName: profileName, hookExecutor: executor,
-            userHomeOverride: Home, deferRepoMap: defer, childRouter: router, prompts: prompts,
+            userHomeOverride: Home, deferRepoMap: defer, childRouter: router, prompts: prompts, jsonLines: jsonLines,
             repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
     }
 
@@ -2631,7 +2632,8 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(), Text("root answer"));
         var child = new Handler(Call("Read", new { file_path = file }, "child-read", "CHILD INTERMEDIATE", "CHILD REASONING"), Text("CHILD FINAL"));
         var jsonLines = new JsonLinesOutput(_stdout);
-        using var repl = Create(parent, [child], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines));
+        using var repl = Create(parent, [child], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
+            jsonLines: jsonLines);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2668,5 +2670,60 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal("root answer", events[^1].GetProperty("text").GetString());
         // stderr keeps the child status lines.
         Assert.Contains($"Agent {childId}: completed (1 tool call(s))", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task JsonlOneShot_TerminalWrappingOneShotTerminal_StillStreamsStartToResult()
+    {
+        string file = Path.Combine(Project, "read.txt");
+        Directory.CreateDirectory(Project);
+        File.WriteAllText(file, "file text");
+        var parent = new Handler(Call("Read", new { file_path = file }, "root-read", "ROOT INTERMEDIATE"), Text("root answer"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        using var inner = new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines);
+        using var repl = Create(parent, [], terminalOverride: new DelegatingTerminal(inner), jsonLines: jsonLines);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        Assert.Equal(new[] { "start", "usage", "assistant", "toolCall", "toolResult", "usage", "assistant", "result" },
+            events.Select(e => e.GetProperty("type").GetString()));
+        Assert.Equal("ROOT INTERMEDIATE", events[2].GetProperty("text").GetString());
+        Assert.Equal("succeeded", events[4].GetProperty("outcome").GetString());
+        Assert.Equal("root answer", events[^1].GetProperty("text").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void OneShotTerminal_WhoseStreamIsNotTheReplsStream_Throws(bool terminalHasStream, bool replHasStream)
+    {
+        var terminalStream = terminalHasStream ? new JsonLinesOutput(_stdout) : null;
+        var replStream = replHasStream ? new JsonLinesOutput(_stdout) : null;
+        using var terminal = new OneShotTerminal(_stdout, _stderr, jsonLines: terminalStream);
+
+        var ex = Assert.Throws<ArgumentException>(() =>
+            Create(new Handler(Text("unused")), [], terminalOverride: terminal, jsonLines: replStream));
+
+        Assert.Equal("jsonLines", ex.ParamName);
+    }
+
+    /// <summary>A terminal that is not a <see cref="OneShotTerminal"/> but forwards every member to one.</summary>
+    private sealed class DelegatingTerminal(ITerminal inner) : ITerminal
+    {
+        public bool ReasoningVisible { get => inner.ReasoningVisible; set => inner.ReasoningVisible = value; }
+        public int Width => inner.Width;
+        public string? ReadLine() => inner.ReadLine();
+        public void WriteToolActivity(string lines) => inner.WriteToolActivity(lines);
+        public void Write(string text) => inner.Write(text);
+        public void WriteLine(string? line = null) => inner.WriteLine(line);
+        public void WriteReasoningDelta(string delta) => inner.WriteReasoningDelta(delta);
+        public void CollapseReasoning(TimeSpan duration) => inner.CollapseReasoning(duration);
+        public void ResponseCompleted(string text, string? reasoning) => inner.ResponseCompleted(text, reasoning);
+        public void WriteRetry(string reason) => inner.WriteRetry(reason);
+        public void WriteError(string error) => inner.WriteError(error);
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => inner.RegisterTurnCancellation(cts);
     }
 }

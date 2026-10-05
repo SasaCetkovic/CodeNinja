@@ -268,7 +268,8 @@ public sealed class JsonLinesOutput
         ToolCallOutcome.BlockedByGate => "blockedByGate",
         ToolCallOutcome.BlockedByHook => "blockedByHook",
         ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
-        _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null)
+        // A member added without a case here: its own name, not an exception inside the tool path's observer.
+        _ => JsonNamingPolicy.CamelCase.ConvertName(outcome.ToString())
     };
 
     private void Write(params JsonObject[] events) => Write(false, events);

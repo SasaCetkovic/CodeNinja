@@ -105,6 +105,42 @@ A run where the model reads one file and then answers:
 {"type":"result","text":"The title is CodeNinja."}
 ```
 
+## Stop-hook continuations
+
+A blocking `Stop` hook makes the run continue with another turn (see
+[Hook input and output](../README.md#hook-input-and-output)). The stream has no event that marks it and no second
+`start`: the continuation's `usage`, `assistant`, `toolCall` and `toolResult` events follow the stopped turn's
+`assistant` like those of any root turn.
+
+- The hook's reason is the continuation's user prompt, and user prompts are not events, so it appears on no stdout
+  line.
+- The run continues at most `hooks.maxStopContinuations` times (default `3`) for the prompt, and that count starts
+  again for the turn that continues after each automatic handoff. When the cap is reached and the hook would block
+  again, the run ends with `result` (the latest answer) and exit code 0 as usual; only the diagnostics log records
+  `cap_reached`, so stdout does not show it.
+- `result` carries the text of the last continuation's answer, not the text of the stopped turn.
+- A continuation that fails or is cancelled ends the stream with `error`, as any turn does. One that stops for a
+  handoff or fails as too long hands off instead: a `handoff` event, then the fresh session's events, whose answer is
+  the `result` (see [`handoff`](#handoff)).
+- A blocking `SubagentStop` hook continues only that child: its continuation shows up as more `usage`, `toolCall`
+  and `toolResult` events with the child's `agentId`, before its `subagentFinish`.
+
+A run where the model reads one file, a `Stop` hook blocks once with `Count the lines too.`, and the model answers
+the continuation:
+
+```
+{"type":"start","schemaVersion":1,"sessionId":"0199…","profile":"fireworks/kimi-k3","mode":"ask"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":5120,"cachedInputTokens":0,"outputTokens":40,"reasoningTokens":null}
+{"type":"assistant","text":"","reasoning":"I should read it."}
+{"type":"toolCall","id":"call_1","name":"Read","input":{"file_path":"/work/notes.txt"}}
+{"type":"toolResult","id":"call_1","outcome":"succeeded","result":"1\tfirst line\n"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5300,"cachedInputTokens":5120,"outputTokens":12,"reasoningTokens":null}
+{"type":"assistant","text":"The first line is 'first line'.","reasoning":null}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5340,"cachedInputTokens":5300,"outputTokens":8,"reasoningTokens":null}
+{"type":"assistant","text":"It has one line.","reasoning":null}
+{"type":"result","text":"It has one line."}
+```
+
 ## `handoff`
 
 A run whose context fills up continues in a fresh session (see [Automatic handoff](../README.md#automatic-handoff)).

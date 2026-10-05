@@ -57,6 +57,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly PromptLibrary _prompts;
     /// <summary>The display-read budget given to every tool invoker this REPL builds; null means <see cref="DisplayReadBudget.Shared"/>.</summary>
     private readonly DisplayReadBudget? _displayReads;
+    private readonly JsonLinesOutput? _jsonLines;
     private readonly Func<string, int, CancellationToken, Task<RepoMapSnapshot>> _repoMapFactory;
     private ChatMessage _currentPrefix;
     private PrefixHashes? _recordedPrefix;
@@ -226,6 +227,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <param name="displayReads">The budget given to every tool invoker this REPL builds. The session's invoker reads
     /// Write/Edit targets within it for the live diff; a child's invoker is unobserved, so it makes no display reads.
     /// Null means <see cref="DisplayReadBudget.Shared"/>.</param>
+    /// <param name="jsonLines">The one-shot run's <c>--output-format jsonl</c> event stream, the same instance the
+    /// terminal forwards response text to; null in text mode and in the REPL.</param>
     public Repl(
         string projectRoot,
         Settings settings,
@@ -251,7 +254,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         PromptLibrary? prompts = null,
         ChatGptSignIn? chatGptSignIn = null,
         bool backgroundLoad = false,
-        DisplayReadBudget? displayReads = null)
+        DisplayReadBudget? displayReads = null,
+        JsonLinesOutput? jsonLines = null)
         : this(
             projectRoot,
             settings,
@@ -280,7 +284,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             jevClient: jevClient,
             prompts: prompts,
             chatGptSignIn: chatGptSignIn,
-            displayReads: displayReads)
+            displayReads: displayReads,
+            jsonLines: jsonLines)
     {
     }
 
@@ -312,7 +317,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         IJevClient? jevClient,
         PromptLibrary? prompts,
         ChatGptSignIn? chatGptSignIn,
-        DisplayReadBudget? displayReads)
+        DisplayReadBudget? displayReads,
+        JsonLinesOutput? jsonLines)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -344,6 +350,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
         _prompts = prompts ?? PromptLibrary.BuiltIn;
         _displayReads = displayReads;
+        // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
+        if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines))
+        {
+            throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
+        }
+        _jsonLines = jsonLines;
 
         // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
         // for every sign-in check. Unless the caller passed one, it is made when the first profile that needs it is
@@ -464,7 +476,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary>
     /// Asynchronously creates and initializes a <see cref="Repl"/> instance, establishing MCP connections
     /// and composing tools without synchronous constructor blocking (DW-65). <paramref name="prompts"/> is as for the
-    /// constructor: null means the shipped prompt text only. <paramref name="chatGptSignIn"/> is as for the constructor too.
+    /// constructor: null means the shipped prompt text only. <paramref name="chatGptSignIn"/> and
+    /// <paramref name="jsonLines"/> are as for the constructor too.
     /// </summary>
     public static async Task<Repl> CreateAsync(
         string projectRoot,
@@ -490,7 +503,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         IJevClient? jevClient = null,
         PromptLibrary? prompts = null,
         ChatGptSignIn? chatGptSignIn = null,
-        bool backgroundLoad = false)
+        bool backgroundLoad = false,
+        JsonLinesOutput? jsonLines = null)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -568,7 +582,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 jevClient: jevClient,
                 prompts: prompts,
                 chatGptSignIn: chatGptSignIn,
-                displayReads: null);
+                displayReads: null,
+                jsonLines: jsonLines);
         }
         catch (Exception ex)
         {
@@ -1078,7 +1093,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
         if (result.IsSuccess)
         {
             string answer = result.AssistantMessage?.Text ?? string.Empty;
-            if (_terminal is OneShotTerminal oneShotTerminal)
+            if (jsonLines != null)
+            {
+                // The stream is the Repl's own, so its result does not depend on which terminal this is.
+                jsonLines.Result(answer);
+            }
+            else if (_terminal is OneShotTerminal oneShotTerminal)
             {
                 oneShotTerminal.DeliverFinalAnswer(answer);
             }
@@ -1117,7 +1137,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens && tokens >= window;
 
     /// <summary>The one-shot event stream with <c>--output-format jsonl</c>; null in text mode and in the REPL.</summary>
-    private JsonLinesOutput? JsonLines => (_terminal as OneShotTerminal)?.JsonLines;
+    private JsonLinesOutput? JsonLines => _jsonLines;
 
     /// <summary>
     /// Records a root-session request's prompt tokens for the context meter and, in a jsonl one-shot run, writes its
