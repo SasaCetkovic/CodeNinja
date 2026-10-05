@@ -188,9 +188,13 @@ class Session:
             return ""
         return f"; stderr: {tail}" if tail else ""
 
-    def send(self, text):
+    def write(self, data):
+        """Writes raw bytes (no trailing \\r) and moves the mark, so expect() looks at the output after them."""
         self.mark = len(self.text)
-        os.write(self.master, text.encode("utf-8") + b"\r")
+        os.write(self.master, data)
+
+    def send(self, text):
+        self.write(text.encode("utf-8") + b"\r")
 
     def expect(self, timeout, settle, accept_offer=False):
         """Waits until the output since the last input ends at the prompt (or the plan offer, when accepted)

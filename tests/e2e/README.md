@@ -14,6 +14,7 @@ tests/e2e/
   harness/diagnostics_summary.py  per-run request/error/retry/cache/tool counts as a markdown table
   harness/success_signal.py       checks run folders for the success signal, prints the per-model report
   harness/test_*.py        offline self-tests of fixture + harness (stdlib unittest)
+  harness/test_console_paste.py   real-console bracketed paste through a pty (DW-202)
 ```
 
 | Harness script | Purpose |
@@ -251,3 +252,28 @@ and `jq` on `PATH`.
 
 `tests/CodeNinja.Tests/E2e/FixtureRepositoryTests.cs` additionally loads the fixture with CodeNinja's own settings,
 skill and hook code in the normal `dotnet test CodeNinja.slnx` run.
+
+### Real-console paste test
+
+The unit tests build `ConsoleTerminal` with the `readKey`/`keyAvailable` seams or a `StringReader`, so its
+real-console wiring never runs there. `harness/test_console_paste.py` starts a real REPL (`--mode ask`) in a pty
+against `fake_provider.py`, with the same isolation as `scenario.py` and without `TYPESAFE_API_KEY`, and pins it:
+
+- a paste sent between bracketed-paste markers (`ESC[200~line one\rline two ESC[201~`, then Enter) reaches the model
+  as one prompt ending in `line one\nline two`, and the raw output ends with `ESC[?2004l` after `/exit`. Without the
+  `Console.KeyAvailable` fallback (`ConsoleTerminal.cs`, `_keyAvailable`) this test fails;
+- Ctrl+C typed on a line (`abc` then byte `0x03`) clears it and the REPL goes on (no request is sent); Ctrl+C typed
+  at the empty prompt then exits with code 1 and the raw output ends with `ESC[?2004l`;
+- SIGINT sent to the REPL's process group while it waits for a key exits with code 1 and the raw output ends with
+  `ESC[?2004l`. Only the `AppDomain.ProcessExit` handler writes it on this path, so without its registration this
+  test fails.
+
+SIGTERM is not covered: .NET does not run the ProcessExit handler on SIGTERM here.
+
+```sh
+CODENINJA_CMD="'$T/bin/codeninja'" python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
+```
+
+`CODENINJA_CMD` follows the rules above (the command runs in the fixture copy, so give an absolute path, e.g.
+`"dotnet $PWD/src/CodeNinja/bin/Debug/net10.0/CodeNinja.dll"` for a plain build), and so do `E2E_KEEP_OUT` and
+`E2E_SKIP_CODENINJA`. `tests/run-all.sh` and the image's `unittest discover -s harness` include the module.

@@ -1,0 +1,134 @@
+"""Real-console bracketed paste: a codeninja REPL in a pseudo-terminal against fake_provider.py (stdlib unittest).
+
+Unit tests build ConsoleTerminal with seams, so its real-console wiring never runs there (DW-202). These tests pin it:
+the Console.KeyAvailable fallback (without it, the \\r inside a paste submits a partial line) and the ProcessExit
+handler (the only code that switches bracketed paste off when SIGINT ends the process during a read).
+
+Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
+Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
+Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) these tests.
+"""
+import os
+import signal
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import scenario  # noqa: E402
+from test_scenario import FakeProvider, TempDirTestCase, require_codeninja  # noqa: E402
+
+PASTE_ON = b"\x1b[?2004h"
+PASTE_OFF = b"\x1b[?2004l"
+TURN_TIMEOUT = 120.0
+SETTLE = 0.5
+# ESC[?2004h follows the prompt at once; a short bound makes a build without paste mode fail fast.
+PASTE_ON_TIMEOUT = 10.0
+
+
+class RealConsolePasteTests(TempDirTestCase):
+    def start_repl(self, responses):
+        """Starts the REPL in --mode ask against a FakeProvider and waits for the banner and the prompt."""
+        require_codeninja()
+        work = self.make_dir("cn-e2e-paste-")
+        provider = FakeProvider(work, responses)
+        self.addCleanup(provider.stop)
+        args = scenario.parse_args([
+            "smoke", "--out", os.path.join(work, "out"), "--mode", "ask",
+            "--settings", provider.settings(os.path.join(work, "settings.json")),
+            "--turn-timeout", str(TURN_TIMEOUT), "--settle", str(SETTLE)])
+        run = scenario.Scenario(args)
+        run.env.pop("TYPESAFE_API_KEY", None)
+        # A host TERM=dumb would make the REPL use the plain reader, which never takes bracketed paste.
+        run.env["TERM"] = "xterm"
+        run.prepare()
+        self.addCleanup(run.close_sessions)
+        try:
+            session = run.start_and_wait_banner(["--mode", "ask"])
+        except scenario.StepFailure as ex:
+            self.fail(f"startup: {ex.detail}; {self.tail(run.sessions[-1])}")
+        self.wait_paste_on(session, 0)
+        return session, provider
+
+    def wait_paste_on(self, session, since):
+        """Reads the pty until ESC[?2004h appears after byte offset since: the read has begun with paste mode on."""
+        deadline = time.monotonic() + PASTE_ON_TIMEOUT
+        while PASTE_ON not in session.raw[since:]:
+            if session.eof or time.monotonic() >= deadline:
+                self.fail(f"bracketed paste was never switched on; {self.tail(session)}")
+            session._read(0.1)
+
+    @staticmethod
+    def tail(session):
+        return f"raw output tail: {bytes(session.raw)[-200:]!r}"
+
+    def wait_exit(self, session):
+        try:
+            return session.wait_exit(scenario.EXIT_TIMEOUT)
+        except scenario.StepFailure as ex:
+            self.fail(f"{ex.detail}; {self.tail(session)}")
+
+    def assert_paste_switched_off_at_end(self, session):
+        self.assertTrue(bytes(session.raw).endswith(PASTE_OFF),
+                        f"the raw output must end with ESC[?2004l; {self.tail(session)}")
+
+    def test_paste_reaches_the_model_as_one_prompt(self):
+        session, provider = self.start_repl([{"content": "Got both lines."}])
+        session.write(b"\x1b[200~line one\rline two\x1b[201~")
+        session.send("")
+        try:
+            session.expect(TURN_TIMEOUT, SETTLE)
+        except scenario.StepFailure as ex:
+            self.fail(f"turn after the paste: {ex.detail}; stdout tail: {session.since_mark()[-500:]!r}; "
+                      f"{self.tail(session)}")
+
+        bodies = provider.bodies()
+        # Without the KeyAvailable fallback the paste markers are not recognized: the \r inside the paste submits
+        # "line one" alone and "line two" follows as a second prompt (the script then has no answer for it).
+        self.assertEqual(len(bodies), 1, f"expected one chat request, got {len(bodies)}; {self.tail(session)}")
+        users = [m for m in bodies[0]["messages"] if m.get("role") == "user"]
+        self.assertTrue(users, f"the chat request has no user message; {self.tail(session)}")
+        content = users[-1]["content"]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content)
+        self.assertTrue(content.endswith("line one\nline two") and "\x1b" not in content,
+                        f"the last user message must end with the pasted block and hold no paste marker, got "
+                        f"{content[-200:]!r}; {self.tail(session)}")
+
+        session.send("/exit")
+        self.assertEqual(self.wait_exit(session), 0, self.tail(session))
+        self.assert_paste_switched_off_at_end(session)
+
+    def test_ctrl_c_key_at_the_prompt_switches_paste_off(self):
+        session, provider = self.start_repl([])
+        # Ctrl+C read as a key clears the typed line and the REPL goes on (as SIGINT it would exit): Enter then
+        # submits an empty line, so no request is sent and the next read begins.
+        session.write(b"abc\x03")
+        since = len(session.raw)
+        session.send("")
+        try:
+            session.expect(TURN_TIMEOUT, SETTLE)
+        except scenario.StepFailure as ex:
+            self.fail(f"Ctrl+C on a typed line: {ex.detail}; {self.tail(session)}")
+        self.assertEqual(provider.bodies(), [], f"the cleared line was sent; {self.tail(session)}")
+        self.wait_paste_on(session, since)
+
+        session.write(b"\x03")
+        self.assertEqual(self.wait_exit(session), 1, self.tail(session))
+        self.assert_paste_switched_off_at_end(session)
+        self.assertEqual(provider.bodies(), [], self.tail(session))
+
+    def test_sigint_during_a_read_switches_paste_off(self):
+        # The main thread stays blocked in Console.ReadKey while the cancel handler exits the process, so only the
+        # ProcessExit handler can write ESC[?2004l here.
+        session, provider = self.start_repl([])
+        # Session starts a new session, so its pid is the group a terminal's Ctrl+C would reach.
+        os.killpg(session.proc.pid, signal.SIGINT)
+        self.assertEqual(self.wait_exit(session), 1, self.tail(session))
+        self.assert_paste_switched_off_at_end(session)
+        self.assertEqual(provider.bodies(), [], self.tail(session))
+
+
+if __name__ == "__main__":
+    unittest.main()
