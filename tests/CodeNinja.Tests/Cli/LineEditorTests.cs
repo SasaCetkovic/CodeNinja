@@ -362,7 +362,7 @@ public sealed class LineEditorTests : IDisposable
         Assert.Null(moved.List);
 
         var back = Keys(Suggestions(), "/", Esc, "h").Pause();
-        Assert.Equal(["/help"], back.List!.Items.Select(i => i.Item));
+        Assert.Equal(["/handoff", "/help"], back.List!.Items.Select(i => i.Item));
 
         // With the list hidden, Enter submits and Tab does nothing.
         Assert.Equal("/", Keys(Suggestions(), "/", Esc, Tab, Enter).Read().Line);

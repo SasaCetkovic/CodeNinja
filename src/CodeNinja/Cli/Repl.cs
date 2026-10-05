@@ -73,6 +73,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly HookRunner? _customHookRunner;
     private bool _sessionStartExecuted;
     private string? _pendingSessionStartContext;
+    // The <cn-context kind="handoff"> block a session started by /handoff carries in its first user message (FR27).
+    private string? _pendingHandoffContext;
     private readonly AITool _invalidToolCall;
     private readonly int _maxRepairs;
     private readonly ModeGate _gate;
@@ -1093,6 +1095,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? skillHint = null)
     {
         var contextBlocks = BeginTurn().ToList();
+        // A session started by /handoff: the handoff block follows the mode block in its first user message.
+        if (!string.IsNullOrEmpty(_pendingHandoffContext))
+        {
+            contextBlocks.Add(_pendingHandoffContext);
+            _pendingHandoffContext = null;
+        }
         if (!string.IsNullOrEmpty(_pendingSessionStartContext))
         {
             contextBlocks.Add(_pendingSessionStartContext);
@@ -1496,28 +1504,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 return null;
             }
 
-            // A Ctrl+C while the editor runs cancels this, as it would a turn, instead of exiting CodeNinja.
-            using var cts = new CancellationTokenSource();
-            int exitCode;
-            using (_terminal.RegisterTurnCancellation(cts))
+            if (RunEditor(editor, path) != EditorRun.Saved)
             {
-                try
-                {
-                    exitCode = ExternalEditor.Run(editor, path);
-                }
-                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
-                {
-                    _terminal.WriteError(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
-                    return null;
-                }
-            }
-            if (cts.IsCancellationRequested)
-            {
-                return null;
-            }
-            if (exitCode != 0)
-            {
-                _terminal.WriteError(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
                 return null;
             }
 
@@ -1549,6 +1537,47 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 // Best effort: the file is in the temp folder and readable only by this user.
             }
         }
+    }
+
+    /// <summary>How an editor run by <see cref="RunEditor"/> ended.</summary>
+    private enum EditorRun
+    {
+        Saved,
+        Failed,
+        Cancelled
+    }
+
+    /// <summary>
+    /// Runs <paramref name="editor"/> on <paramref name="path"/> and waits for it. A Ctrl+C while it runs is
+    /// <see cref="EditorRun.Cancelled"/>, as it would cancel a turn, instead of exiting CodeNinja; an editor that cannot
+    /// start or exits with a non-zero code prints one stderr line and is <see cref="EditorRun.Failed"/>.
+    /// </summary>
+    private EditorRun RunEditor(string editor, string path)
+    {
+        using var cts = new CancellationTokenSource();
+        int exitCode;
+        using (_terminal.RegisterTurnCancellation(cts))
+        {
+            try
+            {
+                exitCode = ExternalEditor.Run(editor, path);
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+            {
+                _terminal.WriteError(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
+                return EditorRun.Failed;
+            }
+        }
+        if (cts.IsCancellationRequested)
+        {
+            return EditorRun.Cancelled;
+        }
+        if (exitCode != 0)
+        {
+            _terminal.WriteError(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
+            return EditorRun.Failed;
+        }
+        return EditorRun.Saved;
     }
 
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
@@ -1628,6 +1657,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 ShowContext();
                 return false;
 
+            case "/handoff":
+                if (parts.Length > 1)
+                {
+                    _terminal.WriteLine("Usage: /handoff");
+                    return false;
+                }
+
+                await HandoffAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+
             case "/resume":
                 string resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
                 await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, profileOverride: null, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -1645,9 +1684,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// Snapshots the working tree as the new session's <c>/diff</c> baseline (FR22) and returns its tree id; null outside
     /// a git work tree, or after a failure, which prints one warning to stderr. The session continues either way.
     /// </summary>
-    private string? CaptureBaseline(CancellationToken cancellationToken)
+    private string? CaptureBaseline(CancellationToken cancellationToken) =>
+        CaptureBaselineAsync(cancellationToken).GetAwaiter().GetResult();
+
+    /// <summary><see cref="CaptureBaseline"/> without blocking, for a session started by <c>/handoff</c>.</summary>
+    private async Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
     {
-        var result = WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).GetAwaiter().GetResult();
+        var result = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).ConfigureAwait(false);
         if (result.Status == SnapshotStatus.Failed)
         {
             _terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
@@ -1848,6 +1891,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _recordedPrefix = hashes;
             AgentMode? recordedMode = AgentModes.TryParse(loaded.Mode, out var parsedMode) ? parsedMode : null;
             _announcedMode = recordedMode;
+            // A handoff not yet sent belongs to the session it started, not to the resumed one.
+            _pendingHandoffContext = null;
             _requestedMode = modeOverride ?? recordedMode ?? _requestedMode;
             _sessionCallIds = callIds;
             _diagnostics = bound.Diagnostics;
@@ -2203,6 +2248,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
+        _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
         _terminal.WriteLine("  /edit                 Write a multi-line prompt in $VISUAL or $EDITOR");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");

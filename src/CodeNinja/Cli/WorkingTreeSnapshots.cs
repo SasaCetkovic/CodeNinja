@@ -151,6 +151,54 @@ public static class WorkingTreeSnapshots
     }
 
     /// <summary>
+    /// Snapshots the working tree as <see cref="CaptureAsync"/> does and lists the files that differ from
+    /// <paramref name="baselineTree"/>, from <c>git --no-pager diff --name-status --no-renames -z &lt;baseline&gt;
+    /// &lt;current&gt;</c> run with the same environment: <see cref="SnapshotStatus.Ok"/> with one line per file,
+    /// <c>&lt;status letter&gt; &lt;path&gt;</c> joined by <c>\n</c> (empty when nothing changed), the path relative to the
+    /// repository root and C-quoted as git quotes paths when it holds a control character, <c>"</c> or <c>\</c>;
+    /// <see cref="SnapshotStatus.NotGit"/>, or a failure with the first line of its reason.
+    /// </summary>
+    /// <param name="gitTimeout">How long each git process may run; <see cref="GitTimeout"/> when null.</param>
+    public static async Task<SnapshotResult> ChangedFilesAsync(string projectRoot, string sessionFolder, string baselineTree,
+        CancellationToken cancellationToken = default, TimeSpan? gitTimeout = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
+        string store = ObjectStorePath(sessionFolder);
+        TimeSpan timeout = gitTimeout ?? GitTimeout;
+        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken).ConfigureAwait(false);
+        if (repository == null)
+        {
+            return status;
+        }
+
+        return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
+        {
+            var run = await RunGitAsync(projectRoot, "diff",
+                ["--no-pager", "diff", "--name-status", "--no-renames", "-z", baselineTree, current],
+                environment, timeout, cancellationToken).ConfigureAwait(false);
+            if (run.ExitCode != 0)
+            {
+                return FailureOf(run, "diff");
+            }
+
+            // -z: a status field, then its path, each ended by NUL.
+            string[] fields = run.Stdout.Split('\0');
+            var lines = new List<string>();
+            for (int i = 0; i + 1 < fields.Length; i += 2)
+            {
+                if (fields[i].Length == 0) break;
+                lines.Add(fields[i] + " " + DisplayPath(fields[i + 1]));
+            }
+            return SnapshotResult.Ok(string.Join('\n', lines));
+        }, timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>A path as shown in a file list: as it is, or C-quoted when it holds a control character, <c>"</c> or <c>\</c>.</summary>
+    private static string DisplayPath(string path) =>
+        path.Any(c => c < ' ' || c is '\u007f' or '"' or '\\') ? QuoteC(path) : path;
+
+    /// <summary>
     /// The lines of git's diff text as shown: each line whole, without its line break and a trailing <c>\r</c>, and with
     /// every other Control, Format, line separator or paragraph separator character except tab replaced by <c>_</c>
     /// (the <see cref="UnifiedDiff"/> line rule). Lines are never cut.

@@ -288,6 +288,27 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
+    /// <summary>
+    /// Records a handoff (FR27, AD-14): <c>{"t":"event","kind":"handoff","from":"&lt;old id&gt;","to":"&lt;new id&gt;","file":"&lt;project-relative path&gt;"}</c>.
+    /// The same line goes into both sessions' files, so the link can be followed from either side.
+    /// </summary>
+    public void AppendHandoffEvent(string from, string to, string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(from);
+        ArgumentException.ThrowIfNullOrWhiteSpace(to);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "handoff");
+            w.WriteString("from", from);
+            w.WriteString("to", to);
+            w.WriteString("file", file);
+        });
+        Append(buffer);
+    }
+
     public void AppendPrefixEvent(PrefixHashes prefix)
     {
         ArgumentNullException.ThrowIfNull(prefix);
@@ -671,7 +692,7 @@ public sealed class SessionStore : IDisposable
     /// <summary>
     /// Applies one event line: <c>profile</c>, <c>prefix</c> and <c>mode</c> update the latest values, and the first
     /// <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field is corrupt;
-    /// other kinds (<c>planAccepted</c>, <c>childSpawned</c>, kinds of later versions) are ignored.
+    /// other kinds (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
     /// </summary>
     private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix,
         ref string? mode, ref string? baselineTree)
@@ -704,7 +725,7 @@ public sealed class SessionStore : IDisposable
                     }
                     break;
                 default:
-                    // Other kinds (planAccepted, childSpawned, kinds of later versions) are ignored.
+                    // Other kinds (planAccepted, childSpawned, handoff, kinds of later versions) are ignored.
                     break;
             }
         }

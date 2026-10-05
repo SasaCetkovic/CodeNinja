@@ -203,6 +203,60 @@ public sealed class WorkingTreeSnapshotsTests : IDisposable
     }
 
     [Fact]
+    public async Task ChangedFilesListsAddedModifiedAndDeletedFilesWithTheirStatusLetters()
+    {
+        string repo = NewRepository();
+        Write(repo, "keep.txt", "k\n");
+        Write(repo, "edit.txt", "one\n");
+        Write(repo, "gone.txt", "g\n");
+        Write(repo, Path.Combine("src", "old.cs"), "class A {}\n");
+        TestGit.Commit(repo);
+        string baseline = await CaptureAsync(repo);
+        Assert.Equal(SnapshotResult.Ok(""), await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline));
+
+        Write(repo, "edit.txt", "two\n");
+        File.Delete(Path.Combine(repo, "gone.txt"));
+        Write(repo, Path.Combine("src", "new.cs"), "class B {}\n");
+        // A move is a delete and an add (--no-renames).
+        File.Move(Path.Combine(repo, "src", "old.cs"), Path.Combine(repo, "src", "moved.cs"));
+
+        var result = await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline);
+
+        Assert.Equal(SnapshotStatus.Ok, result.Status);
+        Assert.Equal(["M edit.txt", "D gone.txt", "A src/moved.cs", "A src/new.cs", "D src/old.cs"], result.Text.Split('\n'));
+    }
+
+    [Fact]
+    public async Task ChangedFilesQuotesAnOddPath_AndKeepsOtherNamesAsTheyAre()
+    {
+        string repo = NewRepository();
+        string odd = "tab\there \"q\".txt";
+        string spaced = "with space ü.txt";
+        string baseline = await CaptureAsync(repo);
+        Write(repo, odd, "x\n");
+        Write(repo, spaced, "y\n");
+
+        var result = await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, baseline);
+
+        Assert.Equal(SnapshotStatus.Ok, result.Status);
+        Assert.Equal(["A \"tab\\there \\\"q\\\".txt\"", "A with space ü.txt"], result.Text.Split('\n'));
+    }
+
+    [Fact]
+    public async Task ChangedFilesOutsideAGitWorkTreeIsNotGit_AndAMissingBaselineFails()
+    {
+        string plain = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(plain);
+        Assert.Equal(SnapshotResult.NotGit, await WorkingTreeSnapshots.ChangedFilesAsync(plain, Sessions, new string('a', 40)));
+
+        string repo = NewRepository();
+        Write(repo, "a.txt", "a\n");
+        var result = await WorkingTreeSnapshots.ChangedFilesAsync(repo, Sessions, new string('a', 40));
+        Assert.Equal(SnapshotStatus.Failed, result.Status);
+        Assert.NotEmpty(result.Text);
+    }
+
+    [Fact]
     public void DisplayLinesKeepTabsAndWholeLongLines()
     {
         string longLine = "+" + new string('x', 5000);

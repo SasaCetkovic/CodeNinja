@@ -570,6 +570,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
 | `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>)` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
+| `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. So `cd web && npm test -- --watch=false` matches `npm test`, and `npm testing` does not. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
@@ -654,7 +655,7 @@ Each event adds its own fields and acts on a deny and on additional context as f
 
 | Event | Extra fields | A deny | Additional context |
 |---|---|---|---|
-| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. | Ignored. | Added to the user message of the next prompt. |
+| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. A session started by [`/handoff`](#handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
 | `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt and the plan handoff prompt, not for slash commands or `Stop` continuations. | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
 | `PreToolUse` | `tool_name`; `tool_input`, the arguments as a JSON object. | The call does not run, and its result is `tool call blocked: <reason>`, or `tool call blocked: Hook execution blocked` without a reason. | Appended to the tool result. |
 | `PostToolUse` | `tool_name`; `tool_input`, the arguments that ran; `tool_response`, the result after truncation and syntax feedback, before hook additions, sent as JSON when the text is a JSON object or array. | The tool has already run. The reason, or `Hook execution blocked`, is appended to its result, and for a successful `Skill` activation the combined result then starts with `tool call blocked: `. | Appended to the tool result. |
@@ -932,6 +933,104 @@ reported count stays and the new profile's window applies; after `/resume`, no c
 Like `/diff`, all of this is for the terminal only: `/context`, the meter and the warning never enter the transcript,
 the session file, a request, the diagnostics log or the model's context, and the system prompt and tools that are sent
 do not change.
+
+### Handoff
+
+CodeNinja never summarizes or rewrites a session's history. When a long session's context fills up, `/handoff` in the
+interactive REPL carries what matters into a fresh session instead, through a file you can read and edit. `/handoff`
+takes no argument; with one it prints `Usage: /handoff` and does nothing else. In a session with no messages yet it
+prints `Nothing to hand off: this session has no messages yet.`
+
+`/handoff` writes `.agents/handoffs/<yyyyMMddTHHmmssZ>-<slug>.md` in the project root (UTC time; the slug is the
+original task's lowercase ASCII words joined by `-`, at most 40 characters, or `handoff` when it has none; a name that
+exists already gets `-2`, `-3`, and so on) and prints `Handoff written to <path>`. Handoff files are in the project's
+working tree, so they show up in `git status` and `/diff`, and a later handoff lists earlier ones under
+`## Files changed`. They copy commands and test output verbatim, which can include secrets; add `.agents/handoffs/` to
+`.gitignore` when you don't want to commit them. The file is UTF-8 Markdown:
+
+````markdown
+---
+sourceSession: 0199b1c2-…
+created: 2026-10-05T13:04:05Z
+reviewed: true
+---
+
+## Original task
+
+Fix login
+
+## Files changed
+
+- M src/a.cs
+
+## Commands run
+
+- `dotnet test` (exit code 1)
+
+## Latest test output
+
+`dotnet test` (exit code 1)
+
+```text
+Failed LoginTest
+```
+
+## Active plan
+
+None.
+
+## Notes
+
+### Decisions
+…
+### Dead ends
+…
+### Next steps
+…
+````
+
+CodeNinja writes the facts:
+
+| Section | What it holds |
+|---|---|
+| `## Original task` | The prompt of the session's first user message, without the context blocks before it. In a session started by a handoff, the original task of that handoff, so a chain of handoffs keeps the first task. |
+| `## Files changed` | One `- <status> <path>` line per file that differs between the session's [`/diff`](#session-diff) baseline and the working tree now: git's status letter (`A`, `M`, `D`, …; a move is a delete and an add) and the path from the repository root, C-quoted when it holds a control character, `"` or `\`. `None.` when nothing changed, `Not available: not a git repository.`, `Not available: no baseline was recorded for this session.`, or `Not available: <reason>` when git fails. |
+| `## Commands run` | Every `Bash` call the model made, in order, with its exit code, or the first line of its result when it has none (for example `error: timed out after 120s` or `tool call blocked: …`). Line breaks in a command are shown as spaces. |
+| `## Latest test output` | The latest `Bash` command that matches `handoff.testCommands` (see [Settings](#settings)), with its exit code and the last 40 lines (at most 4,000 characters) of its output. A [truncated](#tool-output-truncation) result is read from its spill file when that file can still be read. `No test command was run.` when none matched. |
+| `## Active plan` | The project-relative path of the last plan a successful `Write` or `Edit` call wrote under `.agents/plans/`, or `None.` |
+
+The model writes `## Notes`: CodeNinja sends one request with the session's system prompt, its history and a fixed
+prompt asking for `### Decisions`, `### Dead ends` and `### Next steps`. The request carries the session's tools (so
+the cached prefix still matches) with `tool_choice: "none"`, so no tool runs; a call the model makes anyway gets
+`error: not executed`. No hook runs for it. The request and the answer stream like a turn and join the session's
+history, the only change `/handoff` makes to it. When the request fails, for example because the context is too full,
+the file is still written and its notes say `The model's notes are missing: <reason>`. Ctrl+C during `/handoff` cancels
+it: no file is written.
+
+Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
+
+- Enter, `y` or `yes` (in any letter case) starts the fresh session.
+- `e` or `edit` opens the file in `$VISUAL`, or else `$EDITOR` (as [`/edit`](#interactive-input) does), and starts the
+  fresh session once the editor exits. With no editor set, or an editor that fails or cannot start, it prints one line
+  and asks again. Ctrl+C while the editor runs keeps the current session.
+- `n`, `no` or end of input keeps the current session. Any other answer asks again.
+
+The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
+provider cache stays warm) and the current repository map. It records its own `/diff` baseline, starts with an
+unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `startup`. The REPL
+prints `Started session <id> from <path> (profile '<p>', mode '<m>'). Your next prompt carries the handoff.` It does
+not run a turn by itself: your next prompt is sent with the `mode` block, then the file's text, as read when you
+answered, in a `<cn-context kind="handoff">` block (any `<cn-context` or `</cn-context` inside it escaped), then your
+prompt. The handoff never enters the system prompt.
+
+The two sessions are linked in their session files by the same event,
+`{"t":"event","ts":"…","kind":"handoff","from":"<old id>","to":"<new id>","file":"<path>"}`. The fresh session's file is
+created at once with this line after its header and baseline; then the old session's file gets it. If either write
+fails, CodeNinja prints one line to stderr, deletes the fresh file and keeps the current session. Only after both
+writes does the REPL switch to the fresh session and release the old file, which stays intact: `/resume <old id>`
+shows its history as before, plus the notes request and its answer.
+
+The offer and the status lines are for the terminal only and never enter a transcript.
 
 ### Tool output truncation
 

@@ -692,6 +692,10 @@ public static class SettingsLoader
                     CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
                     ValidateContextObject(filePath, property.Value);
                     break;
+                case "handoff":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateHandoffObject(filePath, property.Value);
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, propName, $"Unknown key '{propName}'");
             }
@@ -814,6 +818,26 @@ public static class SettingsLoader
                         warnPercent < 1 || warnPercent > 100)
                     {
                         throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
+                    }
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    private static void ValidateHandoffObject(string filePath, JsonElement element)
+    {
+        foreach (var property in Properties(filePath, "handoff", element))
+        {
+            string key = $"handoff.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "testcommands":
+                    if (property.Value.ValueKind != JsonValueKind.Array ||
+                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
+                    {
+                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
                     }
                     break;
                 default:
@@ -1434,6 +1458,9 @@ public static class SettingsLoader
         // 11. Context: object merge
         var context = MergeContext(lower.Context, higher.Context);
 
+        // 12. Handoff: object merge (testCommands is a list, so a higher layer's replaces the lower one)
+        var handoff = MergeHandoff(lower.Handoff, higher.Handoff);
+
         return new Settings(
             DefaultProfile: defaultProfile,
             Profiles: profiles,
@@ -1445,7 +1472,8 @@ public static class SettingsLoader
             CodeIntel: codeIntel,
             Search: search,
             Claude: claude,
-            Context: context
+            Context: context,
+            Handoff: handoff
         );
     }
 
@@ -1564,6 +1592,13 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         return new ContextSettings(WarnPercent: higher.WarnPercent ?? lower.WarnPercent);
+    }
+
+    private static HandoffSettings? MergeHandoff(HandoffSettings? lower, HandoffSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new HandoffSettings(TestCommands: higher.TestCommands ?? lower.TestCommands);
     }
 
     private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)

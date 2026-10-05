@@ -13,9 +13,9 @@ namespace CodeNinja.Config;
 /// The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
 /// temporary file in the target folder, published only while the target is still absent). It lists every default
 /// except <c>profiles</c>, <c>defaultProfile</c>, <c>mcp.servers</c> and the hook event lists, with the constant-backed
-/// values (<c>tools.bash.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>, <c>mcp.connectTimeout</c>)
-/// spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning
-/// updates keep reaching the user.
+/// values (<c>tools.bash.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>, <c>handoff.testCommands</c>,
+/// <c>mcp.connectTimeout</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay
+/// built in so tuning updates keep reaching the user.
 /// </summary>
 public static class UserSettingsFile
 {
@@ -83,7 +83,8 @@ public static class UserSettingsFile
             },
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),
-            Context = new ContextSettings(WarnPercent: ContextSettings.DefaultWarnPercent)
+            Context = new ContextSettings(WarnPercent: ContextSettings.DefaultWarnPercent),
+            Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands)
         };
         return JsonSerializer.Serialize(settings, WriteOptions) + "\n";
     }

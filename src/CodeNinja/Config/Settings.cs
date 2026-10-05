@@ -17,7 +17,8 @@ public record Settings(
     [property: JsonPropertyName("codeIntel")] CodeIntelSettings? CodeIntel = null,
     [property: JsonPropertyName("search")] SearchSettings? Search = null,
     [property: JsonPropertyName("claude")] ClaudeSettings? Claude = null,
-    [property: JsonPropertyName("context")] ContextSettings? Context = null
+    [property: JsonPropertyName("context")] ContextSettings? Context = null,
+    [property: JsonPropertyName("handoff")] HandoffSettings? Handoff = null
 );
 
 /// <summary>
@@ -91,6 +92,23 @@ public record ContextSettings(
     /// The fill, in percent, that prints the context warning when <c>context.warnPercent</c> is unset.
     /// </summary>
     public const int DefaultWarnPercent = 60;
+}
+
+/// <summary>
+/// Settings of <c>/handoff</c> (<c>handoff.*</c>, FR27). <c>TestCommands</c> (<c>handoff.testCommands</c>) are the
+/// commands whose latest <c>Bash</c> run the handoff file shows as its test output: an array of non-empty strings,
+/// <see cref="DefaultTestCommands"/> when unset. A command matches an entry that appears in it with a word boundary on
+/// both sides. A higher layer's list replaces the lower one.
+/// </summary>
+public record HandoffSettings(
+    [property: JsonPropertyName("testCommands")] IReadOnlyList<string>? TestCommands = null
+)
+{
+    /// <summary>
+    /// The test commands a handoff looks for when <c>handoff.testCommands</c> is unset.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultTestCommands =
+        ["dotnet test", "npm test", "pytest", "go test", "cargo test"];
 }
 
 /// <summary>
