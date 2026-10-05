@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using CodeNinja.Cli;
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Providers.ChatGpt;
 using CodeNinja.Tools;
@@ -37,6 +38,13 @@ public class Program
     /// ports, browser launcher and check, clock, poll delay and timeouts) instead of the real one. Unset in production.
     /// </summary>
     public static Func<ChatGptLoginEnvironment>? ChatGptLoginOverride { get; set; }
+
+    /// <summary>
+    /// Test seam: when set, the interactive new-session start (and only that path) builds its repository map with this
+    /// function instead of the default builder; it receives the project root, the token budget and a cancellation
+    /// token. Unset in production.
+    /// </summary>
+    public static Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactoryOverride { get; set; }
 
     private static bool IsInputRedirected() =>
         IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
@@ -292,7 +300,7 @@ public class Program
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
                     // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
-                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, backgroundLoad: true).ConfigureAwait(false);
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, repoMapFactory: RepoMapFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, backgroundLoad: true).ConfigureAwait(false);
                 }
 
                 await using (repl)

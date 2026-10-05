@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Cli;
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Session;
 using CodeNinja.Tests.Contracts;
@@ -261,24 +262,30 @@ public sealed class ProgramInteractiveTests : IDisposable
         var originalRedirect = Program.IsInputRedirectedOverride;
         var originalTerminalFactory = Program.TerminalFactoryOverride;
         var originalClientFactory = Program.ClientFactoryOverride;
+        var originalRepoMapFactory = Program.RepoMapFactoryOverride;
         Func<bool> redirect = () => true;
         Func<ITerminal> terminalFactory = () => throw new InvalidOperationException("unused");
         Func<Profile, IChatClient> clientFactory = _ => throw new InvalidOperationException("unused");
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>> repoMapFactory =
+            (_, _, _) => throw new InvalidOperationException("unused");
         Program.IsInputRedirectedOverride = redirect;
         Program.TerminalFactoryOverride = terminalFactory;
         Program.ClientFactoryOverride = clientFactory;
+        Program.RepoMapFactoryOverride = repoMapFactory;
         try
         {
             // The model factory throws while Main builds the REPL; the CLI's handler may surface it as an exit code
             // rather than let it propagate, so accept either outcome.
             ProgramHarness.Result? result = null;
             var ex = Record.Exception(() =>
-                result = ProgramHarness.Run([], ["hi"], _ => throw new InvalidOperationException("model unavailable")));
+                result = ProgramHarness.Run([], ["hi"], _ => throw new InvalidOperationException("model unavailable"),
+                    repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty)));
             Assert.True(ex != null || result!.ExitCode != 0, "the failing run was expected to fail");
 
             Assert.Same(redirect, Program.IsInputRedirectedOverride);
             Assert.Same(terminalFactory, Program.TerminalFactoryOverride);
             Assert.Same(clientFactory, Program.ClientFactoryOverride);
+            Assert.Same(repoMapFactory, Program.RepoMapFactoryOverride);
             Assert.Same(originalIn, Console.In);
             Assert.Same(originalOut, Console.Out);
             Assert.Same(originalErr, Console.Error);
@@ -289,6 +296,100 @@ public sealed class ProgramInteractiveTests : IDisposable
             Program.IsInputRedirectedOverride = originalRedirect;
             Program.TerminalFactoryOverride = originalTerminalFactory;
             Program.ClientFactoryOverride = originalClientFactory;
+            Program.RepoMapFactoryOverride = originalRepoMapFactory;
         }
+    }
+
+    /// <summary>
+    /// A map factory the test holds open. It completes with <see cref="Release"/>, with the REPL's cancellation, or by
+    /// itself after <see cref="GiveUpAfter"/>: a synchronous start awaits it before the REPL exists, so nothing could
+    /// release it there.
+    /// </summary>
+    private sealed class HeldMapFactory
+    {
+        private static readonly TimeSpan GiveUpAfter = TimeSpan.FromSeconds(15);
+
+        private readonly TaskCompletionSource<RepoMapSnapshot> _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _called = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _gaveUp;
+        private volatile bool _returned;
+
+        public Task Called => _called.Task;
+        public bool Released => _gate.Task.IsCompleted;
+        public bool GaveUp => _gaveUp;
+        /// <summary>True once <see cref="Build"/> is past its await: released or given up.</summary>
+        public bool Returned => _returned;
+
+        public async Task<RepoMapSnapshot> Build(string root, int tokens, CancellationToken cancellationToken)
+        {
+            _called.TrySetResult();
+            try
+            {
+                var map = await _gate.Task.WaitAsync(GiveUpAfter, cancellationToken);
+                _returned = true;
+                return map;
+            }
+            catch (TimeoutException)
+            {
+                _gaveUp = true;
+                _returned = true;
+                return RepoMapSnapshot.Empty;
+            }
+        }
+
+        public void Release() => _gate.TrySetResult(RepoMapSnapshot.Empty);
+    }
+
+    /// <summary>Typed input: each string is a line; each action runs when the REPL asks for the next line.</summary>
+    private sealed class ScriptedInput(params object[] items) : TextReader
+    {
+        private readonly Queue<object> _items = new(items);
+
+        public override string? ReadLine()
+        {
+            while (_items.TryDequeue(out var item))
+            {
+                if (item is Action action) action();
+                else return (string)item;
+            }
+            return null;
+        }
+    }
+
+    [Fact]
+    public void Fresh_ShowsPromptWhileRepositoryMapIsStillBuilding()
+    {
+        var factory = new HeldMapFactory();
+        bool buildCalled = false;
+        bool heldAtFirstRead = false;
+        string stdoutAtFirstRead = string.Empty;
+        bool? returnedAtRequest = null;
+        _client.OnGetStreamingResponse = (_, _) =>
+        {
+            returnedAtRequest ??= factory.Returned;
+            return TextStream("ok");
+        };
+
+        var result = ProgramHarness.Run([], clientFactory: _ => _client, stateHome: _stateHome,
+            repoMapFactory: factory.Build,
+            terminalInput: stdout => new ScriptedInput(
+                () =>
+                {
+                    // The first read: wait until the build has started, so the observation is of a load in progress.
+                    buildCalled = factory.Called.Wait(TimeSpan.FromSeconds(30));
+                    stdoutAtFirstRead = stdout.ToString()!;
+                    // Checked after the output was read: the build was still held when that output existed.
+                    heldAtFirstRead = !factory.Released && !factory.GaveUp;
+                    factory.Release();
+                },
+                "hi"));
+
+        Assert.True(buildCalled, "the repository map factory was never called");
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.True(heldAtFirstRead, "the map build had already ended when the REPL asked for its first line");
+        Assert.Contains("CodeNinja interactive session started", stdoutAtFirstRead);
+        Assert.EndsWith("> ", stdoutAtFirstRead);
+        Assert.True(returnedAtRequest, "the turn's request was sent before the map build returned");
+        Assert.EndsWith("hi", FirstRequestUserText());
     }
 }

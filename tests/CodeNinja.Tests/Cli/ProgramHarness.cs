@@ -1,4 +1,5 @@
 using CodeNinja.Cli;
+using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
@@ -8,6 +9,11 @@ namespace CodeNinja.Tests.Cli;
 /// Virtual-terminal harness for <see cref="Program.Main"/> (DW-7, DW-20). It runs Main with stdin treated as a TTY and
 /// captured stdout/stderr. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
 /// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
+/// With <c>terminalInput</c> instead (passing both throws), the terminal reads from the reader that function returns;
+/// the function receives the captured stdout writer, so a scripted reader can inspect the output at the moment the
+/// REPL asks for a line.
+/// With <c>repoMapFactory</c>, the interactive new-session start builds the repository map through
+/// <see cref="Program.RepoMapFactoryOverride"/>, so a test can hold the startup load open.
 /// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
 /// <c>CODEX_HOME</c> through <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings,
 /// <c>~/.claude</c> (DW-154) or Codex CLI sign-in (<c>codeninja login</c> then reads <c>home/.codex</c> under the root).
@@ -41,14 +47,22 @@ internal static class ProgramHarness
         Func<Profile, IChatClient>? clientFactory = null,
         CancellationToken cancellationToken = default,
         string? userRoot = null,
-        string? stateHome = null)
+        string? stateHome = null,
+        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
+        Func<TextWriter, TextReader>? terminalInput = null)
     {
+        if (typedLines != null && terminalInput != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(typedLines)} or {nameof(terminalInput)}, not both.", nameof(terminalInput));
+        }
+
         var originalIn = Console.In;
         var originalOut = Console.Out;
         var originalErr = Console.Error;
         var originalRedirect = Program.IsInputRedirectedOverride;
         var originalTerminalFactory = Program.TerminalFactoryOverride;
         var originalClientFactory = Program.ClientFactoryOverride;
+        var originalRepoMapFactory = Program.RepoMapFactoryOverride;
         var originalCancellationTokenOverride = Program.CancellationTokenOverride;
         var originalStandardOutputOverride = Program.StandardOutputOverride;
         var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
@@ -74,15 +88,20 @@ internal static class ProgramHarness
                 Program.ClientFactoryOverride = clientFactory;
             }
 
-            if (typedLines == null)
+            if (repoMapFactory != null)
+            {
+                Program.RepoMapFactoryOverride = repoMapFactory;
+            }
+
+            if (typedLines == null && terminalInput == null)
             {
                 Program.TerminalFactoryOverride = null;
             }
             else
             {
-                string script = string.Concat(typedLines.Select(l => l + "\n"));
+                string script = string.Concat((typedLines ?? []).Select(l => l + "\n"));
                 Program.TerminalFactoryOverride = () => new ConsoleTerminal(
-                    new StringReader(script),
+                    terminalInput != null ? terminalInput(stdout) : new StringReader(script),
                     stdout,
                     stderr,
                     onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"));
@@ -95,6 +114,7 @@ internal static class ProgramHarness
         {
             Program.StandardOutputOverride = originalStandardOutputOverride;
             Program.CancellationTokenOverride = originalCancellationTokenOverride;
+            Program.RepoMapFactoryOverride = originalRepoMapFactory;
             Program.ClientFactoryOverride = originalClientFactory;
             Program.TerminalFactoryOverride = originalTerminalFactory;
             Program.IsInputRedirectedOverride = originalRedirect;
