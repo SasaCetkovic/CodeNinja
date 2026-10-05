@@ -54,6 +54,9 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | Ctrl+D | End the session, on an empty line. |
 | Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
 
+← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
+sequence such as 👨‍👩‍👧, counts as one.
+
 While you type, a list of suggestions (`<item>  <description>`, the highlighted one in inverse) opens under the input,
 filtered as you type (by prefix, ignoring case), and closes when nothing matches. It shows up to 8 rows at a time and
 scrolls to keep the highlight visible:

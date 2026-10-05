@@ -42,16 +42,19 @@ public enum LineEditorOutcome
 /// a key source and writes ANSI output through a writer, so it runs without a console.
 /// </summary>
 /// <remarks>
-/// Printable characters insert at the cursor (not with Alt); Backspace, Delete, ←/→, Home/End and Ctrl+A/Ctrl+E edit,
-/// stepping over a surrogate pair as one character; Enter submits;
+/// Printable characters insert at the cursor (not with Alt), one UTF-16 code unit per key; Backspace, Delete, ←/→,
+/// Home/End and Ctrl+A/Ctrl+E edit, Backspace, Delete, ← and → stepping over a whole grapheme cluster of the line (a
+/// letter with its marks, an emoji sequence); Enter submits;
 /// Ctrl+D on an empty line ends input; Ctrl+C clears a typed line and, on an empty one, interrupts. Input wider than
 /// the terminal scrolls horizontally on its one row, and the width is read again at every redraw. The row, the cursor
 /// position and the suggestion rows are measured in terminal columns (<see cref="DisplayWidth"/>: a wide character
 /// such as a CJK ideograph or an emoji takes two, a combining mark none), and the visible input starts at a grapheme
-/// cluster boundary; the editing keys still step by Unicode scalar, so the cursor can sit inside a cluster. With the
-/// list shown, ↑/↓ move the highlight (wrapping around; at most <see cref="MaxRows"/> rows show, scrolled to keep the
-/// highlight visible), Tab accepts, Enter accepts unless the token already equals the highlighted item (then it
-/// submits), and Esc hides the list until the token changes. The list is erased before the line is submitted.
+/// cluster boundary. An edit that joins the characters around the cursor can leave it inside a cluster: typing (a
+/// letter before a bare mark, a ZWJ between two emoji) or deleting what separated them; the editing keys then step
+/// to the nearest boundary on either side. With the list shown, ↑/↓ move the highlight (wrapping around; at most
+/// <see cref="MaxRows"/> rows show, scrolled to keep the highlight visible), Tab accepts, Enter accepts unless the
+/// token already equals the highlighted item (then it submits), and Esc hides the list until the token changes. The
+/// list is erased before the line is submitted.
 /// </remarks>
 public sealed class LineEditor
 {
@@ -195,11 +198,11 @@ public sealed class LineEditor
             }
             else if (key.Key == ConsoleKey.LeftArrow)
             {
-                _cursor -= CharLengthBefore(_cursor);
+                _cursor -= ClusterLengthBefore(_cursor);
             }
             else if (key.Key == ConsoleKey.RightArrow)
             {
-                _cursor += CharLengthAt(_cursor);
+                _cursor += ClusterLengthAt(_cursor);
             }
             else if (key.Key == ConsoleKey.Home || c == '\u0001' || (control && key.Key == ConsoleKey.A))
             {
@@ -212,14 +215,14 @@ public sealed class LineEditor
             else if (key.Key == ConsoleKey.Backspace || c is '\b' or '\u007f')
             {
                 if (_cursor == 0) continue;
-                int length = CharLengthBefore(_cursor);
+                int length = ClusterLengthBefore(_cursor);
                 _text = _text.Remove(_cursor - length, length);
                 _cursor -= length;
             }
             else if (key.Key == ConsoleKey.Delete)
             {
                 if (_cursor == _text.Length) continue;
-                _text = _text.Remove(_cursor, CharLengthAt(_cursor));
+                _text = _text.Remove(_cursor, ClusterLengthAt(_cursor));
             }
             else if (c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0)
             {
@@ -236,13 +239,34 @@ public sealed class LineEditor
         }
     }
 
-    /// <summary>The UTF-16 length of the character ending at <paramref name="index"/>: 2 for a surrogate pair, 0 at the start.</summary>
-    private int CharLengthBefore(int index) =>
-        index == 0 ? 0 : index >= 2 && char.IsSurrogatePair(_text[index - 2], _text[index - 1]) ? 2 : 1;
+    /// <summary>
+    /// The UTF-16 length from the last grapheme cluster boundary of the whole line before <paramref name="index"/> to
+    /// it; 0 at the start. The boundaries are those <see cref="Scroll"/> uses, found by walking the line from its start.
+    /// </summary>
+    private int ClusterLengthBefore(int index)
+    {
+        if (index <= 0) return 0;
+        int start = 0;
+        for (int next; (next = start + DisplayWidth.ClusterLength(_text.AsSpan(start))) < index; start = next)
+        {
+        }
+        return index - start;
+    }
 
-    /// <summary>The UTF-16 length of the character starting at <paramref name="index"/>: 2 for a surrogate pair, 0 at the end.</summary>
-    private int CharLengthAt(int index) =>
-        index >= _text.Length ? 0 : index + 1 < _text.Length && char.IsSurrogatePair(_text[index], _text[index + 1]) ? 2 : 1;
+    /// <summary>
+    /// The UTF-16 length from <paramref name="index"/> to the first grapheme cluster boundary of the whole line after
+    /// it; 0 at the end.
+    /// </summary>
+    private int ClusterLengthAt(int index)
+    {
+        if (index >= _text.Length) return 0;
+        int end = 0;
+        while (end <= index)
+        {
+            end += DisplayWidth.ClusterLength(_text.AsSpan(end));
+        }
+        return end - index;
+    }
 
     private string Token(SuggestionList list) => _text[list.Start..list.End];
 
@@ -372,7 +396,8 @@ public sealed class LineEditor
         bounds.Add(_text.Length);
         int last = bounds.Count - 1;
 
-        // The cluster that starts at or holds an index: the cursor steps by scalar, so it can be inside one.
+        // The cluster that starts at or holds an index: an edit that joins the characters around the cursor (typing, or
+        // deleting what separated them) can leave it inside one.
         int ClusterOf(int index)
         {
             int found = bounds.BinarySearch(Math.Clamp(index, 0, _text.Length));

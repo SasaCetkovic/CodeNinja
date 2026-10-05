@@ -135,6 +135,55 @@ public sealed class LineEditorTests : IDisposable
     }
 
     [Fact]
+    public void EditingKeysStepOverACombiningMarkSequenceAsOneCluster()
+    {
+        const string cluster = "e\u0301\u0302";
+        const string text = "a" + cluster + "b";
+        Assert.Equal(1, Keys(null, text, Left, Left).Pause().Cursor);
+        Assert.Equal(4, Keys(null, text, Home, Right, Right).Pause().Cursor);
+        Assert.Equal("ab", Keys(null, text, Left, Backspace, Enter).Read().Line);
+        Assert.Equal("ab", Keys(null, text, Home, Right, Delete, Enter).Read().Line);
+        Assert.Equal("a" + cluster + "xb", Keys(null, text, Home, Right, Right, "x", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void EditingKeysStepOverAnEmojiZwjSequenceAsOneCluster()
+    {
+        const string family = "\U0001F468\u200D\U0001F469\u200D\U0001F467";
+        const string text = "a" + family + "b";
+        Assert.Equal(8, family.Length);
+        Assert.Equal(1, Keys(null, text, Left, Left).Pause().Cursor);
+        Assert.Equal(9, Keys(null, text, Home, Right, Right).Pause().Cursor);
+        Assert.Equal("ab", Keys(null, text, Left, Backspace, Enter).Read().Line);
+        Assert.Equal("ab", Keys(null, text, Home, Right, Delete, Enter).Read().Line);
+        Assert.Equal("a" + family + "xb", Keys(null, text, Home, Right, Right, "x", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void EditingKeysFromInsideAClusterStepToItsBoundaries()
+    {
+        // A letter typed before a bare mark joins it, leaving the cursor between the two.
+        Assert.Equal(1, Keys(null, "\u0301x", Home, "e").Pause().Cursor);
+        Assert.Equal(0, Keys(null, "\u0301x", Home, "e", Left).Pause().Cursor);
+        Assert.Equal(2, Keys(null, "\u0301x", Home, "e", Right).Pause().Cursor);
+        var backspace = Keys(null, "\u0301x", Home, "e", Backspace).Pause();
+        Assert.Equal(("\u0301x", 0), (backspace.Text, backspace.Cursor));
+        var delete = Keys(null, "\u0301x", Home, "e", Delete).Pause();
+        Assert.Equal(("ex", 1), (delete.Text, delete.Cursor));
+    }
+
+    [Fact]
+    public void EditingKeysAtTheLineEdgesChangeNothing()
+    {
+        var empty = Keys(null, Backspace, Delete, Left, Right).Pause();
+        Assert.Equal((string.Empty, 0), (empty.Text, empty.Cursor));
+        var start = Keys(null, "e\u0301x", Home, Left, Backspace).Pause();
+        Assert.Equal(("e\u0301x", 0), (start.Text, start.Cursor));
+        var end = Keys(null, "e\u0301x", Right, Delete).Pause();
+        Assert.Equal(("e\u0301x", 3), (end.Text, end.Cursor));
+    }
+
+    [Fact]
     public void PrintableKeysWithAltInsertNothing()
     {
         var altB = new ConsoleKeyInfo('b', ConsoleKey.B, false, true, false);
@@ -392,8 +441,16 @@ public sealed class LineEditorTests : IDisposable
         run.Pause();
         Assert.Equal(4, CursorColumn(run.Output.ToString()));
 
-        // The cursor steps by scalar, so it can sit between the letter and its mark.
-        var inside = Keys(null, "e\u0301x", Left, Left);
+        // Left steps over the x, one column, then over the letter and its mark together.
+        var left = Keys(null, "e\u0301x", Left);
+        Assert.Equal(2, left.Pause().Cursor);
+        Assert.Equal(3, CursorColumn(left.Output.ToString()));
+        var twice = Keys(null, "e\u0301x", Left, Left);
+        Assert.Equal(0, twice.Pause().Cursor);
+        Assert.Equal(2, CursorColumn(twice.Output.ToString()));
+
+        // A letter typed before a bare mark leaves the cursor between the letter and its mark.
+        var inside = Keys(null, "\u0301x", Home, "e");
         Assert.Equal(1, inside.Pause().Cursor);
         Assert.Equal("e\u0301x", LastRow(inside.Output.ToString()));
         Assert.Equal(3, CursorColumn(inside.Output.ToString()));
@@ -449,29 +506,39 @@ public sealed class LineEditorTests : IDisposable
         Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), row);
         Assert.Equal(79, CursorColumn(run.Output.ToString()));
 
-        // With the cursor between a letter and its mark, the row still starts with the whole cluster.
-        var inside = Keys(null, text, Home, Right);
-        inside.Pause();
+        // With the cursor between a letter and its mark (the letter typed before a bare mark), the row still starts
+        // with the whole cluster.
+        var inside = Keys(null, text[1..], Home, "e");
+        Assert.Equal(1, inside.Pause().Cursor);
         Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), LastRow(inside.Output.ToString()));
         Assert.Equal(3, CursorColumn(inside.Output.ToString()));
 
-        // Scrolling left onto a cursor inside a cluster starts the row with that whole cluster, not its bare mark.
-        var scrolled = Keys(null, [text, .. Enumerable.Repeat<object>(Left, 155)]);
-        Assert.Equal(45, scrolled.Pause().Cursor);
-        Assert.Equal(string.Concat(Enumerable.Repeat("e\u0301", 77)), LastRow(scrolled.Output.ToString()));
-        Assert.StartsWith("e\u0301", LastRow(scrolled.Output.ToString()));
-        Assert.Equal(3, CursorColumn(scrolled.Output.ToString()));
+        // The row starts at the woman, the cursor before her; a ZWJ typed there joins the man and the woman into one
+        // cluster around the cursor, and the row scrolls left to start with that whole cluster, not its ZWJ.
+        const string man = "\U0001F468", woman = "\U0001F469";
+        string letters = new('a', 100);
+        object[] typed = [new string('b', 50) + man + woman + letters, .. Enumerable.Repeat<object>(Left, 101)];
+        var before = Keys(null, typed);
+        Assert.Equal(52, before.Pause().Cursor);
+        Assert.Equal(woman + letters[..75], LastRow(before.Output.ToString()));
+        Assert.Equal(2, CursorColumn(before.Output.ToString()));
+
+        var scrolled = Keys(null, [.. typed, "\u200D"]);
+        Assert.Equal(53, scrolled.Pause().Cursor);
+        Assert.Equal(man + "\u200D" + woman + letters[..73], LastRow(scrolled.Output.ToString()));
+        Assert.Equal(4, CursorColumn(scrolled.Output.ToString()));
     }
 
     [Fact]
     public void TheClusterHoldingTheCursorIsOnTheRow()
     {
-        // 75 letters and a skin-tone modifier fill the 77 columns; the thumbs-up typed before the modifier joins it
-        // into one 4-column cluster and leaves the cursor inside it.
+        // 75 letters, a man and a woman: a ZWJ typed between the two joins them into one 4-column cluster that does
+        // not fit beside all 75 letters, and leaves the cursor inside it.
+        const string man = "\U0001F468", woman = "\U0001F469";
         string letters = new('a', 75);
-        var run = Keys(null, letters + "\U0001F3FD", Left, "\U0001F44D");
-        Assert.Equal(77, run.Pause().Cursor);
-        Assert.Equal(letters[2..] + "\U0001F44D\U0001F3FD", LastRow(run.Output.ToString()));
+        var run = Keys(null, letters + woman, Left, man, "\u200D");
+        Assert.Equal(78, run.Pause().Cursor);
+        Assert.Equal(letters[2..] + man + "\u200D" + woman, LastRow(run.Output.ToString()));
         Assert.Equal(77, CursorColumn(run.Output.ToString()));
     }
 
