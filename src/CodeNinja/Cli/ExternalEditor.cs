@@ -1,10 +1,25 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using CodeNinja.Config;
 
 namespace CodeNinja.Cli;
 
+/// <summary>How an editor run by <see cref="ExternalEditor.Edit"/> ended.</summary>
+public enum EditorOutcome
+{
+    /// <summary>The editor exited with code 0 and was not cancelled.</summary>
+    Saved,
+
+    /// <summary>The editor could not start or exited with a non-zero code; one error line was printed.</summary>
+    Failed,
+
+    /// <summary>The cancellation token was requested while the editor ran.</summary>
+    Cancelled
+}
+
 /// <summary>
-/// The user's text editor, as <c>codeninja prompt edit</c> and the REPL's <c>/edit</c> launch it: <c>$VISUAL</c>, else
-/// <c>$EDITOR</c>.
+/// The user's text editor, as <c>codeninja prompt edit</c> and the REPL's <c>/edit</c> and <c>/handoff</c> launch it:
+/// <c>$VISUAL</c>, else <c>$EDITOR</c>. <see cref="Edit"/> is the one launch and its reporting for every editor path.
 /// </summary>
 public static class ExternalEditor
 {
@@ -18,12 +33,45 @@ public static class ExternalEditor
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
 
     /// <summary>
+    /// Runs <paramref name="editor"/> on <paramref name="path"/> and waits for it. An editor that cannot start prints
+    /// <c>cannot start editor '&lt;editor&gt;': &lt;message&gt;</c> to <paramref name="error"/> and is
+    /// <see cref="EditorOutcome.Failed"/>; otherwise, when <paramref name="cancelled"/> was requested while it ran, it is
+    /// <see cref="EditorOutcome.Cancelled"/> with no exit-code line; a non-zero exit prints
+    /// <c>editor '&lt;editor&gt;' exited with code &lt;n&gt;</c> and is <see cref="EditorOutcome.Failed"/>. Each line
+    /// goes through <see cref="DisplayText.Safe"/>.
+    /// </summary>
+    public static EditorOutcome Edit(string editor, string path, Action<string> error, CancellationToken cancelled = default)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        int exitCode;
+        try
+        {
+            exitCode = Run(editor, path);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+        {
+            error(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
+            return EditorOutcome.Failed;
+        }
+        if (cancelled.IsCancellationRequested)
+        {
+            return EditorOutcome.Cancelled;
+        }
+        if (exitCode != 0)
+        {
+            error(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
+            return EditorOutcome.Failed;
+        }
+        return EditorOutcome.Saved;
+    }
+
+    /// <summary>
     /// Runs <c>/bin/sh -c '&lt;editor&gt; "$@"' codeninja &lt;path&gt;</c> with inherited standard streams and waits for it,
     /// so an editor value with arguments (for example <c>code --wait</c>) works and the path is never re-split. Returns
-    /// the editor's exit code; throws <see cref="System.ComponentModel.Win32Exception"/>,
-    /// <see cref="InvalidOperationException"/> or <see cref="IOException"/> when it cannot start.
+    /// the editor's exit code; throws <see cref="Win32Exception"/>, <see cref="InvalidOperationException"/> or
+    /// <see cref="IOException"/> when it cannot start.
     /// </summary>
-    public static int Run(string editor, string path)
+    private static int Run(string editor, string path)
     {
         Console.Out.Flush();
         Console.Error.Flush();

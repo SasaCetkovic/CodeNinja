@@ -514,6 +514,43 @@ public sealed class ReplHandoffTests : IDisposable
     }
 
     [Fact]
+    public async Task FreshFileFirstWriteFails_TheFreshFileIsDeleted_AndTheSessionStays()
+    {
+        var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
+        string? freshPath = null;
+        bool freshFileCreated = false;
+        string id;
+        string oldPath;
+        using (var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "next", "/exit")))
+        {
+            // The fault fires only once the fresh file exists, so its deletion is not trivially true.
+            repl.FreshSessionStoreCreated = store =>
+            {
+                freshPath = store.FilePath;
+                SessionStoreFaults.FailWritesFromCreation(store, () => new IOException("disk full"));
+                freshFileCreated = File.Exists(store.FilePath);
+            };
+            id = repl.Session.SessionId;
+            oldPath = repl.SessionFilePath;
+
+            Assert.Equal(0, await repl.RunAsync());
+
+            Assert.Equal(id, repl.Session.SessionId);
+        }
+
+        Assert.NotNull(freshPath);
+        Assert.True(freshFileCreated);
+        Assert.Contains($"cannot create session file {freshPath}: disk full", _stderr.ToString());
+        Assert.DoesNotContain("Started session", _stdout.ToString());
+        Assert.False(File.Exists(freshPath));
+        Assert.Equal([id + ".jsonl"], Directory.GetFiles(Sessions, "*.jsonl").Select(Path.GetFileName)
+            .Where(name => !name!.EndsWith(".log.jsonl", StringComparison.Ordinal)));
+        Assert.DoesNotContain("\"kind\":\"handoff\"", File.ReadAllText(oldPath));
+        Assert.Equal(Handoff.NotesPrompt, UserTexts(handler.Bodies[2])[1]);
+        Assert.Equal(6, Messages(handler.Bodies[2]).Count);
+    }
+
+    [Fact]
     public async Task TheFreshSessionRunsSessionStartAsStartup_AndTheNotesRequestRunsNoHooks()
     {
         var hook = new List<HookMatcherEntry> { new(Matcher: "*", Hooks: [new HookCommandEntry(Command: "record")]) };
@@ -598,7 +635,7 @@ public sealed class ReplHandoffTests : IDisposable
         string started = Path.Combine(_root, "started");
         string release = Path.Combine(_root, "release");
         Environment.SetEnvironmentVariable("VISUAL", Editor("wait.sh",
-            $": > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done"));
+            $": > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done; exit 130"));
         ConsoleTerminal? terminal = null;
         var exits = new List<int>();
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)]);
@@ -616,6 +653,8 @@ public sealed class ReplHandoffTests : IDisposable
         Assert.Equal(id, repl.Session.SessionId);
         Assert.DoesNotContain("Started session", _stdout.ToString());
         Assert.Equal(1, CountOf(_stdout.ToString(), Offer));
+        // A Ctrl+C is Cancelled even when the editor then exits non-zero: no exit-code line.
+        Assert.DoesNotContain("exited with code", _stderr.ToString());
         Assert.Equal([id + ".jsonl"], Directory.GetFiles(Sessions, "*.jsonl").Select(Path.GetFileName)
             .Where(name => !name!.EndsWith(".log.jsonl", StringComparison.Ordinal)));
     }

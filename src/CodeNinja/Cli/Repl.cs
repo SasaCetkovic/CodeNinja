@@ -11,7 +11,6 @@ using CodeNinja.Session;
 using CodeNinja.Search;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
-using System.ComponentModel;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 
@@ -953,189 +952,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Executes a single one-shot prompt turn over <see cref="TurnLoop"/> (AD-14), persisting the exchange
-    /// units to <see cref="SessionStore"/>.
-    /// Returns 0 on success (with the final answer delivered to stdout via terminal) or 1 on turn failure/cancellation.
-    /// With <c>--output-format jsonl</c>, the event stream starts here and ends with exactly one <c>result</c> or
-    /// <c>error</c>, also when an exception escapes. A run whose context fills up hands off to a fresh session and
-    /// continues there (FR28); the stream's tool events follow it.
-    /// </summary>
-    public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
-        string trimmedPrompt = prompt.Trim();
-
-        var jsonLines = JsonLines;
-        if (jsonLines == null)
-        {
-            return await RunOneShotCoreAsync(trimmedPrompt, null, onSessionSwitched: null, cancellationToken).ConfigureAwait(false);
-        }
-
-        jsonLines.Start(_session.SessionId, _profileName, _requestedMode);
-        Action<ToolCallStarted> onStarted = call => jsonLines.ToolCallStarted(call);
-        Action<ToolCallCompleted> onCompleted = call => jsonLines.ToolCallCompleted(call);
-        var invoker = _toolInvoker;
-        invoker.CallStarted += onStarted;
-        invoker.CallCompleted += onCompleted;
-
-        // A handoff binds a fresh session with its own tool invoker; the stream moves to it.
-        void FollowToolInvoker()
-        {
-            invoker.CallStarted -= onStarted;
-            invoker.CallCompleted -= onCompleted;
-            invoker = _toolInvoker;
-            invoker.CallStarted += onStarted;
-            invoker.CallCompleted += onCompleted;
-        }
-
-        try
-        {
-            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, FollowToolInvoker, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            // The stream is closed already when the run ended normally; this only covers an escaping exception.
-            bool cancelled = ex is OperationCanceledException;
-            jsonLines.Error(cancelled ? "Turn cancelled." : ex.Message, cancelled);
-            throw;
-        }
-        finally
-        {
-            invoker.CallStarted -= onStarted;
-            invoker.CallCompleted -= onCompleted;
-        }
-    }
-
-    /// <summary>
-    /// The one-shot run: the prompt's turn and its Stop hooks, then, while a turn stops for a handoff or fails as too
-    /// long, an automatic handoff (at most <c>context.maxHandoffs</c>) and <see cref="Handoff.ContinuePrompt"/> in the
-    /// fresh session, which follows the same rules (FR28). The last turn's answer is delivered.
-    /// </summary>
-    /// <param name="onSessionSwitched">Called after each handoff, once the fresh session is bound.</param>
-    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines, Action? onSessionSwitched,
-        CancellationToken cancellationToken)
-    {
-        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
-
-        var promptHookResult = await RunUserPromptSubmitHookAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
-        if (promptHookResult.IsBlocked)
-        {
-            jsonLines?.Error(PromptBlockReason(promptHookResult), cancelled: false);
-            return 1;
-        }
-
-        string? skillHint = await SkillHintAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
-        string prompt = trimmedPrompt;
-        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
-
-        int maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
-        int handoffs = 0;
-        TurnResult result;
-        // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff.
-        _handOffAfterRound = IsOverHandoffPercent;
-        try
-        {
-            while (true)
-            {
-                var turnLoop = new TurnLoop(_session, _currentClient, _terminal, _tools, _toolInvoker, _handOffAfterRound);
-                result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
-
-                result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
-
-                bool tooLong = !result.IsSuccess && !result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error);
-                if (!result.IsHandedOff && !tooLong)
-                {
-                    break;
-                }
-
-                if (handoffs >= maxHandoffs)
-                {
-                    string message = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                        $"the run reached context.maxHandoffs ({maxHandoffs}) and cannot hand off again");
-                    _terminal.WriteError("Error: " + message);
-                    jsonLines?.Error(message, cancelled: false);
-                    return 1;
-                }
-                handoffs++;
-
-                if (tooLong)
-                {
-                    // Text the rejected response streamed was never committed, so it gets no assistant event.
-                    jsonLines?.ResponseDiscarded();
-                }
-
-                // The notes request carries the same transcript, so it is skipped when the context is already full.
-                var outcome = await AutoHandoffAsync(skipNotes: tooLong || IsContextFull(), jsonLines, cancellationToken)
-                    .ConfigureAwait(false);
-                if (outcome.Cancelled)
-                {
-                    jsonLines?.Error("Handoff cancelled.", cancelled: true);
-                    return 1;
-                }
-                if (!outcome.Continued)
-                {
-                    jsonLines?.Error(outcome.Failure ?? "Handoff failed.", cancelled: false);
-                    return 1;
-                }
-
-                onSessionSwitched?.Invoke();
-                // No UserPromptSubmit hook and no skill hint: the blocks are the mode, the handoff and SessionStart's.
-                prompt = Handoff.ContinuePrompt;
-                contextBlocks = PrepareTurnContextBlocks();
-            }
-        }
-        finally
-        {
-            _handOffAfterRound = null;
-        }
-
-        if (result.IsSuccess)
-        {
-            string answer = result.AssistantMessage?.Text ?? string.Empty;
-            if (jsonLines != null)
-            {
-                // The stream is the Repl's own, so its result does not depend on which terminal this is.
-                jsonLines.Result(answer);
-            }
-            else if (_terminal is OneShotTerminal oneShotTerminal)
-            {
-                oneShotTerminal.DeliverFinalAnswer(answer);
-            }
-            else
-            {
-                if (!string.IsNullOrEmpty(answer))
-                {
-                    _terminal.Write(answer);
-                    if (!answer.EndsWith('\n'))
-                    {
-                        _terminal.WriteLine();
-                    }
-                }
-            }
-            return 0;
-        }
-
-        jsonLines?.Error(result.IsCancelled ? "Turn cancelled." : result.Error?.Message ?? "Turn failed.",
-            cancelled: result.IsCancelled);
-        return 1;
-    }
-
-    /// <summary>The effective <c>context.handoffPercent</c>: the setting, or its default.</summary>
-    private int HandoffPercent => _settings.Context?.HandoffPercent ?? ContextSettings.DefaultHandoffPercent;
-
-    /// <summary>
-    /// FR28: whether the last provider-reported prompt tokens are over <c>context.handoffPercent</c> of the current
-    /// profile's <c>contextWindow</c>; false without a window or a report.
-    /// </summary>
-    private bool IsOverHandoffPercent() =>
-        _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens &&
-        tokens * 100 > (long)HandoffPercent * window;
-
-    /// <summary>Whether the last provider-reported prompt tokens already fill the current profile's <c>contextWindow</c>.</summary>
-    private bool IsContextFull() =>
-        _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens && tokens >= window;
-
     /// <summary>The one-shot event stream with <c>--output-format jsonl</c>; null in text mode and in the REPL.</summary>
     private JsonLinesOutput? JsonLines => _jsonLines;
 
@@ -1590,118 +1406,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }
 
-    /// <summary>
-    /// <c>/edit</c>: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new empty <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode
-    /// 0600) in the temp folder and returns the saved text, trimmed, as the next input. Returns null, sending nothing,
-    /// for an argument, no editor, an editor that fails or cannot start (one stderr line), a Ctrl+C while it runs, and an
-    /// empty file. The file is deleted on every path.
-    /// </summary>
-    private string? EditPrompt(string input)
-    {
-        if (CommandWords(input).Length > 1)
-        {
-            _terminal.WriteLine("Usage: /edit");
-            return null;
-        }
-
-        string? editor = ExternalEditor.Resolve();
-        if (editor is null)
-        {
-            _terminal.WriteLine("/edit needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
-            return null;
-        }
-
-        string path = Path.Combine(Path.GetTempPath(), $"codeninja-prompt-{Guid.NewGuid()}.md");
-        try
-        {
-            try
-            {
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                using var created = new FileStream(path, options);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _terminal.WriteError(DisplayText.Safe($"cannot create '{path}': {ex.Message}"));
-                return null;
-            }
-
-            if (RunEditor(editor, path) != EditorRun.Saved)
-            {
-                return null;
-            }
-
-            string text;
-            try
-            {
-                text = File.ReadAllText(path, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)).Trim();
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _terminal.WriteError(DisplayText.Safe($"cannot read '{path}': {ex.Message}"));
-                return null;
-            }
-            if (text.Length == 0)
-            {
-                _terminal.WriteLine("Nothing sent: the edited prompt is empty.");
-                return null;
-            }
-            return text;
-        }
-        finally
-        {
-            try
-            {
-                File.Delete(path);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Best effort: the file is in the temp folder and readable only by this user.
-            }
-        }
-    }
-
-    /// <summary>How an editor run by <see cref="RunEditor"/> ended.</summary>
-    private enum EditorRun
-    {
-        Saved,
-        Failed,
-        Cancelled
-    }
-
-    /// <summary>
-    /// Runs <paramref name="editor"/> on <paramref name="path"/> and waits for it. A Ctrl+C while it runs is
-    /// <see cref="EditorRun.Cancelled"/>, as it would cancel a turn, instead of exiting CodeNinja; an editor that cannot
-    /// start or exits with a non-zero code prints one stderr line and is <see cref="EditorRun.Failed"/>.
-    /// </summary>
-    private EditorRun RunEditor(string editor, string path)
-    {
-        using var cts = new CancellationTokenSource();
-        int exitCode;
-        using (_terminal.RegisterTurnCancellation(cts))
-        {
-            try
-            {
-                exitCode = ExternalEditor.Run(editor, path);
-            }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
-            {
-                _terminal.WriteError(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
-                return EditorRun.Failed;
-            }
-        }
-        if (cts.IsCancellationRequested)
-        {
-            return EditorRun.Cancelled;
-        }
-        if (exitCode != 0)
-        {
-            _terminal.WriteError(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
-            return EditorRun.Failed;
-        }
-        return EditorRun.Saved;
-    }
-
     private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
     {
         string[] parts = CommandWords(input);
@@ -2004,47 +1708,26 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 changed.Count > 0 ? hashes : null);
 
             // Switch over: bind the resumed session, then release what it replaced.
-            var previousStore = _store;
-            var previousProvider = _provider;
-
-            _store = store;
-            _session = session;
-            // A parent may have gained children while inactive, including on an earlier adoption by this REPL.
-            lock (_childAllocationLock) _childNumbersToRefresh.Add(session.SessionId);
-            _currentProfile = profile;
-            _profileName = chosenName;
-            _skillCatalog = skillCatalog;
-            _agentCatalog = agentCatalog;
-            _tools = tools;
-            _prefixParts = parts;
-            _currentPrefix = prefix;
-            _recordedPrefix = hashes;
             AgentMode? recordedMode = AgentModes.TryParse(loaded.Mode, out var parsedMode) ? parsedMode : null;
-            _announcedMode = recordedMode;
-            // A handoff not yet sent belongs to the session it started, not to the resumed one.
-            _pendingHandoffContext = null;
-            _requestedMode = modeOverride ?? recordedMode ?? _requestedMode;
-            _sessionCallIds = callIds;
-            _diagnostics = bound.Diagnostics;
-            _hookRunner = bound.HookRunner;
-            _toolInvoker = bound.ToolInvoker;
-            _currentClient = bound.Client;
-            _provider = bound.Provider;
-            // FR26: the resumed session's fill starts unreported and its warning armed.
-            _promptTokens.Reset();
-            _contextWarning.Rearm();
-            committed = true;
-            // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
-            // session's log only (DW-187); skill warnings replay before agent warnings, matching discovery order.
-            LogDeferredWarnings(deferred);
-
-            _mcpDiagnostics.Bind(_diagnostics);
-
-            previousStore.Dispose();
-            if (!ReferenceEquals(previousProvider, _provider))
+            SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
-                previousProvider.Dispose();
-            }
+                // A parent may have gained children while inactive, including on an earlier adoption by this REPL.
+                lock (_childAllocationLock) _childNumbersToRefresh.Add(session.SessionId);
+                _currentProfile = profile;
+                _profileName = chosenName;
+                _skillCatalog = skillCatalog;
+                _agentCatalog = agentCatalog;
+                _tools = tools;
+                _prefixParts = parts;
+                _currentPrefix = prefix;
+                _announcedMode = recordedMode;
+                // A handoff not yet sent belongs to the session it started, not to the resumed one.
+                _pendingHandoffContext = null;
+                _requestedMode = modeOverride ?? recordedMode ?? _requestedMode;
+                // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
+                // session's log only (DW-187); skill warnings replay before agent warnings, matching discovery order.
+                LogDeferredWarnings(deferred);
+            });
         }
         catch (OperationCanceledException)
         {
@@ -2198,7 +1881,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// The invoker reports its calls to the tool activity renderer and stops repeats at the profile's <c>loopLimit</c>;
     /// children build their own, unobserved invokers.
     /// </summary>
-    private (DiagnosticsLog Diagnostics, HookRunner HookRunner, ToolInvoker ToolInvoker, IChatClient Client, IChatClient Provider) BindSession(
+    private BoundSession BindSession(
         Session.Session session, Profile profile, string profileName, ISet<string> callIds)
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
@@ -2209,7 +1892,45 @@ public partial class Repl : IDisposable, IAsyncDisposable
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, RecordRootProviderCall);
-        return (diagnostics, hookRunner, toolInvoker, pipeline, provider);
+        return new BoundSession(diagnostics, hookRunner, toolInvoker, pipeline, provider);
+    }
+
+    /// <summary>What <see cref="BindSession"/> builds for one session, before any field holds it.</summary>
+    private sealed record BoundSession(DiagnosticsLog Diagnostics, HookRunner HookRunner, ToolInvoker ToolInvoker,
+        IChatClient Client, IChatClient Provider);
+
+    /// <summary>
+    /// Switches this REPL to <paramref name="session"/> (a resume or a fresh session, never the startup bind). Up to
+    /// the commit point it only assigns fields: the store, session, call-id set, recorded prefix and the
+    /// <paramref name="bound"/> pipeline, then a fill that starts unreported and an armed warning (FR26). Then
+    /// <paramref name="committed"/> turns true, <paramref name="adopt"/> sets the caller's own fields, the buffered MCP
+    /// diagnostics drain into the new log, and the old store and the provider it replaced are released.
+    /// </summary>
+    private void SwitchSession(SessionStore store, Session.Session session, ISet<string> callIds, PrefixHashes hashes,
+        BoundSession bound, ref bool committed, Action? adopt = null)
+    {
+        var previousStore = _store;
+        var previousProvider = _provider;
+        _store = store;
+        _session = session;
+        _sessionCallIds = callIds;
+        _recordedPrefix = hashes;
+        _diagnostics = bound.Diagnostics;
+        _hookRunner = bound.HookRunner;
+        _toolInvoker = bound.ToolInvoker;
+        _currentClient = bound.Client;
+        _provider = bound.Provider;
+        _promptTokens.Reset();
+        _contextWarning.Rearm();
+        committed = true;
+        adopt?.Invoke();
+
+        _mcpDiagnostics.Bind(_diagnostics);
+        previousStore.Dispose();
+        if (!ReferenceEquals(previousProvider, _provider))
+        {
+            previousProvider.Dispose();
+        }
     }
 
     private PrefixHashes CurrentPrefixHashes() => PrefixHashes.Compute(_tools, _prefixParts);

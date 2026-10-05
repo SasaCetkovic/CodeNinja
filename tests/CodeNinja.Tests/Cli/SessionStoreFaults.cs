@@ -9,6 +9,7 @@ namespace CodeNinja.Tests.Cli;
 /// throws a chosen exception for writes whose full UTF-8 text matches a predicate, and writes everything else through.
 /// The predicate runs once per write, on the whole buffer of one store append (a whole exchange unit, possibly
 /// several JSONL lines, or a single event line), so a match fails that entire append.
+/// <see cref="FailWritesFromCreation"/> does the same for a store whose file does not exist yet, failing every write.
 /// Relies on the store's private <c>_stream</c> and <c>_lock</c> fields; throws if they are missing so a store
 /// refactor breaks the helper visibly instead of making the tests vacuous.
 /// </summary>
@@ -54,8 +55,39 @@ internal static class SessionStoreFaults
         }
     }
 
-    private sealed class FaultingFileStream(string path, Func<string, bool> matches, Func<Exception> fault)
-        : FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+    /// <summary>
+    /// Makes every write of <paramref name="store"/>, which has not created its file yet, fail after the file exists,
+    /// as a full disk would: creates the file (empty, with the store's own mode and sharing) through a stream
+    /// whose every write throws <paramref name="fault"/>(), and installs it as the store's open file.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The store has created its file already, or its internals changed.</exception>
+    public static void FailWritesFromCreation(SessionStore store, Func<Exception> fault)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(fault);
+
+        if (StreamField.FieldType != typeof(FileStream))
+        {
+            throw new InvalidOperationException($"SessionStore._stream is {StreamField.FieldType}, expected FileStream: SessionStoreFaults needs updating.");
+        }
+
+        object gate = LockField.GetValue(store)
+            ?? throw new InvalidOperationException("SessionStore._lock is null: SessionStoreFaults needs updating.");
+        lock (gate)
+        {
+            if (StreamField.GetValue(store) is not null)
+            {
+                throw new InvalidOperationException("SessionStore has created its file already: use FailWrites.");
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(store.FilePath)!);
+            StreamField.SetValue(store, new FaultingFileStream(store.FilePath, _ => true, fault, FileMode.CreateNew));
+        }
+    }
+
+    private sealed class FaultingFileStream(string path, Func<string, bool> matches, Func<Exception> fault,
+        FileMode mode = FileMode.Open)
+        : FileStream(path, mode, FileAccess.ReadWrite, FileShare.None)
     {
         private void Check(ReadOnlySpan<byte> buffer)
         {

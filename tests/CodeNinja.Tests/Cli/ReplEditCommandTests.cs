@@ -246,13 +246,14 @@ public sealed class ReplEditCommandTests : IDisposable
         string started = Path.Combine(_root, "started");
         string release = Path.Combine(_root, "release");
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh",
-            $"printf 'not sent' > \"$1\"; : > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done"));
+            $"printf 'not sent' > \"$1\"; : > '{started}'; while [ ! -f '{release}' ]; do sleep 0.05; done; exit 130"));
         var settings = new Settings(DefaultProfile: "t", Profiles: new Dictionary<string, Profile>
         {
             ["t"] = new(ModelId: "tm", Provider: new ProviderSettings("https://t.example.com", "k"))
         });
         var exits = new List<int>();
-        var terminal = new ConsoleTerminal(new StringReader("/edit\n"), new StringWriter(), new StringWriter(), onExit: exits.Add);
+        var stderr = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader("/edit\n"), new StringWriter(), stderr, onExit: exits.Add);
         using var repl = new Repl(Project, settings, settings.Profiles!["t"], terminal, _ => _client,
             sessionFolder: Path.Combine(_root, "sessions"), profileName: "t");
 
@@ -265,5 +266,30 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.Empty(exits);
         Assert.Empty(_client.RequestsReceived);
         Assert.Single(OpenedFiles());
+        // A Ctrl+C is Cancelled even when the editor then exits non-zero: no exit-code line.
+        Assert.DoesNotContain("exited with code", stderr.ToString());
+    }
+
+    [Fact]
+    public void EditorErrorLinesAreDisplaySafe()
+    {
+        string editor = Path.Combine(_root, "no\u001bsuch-editor");
+        string path = Path.Combine(_root, "edited.md");
+        string originalShell = ExternalEditor.ShellPath;
+        try
+        {
+            foreach (string shell in new[] { Path.Combine(_root, "no-such-shell"), originalShell })
+            {
+                ExternalEditor.ShellPath = shell;
+                var errors = new List<string>();
+
+                Assert.Equal(EditorOutcome.Failed, ExternalEditor.Edit(editor, path, errors.Add));
+                Assert.DoesNotContain('\u001b', Assert.Single(errors));
+            }
+        }
+        finally
+        {
+            ExternalEditor.ShellPath = originalShell;
+        }
     }
 }

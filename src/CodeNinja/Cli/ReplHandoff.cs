@@ -19,6 +19,12 @@ public partial class Repl
 
     public const string HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
+    /// <summary>
+    /// Test seam: called with the store of each fresh session started by <c>/handoff</c> or an automatic handoff, right
+    /// after it is created and before anything is written to it. Unset in production.
+    /// </summary>
+    public Action<SessionStore>? FreshSessionStoreCreated { get; set; }
+
     private async Task HandoffAsync(CancellationToken cancellationToken)
     {
         if (_session.Transcript.Count == 0)
@@ -263,9 +269,9 @@ public partial class Repl
                     }
                     switch (RunEditor(editor, path))
                     {
-                        case EditorRun.Cancelled:
+                        case EditorOutcome.Cancelled:
                             return null;
-                        case EditorRun.Failed:
+                        case EditorOutcome.Failed:
                             continue;
                     }
                     return ReadHandoffFile(path, relative);
@@ -326,6 +332,7 @@ public partial class Repl
 
             // The fresh file is ours from here, unless a file of that name already existed.
             deleteFile = true;
+            FreshSessionStoreCreated?.Invoke(store);
             try
             {
                 store.AppendHandoffEvent(previousId, sessionId, relative);
@@ -346,31 +353,13 @@ public partial class Repl
             }
 
             // Switch over: bind the fresh session, then release what it replaced.
-            var previousStore = _store;
-            var previousProvider = _provider;
-            _store = store;
-            _session = session;
-            _sessionCallIds = callIds;
-            _recordedPrefix = hashes;
-            _diagnostics = bound.Diagnostics;
-            _hookRunner = bound.HookRunner;
-            _toolInvoker = bound.ToolInvoker;
-            _currentClient = bound.Client;
-            _provider = bound.Provider;
-            // Its first prompt announces the mode, then carries the handoff.
-            _announcedMode = null;
-            _pendingHandoffContext = Handoff.ContextBlock(fileText);
-            // FR26: the fresh session's fill starts unreported and its warning armed.
-            _promptTokens.Reset();
-            _contextWarning.Rearm();
-            committed = true;
-
-            _mcpDiagnostics.Bind(_diagnostics);
-            previousStore.Dispose();
-            if (!ReferenceEquals(previousProvider, _provider))
+            string handoffContext = Handoff.ContextBlock(fileText);
+            SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
-                previousProvider.Dispose();
-            }
+                // Its first prompt announces the mode, then carries the handoff.
+                _announcedMode = null;
+                _pendingHandoffContext = handoffContext;
+            });
         }
         catch (Exception ex) when (!committed && ex is not OperationCanceledException)
         {
@@ -482,7 +471,7 @@ public partial class Repl
             _terminal.WriteLine("Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
             return;
         }
-        if (RunEditor(editor, path) != EditorRun.Saved)
+        if (RunEditor(editor, path) != EditorOutcome.Saved)
         {
             return;
         }

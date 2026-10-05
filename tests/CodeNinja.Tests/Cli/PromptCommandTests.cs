@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Prompts;
 using Microsoft.Extensions.AI;
@@ -578,6 +579,28 @@ public sealed class PromptCommandTests : IDisposable
         var missing = Run("prompt", "edit", "glm");
         Assert.Equal(1, missing.ExitCode);
         Assert.Contains("exited with code 127", missing.Stderr);
+    }
+
+    [Fact]
+    public void Edit_AnEditorThatCannotStart_Exits1_WithOneLine()
+    {
+        string editor = Script("never-runs.sh", "exit 0");
+        Environment.SetEnvironmentVariable("VISUAL", editor);
+        string originalShell = ExternalEditor.ShellPath;
+        ExternalEditor.ShellPath = Path.Combine(_root, "no-such-shell");
+        ProgramHarness.Result result;
+        try
+        {
+            result = Run("prompt", "edit", "glm");
+        }
+        finally
+        {
+            ExternalEditor.ShellPath = originalShell;
+        }
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.StartsWith($"cannot start editor '{editor}': ", result.Stderr);
+        Assert.Single(result.Stderr.TrimEnd('\n').Split('\n'));
     }
 
     [Fact]

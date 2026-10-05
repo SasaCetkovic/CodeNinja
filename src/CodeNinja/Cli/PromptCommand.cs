@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.ComponentModel;
 using CodeNinja.Config;
 using CodeNinja.Prompts;
 
@@ -182,20 +181,8 @@ internal static class PromptCommand
             return 1;
         }
 
-        int exitCode;
-        try
+        if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved)
         {
-            exitCode = ExternalEditor.Run(editor, path);
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
-        {
-            stderr.WriteLine(DisplayText.Safe($"cannot start editor '{editor}': {ex.Message}"));
-            return 1;
-        }
-
-        if (exitCode != 0)
-        {
-            stderr.WriteLine(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));
             return 1;
         }
 
