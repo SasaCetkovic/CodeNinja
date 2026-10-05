@@ -521,6 +521,32 @@ public sealed class CommandLineProfileTests : IDisposable
         }
     }
 
+    // DW-194: a line whose value the profile does not set is left out, so no label is printed with nothing after it.
+    [Fact]
+    public void Program_ProfilesCommand_OmitsEveryLineWhoseValueTheProfileDoesNotSet()
+    {
+        var result = RunInProject("""
+            {
+                "profiles": {
+                    "no-key": { "modelId": "no-key-model" },
+                    "noid": { "provider": {} }
+                }
+            }
+            """, ["profiles"], out _);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(
+            ["  - no-key:", "      Model ID: no-key-model", "      Protocol: chat-completions"],
+            ListedBlock("  - no-key:"));
+        Assert.Equal(
+            ["  - noid:", "      Protocol: chat-completions"],
+            ListedBlock("  - noid:"));
+
+        // The last block of the listing runs to the end of the output, so drop the empty line after the final newline.
+        string[] ListedBlock(string header) =>
+            ProfileBlock(result.Stdout, header).Where(line => line.Length > 0).ToArray();
+    }
+
     // Story 14.2: the listing shows provider.auth for a profile that sets it, and only for that profile.
     [Theory]
     [InlineData("profiles")]

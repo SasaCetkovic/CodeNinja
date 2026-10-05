@@ -267,9 +267,16 @@ public static class CommandLineBuilder
             }
 
             WriteLabelled($"  - {name}:");
-            WriteLabelled($"      Model ID: {profile.ModelId}");
-            WriteLabelled($"      Provider Endpoint: {profile.Provider?.Endpoint}");
-            // A profile with no key (every chatgpt-auth profile) gets no line rather than a blank one.
+            // A value the profile does not set (null) gets no line rather than a label with nothing after it.
+            if (profile.ModelId is { } modelId)
+            {
+                WriteLabelled($"      Model ID: {modelId}");
+            }
+            if (profile.Provider?.Endpoint is { } endpoint)
+            {
+                WriteLabelled($"      Provider Endpoint: {endpoint}");
+            }
+            // The same holds for a profile with no key, such as every chatgpt-auth profile.
             if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
             {
                 WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
@@ -283,14 +290,26 @@ public static class CommandLineBuilder
                     Console.WriteLine("      Needs: codeninja login chatgpt");
                 }
             }
-            WriteLabelled($"      Protocol: {profile.Protocol}");
+            if (profile.Protocol is { } protocol)
+            {
+                WriteLabelled($"      Protocol: {protocol}");
+            }
             if (profile.Sampling != null)
             {
                 Console.WriteLine($"      Sampling: Temperature={profile.Sampling.Temperature}, TopP={profile.Sampling.TopP}, TopK={profile.Sampling.TopK}");
             }
-            WriteLabelled($"      Reasoning Effort: {profile.ReasoningEffort}");
-            WriteLabelled($"      Prompt Variant: {profile.PromptVariant}");
-            WriteLabelled($"      Edit Format: {profile.EditFormat}");
+            if (profile.ReasoningEffort is { } reasoningEffort)
+            {
+                WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
+            }
+            if (profile.PromptVariant is { } promptVariant)
+            {
+                WriteLabelled($"      Prompt Variant: {promptVariant}");
+            }
+            if (profile.EditFormat is { } editFormat)
+            {
+                WriteLabelled($"      Edit Format: {editFormat}");
+            }
             if (profile.ContextWindow is int contextWindow)
             {
                 Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
