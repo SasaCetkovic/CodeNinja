@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace CodeNinja.Cli;
 
 /// <summary>
@@ -10,8 +12,9 @@ namespace CodeNinja.Cli;
 /// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>; there, Ctrl+C at the prompt is a key (it
 /// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line.
 /// While the line editor reads, bracketed paste is on (<c>ESC[?2004h</c>), so a pasted block stays one line; it is
-/// switched off (<c>ESC[?2004l</c>) when the read ends on any path, and by a process-exit handler if the process exits
-/// during a read. The plain reader writes no escape sequences.
+/// switched off (<c>ESC[?2004l</c>) when the read ends on any path, and, if the process ends during a read, by a
+/// process-exit handler (exit, SIGINT) or by SIGTERM and SIGHUP handlers, which leave the signal's default action (ending
+/// the process by the signal) in place. The plain reader writes no escape sequences.
 /// </summary>
 public class ConsoleTerminal : ITerminal, IDisposable
 {
@@ -23,8 +26,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly Func<ConsoleKeyInfo>? _readKey;
     // Whether a key can be read without waiting; null when the line editor does not take bracketed paste.
     private readonly Func<bool>? _keyAvailable;
-    // Whether bracketed paste is on now, so the process-exit handler switches it off.
+    // Whether bracketed paste is on now, so the process-exit and signal handlers switch it off.
     private volatile bool _pasteModeOn;
+    // On a real console, the SIGTERM and SIGHUP handlers; null where registration failed.
+    private readonly PosixSignalRegistration? _sigTermRegistration;
+    private readonly PosixSignalRegistration? _sigHupRegistration;
 
     private const string PasteModeOn = "\u001b[?2004h";
     private const string PasteModeOff = "\u001b[?2004l";
@@ -87,6 +93,22 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 // In environments where Console.CancelKeyPress is not supported, ignore
             }
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+            // .NET runs no ProcessExit handler on SIGTERM or SIGHUP.
+            _sigTermRegistration = RegisterSignal(PosixSignal.SIGTERM);
+            _sigHupRegistration = RegisterSignal(PosixSignal.SIGHUP);
+        }
+    }
+
+    private PosixSignalRegistration? RegisterSignal(PosixSignal signal)
+    {
+        try
+        {
+            return PosixSignalRegistration.Create(signal, OnTerminatingSignal);
+        }
+        catch
+        {
+            // Where the signal cannot be handled, ignore
+            return null;
         }
     }
 
@@ -299,11 +321,25 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
     }
 
-    /// <summary>
-    /// Switches bracketed paste off when the process exits during a read. It waits only briefly for the write lock, so a
-    /// thread that exits while holding it cannot hang the exit.
-    /// </summary>
     private void OnProcessExit(object? sender, EventArgs e)
+    {
+        SwitchPasteOffAtEnd();
+    }
+
+    /// <summary>
+    /// Switches bracketed paste off when SIGTERM or SIGHUP ends the process during a read. It leaves
+    /// <see cref="PosixSignalContext.Cancel"/> false, so the signal still ends the process.
+    /// </summary>
+    private void OnTerminatingSignal(PosixSignalContext context)
+    {
+        SwitchPasteOffAtEnd();
+    }
+
+    /// <summary>
+    /// Switches bracketed paste off when the process ends during a read. It waits only briefly for the write lock, so a
+    /// thread that ends while holding it cannot hang the process's end.
+    /// </summary>
+    private void SwitchPasteOffAtEnd()
     {
         if (!_pasteModeOn) return;
         bool locked = Monitor.TryEnter(_writeLock, TimeSpan.FromMilliseconds(200));
@@ -389,6 +425,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
             {
             }
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+            _sigTermRegistration?.Dispose();
+            _sigHupRegistration?.Dispose();
         }
     }
 

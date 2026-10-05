@@ -1,8 +1,11 @@
 """Real-console bracketed paste: a codeninja REPL in a pseudo-terminal against fake_provider.py (stdlib unittest).
 
 Unit tests build ConsoleTerminal with seams, so its real-console wiring never runs there (DW-202). These tests pin it:
-the Console.KeyAvailable fallback (without it, the \\r inside a paste submits a partial line) and the ProcessExit
-handler (the only code that switches bracketed paste off when SIGINT ends the process during a read).
+the Console.KeyAvailable fallback (without it, the \\r inside a paste submits a partial line), the ProcessExit
+handler (the only code that switches bracketed paste off when SIGINT ends the process during a read) and the SIGTERM
+and SIGHUP registrations (the only code that switches it off when those signals end the process during a read, which
+they still do by the signal; DW-236). A signal outside a read writes nothing, and a terminal that goes away at the
+prompt still lets the process end.
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
 Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
@@ -10,6 +13,7 @@ Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) these tests.
 """
 import os
 import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -25,6 +29,8 @@ TURN_TIMEOUT = 120.0
 SETTLE = 0.5
 # ESC[?2004h follows the prompt at once; a short bound makes a build without paste mode fail fast.
 PASTE_ON_TIMEOUT = 10.0
+# Longer than a test runs: the turn is still waiting for its answer when the signal arrives.
+SLOW_ANSWER_DELAY = 60.0
 
 
 class RealConsolePasteTests(TempDirTestCase):
@@ -127,6 +133,51 @@ class RealConsolePasteTests(TempDirTestCase):
         os.killpg(session.proc.pid, signal.SIGINT)
         self.assertEqual(self.wait_exit(session), 1, self.tail(session))
         self.assert_paste_switched_off_at_end(session)
+        self.assertEqual(provider.bodies(), [], self.tail(session))
+
+    def assert_signal_during_a_read_switches_paste_off(self, sig):
+        # .NET runs no ProcessExit handler on SIGTERM or SIGHUP, so only their PosixSignalRegistration handlers can
+        # write ESC[?2004l here; they leave the signal's default action, so the process still ends by the signal.
+        session, provider = self.start_repl([])
+        os.killpg(session.proc.pid, sig)
+        self.assertEqual(self.wait_exit(session), -sig, self.tail(session))
+        self.assert_paste_switched_off_at_end(session)
+        self.assertEqual(provider.bodies(), [], self.tail(session))
+
+    def test_sigterm_during_a_read_switches_paste_off(self):
+        self.assert_signal_during_a_read_switches_paste_off(signal.SIGTERM)
+
+    def test_sighup_during_a_read_switches_paste_off(self):
+        self.assert_signal_during_a_read_switches_paste_off(signal.SIGHUP)
+
+    def test_sigterm_outside_a_read_writes_nothing(self):
+        session, provider = self.start_repl([{"content": "Too late.", "delay": SLOW_ANSWER_DELAY}])
+        session.send("hello")
+        deadline = time.monotonic() + TURN_TIMEOUT
+        # The read has ended (its own ESC[?2004l is out) and the turn waits for the answer.
+        while PASTE_OFF not in session.raw or not provider.bodies():
+            if session.eof or time.monotonic() >= deadline:
+                self.fail(f"the turn never sent its request; {self.tail(session)}")
+            session._read(0.1)
+        since = len(session.raw)
+        os.killpg(session.proc.pid, signal.SIGTERM)
+        self.assertEqual(self.wait_exit(session), -signal.SIGTERM, self.tail(session))
+        self.assertNotIn(PASTE_OFF, bytes(session.raw[since:]),
+                         f"ESC[?2004l was written after the signal, outside a read; {self.tail(session)}")
+
+    def test_terminal_gone_at_the_prompt_ends_the_process(self):
+        session, provider = self.start_repl([])
+        # The hang-up sends SIGHUP, whose handler cannot write to the gone terminal, and the read fails with EIO;
+        # either may end the process first, so its exit status is not pinned.
+        os.close(session.master)
+        # Session.close must neither close the fd again (its number may be reused) nor select on it.
+        session.master = -1
+        session.eof = True
+        try:
+            session.exit_code = session.proc.wait(timeout=scenario.EXIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.fail(f"the process did not end within {scenario.EXIT_TIMEOUT:g}s after the terminal went away; "
+                      f"{self.tail(session)}")
         self.assertEqual(provider.bodies(), [], self.tail(session))
 
 

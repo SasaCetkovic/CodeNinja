@@ -14,7 +14,7 @@ tests/e2e/
   harness/diagnostics_summary.py  per-run request/error/retry/cache/tool counts as a markdown table
   harness/success_signal.py       checks run folders for the success signal, prints the per-model report
   harness/test_*.py        offline self-tests of fixture + harness (stdlib unittest)
-  harness/test_console_paste.py   real-console bracketed paste through a pty (DW-202)
+  harness/test_console_paste.py   real-console bracketed paste and its signal handlers through a pty (DW-202, DW-236)
 ```
 
 | Harness script | Purpose |
@@ -266,9 +266,14 @@ against `fake_provider.py`, with the same isolation as `scenario.py` and without
   at the empty prompt then exits with code 1 and the raw output ends with `ESC[?2004l`;
 - SIGINT sent to the REPL's process group while it waits for a key exits with code 1 and the raw output ends with
   `ESC[?2004l`. Only the `AppDomain.ProcessExit` handler writes it on this path, so without its registration this
-  test fails.
-
-SIGTERM is not covered: .NET does not run the ProcessExit handler on SIGTERM here.
+  test fails;
+- SIGTERM or SIGHUP sent to the process group while the REPL waits for a key ends it by the signal (return code
+  `-15` or `-1`) and the raw output ends with `ESC[?2004l`. .NET runs no ProcessExit handler on these signals, so only
+  the `PosixSignalRegistration` handlers (`ConsoleTerminal.cs`, `RegisterSignal`) write it; they leave the signal's
+  default action in place. Without the SIGTERM registration the SIGTERM test fails, and likewise for SIGHUP;
+- SIGTERM during a turn (the scripted answer is delayed) ends the process by the signal and writes no `ESC[?2004l`
+  after it, and closing the pty master at the prompt (a hang-up) still ends the process (its exit status is not
+  pinned: SIGHUP races the read's EIO).
 
 ```sh
 CODENINJA_CMD="'$T/bin/codeninja'" python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
