@@ -294,9 +294,26 @@ public static class CommandLineBuilder
             {
                 WriteLabelled($"      Protocol: {protocol}");
             }
-            if (profile.Sampling != null)
+            // The Sampling line names only the members the profile sets, and is left out when it sets none.
+            if (profile.Sampling is { } sampling)
             {
-                Console.WriteLine($"      Sampling: Temperature={profile.Sampling.Temperature}, TopP={profile.Sampling.TopP}, TopK={profile.Sampling.TopK}");
+                var samplingMembers = new List<string>();
+                if (sampling.Temperature is double temperature)
+                {
+                    samplingMembers.Add($"Temperature={temperature}");
+                }
+                if (sampling.TopP is double topP)
+                {
+                    samplingMembers.Add($"TopP={topP}");
+                }
+                if (sampling.TopK is int topK)
+                {
+                    samplingMembers.Add($"TopK={topK}");
+                }
+                if (samplingMembers.Count > 0)
+                {
+                    Console.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
+                }
             }
             if (profile.ReasoningEffort is { } reasoningEffort)
             {

@@ -322,6 +322,10 @@ public sealed class CommandLineProfileTests : IDisposable
         return lines[start..end];
     }
 
+    // The last block of the listing runs to the end of the output, so drop the empty line after the final newline.
+    private static string[] ListedBlock(string output, string header) =>
+        ProfileBlock(output, header).Where(line => line.Length > 0).ToArray();
+
     // DW-139: a lone surrogate in a profile's extras is a settings error at load, before any request.
     [Fact]
     public void Program_ExtrasWithLoneSurrogateValue_ExitsWithCode2AndNamesItsKey()
@@ -537,14 +541,36 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
             ["  - no-key:", "      Model ID: no-key-model", "      Protocol: chat-completions"],
-            ListedBlock("  - no-key:"));
+            ListedBlock(result.Stdout, "  - no-key:"));
         Assert.Equal(
             ["  - noid:", "      Protocol: chat-completions"],
-            ListedBlock("  - noid:"));
+            ListedBlock(result.Stdout, "  - noid:"));
+    }
 
-        // The last block of the listing runs to the end of the output, so drop the empty line after the final newline.
-        string[] ListedBlock(string header) =>
-            ProfileBlock(result.Stdout, header).Where(line => line.Length > 0).ToArray();
+    // DW-196: the Sampling line names only the members the profile sets, and is left out when it sets none.
+    [Fact]
+    public void Program_ProfilesCommand_ListsOnlyTheSamplingMembersTheProfileSets()
+    {
+        var result = RunInProject("""
+            {
+                "profiles": {
+                    "all-set": { "modelId": "all-model", "sampling": { "temperature": 2, "topP": 1, "topK": 20 } },
+                    "part-set": { "modelId": "part-model", "sampling": { "temperature": 1, "topK": 40 } },
+                    "none-set": { "modelId": "none-model", "sampling": {} }
+                }
+            }
+            """, ["profiles"], out _);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(
+            ["  - all-set:", "      Model ID: all-model", "      Protocol: chat-completions", "      Sampling: Temperature=2, TopP=1, TopK=20"],
+            ListedBlock(result.Stdout, "  - all-set:"));
+        Assert.Equal(
+            ["  - part-set:", "      Model ID: part-model", "      Protocol: chat-completions", "      Sampling: Temperature=1, TopK=40"],
+            ListedBlock(result.Stdout, "  - part-set:"));
+        Assert.Equal(
+            ["  - none-set:", "      Model ID: none-model", "      Protocol: chat-completions"],
+            ListedBlock(result.Stdout, "  - none-set:"));
     }
 
     // Story 14.2: the listing shows provider.auth for a profile that sets it, and only for that profile.
@@ -706,7 +732,7 @@ public sealed class CommandLineProfileTests : IDisposable
         try
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("he-IL");
-            string expected = "      Sampling: Temperature=" + (-0.5).ToString() + ", TopP=, TopK=";
+            string expected = "      Sampling: Temperature=" + (-0.5).ToString();
 
             var result = RunInProject(
                 """{"profiles":{"neg":{"modelId":"neg-model","sampling":{"temperature":-0.5}}}}""",
