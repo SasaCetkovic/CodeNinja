@@ -65,6 +65,15 @@ public enum LineEditorOutcome
 /// each read, leave the navigation, so the next ↑ shows the newest entry.
 /// </para>
 /// <para>
+/// Two keys call hooks given to the constructor, and do nothing without them (a complete <c>ESC [ Z</c> is still
+/// consumed, not typed as <c>[Z</c>; only an incomplete sequence is replayed as typed). Shift+Tab (a Tab key with the
+/// Shift modifier, or the sequence <c>ESC [ Z</c>, read ahead like the paste markers only while keys are available) calls
+/// the rotate hook and redraws the row with the prompt it returns (nothing happens when it returns null); the text,
+/// the cursor and any list shown stay, and Tab alone keeps its meaning. Ctrl+G (or a <c>\a</c> character) clears the row and calls the editor hook with the
+/// text typed so far: a returned text is submitted as the line, shown on the row as a submitted line is; null redraws
+/// the row with the typed text intact.
+/// </para>
+/// <para>
 /// With a key-availability check, the editor takes bracketed paste: after an Esc it reads ahead for the paste markers
 /// <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
 /// that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
@@ -104,12 +113,16 @@ public sealed class LineEditor
     private readonly ISuggestionSource? _suggestions;
     private readonly Func<bool>? _keyAvailable;
     private readonly IReadOnlyList<string> _history;
+    private readonly Func<string?>? _rotate;
+    private readonly Func<string, string?>? _editor;
     // The history entry shown, or _history.Count for the draft: the text typed before the first ↑ of this navigation.
     private int _historyIndex;
     private string _draft = string.Empty;
 
     private const string PasteStart = "[200~";
     private const string PasteEnd = "[201~";
+    // The back-tab sequence terminals send for Shift+Tab when it does not arrive as a Tab key with the Shift modifier.
+    private const string BackTab = "[Z";
 
     // Keys read ahead for a paste marker that did not complete it, read again before the key source.
     private readonly List<ConsoleKeyInfo> _replay = [];
@@ -138,8 +151,13 @@ public sealed class LineEditor
     /// bracketed paste is not recognized.</param>
     /// <param name="history">The lines ↑ and ↓ recall, oldest first; read at each key, so the caller can add to it
     /// between reads. None recalls nothing.</param>
+    /// <param name="rotate">What Shift+Tab does: returns the new prompt, which the row is redrawn with, or null to do
+    /// nothing. None makes Shift+Tab do nothing.</param>
+    /// <param name="editor">What Ctrl+G does: given the text typed so far, returns the text to submit as the line, or
+    /// null to go on editing the typed text. None makes Ctrl+G do nothing.</param>
     public LineEditor(Func<ConsoleKeyInfo> readKey, Action<string> write, Func<int> width, ISuggestionSource? suggestions = null,
-        Func<bool>? keyAvailable = null, IReadOnlyList<string>? history = null)
+        Func<bool>? keyAvailable = null, IReadOnlyList<string>? history = null, Func<string?>? rotate = null,
+        Func<string, string?>? editor = null)
     {
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
         _write = write ?? throw new ArgumentNullException(nameof(write));
@@ -147,6 +165,8 @@ public sealed class LineEditor
         _suggestions = suggestions;
         _keyAvailable = keyAvailable;
         _history = history ?? [];
+        _rotate = rotate;
+        _editor = editor;
     }
 
     /// <summary>The line as typed so far.</summary>
@@ -211,6 +231,31 @@ public sealed class LineEditor
                 _pastedReturn = false;
                 _paste.Clear();
                 continue;
+            }
+            else if ((escape && ReadMarker(BackTab, wait: false))
+                || (key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0))
+            {
+                // Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.
+                if (_rotate?.Invoke() is not { } rotated) continue;
+                _prompt = rotated;
+                Render();
+                continue;
+            }
+            else if (c == '\a' || (control && key.Key == ConsoleKey.G))
+            {
+                if (_editor is null) continue;
+                // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
+                _write("\r" + ClearScreenEnd);
+                string? saved = _editor(_text);
+                if (saved is null)
+                {
+                    Render();
+                    continue;
+                }
+                _text = saved;
+                _cursor = saved.Length;
+                Finish("\r\n");
+                return (LineEditorOutcome.Submitted, _text);
             }
             else if (key.Key == ConsoleKey.Enter || c is '\r' or '\n')
             {

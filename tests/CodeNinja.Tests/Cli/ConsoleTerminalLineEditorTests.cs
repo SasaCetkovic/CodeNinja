@@ -187,6 +187,51 @@ public sealed class ConsoleTerminalLineEditorTests
         Assert.Empty(exits);
     }
 
+    private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
+
+    [Fact]
+    public void TheEditorHookRunsWithPasteModeOffAndItIsSwitchedOnAgainWhenNothingWasSaved()
+    {
+        var output = new StringWriter();
+        var exits = new List<string>();
+        using var terminal = PasteTerminal(new Keys("d", CtrlG, Esc, "[200~a\rb", Esc, "[201~", Enter), output, exits);
+        string? atHook = null;
+        string? given = null;
+        terminal.Editor = text => { given = text; atHook = output.ToString(); return null; };
+
+        terminal.Write("> ");
+        Assert.Equal("da\nb", terminal.ReadLine());
+        Assert.Equal("d", given);
+        // While the hook ran, paste mode was off; afterwards it is on again and the paste still arrives as one line.
+        Assert.EndsWith("\r" + "\u001b[J" + PasteOff, atHook);
+        Assert.Equal(1, atHook!.Split(PasteOn).Length - 1);
+        string after = output.ToString()[atHook.Length..];
+        Assert.StartsWith(PasteOn + "\r> d", after);
+        Assert.Contains("> da↵b", after);
+        Assert.EndsWith("\r\n" + PasteOff, output.ToString());
+        Assert.Equal(2, output.ToString().Split(PasteOn).Length - 1);
+        Assert.Equal(2, output.ToString().Split(PasteOff).Length - 1);
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void TheEditorHooksTextEndsTheReadWithOnePasteOff()
+    {
+        var output = new StringWriter();
+        var exits = new List<string>();
+        using var terminal = PasteTerminal(new Keys("d", CtrlG), output, exits);
+        string? atHook = null;
+        terminal.Editor = _ => { atHook = output.ToString(); return "saved text"; };
+
+        terminal.Write("> ");
+        Assert.Equal("saved text", terminal.ReadLine());
+        Assert.EndsWith(PasteOff, atHook);
+        string after = output.ToString()[atHook!.Length..];
+        Assert.Equal(PasteOn + "\r> saved text\u001b[K\u001b[J\r\u001b[12C\r\n" + PasteOff, after);
+        Assert.Equal(2, output.ToString().Split(PasteOff).Length - 1);
+        Assert.Empty(exits);
+    }
+
     [Fact]
     public void CtrlCOnAnEmptyLineSwitchesPasteModeOffBeforeExiting()
     {

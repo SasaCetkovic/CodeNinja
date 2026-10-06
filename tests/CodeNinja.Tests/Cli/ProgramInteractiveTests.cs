@@ -101,10 +101,10 @@ public sealed class ProgramInteractiveTests : IDisposable
     [Fact]
     public void Fresh_DefaultMode_IsAsk()
     {
-        var result = Run([], "/mode", "hi");
+        var result = Run([], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("Current mode: ask", result.Stdout);
+        Assert.Contains("\nask> ", result.Stdout);
         Assert.StartsWith(AgentMode.Ask.ContextBlock(), FirstRequestUserText());
 
         string? path = SessionStore.FindLatest(SessionFolder, null);
@@ -126,10 +126,10 @@ public sealed class ProgramInteractiveTests : IDisposable
     [Fact]
     public void Fresh_ModePlan_IsPlan()
     {
-        var result = Run(["--mode", "plan"], "/mode", "hi");
+        var result = Run(["--mode", "plan"], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("Current mode: plan", result.Stdout);
+        Assert.Contains("\nplan> ", result.Stdout);
         Assert.StartsWith(AgentMode.Plan.ContextBlock(), FirstRequestUserText());
 
         string? path = SessionStore.FindLatest(SessionFolder, null);

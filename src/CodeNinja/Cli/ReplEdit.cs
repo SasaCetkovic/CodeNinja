@@ -3,29 +3,24 @@ using CodeNinja.Config;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// <c>/edit</c> and the REPL's editor launch: <see cref="RunEditor"/> wraps <see cref="ExternalEditor.Edit"/> in the
-/// turn's Ctrl+C handling for <c>/edit</c> and <c>/handoff</c>.
+/// Ctrl+G and the REPL's editor launch: <see cref="EditText"/> is the line editor's editor hook, and
+/// <see cref="RunEditor"/> wraps <see cref="ExternalEditor.Edit"/> in the turn's Ctrl+C handling for Ctrl+G and
+/// <c>/handoff</c>.
 /// </summary>
 public partial class Repl
 {
     /// <summary>
-    /// <c>/edit</c>: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new empty <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode
-    /// 0600) in the temp folder and returns the saved text, trimmed, as the next input. Returns null, sending nothing,
-    /// for an argument, no editor, an editor that fails or cannot start (one stderr line), a Ctrl+C while it runs, and an
-    /// empty file. The file is deleted on every path.
+    /// Ctrl+G: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode 0600) in the
+    /// temp folder holding <paramref name="initial"/>, the text typed so far, and returns the saved text, trimmed, as the
+    /// line. Returns null, so the typed text stays, for no editor, an editor that fails or cannot start (one stderr
+    /// line), a Ctrl+C while it runs, and an empty file. The file is deleted on every path.
     /// </summary>
-    private string? EditPrompt(string input)
+    private string? EditText(string initial)
     {
-        if (CommandWords(input).Length > 1)
-        {
-            _terminal.WriteLine("Usage: /edit");
-            return null;
-        }
-
         string? editor = ExternalEditor.Resolve();
         if (editor is null)
         {
-            _terminal.WriteLine("/edit needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            _terminal.WriteLine("Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
             return null;
         }
 
@@ -37,6 +32,8 @@ public partial class Repl
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
                 if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 using var created = new FileStream(path, options);
+                using var writer = new StreamWriter(created, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                writer.Write(initial);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

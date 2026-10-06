@@ -42,6 +42,7 @@ An interactive session shows its prompt before the repository map, skills and ag
 any command that needs them) waits for that work, printing `loading repository map…` when it has to. When stdin and
 stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
 plan offer) with a small line editor; otherwise, for example with piped input, it reads plain lines as before. The
+prompt shows the [mode](#modes) the next turn runs in: `ask> `, `plan> ` or `edit> `. The
 input stays on one row and scrolls sideways when it is wider than the terminal. Widths count terminal columns: a
 wide character (CJK, most emoji) takes two and a combining mark none.
 
@@ -52,6 +53,8 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | ←, →, Home, End, Ctrl+A, Ctrl+E | Move the cursor. |
 | Enter | Submit the line. |
 | ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
+| Shift+Tab | Rotate the mode ask → plan → edit → ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
+| Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`, starting from the text typed so far; the saved text is submitted. |
 | Ctrl+D | End the session, on an empty line. |
 | Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
 
@@ -72,16 +75,19 @@ and held until you press Enter, which sends it all as one prompt. A line break s
 the input row, and no suggestion list opens while the input holds a line break. Bracketed paste is switched off again
 whenever the line editor stops reading: when you submit, at Ctrl+D or Ctrl+C, and when CodeNinja exits. If the end of
 a paste never arrives, Ctrl+C ends it and clears the line. A terminal without bracketed paste ignores the switch; there
-each pasted line arrives as a line of its own, as before, and `/edit` is the way to write a multi-line prompt.
+each pasted line arrives as a line of its own, as before, and Ctrl+G is the way to write a multi-line prompt.
 
-`/edit` opens `$VISUAL`, or else `$EDITOR`, on an empty temporary file (`codeninja-prompt-<id>.md` in the temp folder,
-readable only by you) and waits for the editor to exit. The saved text, trimmed, is then the next input, exactly as if
-you had typed it: a prompt (one user message, line breaks kept), or a command when it starts with `/`. The file is
-deleted afterwards. Nothing is sent when the file is left empty (`Nothing sent: the edited prompt is empty.`), when
-neither variable is set (`/edit needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), when the
+Ctrl+G opens `$VISUAL`, or else `$EDITOR`, on a temporary file (`codeninja-prompt-<id>.md` in the temp folder,
+readable only by you) holding the text typed so far, and waits for the editor to exit. The saved text, trimmed, is then
+submitted as the line, exactly as if you had typed it: a prompt (one user message, line breaks kept), a command when
+it starts with `/`, or the answer at the plan or handoff offer. The file is
+deleted afterwards. Nothing is sent, and the typed text is back on the row, when the file is left empty (`Nothing sent:
+the edited prompt is empty.`), when
+neither variable is set (`Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), when the
 editor fails (`editor '<editor>' exited with code <n>` or `cannot start editor '<editor>': <reason>`, on stderr), when
 the temporary file cannot be created or read back (`cannot create '<path>': <reason>` or `cannot read '<path>':
-<reason>`, on stderr), or when you press Ctrl+C while the editor runs. `/edit` takes no argument; with one it prints `Usage: /edit`. The editor
+<reason>`, on stderr), or when you press Ctrl+C while the editor runs. The key needs the line editor: with piped input
+or `TERM=dumb` there is no external editor. The editor
 value may include arguments (for example `code --wait`), as for [`codeninja prompt edit`](#prompts).
 
 While you type, a list of suggestions (`<item>  <description>`, the highlighted one in inverse) opens under the input,
@@ -90,7 +96,7 @@ scrolls to keep the highlight visible:
 
 - a `/word` at the start of the line lists the built-in commands, then the [skill commands](#skills);
 - the argument of `/profile` lists every profile with its model id, or what it still needs (`needs ZHIPU_API_KEY`,
-  `needs codeninja login chatgpt`); of `/mode`, `ask`, `plan` and `edit`; of `/reasoning`, `on` and `off`; of
+  `needs codeninja login chatgpt`); of `/reasoning`, `on` and `off`; of
   `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time; and of `/config`
   (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value;
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
@@ -461,9 +467,11 @@ new arguments are validated and gated again (see [Hook input and output](#hook-i
 
 A new session starts in ask mode, or in the mode `--mode ask|plan|edit` picks, in any letter case. Any other value
 prints `Unknown mode '<value>'; must be ask, plan or edit` to stderr and exits with code 2, except with
-`--list-profiles`, which ignores `--mode`. In the interactive REPL, `/mode ask|plan|edit`, in any letter case,
-switches the mode from the next prompt; `/mode` with no argument or an unknown one prints
-`Usage: /mode ask|plan|edit` and the current mode and changes nothing.
+`--list-profiles`, which ignores `--mode`. In the interactive REPL, the prompt shows the mode (`ask> `, `plan> `,
+`edit> `), and `/ask`, `/plan` and `/edit`, in any letter case, switch to that mode from the next prompt, printing
+nothing: the next prompt shows it. They take no argument; with one they print `Usage: /ask` (`/plan`, `/edit`) and
+change nothing. Shift+Tab at the prompt rotates the mode ask → plan → edit → ask, keeping the typed text (see
+[Interactive input](#interactive-input)).
 
 - One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
   Their stdout holds only the final answer; with `--output-format jsonl` it holds the run's events instead, one JSON
@@ -1064,7 +1072,7 @@ full for the model to write them`. Ctrl+C during `/handoff` cancels it: no file 
 Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 
 - Enter, `y` or `yes` (in any letter case) starts the fresh session.
-- `e` or `edit` opens the file in `$VISUAL`, or else `$EDITOR` (as [`/edit`](#interactive-input) does), and starts the
+- `e` or `edit` opens the file in `$VISUAL`, or else `$EDITOR` (as [Ctrl+G](#interactive-input) does), and starts the
   fresh session once the editor exits. With no editor set, or an editor that fails or cannot start, it prints one line
   and asks again. Ctrl+C while the editor runs keeps the current session.
 - `n`, `no` or end of input keeps the current session. Any other answer asks again.

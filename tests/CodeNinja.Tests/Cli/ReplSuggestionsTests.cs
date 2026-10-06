@@ -124,10 +124,9 @@ public sealed class ReplSuggestionsTests : IDisposable
         Assert.Equal(("Kimi K3", 10, 17, true), Shape(source.Suggest("/profile\t\tKimi K3", 9)));
 
         // An exact value followed by whitespace is still offered, so the editor's Enter submits it.
-        Assert.Equal(("ask", 6, 9, false), Shape(At(source, "/mode ask ")));
-        Assert.Equal(("ask", 6, 9, false), Shape(At(source, "/mode ask\t")));
+        Assert.Equal(("off", 11, 14, false), Shape(At(source, "/reasoning off ")));
         Assert.Equal(("off", 11, 14, false), Shape(At(source, "/reasoning\toff\t")));
-        Assert.Equal(("plan", 7, 9, true), Shape(source.Suggest("/mode\t\tpl", 6)));
+        Assert.Equal(("off", 12, 14, true), Shape(source.Suggest("/reasoning\t\tof", 11)));
 
         // An exact match comes first, ahead of a longer name listed before it, so the editor's Enter submits it.
         var prefixFirst = Create(settings: new Settings(Profiles: new Dictionary<string, Profile>
@@ -198,19 +197,31 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
-    public void ModeAndReasoningArgumentsFilterByPrefix()
+    public void ReasoningArgumentsFilterByPrefix_ModeCommandsTakeNone()
     {
         var source = Create();
-        Assert.Equal(["ask", "plan", "edit"], Items(At(source, "/mode ")));
-        Assert.Equal(["plan"], Items(At(source, "/mode P")));
         Assert.Equal(["on", "off"], Items(At(source, "/reasoning ")));
         Assert.Equal(["off"], Items(At(source, "/reasoning of")));
-        var exact = At(source, "/mode ask ");
-        Assert.Equal(["ask"], Items(exact));
-        Assert.Equal((6, 9, false), (exact!.Start, exact.End, exact.AppendSpace));
-        Assert.Null(At(source, "/mode askx "));
+        var exact = At(source, "/reasoning on ");
+        Assert.Equal(["on"], Items(exact));
+        Assert.Equal((11, 13, false), (exact!.Start, exact.End, exact.AppendSpace));
+        Assert.Null(At(source, "/reasoning onx "));
+        Assert.Null(At(source, "/ask "));
+        Assert.Null(At(source, "/plan "));
+        Assert.Null(At(source, "/edit "));
+        Assert.Null(At(source, "/mode "));
         Assert.Null(At(source, "/diff "));
         Assert.Null(At(source, "hello "));
+    }
+
+    [Fact]
+    public void TheCommandListHasTheThreeModeCommandsAndNoModeOrEditorRow()
+    {
+        var items = ReplSuggestions.Commands.Select(c => c.Item).ToArray();
+        Assert.Equal(["/profile", "/ask", "/plan", "/edit", "/resume", "/diff", "/context", "/config", "/handoff",
+            "/reasoning", "/help", "/exit"], items);
+        Assert.Equal(["/edit"], Items(At(Create(), "/ed")));
+        Assert.Equal("Switch to edit mode from the next prompt", At(Create(), "/edit")!.Items.Single().Description);
     }
 
     [Fact]

@@ -399,7 +399,7 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
-            .Select(line => { while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..]; return line; }).ToArray();
+            .Select(Prompts.StripAll).ToArray();
         int builtIn = Array.FindIndex(lines, line => line.StartsWith("built-in tools ", StringComparison.Ordinal));
         int server = Array.FindIndex(lines, line => line.StartsWith("MCP server 'stdio' ", StringComparison.Ordinal));
         int history = Array.FindIndex(lines, line => line.StartsWith("history ", StringComparison.Ordinal));
@@ -421,7 +421,7 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
 
         string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
-            .Select(line => { while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..]; return line; }).ToArray();
+            .Select(Prompts.StripAll).ToArray();
         int header = Array.FindIndex(lines, line => line.StartsWith("Profile 'first' ", StringComparison.Ordinal)
             || line.StartsWith("Context window of profile 'first'", StringComparison.Ordinal));
         int footer = Array.IndexOf(lines, ContextUsage.Footer);

@@ -216,11 +216,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         return path;
     }
 
-    private string[] StdoutLines() => _stdout.ToString().Split('\n').Select(line =>
-    {
-        while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..];
-        return line;
-    }).ToArray();
+    private string[] StdoutLines() => _stdout.ToString().Split('\n').Select(Prompts.StripAll).ToArray();
 
     private static List<string> UserTexts(string body)
     {

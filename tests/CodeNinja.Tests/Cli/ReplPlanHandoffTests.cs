@@ -9,7 +9,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
-// SequentialCli: the /edit answer test sets VISUAL and EDITOR.
+// SequentialCli: the Ctrl+G answer test sets VISUAL and EDITOR.
 [Collection("SequentialCli")]
 public sealed class ReplPlanHandoffTests : IDisposable
 {
@@ -284,13 +284,57 @@ public sealed class ReplPlanHandoffTests : IDisposable
         Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
     }
 
+    /// <summary>Keys for a <see cref="ConsoleTerminal"/> with the line editor: a string is typed character by character.</summary>
+    private static Func<ConsoleKeyInfo> Keys(params object[] keys)
+    {
+        var queue = new Queue<ConsoleKeyInfo>(keys.SelectMany(k => k switch
+        {
+            string text => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false)),
+            ConsoleKeyInfo key => [key],
+            _ => throw new ArgumentException("key")
+        }));
+        return () => queue.Count > 0 ? queue.Dequeue() : throw new InvalidOperationException("stdin closed");
+    }
+
+    private static readonly ConsoleKeyInfo Enter = new('\r', ConsoleKey.Enter, false, false, false);
+    private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
+    private static readonly ConsoleKeyInfo ShiftTab = new('\t', ConsoleKey.Tab, true, false, false);
+
     [Fact]
-    public async Task SlashEditAtOffer_Declines_SendsTheEditedTextAsTheNextPrompt()
+    public async Task ShiftTabAtOffer_ChangesNothing_TheOfferKeepsItsText()
+    {
+        var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("implemented")]);
+        var stdout = new StringWriter();
+        var settings = CreateSettings();
+        // At the offer: Shift+Tab, then "y" accepts. Before it, at the prompt, Shift+Tab does rotate (ask → plan).
+        var terminal = new ConsoleTerminal(new StringReader(""), stdout, new StringWriter(), onExit: _ => { }, width: 80,
+            readKey: Keys(ShiftTab, "go", Enter, ShiftTab, "y", Enter, "/exit", Enter));
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p",
+            initialMode: AgentMode.Ask);
+
+        await repl.RunAsync();
+
+        string output = stdout.ToString();
+        Assert.Contains("\rplan> \u001b[K", output);
+        int offer = output.IndexOf(Offer, StringComparison.Ordinal);
+        Assert.True(offer >= 0, output);
+        // After the offer no mode prompt is drawn until the edit turn has run; the offer's own row is redrawn with "y".
+        Assert.Contains("\r" + Offer + " y\u001b[K", output);
+        Assert.DoesNotContain("\redit> \u001b[K", output[offer..output.IndexOf("\r" + Offer + " y", StringComparison.Ordinal)]);
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Equal(ExpectedHandoff("Implement the plan."), LastUserText(handler.Bodies[2]));
+        Assert.Equal(AgentMode.Edit, repl.Mode);
+    }
+
+    [Fact]
+    public async Task CtrlGAtOffer_TheSavedTextIsTheAnswer()
     {
         string? originalVisual = Environment.GetEnvironmentVariable("VISUAL");
         string? originalEditor = Environment.GetEnvironmentVariable("EDITOR");
         string script = Path.Combine(_root, "visual.sh");
-        File.WriteAllText(script, "#!/bin/sh\nprintf 'edited one\\nedited two\\n' > \"$1\"\n");
+        string typed = Path.Combine(_root, "typed.txt");
+        File.WriteAllText(script, $"#!/bin/sh\ncat \"$1\" > '{typed}'\nprintf 'do it carefully\\n' > \"$1\"\n");
         if (!OperatingSystem.IsWindows())
         {
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -299,19 +343,24 @@ public sealed class ReplPlanHandoffTests : IDisposable
         {
             Environment.SetEnvironmentVariable("VISUAL", script);
             Environment.SetEnvironmentVariable("EDITOR", null);
-            var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("answered")]);
+            var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("implemented")]);
             var stdout = new StringWriter();
-            using var repl = CreateRepl(handler, new StringReader("go\n/edit\n/exit\n"), stdout);
+            var settings = CreateSettings();
+            var terminal = new ConsoleTerminal(new StringReader(""), stdout, new StringWriter(), onExit: _ => { }, width: 80,
+                readKey: Keys("go", Enter, "draft", CtrlG, "/exit", Enter));
+            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+                p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p",
+                initialMode: AgentMode.Plan);
 
             await repl.RunAsync();
 
             Assert.Contains(Offer, stdout.ToString());
-            Assert.DoesNotContain("Unknown command: /edit", stdout.ToString());
+            Assert.Equal("draft", File.ReadAllText(typed));
             Assert.Equal(3, handler.Bodies.Count);
-            Assert.Equal("edited one\nedited two", LastUserText(handler.Bodies[2]));
-            Assert.Equal(AgentMode.Plan, repl.Mode);
+            Assert.Equal(ExpectedHandoff("do it carefully"), LastUserText(handler.Bodies[2]));
+            Assert.Equal(AgentMode.Edit, repl.Mode);
             repl.Dispose();
-            Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
+            Assert.Contains("planAccepted", EventKinds(repl.SessionFilePath));
         }
         finally
         {
@@ -321,15 +370,33 @@ public sealed class ReplPlanHandoffTests : IDisposable
     }
 
     [Fact]
+    public async Task SlashEditAtOffer_Declines_SwitchesToEditMode()
+    {
+        var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("answered")]);
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, new StringReader("go\n/edit\nnext\n/exit\n"), stdout);
+
+        await repl.RunAsync();
+
+        Assert.Contains(Offer, stdout.ToString());
+        Assert.DoesNotContain("Unknown command: /edit", stdout.ToString());
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Equal(AgentMode.Edit.ContextBlock() + "\nnext", LastUserText(handler.Bodies[2]));
+        Assert.Equal(AgentMode.Edit, repl.Mode);
+        repl.Dispose();
+        Assert.DoesNotContain("planAccepted", EventKinds(repl.SessionFilePath));
+    }
+
+    [Fact]
     public async Task SlashModeAtOffer_Declines_RunsCommand()
     {
         var handler = new ScriptedHandler(WritePlan(), [Content("plan written")], [Content("asked")]);
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, new StringReader("go\n/mode ask\nnext\n/exit\n"), stdout);
+        using var repl = CreateRepl(handler, new StringReader("go\n/ask\nnext\n/exit\n"), stdout);
 
         await repl.RunAsync();
 
-        Assert.Contains("Mode 'ask' applies from the next prompt.", stdout.ToString());
+        Assert.Contains(Offer + " ask> ", stdout.ToString());
         Assert.Equal(3, handler.Bodies.Count);
         Assert.Equal(AgentMode.Ask.ContextBlock() + "\nnext", LastUserText(handler.Bodies[2]));
         Assert.Equal(AgentMode.Ask, repl.Mode);

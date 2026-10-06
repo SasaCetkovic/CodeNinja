@@ -144,19 +144,25 @@ class PromptDetectionTests(unittest.TestCase):
         self.assertEqual(scenario.strip_ansi("\x1b]0;title\x07text"), "text")  # OSC with BEL
         self.assertEqual(scenario.strip_ansi("\x1b]8;;http://x\x1b\\link"), "link")  # OSC with ST
         self.assertEqual(scenario.strip_ansi("\x1b[?1h\x1b=banner"), "banner")  # ESC =
-        self.assertEqual(scenario.strip_ansi("a\r\nb\rc\n> "), "a\nbc\n> ")  # \r\n and lone \r
+        self.assertEqual(scenario.strip_ansi("a\r\nb\rc\nask> "), "a\nbc\nask> ")  # \r\n and lone \r
 
     def test_ends_with_prompt(self):
-        self.assertTrue(scenario.ends_with_prompt("> "))
-        self.assertTrue(scenario.ends_with_prompt("answer\n> "))
+        self.assertTrue(scenario.ends_with_prompt("ask> "))
+        self.assertTrue(scenario.ends_with_prompt("answer\nplan> "))
+        self.assertTrue(scenario.ends_with_prompt("answer\nedit> "))
+        self.assertFalse(scenario.ends_with_prompt("> "))
+        self.assertFalse(scenario.ends_with_prompt("answer\n> "))
         self.assertFalse(scenario.ends_with_prompt("a> "))
-        self.assertFalse(scenario.ends_with_prompt("quote\n> text"))
+        self.assertFalse(scenario.ends_with_prompt("task> "))
+        self.assertFalse(scenario.ends_with_prompt("quote\nask> text"))
+        self.assertFalse(scenario.ends_with_prompt("ask> \n"))  # an empty-line submit: the prompt is not the end
+        self.assertFalse(scenario.ends_with_prompt("x\nplan> \n"))
         self.assertFalse(scenario.ends_with_prompt(""))
 
     def test_ends_with_plan_offer(self):
         self.assertTrue(scenario.ends_with_plan_offer("plan written.\n" + scenario.PLAN_OFFER + " "))
         self.assertTrue(scenario.ends_with_plan_offer(scenario.PLAN_OFFER))
-        self.assertFalse(scenario.ends_with_plan_offer(scenario.PLAN_OFFER + "\n> "))
+        self.assertFalse(scenario.ends_with_plan_offer(scenario.PLAN_OFFER + "\nask> "))
 
 
 # ---------------------------------------------------------------------------------------------------------------

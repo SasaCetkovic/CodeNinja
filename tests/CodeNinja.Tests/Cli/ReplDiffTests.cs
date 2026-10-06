@@ -120,7 +120,7 @@ public sealed class ReplDiffTests : IDisposable
 
     private static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n')
-            .Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+            .Select(Prompts.StripOne).ToArray();
 
     // The non-empty stderr lines other than the one context meter line each successful prompt prints (FR26).
     private static string[] WithoutContextMeter(string stderr)
@@ -213,8 +213,8 @@ public sealed class ReplDiffTests : IDisposable
         Assert.Equal("from the child\n", File.ReadAllText(Path.Combine(Project, "c.txt")));
         Assert.Equal(6, parent.Bodies.Count);
         string output = _stdout.ToString()[before..after];
-        Assert.EndsWith("> ", output);
-        return new Scenario(parent, output[..^2], fileBefore, fileAfter, sessionFile);
+        Assert.True(Prompts.EndsWithPrompt(output), output);
+        return new Scenario(parent, Prompts.TrimEndPrompt(output), fileBefore, fileAfter, sessionFile);
     }
 
     [Fact]
@@ -643,7 +643,7 @@ public sealed class ProgramDiffTests : IDisposable
             stateHome: StateHome);
 
         Assert.True(resumed.ExitCode == 0, resumed.Stderr);
-        var lines = resumed.Stdout.Split('\n').Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+        var lines = resumed.Stdout.Split('\n').Select(Prompts.StripOne).ToArray();
         Assert.Contains("diff --git a/a.txt b/a.txt", lines);
         Assert.Contains("-one", lines);
         Assert.Contains("+ONE", lines);
@@ -675,7 +675,7 @@ public sealed class ProgramDiffTests : IDisposable
 
         Assert.True(run.ExitCode == 0, run.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
-        var lines = run.Stdout.Split('\n').Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+        var lines = run.Stdout.Split('\n').Select(Prompts.StripOne).ToArray();
         Assert.Contains("diff --git a/a.txt b/a.txt", lines);
         Assert.Contains("-one", lines);
         Assert.Contains("+ONE", lines);

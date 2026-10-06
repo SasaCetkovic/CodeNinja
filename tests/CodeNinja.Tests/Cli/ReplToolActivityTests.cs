@@ -113,11 +113,11 @@ public sealed class ReplToolActivityTests : IDisposable
 
     private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 200);
 
-    // A real terminal echoes the typed prompt and its Enter, so the line after "> " starts a new screen line; the
+    // A real terminal echoes the typed prompt and its Enter, so the line after the prompt starts a new screen line; the
     // captured stdout has no echo, so the prompt is dropped here.
     private static string[] Lines(StringWriter writer) =>
         writer.ToString().Replace("\r\n", "\n").Split('\n')
-            .Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+            .Select(Prompts.StripOne).ToArray();
 
     /// <summary>Asserts that <paramref name="expected"/> appear in <paramref name="lines"/> as consecutive lines.</summary>
     private static void AssertConsecutive(string[] lines, params string[] expected)

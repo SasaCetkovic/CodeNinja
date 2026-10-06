@@ -47,6 +47,15 @@ public static class AgentModes
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
     };
 
+    /// <summary>The mode after <paramref name="mode"/> in the rotation ask → plan → edit → ask.</summary>
+    public static AgentMode Next(this AgentMode mode) => mode switch
+    {
+        AgentMode.Ask => AgentMode.Plan,
+        AgentMode.Plan => AgentMode.Edit,
+        AgentMode.Edit => AgentMode.Ask,
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)
+    };
+
     /// <summary>
     /// Maps the agent mode to the Claude Code hook permission_mode string:
     /// ask -> default, plan -> plan, edit -> bypassPermissions.

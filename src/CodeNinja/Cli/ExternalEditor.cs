@@ -18,7 +18,7 @@ public enum EditorOutcome
 }
 
 /// <summary>
-/// The user's text editor, as <c>codeninja prompt edit</c> and the REPL's <c>/edit</c> and <c>/handoff</c> launch it:
+/// The user's text editor, as <c>codeninja prompt edit</c> and the REPL's Ctrl+G and <c>/handoff</c> launch it:
 /// <c>$VISUAL</c>, else <c>$EDITOR</c>. <see cref="Edit"/> is the one launch and its reporting for every editor path.
 /// </summary>
 public static class ExternalEditor

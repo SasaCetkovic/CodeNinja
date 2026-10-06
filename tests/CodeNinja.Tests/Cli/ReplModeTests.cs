@@ -108,7 +108,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("a")], [Content("b")]);
         string path;
-        using (var repl = CreateRepl(handler, "/mode plan\nfirst\nsecond\n/exit\n"))
+        using (var repl = CreateRepl(handler, "/plan\nfirst\nsecond\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -135,7 +135,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("a")], [Content("b")], [Content("c")]);
         string path;
-        using (var repl = CreateRepl(handler, "hi\n/mode edit\nthere\n/mode edit\nagain\n/exit\n"))
+        using (var repl = CreateRepl(handler, "hi\n/edit\nthere\n/edit\nagain\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -168,7 +168,7 @@ public sealed class ReplModeTests : IDisposable
         var handler = new ScriptedHandler([Content("a")], [Content("b")]);
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateRepl(handler, "hi\n/mode edit\nthere\n/exit\n", stderr: stderr))
+        using (var repl = CreateRepl(handler, "hi\n/edit\nthere\n/exit\n", stderr: stderr))
         {
             // By the first request the store holds the file (created by the ask turn's mode event).
             handler.OnRequest = n =>
@@ -213,10 +213,11 @@ public sealed class ReplModeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("/mode\n/exit\n")]
-    [InlineData("/mode x\n/exit\n")]
-    [InlineData("/mode plan extra\n/exit\n")]
-    public async Task SlashMode_BadArgument_PrintsUsageAndCurrentMode_SendsNothing(string input)
+    [InlineData("/ask now\n/exit\n", "/ask")]
+    [InlineData("/plan x\n/exit\n", "/plan")]
+    [InlineData("/edit now\n/exit\n", "/edit")]
+    [InlineData("/EDIT plan extra\n/exit\n", "/edit")]
+    public async Task ModeCommand_WithArgument_PrintsUsage_ChangesNothing(string input, string usage)
     {
         var handler = new ScriptedHandler();
         var stdout = new StringWriter();
@@ -225,21 +226,81 @@ public sealed class ReplModeTests : IDisposable
         await repl.RunAsync();
 
         Assert.Empty(handler.Bodies);
-        Assert.Contains("Usage: /mode ask|plan|edit", stdout.ToString());
-        Assert.Contains("Current mode: ask", stdout.ToString());
+        Assert.Contains($"\nask> Usage: {usage}\n", stdout.ToString());
+        Assert.DoesNotContain("Current mode", stdout.ToString());
+        Assert.Equal(AgentMode.Ask, repl.Mode);
+        // The prompt after the usage line still shows ask.
+        Assert.EndsWith("Usage: " + usage + "\nask> ", stdout.ToString());
+    }
+
+    [Fact]
+    public async Task ModeCommand_PrintsNoMessage_TheNextPromptShowsTheMode()
+    {
+        var handler = new ScriptedHandler([Content("a")]);
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, "/plan\nhi\n/edit\n/ask\n/exit\n", stdout);
+
+        await repl.RunAsync();
+
+        string output = stdout.ToString();
+        Assert.DoesNotContain("applies from the next prompt", output);
+        Assert.DoesNotContain("Current mode", output);
+        // The plain reader echoes nothing, so each prompt follows the previous one's output directly.
+        Assert.Contains("\nask> plan> ", output);
+        Assert.EndsWith("\nplan> edit> ask> ", output);
+        Assert.Equal([AgentMode.Plan.ContextBlock() + "\nhi"], UserTexts(repl));
         Assert.Equal(AgentMode.Ask, repl.Mode);
     }
 
     [Fact]
-    public async Task SlashMode_OnlyRecordsRequest_GateChangesAtNextPrompt()
+    public async Task SlashMode_IsAnUnknownCommand()
     {
-        using var repl = CreateRepl(new ScriptedHandler(), "/mode EDIT\n/exit\n");
+        var handler = new ScriptedHandler();
+        var stdout = new StringWriter();
+        using var repl = CreateRepl(handler, "/mode plan\n/exit\n", stdout);
+
+        await repl.RunAsync();
+
+        Assert.Empty(handler.Bodies);
+        Assert.Contains("Unknown command: /mode\n", stdout.ToString());
+        Assert.EndsWith("\nask> ", stdout.ToString());
+        Assert.Equal(AgentMode.Ask, repl.Mode);
+    }
+
+    [Fact]
+    public async Task ModeCommand_OnlyRecordsRequest_GateChangesAtNextPrompt()
+    {
+        using var repl = CreateRepl(new ScriptedHandler(), "/EDIT\n/exit\n");
 
         await repl.RunAsync();
 
         Assert.Equal(AgentMode.Edit, repl.Mode);
         Assert.Equal(AgentMode.Ask, repl.Gate.Mode);
         Assert.False(File.Exists(repl.SessionFilePath));
+    }
+
+    [Fact]
+    public void Next_RotatesAskPlanEditAsk()
+    {
+        Assert.Equal(AgentMode.Plan, AgentMode.Ask.Next());
+        Assert.Equal(AgentMode.Edit, AgentMode.Plan.Next());
+        Assert.Equal(AgentMode.Ask, AgentMode.Edit.Next());
+    }
+
+    [Fact]
+    public void Next_VisitsEveryModeOnceFromAnyStart()
+    {
+        var all = Enum.GetValues<AgentMode>();
+        foreach (var start in all)
+        {
+            var visited = new List<AgentMode> { start };
+            for (var mode = start.Next(); mode != start; mode = mode.Next())
+            {
+                Assert.DoesNotContain(mode, visited);
+                visited.Add(mode);
+            }
+            Assert.Equal(all.Order(), visited.Order());
+        }
     }
 
     [Fact]
@@ -283,14 +344,14 @@ public sealed class ReplModeTests : IDisposable
     public async Task Resume_ReportsResultingMode()
     {
         string id;
-        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/mode plan\nhi\n/exit\n"))
+        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
         {
             await repl.RunAsync();
             id = repl.Session.SessionId;
         }
 
         var stdout = new StringWriter();
-        using var resumed = CreateRepl(new ScriptedHandler(), "/mode edit\n/resume " + id + "\n/exit\n", stdout);
+        using var resumed = CreateRepl(new ScriptedHandler(), "/edit\n/resume " + id + "\n/exit\n", stdout);
         await resumed.RunAsync();
 
         Assert.Contains("profile 'p', mode 'plan').", stdout.ToString());
@@ -318,7 +379,7 @@ public sealed class ReplModeTests : IDisposable
     public async Task Resume_RestoresRecordedMode_UnlessOverridden()
     {
         string id;
-        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/mode plan\nhi\n/exit\n"))
+        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
         {
             await repl.RunAsync();
             id = repl.Session.SessionId;

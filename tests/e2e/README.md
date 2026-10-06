@@ -73,7 +73,7 @@ Subcommands and options:
 
 | Option | Meaning |
 |---|---|
-| `smoke` | start the REPL, wait for the banner and `> `, send `/exit`; expects exit code 0 and no `Missing prerequisite` on stderr |
+| `smoke` | start the REPL, wait for the banner and the `<mode>> ` prompt (`ask> `), send `/exit`; expects exit code 0 and no `Missing prerequisite` on stderr |
 | `run --prompt P` | session 1: send `P` in `--mode`, answer the plan offer, wait for the edit turn, `/exit`; session 2: `--resume <id>`, expect `Resumed session <id>`, send `--resume-prompt` (if given), `/exit` |
 | `--plan-answer A` | answer to `Implement in edit mode? [Y/n or type instructions]` (default `""` = Enter = accept) |
 | `--resume-prompt R` | prompt sent after resuming (optional) |
@@ -153,9 +153,10 @@ Steps of `run`: `startup`, `plan-offer`, `edit-turn`, `exit`, `session-file`, `r
 
 ### Prompt detection
 
-The REPL prints `> ` without a sentinel, so detection is heuristic: a turn is finished when the ANSI-stripped output
-since the last input ends with `\n> ` (or is exactly `> `), or with the plan offer, and then no output arrives for
-`--settle` seconds. A streamed Markdown blockquote line ending in `> ` followed by a network pause longer than
+The REPL prints `<mode>> ` (`ask> `, `plan> ` or `edit> `) without a sentinel, so detection is heuristic: a turn is
+finished when the ANSI-stripped output since the last input ends with `\n<mode>> ` (or is exactly `<mode>> `), or with
+the plan offer, and then no output arrives for
+`--settle` seconds. A streamed line ending in `ask> ` or similar followed by a network pause longer than
 `--settle` could be mistaken for the prompt; raise `--settle` if a model's output makes that likely. Input is sent as
 text followed by `\r`.
 

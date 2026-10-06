@@ -9,7 +9,8 @@ namespace CodeNinja.Cli;
 /// Tool activity goes to stdout; the terminal tracks whether the cursor is at the start of a line, so a block of tool
 /// activity never continues a line of streamed text.
 /// On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine"/>
-/// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>; there, Ctrl+C at the prompt is a key (it
+/// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>, with Shift+Tab calling <see cref="Rotate"/>
+/// and Ctrl+G calling <see cref="Editor"/>; there, Ctrl+C at the prompt is a key (it
 /// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line. The editor recalls the
 /// lines submitted through this terminal with ↑/↓: every non-blank submission is kept, a line equal to the previous
 /// entry once, in memory only for the life of this terminal (the answers to the plan and handoff offers included).
@@ -55,6 +56,19 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     /// <summary>The suggestions the line editor shows while the user types; none when null.</summary>
     public ISuggestionSource? Suggestions { get; set; }
+
+    /// <summary>
+    /// What Shift+Tab does in the line editor: returns the new prompt, or null to change nothing; Shift+Tab does nothing
+    /// when unset.
+    /// </summary>
+    public Func<string?>? Rotate { get; set; }
+
+    /// <summary>
+    /// What Ctrl+G does in the line editor: given the typed text, returns the text to submit as the line, or null to
+    /// keep editing the typed text; Ctrl+G does nothing when null. On a real console it runs with the console's Ctrl+C
+    /// mode as it is outside a read, so a Ctrl+C reaches the turn cancellation while an external editor runs.
+    /// </summary>
+    public Func<string, string?>? Editor { get; set; }
 
     /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
     /// otherwise 80.</param>
@@ -271,8 +285,6 @@ public class ConsoleTerminal : ITerminal, IDisposable
     {
         string prompt;
         lock (_writeLock) prompt = _currentLine;
-        var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(intercept: true)), WriteEditorOutput, () => Width,
-            Suggestions, _keyAvailable, _history);
 
         bool treatControlCAsInput = false;
         if (_isRealConsole)
@@ -280,6 +292,45 @@ public class ConsoleTerminal : ITerminal, IDisposable
             try { treatControlCAsInput = Console.TreatControlCAsInput; Console.TreatControlCAsInput = true; }
             catch { }
         }
+
+        // The external editor runs with the terminal as it is outside a read: bracketed paste off and Ctrl+C a signal.
+        Func<string, string?>? editorHook = Editor;
+        if (editorHook != null)
+        {
+            var hook = editorHook;
+            editorHook = text =>
+            {
+                if (_pasteModeOn)
+                {
+                    WriteEditorOutput(PasteModeOff);
+                    _pasteModeOn = false;
+                }
+                if (_isRealConsole)
+                {
+                    try { Console.TreatControlCAsInput = treatControlCAsInput; }
+                    catch { }
+                }
+                try
+                {
+                    return hook(text);
+                }
+                finally
+                {
+                    if (_isRealConsole)
+                    {
+                        try { Console.TreatControlCAsInput = true; }
+                        catch { }
+                    }
+                    if (_keyAvailable != null)
+                    {
+                        _pasteModeOn = true;
+                        WriteEditorOutput(PasteModeOn);
+                    }
+                }
+            };
+        }
+        var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(intercept: true)), WriteEditorOutput, () => Width,
+            Suggestions, _keyAvailable, _history, Rotate, editorHook);
         (LineEditorOutcome Outcome, string? Line) result;
         try
         {

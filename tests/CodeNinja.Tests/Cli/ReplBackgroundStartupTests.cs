@@ -13,9 +13,7 @@ namespace CodeNinja.Tests.Cli;
 /// The interactive start that shows its prompt before the repository map, catalogs and <c>/diff</c> baseline exist
 /// (<c>backgroundLoad</c>): the load runs on a background task, a prompt submitted before it completes waits for it,
 /// the result is byte-for-byte the synchronous start's, and its warnings reach the session log only.
-/// SequentialCli: the <c>/edit</c> test sets <c>VISUAL</c> and <c>EDITOR</c>.
 /// </summary>
-[Collection("SequentialCli")]
 public sealed class ReplBackgroundStartupTests : IDisposable
 {
     private const string Loading = "loading repository map…";
@@ -261,7 +259,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var handler = new Handler();
         // The built-ins run whether or not the load has started; /exit is typed once it is in progress, so the exit
         // asserted below is the one that cancels a running load.
-        var input = new ScriptedInput("/help", "/mode plan",
+        var input = new ScriptedInput("/help", "/plan", "/ask", "/edit",
             () => Assert.True(SpinWait.SpinUntil(() => factory.Called, TimeSpan.FromSeconds(20)), "the load never started"),
             "/exit");
         var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
@@ -269,7 +267,9 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.True(factory.Called);
         Assert.False(factory.Released);
         Assert.Contains("Available commands:", _stdout.ToString());
-        Assert.Contains("Mode 'plan' applies from the next prompt.", _stdout.ToString());
+        // The three mode commands printed nothing; each prompt after one shows the mode (the REPL starts in edit mode
+        // here), and none of them waited for the held load.
+        Assert.Contains("edit> plan> ask> edit> ", _stdout.ToString());
         Assert.DoesNotContain(Loading, _stderr.ToString());
 
         repl.Dispose();
@@ -287,53 +287,15 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var factory = new BlockingMapFactory();
         var handler = new Handler();
-        var input = new ScriptedInput("/help\nx", "/mode\tplan", "/exit");
+        var input = new ScriptedInput("/help\nx", "/plan\t", "/exit");
         using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
         // A built-in that waited for the held load would never return.
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.False(factory.Released);
         Assert.Contains("Available commands:", _stdout.ToString());
-        Assert.Contains("Mode 'plan' applies from the next prompt.", _stdout.ToString());
+        Assert.Contains("edit> plan> ", _stdout.ToString());
         Assert.DoesNotContain(Loading, _stderr.ToString());
         Assert.Empty(handler.Bodies);
-    }
-
-    [Fact]
-    public async Task EditRunsTheEditorWithoutWaitingForTheLoad()
-    {
-        string? originalVisual = Environment.GetEnvironmentVariable("VISUAL");
-        string? originalEditor = Environment.GetEnvironmentVariable("EDITOR");
-        string ran = Path.Combine(_root, "editor-ran");
-        string script = Path.Combine(_root, "visual.sh");
-        File.WriteAllText(script, $"#!/bin/sh\n: > '{ran}'\nprintf '/help\\n' > \"$1\"\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        try
-        {
-            Environment.SetEnvironmentVariable("VISUAL", script);
-            Environment.SetEnvironmentVariable("EDITOR", null);
-            var factory = new BlockingMapFactory();
-            var handler = new Handler();
-            bool ranBeforeRelease = false;
-            var input = new ScriptedInput("/edit", (Action)(() => ranBeforeRelease = File.Exists(ran) && !factory.Released), "/exit");
-            using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
-
-            Assert.Equal(0, await repl.RunAsync());
-
-            Assert.True(ranBeforeRelease, "the editor did not run before the load was released");
-            Assert.False(factory.Released);
-            // The saved /help ran as the next input, also without waiting.
-            Assert.Contains("Available commands:", _stdout.ToString());
-            Assert.DoesNotContain(Loading, _stderr.ToString());
-            Assert.Empty(handler.Bodies);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("VISUAL", originalVisual);
-            Environment.SetEnvironmentVariable("EDITOR", originalEditor);
-        }
     }
 
     [Fact]

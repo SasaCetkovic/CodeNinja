@@ -111,7 +111,7 @@ public sealed class ReplLoopStopTests : IDisposable
 
     private static string[] Lines(StringWriter writer) =>
         writer.ToString().Replace("\r\n", "\n").Split('\n')
-            .Select(line => line.StartsWith("> ", StringComparison.Ordinal) ? line[2..] : line).ToArray();
+            .Select(Prompts.StripOne).ToArray();
 
     private static void AssertConsecutive(string[] lines, params string[] expected)
     {

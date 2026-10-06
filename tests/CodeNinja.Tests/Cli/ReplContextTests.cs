@@ -178,18 +178,11 @@ public sealed class ReplContextTests : IDisposable
         CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), new StringReader(input),
             settings ?? CreateSettings(), mode, hooks);
 
-    // Lines without the "> " prompts in front of them; a command that prints nothing leaves two prompts on one line.
+    // Lines without the prompts in front of them; a command that prints nothing leaves two prompts on one line.
     private static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n').Select(WithoutPrompts).ToArray();
 
-    private static string WithoutPrompts(string line)
-    {
-        while (line.StartsWith("> ", StringComparison.Ordinal))
-        {
-            line = line[2..];
-        }
-        return line;
-    }
+    private static string WithoutPrompts(string line) => Prompts.StripAll(line);
 
     private string[] StdoutLines => Lines(_stdout.ToString());
 

@@ -8,7 +8,7 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 /// The REPL's suggestions for the <see cref="LineEditor"/>: built-in commands then skills for a <c>/word</c> at the
-/// start of the line; the argument of <c>/profile</c>, <c>/mode</c>, <c>/reasoning</c>, <c>/resume</c> and <c>/config</c>
+/// start of the line; the argument of <c>/profile</c>, <c>/reasoning</c>, <c>/resume</c> and <c>/config</c>
 /// (or <c>/settings</c>), whose keys show their effective values; and project
 /// files for a word starting with <c>@</c>. Items match case-insensitively by prefix, an exact match first and the rest
 /// in their own order; files by substring of the relative path, ordered by a match at a path-segment start, then
@@ -25,20 +25,18 @@ public sealed class ReplSuggestions : ISuggestionSource
     public static IReadOnlyList<Suggestion> Commands { get; } =
     [
         new("/profile", "Switch model profile for the next turn"),
-        new("/mode", "Switch mode from the next prompt"),
+        new("/ask", "Switch to ask mode from the next prompt"),
+        new("/plan", "Switch to plan mode from the next prompt"),
+        new("/edit", "Switch to edit mode from the next prompt"),
         new("/resume", "Resume a saved session"),
         new("/diff", "Show every change since the session started"),
         new("/context", "Show what fills the model's context"),
         new("/config", "View and change settings"),
         new("/handoff", "Write a handoff and offer a fresh session"),
-        new("/edit", "Write the next prompt in $VISUAL or $EDITOR"),
         new("/reasoning", "Toggle reasoning display"),
         new("/help", "Show the commands"),
         new("/exit", "Exit the session")
     ];
-
-    private static readonly IReadOnlyList<Suggestion> Modes =
-        [new("ask", "read-only"), new("plan", "plans under .agents/plans/"), new("edit", "everything")];
 
     private static readonly IReadOnlyList<Suggestion> ReasoningValues =
         [new("on", "show reasoning"), new("off", "hide reasoning")];
@@ -167,7 +165,6 @@ public sealed class ReplSuggestions : ISuggestionSource
     private Func<IReadOnlyList<Suggestion>>? ArgumentItems(string command) => command switch
     {
         "/profile" => () => _profiles ??= ProfileItems(),
-        "/mode" => () => Modes,
         "/reasoning" => () => ReasoningValues,
         "/resume" => () => _sessions ??= SessionItems(),
         "/config" or "/settings" => () => _settingKeys ??= SettingItems(),

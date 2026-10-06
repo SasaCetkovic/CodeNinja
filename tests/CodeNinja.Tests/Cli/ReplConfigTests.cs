@@ -128,18 +128,11 @@ public sealed class ReplConfigTests : IDisposable
         return handler;
     }
 
-    // Non-empty lines without the "> " prompts in front of them.
+    // Non-empty lines without the prompts in front of them.
     private static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n').Select(WithoutPrompts).Where(line => line.Length > 0).ToArray();
 
-    private static string WithoutPrompts(string line)
-    {
-        while (line.StartsWith("> ", StringComparison.Ordinal))
-        {
-            line = line[2..];
-        }
-        return line;
-    }
+    private static string WithoutPrompts(string line) => Prompts.StripAll(line);
 
     private string[] StdoutLines => Lines(_stdout.ToString());
     private string[] StderrLines => Lines(_stderr.ToString());

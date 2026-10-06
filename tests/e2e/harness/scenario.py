@@ -2,7 +2,7 @@
 """Drives an interactive CodeNinja session through a pseudo-terminal and collects evidence (stdlib only).
 
 Subcommands:
-  smoke   start the REPL, wait for the banner and the "> " prompt, send /exit, expect exit code 0 and no
+  smoke   start the REPL, wait for the banner and the "<mode>> " prompt, send /exit, expect exit code 0 and no
           "Missing prerequisite" on stderr.
   run     the success-signal flow: session 1 sends --prompt in --mode (default plan), answers the plan offer with
           --plan-answer (default "", i.e. accept), waits for the edit turn to end and sends /exit; session 2 starts
@@ -22,9 +22,9 @@ copied into --out. Artifacts written to --out:
                          verifier can tell session 1 from the resume
 Exit codes: 0 all steps passed, 1 a step failed, 2 usage error.
 
-Prompt detection is heuristic: the REPL writes "> " without a sentinel, so a turn is considered finished when the
-ANSI-stripped output since the input ends with "\\n> " (or is exactly "> "), or with the plan offer, and then no
-output arrives for --settle seconds.
+Prompt detection is heuristic: the REPL writes "<mode>> " (ask> , plan> or edit> ) without a sentinel, so a turn is
+considered finished when the ANSI-stripped output since the input ends with "\\n<mode>> " (or is exactly "<mode>> "),
+or with the plan offer, and then no output arrives for --settle seconds.
 """
 import argparse
 import codecs
@@ -81,8 +81,11 @@ def strip_ansi(text):
     return text.replace("\r", "")
 
 
+_PROMPT = re.compile(r"(?:^|\n)(?:ask|plan|edit)> \Z")
+
+
 def ends_with_prompt(text):
-    return text == "> " or text.endswith("\n> ")
+    return _PROMPT.search(text) is not None
 
 
 def ends_with_plan_offer(text):

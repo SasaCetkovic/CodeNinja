@@ -27,6 +27,9 @@ public sealed class LineEditorTests : IDisposable
     private static readonly ConsoleKeyInfo CtrlE = new('\u0005', ConsoleKey.E, false, false, true);
     private static readonly ConsoleKeyInfo CtrlC = new('\u0003', ConsoleKey.C, false, false, true);
     private static readonly ConsoleKeyInfo CtrlD = new('\u0004', ConsoleKey.D, false, false, true);
+    private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
+    private static readonly ConsoleKeyInfo ShiftTab = new('\t', ConsoleKey.Tab, true, false, false);
+    private static readonly object[] BackTab = [Esc, "[Z"];
 
     private static IEnumerable<ConsoleKeyInfo> Type(string text) => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false));
 
@@ -50,8 +53,10 @@ public sealed class LineEditorTests : IDisposable
         /// <param name="keyAvailable">Whether the editor gets a key-availability check (true while a key is queued and
         /// no <see cref="Idle.Gap"/> comes before it), so it takes bracketed paste.</param>
         /// <param name="history">The lines ↑ and ↓ recall, oldest first.</param>
+        /// <param name="rotate">The Shift+Tab hook.</param>
+        /// <param name="editor">The Ctrl+G hook.</param>
         public Run(ISuggestionSource? source, IEnumerable<object> keys, bool keyAvailable = false,
-            IReadOnlyList<string>? history = null)
+            IReadOnlyList<string>? history = null, Func<string?>? rotate = null, Func<string, string?>? editor = null)
         {
             static IEnumerable<object> Flatten(IEnumerable<object> items) =>
                 items.SelectMany(item => item is object[] nested ? Flatten(nested) : [item]);
@@ -82,7 +87,7 @@ public sealed class LineEditorTests : IDisposable
                 OnKey?.Invoke(++read);
                 return _keys.Dequeue().Key;
             }, text => Output.Append(text), () => Width, source,
-                keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null, history);
+                keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null, history, rotate, editor);
         }
 
         public (LineEditorOutcome Outcome, string? Line) Read(string prompt = "> ") => Editor.ReadLine(prompt);
@@ -103,6 +108,24 @@ public sealed class LineEditorTests : IDisposable
     /// <summary>Keys for an editor recalling <paramref name="history"/> (oldest first).</summary>
     private static Run HistoryKeys(IReadOnlyList<string> history, ISuggestionSource? source, params object[] keys) =>
         new(source, keys, history: history);
+
+    /// <summary>Keys for an editor with the Shift+Tab and Ctrl+G hooks; with <paramref name="keyAvailable"/>, taking paste.</summary>
+    private static Run HookKeys(ISuggestionSource? source, Func<string?>? rotate, Func<string, string?>? editor, bool keyAvailable,
+        params object[] keys) => new(source, keys, keyAvailable: keyAvailable, rotate: rotate, editor: editor);
+
+    /// <summary>A rotate hook cycling the prompt ask → plan → edit → ask from ask, recording the prompts it returned.</summary>
+    private static (Func<string?> Rotate, List<string> Prompts) Rotation()
+    {
+        string[] modes = ["ask", "plan", "edit"];
+        int index = 0;
+        var prompts = new List<string>();
+        return (() =>
+        {
+            index = (index + 1) % modes.Length;
+            prompts.Add(modes[index] + "> ");
+            return prompts[^1];
+        }, prompts);
+    }
 
     private static readonly object[] PasteStart = [Esc, "[200~"];
     private static readonly object[] PasteEnd = [Esc, "[201~"];
@@ -348,7 +371,7 @@ public sealed class LineEditorTests : IDisposable
         Assert.Equal("/help ", accepted.Text);
         Assert.Null(accepted.List);
 
-        Assert.Equal("/mode plan ", Keys(Suggestions(), "/mo", Enter, "p", Enter, Enter).Read().Line);
+        Assert.Equal("/reasoning on ", Keys(Suggestions(), "/rea", Enter, "o", Enter, Enter).Read().Line);
     }
 
     [Fact]
@@ -383,9 +406,9 @@ public sealed class LineEditorTests : IDisposable
     [Fact]
     public void ArrowsMoveTheHighlightAndWrap()
     {
-        var editor = Keys(Suggestions(), "/mode ", Down, Down, Down, Up).Pause();
+        var editor = Keys(Suggestions(), "/", Down, Down, Down, Up).Pause();
         Assert.Equal(2, editor.Highlight);
-        Assert.Equal("/mode edit ", Keys(Suggestions(), "/mode ", Up, Tab, Enter).Read().Line);
+        Assert.Equal("/exit ", Keys(Suggestions(), "/", Up, Tab, Enter).Read().Line);
     }
 
     [Fact]
@@ -1419,5 +1442,122 @@ public sealed class LineEditorTests : IDisposable
         var run = Keys(source, "o", Tab, Enter);
         Assert.Equal("a\u3164b\u0301 ", run.Read().Line);
         Assert.Contains("\u001b[7ma_b\u0301  d\u001b[0m", run.Output.ToString());
+    }
+
+    [Fact]
+    public void ShiftTabRotatesThePromptAndKeepsTheTextAndCursor()
+    {
+        var (rotate, prompts) = Rotation();
+        var run = HookKeys(null, rotate, null, false, "fix the", Left, Left, Left, Left, ShiftTab);
+        var editor = run.Pause("ask> ");
+        Assert.Equal(["plan> "], prompts);
+        Assert.Equal(("fix the", 3), (editor.Text, editor.Cursor));
+        // The row is redrawn with the new prompt, the cursor after "fix" (6 prompt columns + 3).
+        Assert.EndsWith("\rplan> fix the\u001b[K\u001b[J\r\u001b[9C", run.Output.ToString());
+    }
+
+    [Fact]
+    public void ShiftTabRotatesThroughTheFullCycle()
+    {
+        var (rotate, prompts) = Rotation();
+        var run = HookKeys(null, rotate, null, false, ShiftTab, ShiftTab, ShiftTab, "x", Enter);
+        Assert.Equal("x", run.Read("ask> ").Line);
+        Assert.Equal(["plan> ", "edit> ", "ask> "], prompts);
+        Assert.Contains("\redit> \u001b[K", run.Output.ToString());
+        Assert.EndsWith("\rask> x\u001b[K\u001b[J\r\u001b[6C\r\n", run.Output.ToString());
+    }
+
+    [Fact]
+    public void ShiftTabWithTheListOpenKeepsTheListAndTabThenAccepts()
+    {
+        var (rotate, prompts) = Rotation();
+        var run = HookKeys(Suggestions(), rotate, null, false, "/di", ShiftTab);
+        var editor = run.Pause("ask> ");
+        Assert.Equal(["plan> "], prompts);
+        Assert.Equal("/di", editor.Text);
+        Assert.Equal(["/diff"], editor.List!.Items.Select(i => i.Item));
+        Assert.Contains("\rplan> /di\u001b[K\r\n\u001b[7m/diff", run.Output.ToString());
+
+        Assert.Equal("/diff ", HookKeys(Suggestions(), rotate, null, false, "/di", ShiftTab, Tab, Enter).Read("ask> ").Line);
+        // Tab alone accepts and rotates nothing.
+        Assert.Equal("/diff ", HookKeys(Suggestions(), rotate, null, false, "/di", Tab, Enter).Read("ask> ").Line);
+        Assert.Equal(2, prompts.Count);
+    }
+
+    [Fact]
+    public void TheBackTabSequenceRotatesWhenCompleteAndIsTypedOtherwise()
+    {
+        var (rotate, prompts) = Rotation();
+        var complete = HookKeys(null, rotate, null, true, "a", BackTab, "b");
+        Assert.Equal("ab", complete.Pause("ask> ").Text);
+        Assert.Equal(["plan> "], prompts);
+
+        // Esc then [x with keys available: the Esc is handled as today and [x is typed.
+        var incomplete = HookKeys(null, rotate, null, true, "a", Esc, "[x");
+        Assert.Equal("a[x", incomplete.Pause("ask> ").Text);
+        Assert.Equal(["plan> "], prompts);
+
+        // Without the key-availability check the sequence is not read ahead.
+        Assert.Equal("a[Zb", HookKeys(null, rotate, null, false, "a", BackTab, "b").Pause("ask> ").Text);
+        Assert.Equal(["plan> "], prompts);
+    }
+
+    [Fact]
+    public void ARotateHookReturningNullRedrawsNothing()
+    {
+        int calls = 0;
+        var run = HookKeys(null, () => { calls++; return null; }, null, true, "ab", ShiftTab, BackTab);
+        var editor = run.Pause("ask> ");
+        Assert.Equal(2, calls);
+        Assert.Equal(("ab", 2), (editor.Text, editor.Cursor));
+        // Nothing was written after the "b" was drawn.
+        Assert.EndsWith("\rask> ab\u001b[K\u001b[J\r\u001b[7C", run.Output.ToString());
+        Assert.Equal(1, run.Output.ToString().Split("\rask> ab\u001b[K").Length - 1);
+    }
+
+    [Fact]
+    public void WithoutARotateHookShiftTabDoesNothing()
+    {
+        var run = Keys(null, "ab", ShiftTab, Left, ShiftTab, "c", Enter);
+        Assert.Equal("acb", run.Read().Line);
+        Assert.DoesNotContain("plan", run.Output.ToString());
+        // The back-tab sequence is still recognised, and swallowed, so it is not typed.
+        Assert.Equal("ab", PasteKeys(null, "a", BackTab, "b", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlGSubmitsTheTextTheEditorHookReturns()
+    {
+        string? given = null;
+        var run = HookKeys(null, null, text => { given = text; return "full prompt"; }, false, "draft", Left, CtrlG);
+        var (outcome, line) = run.Read("ask> ");
+        Assert.Equal((LineEditorOutcome.Submitted, "full prompt"), (outcome, line));
+        Assert.Equal("draft", given);
+        // The row was cleared before the hook ran, then the submitted text was shown and the line ended.
+        Assert.Contains("\r\u001b[J", run.Output.ToString());
+        Assert.EndsWith("\rask> full prompt\u001b[K\u001b[J\r\u001b[16C\r\n", run.Output.ToString());
+    }
+
+    [Fact]
+    public void CtrlGWithNothingSavedRedrawsTheTypedText()
+    {
+        int calls = 0;
+        var run = HookKeys(Suggestions(), null, _ => { calls++; return null; }, false, "/pro", CtrlG);
+        var editor = run.Pause("ask> ");
+        Assert.Equal(1, calls);
+        Assert.Equal(("/pro", 4), (editor.Text, editor.Cursor));
+        Assert.Equal(["/profile"], editor.List!.Items.Select(i => i.Item));
+        Assert.EndsWith("\r\u001b[J\rask> /pro\u001b[K\r\n\u001b[7m/profile  Switch model profile for the next turn\u001b[0m\u001b[K\u001b[J\u001b[1A\r\u001b[9C",
+            run.Output.ToString());
+
+        Assert.Equal("/pro!", HookKeys(null, null, _ => null, false, "/pro", CtrlG, "!", Enter).Read("ask> ").Line);
+    }
+
+    [Fact]
+    public void WithoutAnEditorHookCtrlGDoesNothing()
+    {
+        var run = Keys(null, "ab", CtrlG, "c", Enter);
+        Assert.Equal("abc", run.Read().Line);
+        Assert.DoesNotContain('\a', run.Output.ToString());
     }
 }

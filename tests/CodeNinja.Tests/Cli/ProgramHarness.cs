@@ -12,6 +12,8 @@ namespace CodeNinja.Tests.Cli;
 /// With <c>terminalInput</c> instead (passing both throws), the terminal reads from the reader that function returns;
 /// the function receives the captured stdout writer, so a scripted reader can inspect the output at the moment the
 /// REPL asks for a line.
+/// With <c>readKey</c>, the terminal reads with its line editor, taking its keys from that function (as a real console
+/// would), so a test can press keys such as Ctrl+G; <c>typedLines</c> and <c>terminalInput</c> are then ignored.
 /// With <c>repoMapFactory</c>, the interactive new-session start builds the repository map through
 /// <see cref="Program.RepoMapFactoryOverride"/>, so a test can hold the startup load open.
 /// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
@@ -49,7 +51,8 @@ internal static class ProgramHarness
         string? userRoot = null,
         string? stateHome = null,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
-        Func<TextWriter, TextReader>? terminalInput = null)
+        Func<TextWriter, TextReader>? terminalInput = null,
+        Func<ConsoleKeyInfo>? readKey = null)
     {
         if (typedLines != null && terminalInput != null)
         {
@@ -93,7 +96,7 @@ internal static class ProgramHarness
                 Program.RepoMapFactoryOverride = repoMapFactory;
             }
 
-            if (typedLines == null && terminalInput == null)
+            if (typedLines == null && terminalInput == null && readKey == null)
             {
                 Program.TerminalFactoryOverride = null;
             }
@@ -104,7 +107,9 @@ internal static class ProgramHarness
                     terminalInput != null ? terminalInput(stdout) : new StringReader(script),
                     stdout,
                     stderr,
-                    onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"));
+                    onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"),
+                    width: readKey != null ? 80 : null,
+                    readKey: readKey);
             }
 
             int exitCode = Program.Main(args, cancellationToken);

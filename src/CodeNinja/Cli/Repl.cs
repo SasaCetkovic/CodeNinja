@@ -124,7 +124,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     public HookRunner HookRunner => _hookRunner;
 
     /// <summary>
-    /// The requested mode: the one the next prompt's turn runs in (a <c>/mode</c> switch applies at the next prompt).
+    /// The requested mode: the one the next prompt's turn runs in (a mode command or Shift+Tab applies at the next prompt).
     /// </summary>
     public AgentMode Mode => _requestedMode;
 
@@ -425,6 +425,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
                     p => SignInProblem(p) is null, _sessionFolder, () => _session?.SessionId, _sensitiveFiles,
                     effectiveSettings: ConfigSuggestionSettings);
+                console.Rotate = RotatePrompt;
+                console.Editor = EditText;
             }
             var bound = BindSession(_session, _currentProfile, _profileName, _sessionCallIds);
             _diagnostics = bound.Diagnostics;
@@ -613,8 +615,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
 
-        // The next input when it is not typed: a skill command or /edit answered at the plan offer, run once the turn it
-        // answered has finished, or the text saved by /edit.
+        // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it
+        // answered has finished.
         string? pending = null;
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -626,8 +628,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
             else
             {
-                _terminal.Write("> ");
+                _atPrompt = true;
+                _terminal.Write(Prompt);
                 line = _terminal.ReadLine();
+                _atPrompt = false;
             }
 
             // Null input indicates EOF / Ctrl+D (AC)
@@ -648,13 +652,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
             if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
             {
                 await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            // The text saved in the editor is the next input, dispatched as if typed.
-            if (IsEditCommand(trimmed))
-            {
-                pending = EditPrompt(trimmed);
-                continue;
             }
 
             string prompt = trimmed;
@@ -713,7 +710,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
 
                 var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
-                if (command != null && (TryParseSkillCommand(command, out _, out _) || IsEditCommand(command)))
+                if (command != null && TryParseSkillCommand(command, out _, out _))
                 {
                     pending = command;
                     break;
@@ -751,12 +748,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// map, catalog, tools or baseline), so it runs at once while the load is still in progress.
     /// </summary>
     private static bool RunsBeforeLoad(string input) =>
-        CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit"
-            or "/config" or "/settings";
-
-    /// <summary>Whether the command word of <paramref name="input"/> is <c>/edit</c>, ignoring case.</summary>
-    private static bool IsEditCommand(string input) =>
-        string.Equals(CommandWord(input), "/edit", StringComparison.OrdinalIgnoreCase);
+        CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/ask" or "/plan"
+            or "/edit" or "/config" or "/settings";
 
     /// <summary>
     /// The command word of <paramref name="input"/>: its text up to the first whitespace character
@@ -1453,17 +1446,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 SwitchProfile(profileArg);
                 return false;
 
-            case "/mode":
-                if (parts.Length == 2 && AgentModes.TryParse(parts[1], out var requested))
-                {
-                    RequestMode(requested);
-                    _terminal.WriteLine($"Mode '{requested.ToWire()}' applies from the next prompt.");
-                }
-                else
-                {
-                    _terminal.WriteLine("Usage: /mode ask|plan|edit");
-                    _terminal.WriteLine($"Current mode: {_requestedMode.ToWire()}");
-                }
+            case "/ask":
+                HandleModeCommand(AgentMode.Ask, parts);
+                return false;
+
+            case "/plan":
+                HandleModeCommand(AgentMode.Plan, parts);
+                return false;
+
+            case "/edit":
+                HandleModeCommand(AgentMode.Edit, parts);
                 return false;
 
             case "/diff":
@@ -2101,7 +2093,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         _terminal.WriteLine("Available commands:");
         _terminal.WriteLine("  /profile <name>       Switch model profile for the next turn");
-        _terminal.WriteLine("  /mode ask|plan|edit   Switch mode from the next prompt (ask: read-only; plan: plans under .agents/plans/; edit: everything)");
+        _terminal.WriteLine("  /ask                  Switch to ask mode from the next prompt (read-only)");
+        _terminal.WriteLine("  /plan                 Switch to plan mode from the next prompt (read-only, plans under .agents/plans/)");
+        _terminal.WriteLine("  /edit                 Switch to edit mode from the next prompt (read and write everything)");
         _terminal.WriteLine("                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode");
         _terminal.WriteLine("                        (Enter/y accepts, n declines, other text becomes the instructions)");
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
@@ -2111,10 +2105,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("                        List the settings, show one, or set or remove one in a settings file (alias /settings)");
         _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
         _terminal.WriteLine("                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed");
-        _terminal.WriteLine("  /edit                 Write a multi-line prompt in $VISUAL or $EDITOR");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
         _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");
         _terminal.WriteLine("  /help                 Show this help message");
         _terminal.WriteLine("  /exit                 Exit the session");
+        _terminal.WriteLine("Keys at the prompt:");
+        _terminal.WriteLine("  Shift+Tab             Rotate the mode ask → plan → edit, keeping the typed text");
+        _terminal.WriteLine("  Ctrl+G                Write the prompt in $VISUAL or $EDITOR, starting from the typed text");
     }
 }

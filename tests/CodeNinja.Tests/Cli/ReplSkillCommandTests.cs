@@ -4,6 +4,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
+using CodeNinja.Tools;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Skills;
@@ -210,7 +211,7 @@ public sealed class ReplSkillCommandTests : IDisposable
     }
 
     [Fact]
-    public async Task AnEditCommandFollowedByALineBreakPrintsItsUsage()
+    public async Task AModeCommandFollowedByALineBreakPrintsItsUsage()
     {
         var handler = new Handler();
         var output = new StringWriter();
@@ -221,8 +222,8 @@ public sealed class ReplSkillCommandTests : IDisposable
 
         Assert.Empty(handler.Requests);
         Assert.Contains("Usage: /edit", output.ToString());
-        Assert.DoesNotContain("/edit needs an editor", output.ToString());
         Assert.DoesNotContain("Unknown command", output.ToString());
+        Assert.Equal(AgentMode.Ask, repl.Mode);
     }
 
     [Fact]

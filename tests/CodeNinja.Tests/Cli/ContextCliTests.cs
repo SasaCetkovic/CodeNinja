@@ -117,11 +117,7 @@ public sealed class ContextCliTests : IDisposable
     }
 
     private static string[] Lines(string text) =>
-        text.Replace("\r\n", "\n").Split('\n').Select(line =>
-        {
-            while (line.StartsWith("> ", StringComparison.Ordinal)) line = line[2..];
-            return line;
-        }).ToArray();
+        text.Replace("\r\n", "\n").Split('\n').Select(Prompts.StripAll).ToArray();
 
     private static string[] ContextLines(string stderr) => Lines(stderr)
         .Where(line => line.StartsWith("context ", StringComparison.Ordinal) ||
