@@ -17,12 +17,13 @@ public sealed class BuiltInToolSetTests
     [Fact]
     public void ToolSet_IsSortedByName()
     {
-        Assert.Equal(["Bash", "Edit", "Glob", "Grep", "Read", "Search", "Symbols", "Write"], Build().Select(t => t.Name));
+        Assert.Equal(["Bash", "Delete", "Edit", "Glob", "Grep", "Read", "Search", "Symbols", "Write"], Build().Select(t => t.Name));
     }
 
     [Theory]
     [InlineData("Write")]
     [InlineData("Edit")]
+    [InlineData("Delete")]
     public void WriteTools_CarryWriteAccessAndPathArgs(string name)
     {
         var tool = Assert.IsAssignableFrom<AIFunction>(Build().Single(t => t.Name == name));

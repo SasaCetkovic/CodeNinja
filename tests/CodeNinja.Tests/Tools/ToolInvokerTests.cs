@@ -659,9 +659,14 @@ public sealed class ToolInvokerTests : IDisposable
         await invoker.InvokeAsync(Context(WriteTool.Create(), "c6", WriteArgs(plan)), CancellationToken.None);
         Assert.Equal([Path.GetFullPath(plan), Path.GetFullPath(plan)], raised);
 
+        // Deleting a plan is not a plan write.
+        Assert.Equal($"Deleted {plan}", await invoker.InvokeAsync(Context(DeleteTool.Create(), "c7",
+            new Dictionary<string, object?> { ["file_path"] = plan }), CancellationToken.None));
+        Assert.Equal(2, raised.Count);
+
         // Not in plan mode: not reported.
         gate.Mode = AgentMode.Edit;
-        await invoker.InvokeAsync(Context(WriteTool.Create(), "c7", WriteArgs(plan)), CancellationToken.None);
+        await invoker.InvokeAsync(Context(WriteTool.Create(), "c8", WriteArgs(plan)), CancellationToken.None);
         Assert.Equal(2, raised.Count);
     }
 
@@ -1868,6 +1873,46 @@ public sealed class ToolInvokerTests : IDisposable
             new Dictionary<string, object?> { ["file_path"] = file, ["old_string"] = "b", ["new_string"] = "c" }), CancellationToken.None);
 
         Assert.Equal(new ToolFileChange(file, "a\nb\n", "a\nc\n"), Assert.Single(completed).Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_DeleteReportsTheRemovedText_AndAMissingFileReportsNoChange()
+    {
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string file = Path.Combine(_bashRoot, "a.txt");
+        File.WriteAllText(file, "a\nb\n");
+
+        await invoker.InvokeAsync(Context(DeleteTool.Create(), "c1", new Dictionary<string, object?> { ["file_path"] = file }),
+            CancellationToken.None);
+        await invoker.InvokeAsync(Context(DeleteTool.Create(), "c2", new Dictionary<string, object?> { ["file_path"] = file }),
+            CancellationToken.None);
+
+        Assert.False(File.Exists(file));
+        Assert.Equal(new ToolFileChange(file, "a\nb\n", string.Empty), completed[0].Change);
+        Assert.Equal(ToolCallOutcome.Failed, completed[1].Outcome);
+        Assert.Null(completed[1].Change);
+    }
+
+    [Fact]
+    public async Task CallEvents_DeleteOfASymlinkReportsNoChange()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var (_, completed) = Observe(invoker);
+        string target = Path.Combine(_bashRoot, "target.txt");
+        File.WriteAllText(target, "keep\n");
+        string link = Path.Combine(_bashRoot, "link.txt");
+        File.CreateSymbolicLink(link, target);
+
+        await invoker.InvokeAsync(Context(DeleteTool.Create(), "c1", new Dictionary<string, object?> { ["file_path"] = link }),
+            CancellationToken.None);
+
+        var done = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, done.Outcome);
+        Assert.Null(done.Change);
+        Assert.Equal("keep\n", File.ReadAllText(target));
     }
 
     [Fact]

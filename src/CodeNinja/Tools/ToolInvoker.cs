@@ -257,11 +257,11 @@ public sealed class ToolInvoker
     }
 
     /// <summary>
-    /// The full path of a <c>Write</c>/<c>Edit</c> call's absolute <c>file_path</c>; null for any other call.
+    /// The full path of a <c>Write</c>/<c>Edit</c>/<c>Delete</c> call's absolute <c>file_path</c>; null for any other call.
     /// </summary>
     private static string? EditTarget(AIFunction function, AIFunctionArguments arguments)
     {
-        if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
+        if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name or DeleteTool.Name) ||
             ToolFunction.ToolAccess(function) != "write") return null;
 
         string? filePath = ToolArgs.GetString(arguments, "file_path");
@@ -273,6 +273,18 @@ public sealed class ToolInvoker
         catch
         {
             return null;
+        }
+    }
+
+    private static bool IsLink(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget != null;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -374,12 +386,14 @@ public sealed class ToolInvoker
                 }
             }
 
-            // 3a. Report the call with the input that runs, and keep a Write/Edit target's text for its diff (FR21).
+            // 3a. Report the call with the input that runs, and keep a Write/Edit/Delete target's text for its diff (FR21).
             if (report != null)
             {
                 report.Started = true;
                 Raise(CallStarted, new ToolCallStarted(context, function, arguments));
-                if (CallCompleted != null && EditTarget(function, arguments) is { } target)
+                // Deleting a symbolic link removes the link, not the text a read would follow it to.
+                if (CallCompleted != null && EditTarget(function, arguments) is { } target &&
+                    !(function.Name == DeleteTool.Name && IsLink(target)))
                 {
                     var (read, before) = await _displayReads.TryReadTextAsync(target, missingIsNull: true, cancellationToken)
                         .ConfigureAwait(false);
@@ -396,11 +410,13 @@ public sealed class ToolInvoker
             bool succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
             if (succeeded && report?.TargetPath is { } changed)
             {
-                var (read, after) = await _displayReads.TryReadTextAsync(changed, missingIsNull: false, cancellationToken)
+                // A deleted file reads as missing and diffs as all of its lines removed.
+                bool deleted = function.Name == DeleteTool.Name;
+                var (read, after) = await _displayReads.TryReadTextAsync(changed, missingIsNull: deleted, cancellationToken)
                     .ConfigureAwait(false);
-                if (read && after != null)
+                if (read && (after != null || (deleted && report.Before != null)))
                 {
-                    report.Change = new ToolFileChange(changed, report.Before, after);
+                    report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
                 }
             }
             string syntaxFeedback = succeeded

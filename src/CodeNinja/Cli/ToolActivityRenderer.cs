@@ -11,7 +11,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 /// Shows the main session's tool calls as they run (FR21): one line per call, <c>&lt;tool name&gt; &lt;main
 /// argument&gt;</c>, written when the call is about to run; a two-space-indented outcome line for a failure or a block;
-/// and a capped unified diff for a successful <c>Write</c> or <c>Edit</c>. Display-only: nothing it writes reaches the
+/// and a capped unified diff for a successful <c>Write</c>, <c>Edit</c> or <c>Delete</c>. Display-only: nothing it writes reaches the
 /// transcript (NFR18).
 /// </summary>
 /// <remarks>
@@ -40,7 +40,7 @@ public sealed class ToolActivityRenderer
     // The call whose line is the last line written; null after any other line.
     private object? _lastCall;
 
-    /// <param name="projectRoot">The root that <c>Read</c>/<c>Write</c>/<c>Edit</c>/<c>Symbols</c> paths are shown relative to.</param>
+    /// <param name="projectRoot">The root that <c>Read</c>/<c>Write</c>/<c>Edit</c>/<c>Delete</c>/<c>Symbols</c> paths are shown relative to.</param>
     public ToolActivityRenderer(ITerminal terminal, string projectRoot)
     {
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
@@ -120,7 +120,7 @@ public sealed class ToolActivityRenderer
 
     private string? MainArgument(string name, AIFunctionArguments arguments) => name switch
     {
-        ReadTool.Name or WriteTool.Name or EditTool.Name => RelativePath(ToolArgs.GetString(arguments, "file_path")),
+        ReadTool.Name or WriteTool.Name or EditTool.Name or DeleteTool.Name => RelativePath(ToolArgs.GetString(arguments, "file_path")),
         SymbolsTool.Name => arguments.ContainsKey("file_path")
             ? RelativePath(ToolArgs.GetString(arguments, "file_path"))
             : ToolArgs.GetString(arguments, "name"),

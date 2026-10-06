@@ -273,6 +273,21 @@ public sealed class HandoffTests : IDisposable
     }
 
     [Fact]
+    public void ActivePlan_IsCleared_OnlyBySuccessfullyDeletingThatPlan()
+    {
+        string plans = Path.Combine(Project, ".agents", "plans");
+        IEnumerable<ChatMessage> WritePlan(string name) =>
+            Call(WriteTool.Name, new { file_path = Path.Combine(plans, name), content = "x" }, "File created successfully at: " + name);
+        IEnumerable<ChatMessage> DeletePlan(string name, string result) =>
+            Call(DeleteTool.Name, new { file_path = Path.Combine(plans, name) }, result);
+
+        Assert.Null(Facts([User("task"), .. WritePlan("a.md"), .. DeletePlan("a.md", "Deleted a.md")]).ActivePlan);
+        Assert.Equal(".agents/plans/a.md", Facts([User("task"), .. WritePlan("a.md"),
+            .. DeletePlan("other.md", "Deleted other.md"),
+            .. DeletePlan("a.md", "tool call blocked: not available in ask mode")]).ActivePlan);
+    }
+
+    [Fact]
     public void ActivePlan_IsTheLastSuccessfulWriteOrEditUnderPlans()
     {
         string plans = Path.Combine(Project, ".agents", "plans");

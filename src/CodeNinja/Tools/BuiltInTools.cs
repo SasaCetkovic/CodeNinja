@@ -33,7 +33,8 @@ public static class BuiltInTools
             CreateSearch(projectRoot, settings, searchRanker, symbolIndex, sensitiveFiles),
             new SymbolsTool(projectRoot, symbolIndex).Create(),
             WriteTool.Create(),
-            EditingTool(editFormat)
+            EditingTool(editFormat),
+            DeleteTool.Create()
         ];
     }
 

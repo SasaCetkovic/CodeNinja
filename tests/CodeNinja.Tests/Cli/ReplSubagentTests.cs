@@ -433,7 +433,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.False(parent.Disposed);
         // DW-112: parent and child state the project root once, directly after their variant; the child's type
         // prompt follows it.
-        string rootLine = "The project root is `" + Project + "`. `Read`, `Edit`, `Write` and `Symbols` take an absolute " +
+        string rootLine = "The project root is `" + Project + "`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute " +
             "`file_path`; for a project file, that is a path under this root. Never pass a relative path.";
         string parentPrefix = Prefix(parent.Requests[0]);
         Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n" + rootLine + "\n\nPROJECT INSTRUCTIONS", parentPrefix);

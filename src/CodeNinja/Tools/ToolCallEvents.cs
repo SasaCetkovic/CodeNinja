@@ -27,11 +27,11 @@ public enum ToolCallOutcome
 }
 
 /// <summary>
-/// The text of a successful <c>Write</c> or <c>Edit</c> target just before and just after the tool ran.
+/// The text of a successful <c>Write</c>, <c>Edit</c> or <c>Delete</c> target just before and just after the tool ran.
 /// </summary>
 /// <param name="FilePath">The target's full path.</param>
 /// <param name="Before">The text before the call; null when the file did not exist.</param>
-/// <param name="After">The text after the call.</param>
+/// <param name="After">The text after the call; empty for a deleted file.</param>
 public sealed record ToolFileChange(string FilePath, string? Before, string After);
 
 /// <summary>
@@ -54,8 +54,9 @@ public sealed record ToolCallStarted(FunctionInvocationContext Context, AIFuncti
 /// <see cref="ToolCallOutcome.BlockedByHook"/>, or <c>repeated N times</c> (N the limit) for
 /// <see cref="ToolCallOutcome.StoppedRepeated"/>; otherwise null.</param>
 /// <param name="Result">The result text exactly as the model receives it.</param>
-/// <param name="Change">The target's text before and after a <c>Write</c> or <c>Edit</c> whose tool result was not
-/// <c>error:</c>, read just before the tool runs and just after it returns (before <c>PostToolUse</c>); null for other
+/// <param name="Change">The target's text before and after a <c>Write</c>, <c>Edit</c> or <c>Delete</c> whose tool result
+/// was not <c>error:</c>, read just before the tool runs and just after it returns (before <c>PostToolUse</c>; a
+/// deleted file reads as empty); null for a <c>Delete</c> of a symbolic link, for other
 /// calls or when either read failed, timed out or was cancelled, was not started because the invoker's
 /// <see cref="DisplayReadBudget"/> already had <see cref="DisplayReadBudget.MaxOutstanding"/> reads running, or found
 /// the target over <see cref="DisplayReadBudget.MaxBytes"/>.</param>

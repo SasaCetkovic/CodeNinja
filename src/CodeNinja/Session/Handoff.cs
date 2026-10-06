@@ -125,6 +125,9 @@ public static class Handoff
                     case WriteTool.Name or EditTool.Name when Succeeded(result):
                         activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
                         break;
+                    case DeleteTool.Name when Succeeded(result):
+                        if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan) activePlan = null;
+                        break;
                 }
             }
         }

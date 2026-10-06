@@ -95,14 +95,15 @@ public sealed class ModeGate
 
     /// <summary>
     /// The plan this call writes (FR17): the project-relative path (<c>/</c> separators) of its last path argument when the
-    /// mode is plan, the tool's access is <c>write</c> and every path argument is inside <see cref="PlanScope"/>; otherwise null.
+    /// mode is plan, the tool's access is <c>write</c>, it is not <c>Delete</c> and every path argument is inside
+    /// <see cref="PlanScope"/>; otherwise null.
     /// </summary>
     public string? PlanWritePath(AIFunction function, AIFunctionArguments arguments)
     {
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write")
+        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write" || function.Name == DeleteTool.Name)
         {
             return null;
         }

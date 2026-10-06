@@ -159,8 +159,8 @@ with a ChatGPT sign-in.
 
 `src/CodeNinja/Prompts/openai.md` has the same `Strict tool rules` and `Response language` blocks as the other four
 variants, without their model-specific lines, plus one rule for OpenAI models: edit files only with `Edit` and
-`Write` and run commands only with `Bash`, because this harness has no patch tool, no other shell tool and no
-plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
+`Write`, delete them only with `Delete` and run commands only with `Bash`, because this harness has no patch tool, no
+other shell tool and no plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
 (`codeninja prompt list|show|edit|reset`, user and project overrides). The rule is a guess made before any run: no
 live output has shown that the model reaches for a tool CodeNinja doesn't have.
 
@@ -406,7 +406,7 @@ profile.
   - Kimi: Place tool calls in the tool-call field, never inside reasoning or text.
   - Qwen: Emit no XML or `<tool_call>` syntax in answers.
 - Path handling rule: The variants previously instructed the model to determine the project root via `Glob`/`Grep` or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and DeepSeek's from 3 to 1, while GLM and Qwen still guessed (3 and 2 failures).
-  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (now 14 lines each). Tools still require absolute paths. The run results above predate this change.
+  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (now 14 lines each). Tools still require absolute paths. The run results above predate this change.
 - Extras: The Fireworks profiles omit `preserve_thinking` (which caused HTTP 400) and retain every other vendor extra. No other quirk flags were needed.
 
 ## Edit format

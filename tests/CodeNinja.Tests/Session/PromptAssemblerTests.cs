@@ -37,7 +37,7 @@ public class PromptAssemblerTests
     }
 
     private static string RootLine(string root) =>
-        "The project root is `" + root + "`. `Read`, `Edit`, `Write` and `Symbols` take an absolute `file_path`; " +
+        "The project root is `" + root + "`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; " +
         "for a project file, that is a path under this root. Never pass a relative path.";
 
     [Fact]
@@ -256,7 +256,7 @@ public class PromptAssemblerTests
 
     /// <summary>Tool names a variant may mention: the built-in set plus <c>Skill</c> and <c>Agent</c>.</summary>
     private static readonly HashSet<string> KnownToolNames =
-        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Skill", "Agent"];
+        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Delete", "Skill", "Agent"];
 
     public static TheoryData<string> Variants => new() { "glm", "deepseek", "kimi", "qwen", "openai" };
 
@@ -367,7 +367,7 @@ public class PromptAssemblerTests
     [InlineData("kimi", "Tool calls go in the tool-call field, never inside reasoning or text.")]
     [InlineData("qwen", "No XML or `<tool_call>` text in answers")]
     [InlineData("deepseek", "Be brief between tool calls")]
-    [InlineData("openai", "Edit files only with `Edit` and `Write`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
+    [InlineData("openai", "Edit files only with `Edit` and `Write`, delete them only with `Delete`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
     public void ShippedPromptVariants_CarryTheirModelSpecificRule(string variant, string rule)
     {
         Assert.Contains(rule, PromptVariants.GetVariant(variant));

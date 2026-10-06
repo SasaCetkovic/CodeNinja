@@ -295,6 +295,16 @@ public sealed class ToolActivityRendererTests : IDisposable
         Assert.Equal("  @@ -0,0 +1,3 @@\n  +l1\n  +l2\n  +l3\n", _terminal.Activity[1]);
     }
 
+    [Fact]
+    public void DeletedFileShowsRemovedLinesUnderItsRelativePath()
+    {
+        var renderer = Renderer();
+        var call = Call("Delete", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "src", "old.txt") });
+        renderer.Started(Started(call));
+        renderer.Completed(Completed(call, "Deleted", change: new ToolFileChange("old", "l1\nl2\n", string.Empty)));
+        Assert.Equal(["Delete src/old.txt\n", "  @@ -1,2 +0,0 @@\n  -l1\n  -l2\n"], _terminal.Activity);
+    }
+
     [Theory]
     [InlineData(20, 5, "lines")]
     [InlineData(16, 1, "line")]

@@ -260,8 +260,9 @@ its own name.
 A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships five, `deepseek`,
 `glm` (the default when `promptVariant` is missing or blank), `kimi`, `openai` and `qwen`, and reads each one as a
 `<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile: the same tool and language rules as
-the others, plus one for OpenAI models, to edit files only with `Edit` and `Write` and run commands only with `Bash`,
-because CodeNinja has no patch tool, no other shell tool and no plan-update tool. The first of these that exists wins:
+the others, plus one for OpenAI models, to edit files only with `Edit` and `Write`, delete them only with `Delete`
+and run commands only with `Bash`, because CodeNinja has no patch tool, no other shell tool and no plan-update tool.
+The first of these that exists wins:
 
 1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
 2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
@@ -430,10 +431,13 @@ through the Codex CLI. When Codex's `config.toml` sets `cli_auth_credentials_sto
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
-`Symbols`, `Skill` and `Agent` are read tools, `Write` and `Edit` are write tools, and `Bash` is an exec tool. MCP
-tools get their access as [docs/mcp.md](docs/mcp.md) describes.
+`Symbols`, `Skill` and `Agent` are read tools, `Write`, `Edit` and `Delete` are write tools, and `Bash` is an exec
+tool. MCP tools get their access as [docs/mcp.md](docs/mcp.md) describes. `Delete` removes one file by absolute
+`file_path`: a symbolic link is removed itself, not its target, and a directory is refused with
+`error: <path> is a directory; Delete removes files only` (remove directories with `Bash`). A missing file returns
+`error: <path> does not exist`.
 
-| Mode | Read tools | `Write` and `Edit` | `Bash` |
+| Mode | Read tools | `Write`, `Edit` and `Delete` | `Bash` |
 |---|---|---|---|
 | `ask` (the default) | Run. | Blocked. | Read-only commands only. |
 | `plan` | Run. | Only under `.agents/plans/` in the project root. | Read-only commands only. |
@@ -442,12 +446,12 @@ tools get their access as [docs/mcp.md](docs/mcp.md) describes.
 Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows (see [Settings](#settings)). Other exec tools run
 only in edit mode. Modes are a workflow guard, not a sandbox: read tools accept absolute paths outside the project
 root in every mode, edit mode does not confine `Bash`, and the write check compares path text without resolving
-symlinks, so a symlink under the root or under `.agents/plans/` can send a `Write` or `Edit` outside the root.
+symlinks, so a symlink under the root or under `.agents/plans/` can send a `Write`, `Edit` or `Delete` outside the root.
 
 A call the mode does not allow is not run. Its result is `tool call blocked: not available in <mode> mode`, and the
 turn goes on. For a rejected `Bash` command the result continues with
 `: Bash runs only read-only commands starting with one of: <prefixes> (without $(, backticks, or unquoted ; | & > < or newlines)`.
-In edit mode, a `Write` or `Edit` path outside the project root returns `error: <path> is outside the write scope`.
+In edit mode, a `Write`, `Edit` or `Delete` path outside the project root returns `error: <path> is outside the write scope`.
 
 Each tool call is checked in this order: its arguments are validated against the tool's schema, the mode gate decides
 it, and then `PreToolUse` hooks run. A call the gate blocks never reaches a `PreToolUse` or `PostToolUse` hook, so no
@@ -647,7 +651,7 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
 ```
 
 - `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
-  `Bash`, `Grep`, `Glob`, `Search`, `Symbols`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see
+  `Delete`, `Bash`, `Grep`, `Glob`, `Search`, `Symbols`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see
   [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
   with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
   entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
@@ -775,7 +779,7 @@ main argument, or the tool name alone when there is none.
 
 | Tool | Main argument |
 |---|---|
-| `Read`, `Write`, `Edit`, `Symbols` | `file_path`, relative to the project root with `/` separators; a path outside the root, or one that cannot be resolved, is shown as given. `Symbols` called with `name` shows the name. |
+| `Read`, `Write`, `Edit`, `Delete`, `Symbols` | `file_path`, relative to the project root with `/` separators; a path outside the root, or one that cannot be resolved, is shown as given. `Symbols` called with `name` shows the name. |
 | `Grep`, `Glob` | `pattern` |
 | `Search` | `query` |
 | `Bash` | The first line of `command`, without its leading whitespace. |
@@ -793,23 +797,25 @@ A call that fails or is blocked prints an outcome line under its line, indented 
 
 - `error: …`: the first line of a result that starts with `error:`, unless a hook blocked the call. A `Bash` command
   that exits with a non-zero code is not a failure; its exit code is in the result.
-- `blocked by mode gate: <reason>`: the mode gate refused the call, including a `Write` or `Edit` outside the write
-  scope.
+- `blocked by mode gate: <reason>`: the mode gate refused the call, including a `Write`, `Edit` or `Delete` outside
+  the write scope.
 - `blocked by hook: <first line of reason>`: a `PreToolUse` hook blocked the call, or a `PostToolUse` hook blocked
   its result, also when the tool's own result was an error.
 - `stopped: repeated N times`: the model already made this exact call the profile's `loopLimit` (N) times in a row,
   so it was not run ([Model profiles](#model-profiles)).
 
 A call that never runs (invalid arguments, a gate or `PreToolUse` block, a stopped repeat, conflicting `updatedInput`,
-or a Ctrl+C while it waits for its turn) prints its line and its outcome together. A successful `Write` or `Edit` prints
-a unified diff of the file's text before and after the call, indented two spaces: `@@` hunk headers with three lines of
-context, `-`, `+` and space prefixes, and `\ No newline at end of file` where it applies, without `---`/`+++` file
-headers, since the call line names the file. A new file shows as added lines, and an unchanged file prints no diff.
+or a Ctrl+C while it waits for its turn) prints its line and its outcome together. A successful `Write`, `Edit` or
+`Delete` prints a unified diff of the file's text before and after the call, indented two spaces: `@@` hunk headers
+with three lines of context, `-`, `+` and space prefixes, and `\ No newline at end of file` where it applies, without
+`---`/`+++` file headers, since the call line names the file. A new file shows as added lines, a deleted file as
+removed lines, and an unchanged file prints no diff; deleting a symbolic link prints no diff, since the file it points
+to is kept.
 A diff longer than 16 lines prints its first 16 lines and then `… N more lines`. Diff lines are not cut, and their
 control and format characters other than tab become `_`. The file is read just before the tool runs and right after
 it returns, before `PostToolUse` hooks run, so the diff shows the tool's own change: changes a hook makes afterwards,
 such as a formatter's, are not in it. [`/diff`](#session-diff) shows them, since it compares the working tree as the
-hooks left it. A `Write` or `Edit` whose result a `PostToolUse` hook blocks prints its `blocked by hook:` line and then
+hooks left it. A `Write`, `Edit` or `Delete` whose result a `PostToolUse` hook blocks prints its `blocked by hook:` line and then
 its diff, since the file did change.
 
 The diff is for display only, so it has limits of its own that keep a large or blocking file from slowing a call down
@@ -1048,7 +1054,7 @@ The handoff file records the following structured sections:
 | `## Files changed` | One `- <status> <path>` line per file that differs between the session's [`/diff`](#session-diff) baseline and the working tree now: git's status letter (`A`, `M`, `D`, …; a move is a delete and an add) and the path from the repository root, C-quoted when it holds a control character, `"` or `\`. `None.` when nothing changed, `Not available: not a git repository.`, `Not available: no baseline was recorded for this session.`, or `Not available: <reason>` when git fails. |
 | `## Commands run` | Every `Bash` call the model made, in order, with its exit code, or the first line of its result when it has none (for example `error: timed out after 120s` or `tool call blocked: …`). Line breaks in a command are shown as spaces. |
 | `## Latest test output` | The latest `Bash` call that matches `handoff.testCommands` (see [Settings](#settings)) and ran, with its exit code and the last 40 lines (at most 4,000 characters) of its output. A failing or timed-out run counts. A call that was stopped as a repeat or blocked by the mode or by a PreToolUse hook (its result is a `tool call blocked:` notice), or left as `error: not executed` because the turn ended first, is skipped, and the latest earlier matching call that ran is shown instead. A [truncated](#tool-output-truncation) result is read from its spill file when that file can still be read. `No test command was run.` when no matching call ran. |
-| `## Active plan` | The project-relative path of the last plan a successful `Write` or `Edit` call wrote under `.agents/plans/`, or `None.` |
+| `## Active plan` | The project-relative path of the last plan a successful `Write` or `Edit` call wrote under `.agents/plans/`, unless a later successful `Delete` removed it; otherwise `None.` |
 
 The model writes `## Notes`: CodeNinja sends one request with the session's system prompt, its history and a fixed
 prompt asking for `### Decisions`, `### Dead ends` and `### Next steps`. The request carries the session's tools (so
@@ -1328,7 +1334,7 @@ Explicit call `context`, `model`, `effort`, and `writeScope` override the type's
 
 Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Without a valid discovered `reviewer`, a built-in reviewer defaults to fresh context and ask mode. Any valid discovered `reviewer` replaces it.
 
-Several `Agent` calls in one assistant batch run concurrently, alongside the parent's ordinary tools. Delegation bypasses the parent's write/exec sequencer. Each child owns an independent sequencer that runs its ordinary write/exec calls in batch order, so a waiting parent or sibling does not hold up another child's scoped writes. `Write` and `Edit` must satisfy both parent and child scopes.
+Several `Agent` calls in one assistant batch run concurrently, alongside the parent's ordinary tools. Delegation bypasses the parent's write/exec sequencer. Each child owns an independent sequencer that runs its ordinary write/exec calls in batch order, so a waiting parent or sibling does not hold up another child's scoped writes. `Write`, `Edit` and `Delete` must satisfy both parent and child scopes.
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 

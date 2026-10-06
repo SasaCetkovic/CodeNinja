@@ -159,6 +159,50 @@ public sealed class ModeGateTests : IDisposable
         Assert.NotNull(gate.Check(bash, BashArgs("ls")));
     }
 
+    private static AIFunctionArguments DeleteArgs(string path) => Args(("file_path", path));
+
+    [Fact]
+    public async Task Ask_Delete_Blocked_FileKept()
+    {
+        string file = Path.Combine(_root, "a.txt");
+        File.WriteAllText(file, "keep");
+
+        Assert.Equal("tool call blocked: not available in ask mode",
+            await InvokeThroughChokePoint(Gate(AgentMode.Ask), DeleteTool.Create(), DeleteArgs(file)));
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task Plan_Delete_OnlyInPlanScope_AndNeverAPlanWrite()
+    {
+        string plan = Path.Combine(_root, ".agents", "plans", "x.md");
+        string source = Path.Combine(_root, "src", "a.cs");
+        Directory.CreateDirectory(Path.GetDirectoryName(plan)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        File.WriteAllText(plan, "plan");
+        File.WriteAllText(source, "code");
+        var gate = Gate(AgentMode.Plan);
+
+        Assert.Null(gate.PlanWritePath(DeleteTool.Create(), DeleteArgs(plan)));
+        Assert.Equal("tool call blocked: not available in plan mode",
+            await InvokeThroughChokePoint(gate, DeleteTool.Create(), DeleteArgs(source)));
+        Assert.True(File.Exists(source));
+        Assert.Equal($"Deleted {plan}", await InvokeThroughChokePoint(gate, DeleteTool.Create(), DeleteArgs(plan)));
+        Assert.False(File.Exists(plan));
+    }
+
+    [Fact]
+    public void Edit_DeleteOutsideRootOrChildScope_Blocked()
+    {
+        string outside = Path.Combine(Path.GetTempPath(), "cn-outside-" + Guid.NewGuid().ToString("N"));
+        Assert.Equal($"error: {outside} is outside the write scope", Gate(AgentMode.Edit).Check(DeleteTool.Create(), DeleteArgs(outside)));
+
+        var parent = new ModeGate(_root) { Mode = AgentMode.Edit };
+        var child = new ModeGate(_root, editScope: ["src/**"], delegationDepth: 1, inheritedScopes: parent.WriteScopes) { Mode = AgentMode.Edit };
+        Assert.Null(child.Check(DeleteTool.Create(), DeleteArgs(Path.Combine(_root, "src", "a.cs"))));
+        Assert.NotNull(child.Check(DeleteTool.Create(), DeleteArgs(Path.Combine(_root, "docs", "a.md"))));
+    }
+
     [Fact]
     public async Task Plan_WriteInScope_Written()
     {
