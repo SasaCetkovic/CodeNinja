@@ -1,0 +1,567 @@
+using System.Security;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace CodeNinja.Config;
+
+/// <summary>A settings layer, from lowest to highest precedence; <see cref="Default"/> is the built-in defaults.</summary>
+public enum SettingsLayer
+{
+    Default,
+    User,
+    Project,
+    Local
+}
+
+/// <summary>
+/// One key <c>/config</c> can show and change. <c>Live</c> keys apply to the running session at once; the others from
+/// the next start, among them <c>context.handoffPercent</c> and <c>context.maxHandoffs</c>, which only one-shot runs
+/// read. <c>Default</c> is the built-in value as shown (<c>(none)</c> when there is none). <c>Joined</c> lists
+/// (<c>search.sensitiveFiles</c>) join across layers, so no layer overrides another's.
+/// </summary>
+public sealed record SettingsKey(string Name, bool Live, string Default, bool Joined = false)
+{
+    internal string[] Path { get; } = Name.Split('.');
+}
+
+/// <summary>A key's effective value as shown, and the highest layer that sets it.</summary>
+public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer Source);
+
+/// <summary>
+/// A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c>, which the loader
+/// drops because only user settings can turn Jev on (AD-13).
+/// </summary>
+public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
+
+/// <summary>
+/// A saved <c>/config</c> change: the file, the value written (null for an unset), the path of a higher layer whose value
+/// still applies, and the settings now in effect (defaults, user, project and local merged), or null when another layer
+/// cannot be read.
+/// </summary>
+public sealed record SettingsChange(SettingsKey Key, string Path, string? Value, string? OverriddenBy, Settings? Effective);
+
+/// <summary>A <c>/config</c> failure; its message is one display-safe line naming the key and the reason.</summary>
+public sealed class SettingsEditException(string message) : Exception(message);
+
+/// <summary>
+/// Reads and changes the keys of <see cref="Catalog"/> in the CodeNinja settings files (<c>/config</c>): the user file
+/// (<see cref="SettingsLoader.ResolveUserConfigPath"/>), <c>&lt;root&gt;/.codeninja/settings.json</c> and
+/// <c>settings.local.json</c>. A change keeps every other key of the target file, matches existing names ignoring case
+/// as the loader does, and writes camelCase JSON with a 2-space indent and a trailing newline. The new content must pass
+/// <see cref="SettingsLoader.LoadAndValidateSettingsFile"/> before a temporary file in the target folder is renamed over
+/// the target, so a failure leaves the file as it was. A target that already fails validation is never written.
+/// <c>profiles</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
+/// <c>.claude</c> files are never written.
+/// </summary>
+public sealed class SettingsEditor
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    // Hand-edited files stay readable: characters such as '<', '&' and non-ASCII letters are written as they are.
+    private static readonly JsonSerializerOptions WriteOptions = new()
+    {
+        WriteIndented = true,
+        IndentSize = 2,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    private static readonly JsonSerializerOptions CompactOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private const string None = "(none)";
+
+    /// <summary>The configurable keys, in display order.</summary>
+    public static IReadOnlyList<SettingsKey> Catalog { get; } = BuildCatalog();
+
+    private readonly string _projectRoot;
+    private readonly string? _xdgConfigHomeOverride;
+    private readonly string? _userHomeOverride;
+
+    public SettingsEditor(string projectRoot, string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
+    {
+        _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
+        _xdgConfigHomeOverride = xdgConfigHomeOverride;
+        _userHomeOverride = userHomeOverride;
+    }
+
+    /// <summary>The catalog key named <paramref name="name"/>, ignoring case; null when there is none.</summary>
+    public static SettingsKey? Find(string name) =>
+        Catalog.FirstOrDefault(key => string.Equals(key.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The settings file of <paramref name="layer"/>; there is none for <see cref="SettingsLayer.Default"/>.</summary>
+    public string PathOf(SettingsLayer layer) => layer switch
+    {
+        SettingsLayer.User => SettingsLoader.ResolveUserConfigPath(_xdgConfigHomeOverride, _userHomeOverride),
+        SettingsLayer.Project => Path.Combine(_projectRoot, ".codeninja", "settings.json"),
+        SettingsLayer.Local => Path.Combine(_projectRoot, ".codeninja", "settings.local.json"),
+        _ => throw new ArgumentOutOfRangeException(nameof(layer), layer, "The defaults have no file.")
+    };
+
+    /// <summary>The defaults with the user, project and local files merged over them, as the next start loads them.</summary>
+    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
+    public Settings Effective() => Merge(ReadLayers());
+
+    /// <summary>Every catalog key with its effective value and source.</summary>
+    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
+    public IReadOnlyList<SettingsValue> List()
+    {
+        var layers = ReadLayers();
+        var merged = Merged(Merge(layers));
+        return Catalog.Select(key => new SettingsValue(key, EffectiveText(merged, key), Source(layers, key))).ToArray();
+    }
+
+    /// <summary>The value of every catalog key in <paramref name="settings"/>, already merged over the defaults.</summary>
+    public static IReadOnlyList<(SettingsKey Key, string Value)> Values(Settings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var merged = Merged(settings);
+        return Catalog.Select(key => (key, EffectiveText(merged, key))).ToArray();
+    }
+
+    /// <summary>The value of <paramref name="key"/> in each file that sets it, lowest layer first, and its effective value.</summary>
+    /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
+    public (IReadOnlyList<SettingsLayerValue> Layers, SettingsValue Effective) Show(SettingsKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var layers = ReadLayers();
+        var values = new List<SettingsLayerValue>();
+        foreach (var layer in layers)
+        {
+            if (RawValue(layer, key) is { } value)
+            {
+                values.Add(new SettingsLayerValue(layer.Kind, layer.Path, Text(value), IsIgnored(layer.Kind, key, value)));
+            }
+        }
+        var effective = new SettingsValue(key, EffectiveText(Merged(Merge(layers)), key), Source(layers, key));
+        return (values, effective);
+    }
+
+    /// <summary>
+    /// Sets <paramref name="name"/> to <paramref name="valueText"/> in the file of <paramref name="target"/>, creating the
+    /// file and its folder when missing. The text is read as a JSON literal; text that is not valid JSON is a string.
+    /// </summary>
+    /// <exception cref="SettingsEditException">The key is unknown, the value is refused or invalid, or the file cannot be
+    /// read or written; the file is unchanged.</exception>
+    public SettingsChange Set(SettingsLayer target, string name, string valueText)
+    {
+        ArgumentNullException.ThrowIfNull(valueText);
+        var key = Require(name);
+        string path = TargetPath("set", key, target);
+        JsonNode? value = ParseValue(valueText);
+        if (target != SettingsLayer.User && IsJevSwitch(key) && value?.GetValueKind() == JsonValueKind.True)
+        {
+            throw new SettingsEditException(
+                $"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can turn Jev or a decision point on");
+        }
+
+        string text = Edit("set", key, path, root => SetValue(root, key, value));
+        Action<Settings>? check = key.Name == "defaultProfile" ? written => CheckKnownProfile(target, key, written) : null;
+        Write("set", key, path, text, check);
+        return Changed(target, key, path, value is null ? "null" : Text(value));
+    }
+
+    /// <summary>
+    /// Removes <paramref name="name"/> from the file of <paramref name="target"/>, and every parent object it leaves
+    /// empty, so the lower layer or the default applies again.
+    /// </summary>
+    /// <exception cref="SettingsEditException">The key is unknown or not set in that file, or the file cannot be read or
+    /// written; the file is unchanged.</exception>
+    public SettingsChange Unset(SettingsLayer target, string name)
+    {
+        var key = Require(name);
+        string path = TargetPath("unset", key, target);
+        if (!File.Exists(path))
+        {
+            throw NotSet(key, path);
+        }
+
+        string text = Edit("unset", key, path, root =>
+        {
+            if (!RemoveValue(root, key.Path)) throw NotSet(key, path);
+        });
+        Write("unset", key, path, text, check: null);
+        return Changed(target, key, path, value: null);
+    }
+
+    /// <summary>
+    /// The file of <paramref name="target"/>. A user path that is not fully qualified (no home or XDG folder to resolve
+    /// against) is refused, as <see cref="UserSettingsFile.Seed"/> skips it, so nothing is written under the working
+    /// folder.
+    /// </summary>
+    private string TargetPath(string verb, SettingsKey key, SettingsLayer target)
+    {
+        string path = PathOf(target);
+        return Path.IsPathFullyQualified(path) ? path
+            : throw new SettingsEditException($"cannot {verb} {key.Name}: no user settings folder");
+    }
+
+    private static SettingsEditException NotSet(SettingsKey key, string path) =>
+        new($"cannot unset {key.Name}: not set in '{DisplayText.Safe(path)}'");
+
+    /// <summary>The catalog key named <paramref name="name"/>, ignoring case.</summary>
+    /// <exception cref="SettingsEditException">There is no such key.</exception>
+    public static SettingsKey Require(string name) =>
+        Find(name) ?? throw new SettingsEditException(
+            $"unknown setting '{DisplayText.Safe(name)}'; type /config to list the settings");
+
+    private static JsonNode? ParseValue(string text)
+    {
+        try
+        {
+            return JsonNode.Parse(text);
+        }
+        catch (JsonException)
+        {
+            return JsonValue.Create(text);
+        }
+    }
+
+    /// <summary>
+    /// The new text of the target: its current content, checked with the loader first, with <paramref name="change"/>
+    /// applied. A missing file starts empty.
+    /// </summary>
+    private static string Edit(string verb, SettingsKey key, string path, Action<JsonObject> change)
+    {
+        string? current = null;
+        if (File.Exists(path))
+        {
+            try
+            {
+                SettingsLoader.LoadAndValidateSettingsFile(path);
+                current = File.ReadAllText(path);
+            }
+            catch (SettingsValidationException ex)
+            {
+                throw new SettingsEditException($"cannot {verb} {key.Name}: {ex.Message}");
+            }
+            catch (Exception ex) when (IsFileSystemFailure(ex))
+            {
+                throw new SettingsEditException(
+                    $"cannot {verb} {key.Name}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+            }
+        }
+
+        try
+        {
+            var root = current is null ? new JsonObject() : JsonNode.Parse(current)!.AsObject();
+            change(root);
+            return root.ToJsonString(WriteOptions) + "\n";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
+        {
+            // A name repeated with the same spelling, or a string that cannot be encoded.
+            throw new SettingsEditException($"cannot {verb} {key.Name}: {DisplayText.Safe(ex.Message)}");
+        }
+    }
+
+    /// <summary>Puts <paramref name="value"/> at the key, creating parents, in place of any same-named key ignoring case.</summary>
+    private static void SetValue(JsonObject root, SettingsKey key, JsonNode? value)
+    {
+        var current = root;
+        foreach (string segment in key.Path[..^1])
+        {
+            if (LastMatch(current, segment) is not { } existing)
+            {
+                var created = new JsonObject();
+                current[segment] = created;
+                current = created;
+            }
+            else
+            {
+                current = current[existing] as JsonObject
+                    ?? throw new SettingsEditException($"cannot set {key.Name}: '{DisplayText.Safe(existing)}' is not an object");
+            }
+        }
+
+        string leaf = key.Path[^1];
+        if (LastMatch(current, leaf) is not { } last)
+        {
+            current[leaf] = value;
+            return;
+        }
+
+        foreach (string other in Matches(current, leaf).Where(n => n != last).ToArray())
+        {
+            current.Remove(other);
+        }
+        current.SetAt(current.IndexOf(last), leaf, value);
+    }
+
+    /// <summary>Removes the key and then each parent left empty; false when the key is not there.</summary>
+    private static bool RemoveValue(JsonObject root, string[] path)
+    {
+        var chain = new List<(JsonObject Parent, string Name)>();
+        var current = root;
+        foreach (string segment in path[..^1])
+        {
+            if (LastMatch(current, segment) is not { } name || current[name] is not JsonObject child) return false;
+            chain.Add((current, name));
+            current = child;
+        }
+
+        var matches = Matches(current, path[^1]).ToArray();
+        if (matches.Length == 0) return false;
+        foreach (string name in matches) current.Remove(name);
+
+        for (int i = chain.Count - 1; i >= 0; i--)
+        {
+            var (parent, name) = chain[i];
+            if (parent[name] is JsonObject { Count: 0 }) parent.Remove(name);
+            else break;
+        }
+        return true;
+    }
+
+    private static IEnumerable<string> Matches(JsonObject node, string name) =>
+        node.Select(p => p.Key).Where(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+
+    // The deserializer lets the last of several same-named keys win, so edits go to that one.
+    private static string? LastMatch(JsonObject node, string name) => Matches(node, name).LastOrDefault();
+
+    /// <summary>
+    /// Writes <paramref name="text"/> to a temporary file beside the target (the link's final target when it is a
+    /// symbolic link), validates it with the loader and runs <paramref name="check"/>, then renames it over the target,
+    /// keeping the target's file mode. On any failure the temporary file, and a folder this call created, are removed.
+    /// </summary>
+    private static void Write(string verb, SettingsKey key, string path, string text, Action<Settings>? check)
+    {
+        string target = ResolveLink(path);
+        string directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
+        bool createdDirectory = !Directory.Exists(directory);
+        string temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+        bool published = false;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            // Owner-only until it takes the target's mode: the file may hold literal apiKey values.
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(temp, options))
+            {
+                stream.Write(Utf8NoBom.GetBytes(text));
+                stream.Flush(flushToDisk: true);
+            }
+
+            Settings written;
+            try
+            {
+                written = SettingsLoader.LoadAndValidateSettingsFile(temp);
+            }
+            catch (SettingsValidationException ex)
+            {
+                throw new SettingsEditException($"cannot {verb} {key.Name}: {ex.Reason}");
+            }
+            check?.Invoke(written);
+
+            if (!OperatingSystem.IsWindows() && File.Exists(target))
+            {
+                File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
+            }
+            File.Move(temp, target, overwrite: true);
+            published = true;
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            throw new SettingsEditException(
+                $"cannot {verb} {key.Name}: cannot write '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+        }
+        finally
+        {
+            if (!published)
+            {
+                try { File.Delete(temp); }
+                catch (Exception ex) when (IsFileSystemFailure(ex)) { }
+                if (createdDirectory)
+                {
+                    try { Directory.Delete(directory); }
+                    catch (Exception ex) when (IsFileSystemFailure(ex)) { }
+                }
+            }
+        }
+    }
+
+    private static string ResolveLink(string path)
+    {
+        try
+        {
+            return File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            return path;
+        }
+    }
+
+    /// <summary>
+    /// <c>defaultProfile</c> must name, ignoring case, a built-in profile or one defined in the target file or a layer
+    /// below it, so a user setting never depends on one project's profiles.
+    /// </summary>
+    private void CheckKnownProfile(SettingsLayer target, SettingsKey key, Settings written)
+    {
+        string name = written.DefaultProfile!;
+        var known = Merge(ReadLayers().Where(layer => layer.Kind <= target)).Profiles?.Keys.ToArray() ?? [];
+        if (!known.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new SettingsEditException(
+                $"cannot set {key.Name}: unknown profile '{DisplayText.Safe(name)}'; known profiles: " +
+                string.Join(", ", known.Select(DisplayText.Safe)));
+        }
+    }
+
+    /// <summary>
+    /// The change as saved, with the highest layer above the target that still overrides the key and the settings now in
+    /// effect. Both are left out when a file cannot be read: the change itself is saved by then.
+    /// </summary>
+    private SettingsChange Changed(SettingsLayer target, SettingsKey key, string path, string? value)
+    {
+        try
+        {
+            var layers = ReadLayers();
+            string? overriddenBy = key.Joined ? null : layers
+                .Where(layer => layer.Kind > target && RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw))
+                .Select(layer => layer.Path)
+                .LastOrDefault();
+            return new SettingsChange(key, path, value, overriddenBy, Merge(layers));
+        }
+        catch (SettingsEditException)
+        {
+            return new SettingsChange(key, path, value, OverriddenBy: null, Effective: null);
+        }
+    }
+
+    private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);
+
+    /// <summary>The user, project and local files that exist, validated, lowest first.</summary>
+    private List<Layer> ReadLayers()
+    {
+        var layers = new List<Layer>();
+        foreach (var kind in new[] { SettingsLayer.User, SettingsLayer.Project, SettingsLayer.Local })
+        {
+            string path = PathOf(kind);
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var settings = SettingsLoader.LoadAndValidateSettingsFile(path);
+                using var document = JsonDocument.Parse(File.ReadAllText(path));
+                layers.Add(new Layer(kind, path, settings, document.RootElement.Clone()));
+            }
+            catch (SettingsValidationException ex)
+            {
+                throw new SettingsEditException(ex.Message);
+            }
+            catch (Exception ex) when (IsFileSystemFailure(ex) || ex is JsonException)
+            {
+                throw new SettingsEditException($"cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+            }
+        }
+        return layers;
+    }
+
+    /// <summary>The loader's merge of the layers over the defaults, with project layers kept from turning Jev on.</summary>
+    private static Settings Merge(IEnumerable<Layer> layers)
+    {
+        var merged = BuiltInProfiles.GetDefaultSettings();
+        bool hintShown = false;
+        foreach (var layer in layers)
+        {
+            var settings = layer.Kind == SettingsLayer.User ? layer.Settings
+                : SettingsLoader.WithProjectJevBraked(layer.Settings, layer.Path, string.Empty, ref hintShown, TextWriter.Null, null);
+            merged = SettingsLoader.MergeSettings(merged, settings);
+        }
+        return merged;
+    }
+
+    /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
+    private static JsonElement Merged(Settings settings) =>
+        JsonSerializer.SerializeToElement(settings with { Profiles = null });
+
+    private static string EffectiveText(JsonElement merged, SettingsKey key) =>
+        Navigate(merged, key.Path) is { ValueKind: not JsonValueKind.Null } value ? Text(value) : key.Default;
+
+    /// <summary>The highest layer that sets the key in a way the loader keeps; the defaults when none does.</summary>
+    private static SettingsLayer Source(IEnumerable<Layer> layers, SettingsKey key) =>
+        layers.LastOrDefault(layer => RawValue(layer, key) is { } raw && !IsIgnored(layer.Kind, key, raw))?.Kind
+        ?? SettingsLayer.Default;
+
+    private static JsonElement? RawValue(Layer layer, SettingsKey key) => Navigate(layer.Raw, key.Path);
+
+    private static bool IsJevSwitch(SettingsKey key) =>
+        key.Name.StartsWith("jev.", StringComparison.Ordinal) && key.Name.EndsWith(".enabled", StringComparison.Ordinal);
+
+    private static bool IsIgnored(SettingsLayer layer, SettingsKey key, JsonElement value) =>
+        layer != SettingsLayer.User && IsJevSwitch(key) && value.ValueKind == JsonValueKind.True;
+
+    /// <summary>The value at <paramref name="path"/>, names matched ignoring case and the last of repeated names winning.</summary>
+    private static JsonElement? Navigate(JsonElement element, string[] path)
+    {
+        JsonElement current = element;
+        foreach (string segment in path)
+        {
+            if (current.ValueKind != JsonValueKind.Object) return null;
+            JsonElement? next = null;
+            foreach (var property in current.EnumerateObject())
+            {
+                if (string.Equals(property.Name, segment, StringComparison.OrdinalIgnoreCase)) next = property.Value;
+            }
+            if (next is not { } found) return null;
+            current = found;
+        }
+        return current;
+    }
+
+    private static string Text(JsonElement value) => JsonSerializer.Serialize(value, CompactOptions);
+
+    private static string Text(JsonNode value) => value.ToJsonString(CompactOptions);
+
+    private static bool IsFileSystemFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
+
+    private static IReadOnlyList<SettingsKey> BuildCatalog()
+    {
+        var tools = new ToolSettings();
+        var hooks = new HookSettings();
+        var jev = new JevSettings();
+        var search = new SearchSettings();
+        var claude = new ClaudeSettings();
+        var keys = new List<SettingsKey>
+        {
+            new("defaultProfile", false, None),
+            new("providers.maxRepairs", false, Json(ProvidersSettings.DefaultMaxRepairs)),
+            new("tools.maxResultChars", false, Json(tools.MaxResultChars)),
+            new("tools.maxIterations", false, Json(tools.MaxIterations)),
+            new("tools.timeoutSeconds", false, Json(tools.TimeoutSeconds)),
+            new("tools.bash.timeout", false, Json(BashToolSettings.DefaultTimeoutSeconds)),
+            new("tools.bash.readOnlyPrefixes", false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
+            new("hooks.askDefault", false, Json(hooks.AskDefault)),
+            new("hooks.maxStopContinuations", true, Json(hooks.MaxStopContinuations)),
+            new("jev.enabled", false, Json(false)),
+            new("jev.timeout", false, Json(jev.Timeout)),
+            new("jev.preview", false, Json(jev.Preview)),
+            new("jev.model", false, Json(jev.Model))
+        };
+        foreach (string point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake" })
+        {
+            // An unset point is on once Jev is, at JevDecisionPoint.DefaultThreshold.
+            keys.Add(new($"jev.{point}.enabled", false, Json(true)));
+            keys.Add(new($"jev.{point}.threshold", false, Json(0.7)));
+        }
+        keys.AddRange(
+        [
+            new("mcp.connectTimeout", false, Json(McpSettings.DefaultConnectTimeout)),
+            new("codeIntel.repoMapTokens", false, Json(new CodeIntelSettings().RepoMapTokens)),
+            new("search.respectIgnore", false, Json(search.RespectIgnore)),
+            new("search.sensitiveFiles", false, None, Joined: true),
+            new("claude.hooks", false, Json(claude.Hooks)),
+            new("claude.skills", false, Json(claude.Skills)),
+            new("claude.agents", false, Json(claude.Agents)),
+            new("context.warnPercent", true, Json(ContextSettings.DefaultWarnPercent)),
+            new("context.handoffPercent", false, Json(ContextSettings.DefaultHandoffPercent)),
+            new("context.maxHandoffs", false, Json(ContextSettings.DefaultMaxHandoffs)),
+            new("handoff.testCommands", true, Json(HandoffSettings.DefaultTestCommands))
+        ]);
+        return keys;
+    }
+
+    private static string Json<T>(T value) => JsonSerializer.Serialize(value, CompactOptions);
+}

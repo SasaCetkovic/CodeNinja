@@ -13,11 +13,15 @@ public class SettingsValidationException : Exception
     /// <summary>The display label (<see cref="DisplayText.Safe"/>) of the key this error names.</summary>
     public string Key { get; }
 
+    /// <summary>The display label (<see cref="DisplayText.Safe"/>) of the message alone, without the file and key.</summary>
+    public string Reason { get; }
+
     public SettingsValidationException(string filePath, string key, string message)
         : base($"Error in settings file '{DisplayText.Safe(filePath)}': {DisplayText.Safe(message)} (key '{DisplayText.Safe(key)}')")
     {
         FilePath = filePath;
         Key = DisplayText.Safe(key);
+        Reason = DisplayText.Safe(message);
     }
 }
 

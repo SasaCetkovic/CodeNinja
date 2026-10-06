@@ -159,7 +159,7 @@ public static class SettingsLoader
     /// first ignored <c>jev.enabled: true</c> of a load also prints a hint naming the user settings file. Disabling values
     /// (<c>false</c>, <c>"apiKey": ""</c>) pass through. The key's value is never shown.
     /// </summary>
-    private static Settings WithProjectJevBraked(Settings settings, string filePath, string userConfigPath,
+    internal static Settings WithProjectJevBraked(Settings settings, string filePath, string userConfigPath,
         ref bool hintShown, TextWriter? stderr, IHookDiagnostics? diagnostics)
     {
         var jev = settings.Jev;

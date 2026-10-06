@@ -25,7 +25,8 @@ namespace CodeNinja.Cli;
 public partial class Repl : IDisposable, IAsyncDisposable
 {
     private readonly string _projectRoot;
-    private readonly Settings _settings;
+    // Replaced only by /config, which swaps in the new values of the live keys (ReplConfig.cs) and nothing else.
+    private Settings _settings;
     private readonly ITerminal _terminal;
     private readonly Func<Profile, ISet<string>, IChatClient> _clientFactory;
     private readonly Lazy<ChatGptSignIn> _chatGptSignIn;
@@ -422,7 +423,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             if (_terminal is ConsoleTerminal console)
             {
                 console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
-                    p => SignInProblem(p) is null, _sessionFolder, () => _session?.SessionId, _sensitiveFiles);
+                    p => SignInProblem(p) is null, _sessionFolder, () => _session?.SessionId, _sensitiveFiles,
+                    effectiveSettings: ConfigSuggestionSettings);
             }
             var bound = BindSession(_session, _currentProfile, _profileName, _sessionCallIds);
             _diagnostics = bound.Diagnostics;
@@ -749,7 +751,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// map, catalog, tools or baseline), so it runs at once while the load is still in progress.
     /// </summary>
     private static bool RunsBeforeLoad(string input) =>
-        CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit";
+        CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/mode" or "/edit"
+            or "/config" or "/settings";
 
     /// <summary>Whether the command word of <paramref name="input"/> is <c>/edit</c>, ignoring case.</summary>
     private static bool IsEditCommand(string input) =>
@@ -1483,6 +1486,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 ShowContext();
                 return false;
 
+            case "/config":
+            case "/settings":
+                ConfigCommand(input);
+                return false;
+
             case "/handoff":
                 if (parts.Length == 3 && string.Equals(parts[1], "review", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2099,6 +2107,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
         _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
+        _terminal.WriteLine("  /config [<key> [<value>|--unset]] [--project|--local]");
+        _terminal.WriteLine("                        List the settings, show one, or set or remove one in a settings file (alias /settings)");
         _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
         _terminal.WriteLine("                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed");
         _terminal.WriteLine("  /edit                 Write a multi-line prompt in $VISUAL or $EDITOR");

@@ -81,8 +81,9 @@ scrolls to keep the highlight visible:
 
 - a `/word` at the start of the line lists the built-in commands, then the [skill commands](#skills);
 - the argument of `/profile` lists every profile with its model id, or what it still needs (`needs ZHIPU_API_KEY`,
-  `needs codeninja login chatgpt`); of `/mode`, `ask`, `plan` and `edit`; of `/reasoning`, `on` and `off`; and of
-  `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time;
+  `needs codeninja login chatgpt`); of `/mode`, `ask`, `plan` and `edit`; of `/reasoning`, `on` and `off`; of
+  `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time; and of `/config`
+  (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value;
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
   also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
   matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
@@ -480,7 +481,8 @@ to the user message afterward. When a hook blocks the handoff, or the plan canno
 ## Settings
 
 Settings are JSON files. CodeNinja reads them once at startup (each REPL or one-shot run), so edits take effect in the
-next run. Layers, from lowest to highest precedence:
+next run; [`/config`](#changing-settings-in-the-repl) changes them from the REPL. Layers, from lowest to highest
+precedence:
 
 1. Built-in defaults.
 2. User: `<config dir>/settings.json`, where `<config dir>` is `$XDG_CONFIG_HOME/codeninja` when `XDG_CONFIG_HOME` is
@@ -584,6 +586,38 @@ so the lower layer's value applies, and a negative value wins but means the buil
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
 [docs/mcp.md](docs/mcp.md), and the `profiles.<name>` fields in [docs/model-profiles.md](docs/model-profiles.md).
+
+### Changing settings in the REPL
+
+`/config` (alias `/settings`) shows and changes settings without editing JSON by hand. It never sends anything to the
+model or writes to the session.
+
+- `/config` lists every configurable key with its effective value and the layer that sets it (`default`, `user`,
+  `project` or `local`).
+- `/config <key>` shows the key's value in each file that sets it, and its default and effective value.
+- `/config <key> <value>` sets the key, and `/config <key> --unset` removes it, along with any parent object left
+  empty, so the lower layer or the default applies again. The value is read as JSON (`true`, `5`, `0.7`,
+  `["git log","ls"]`); text that is not valid JSON is a string, so `/config hooks.askDefault deny` works.
+
+Changes go to the user file unless `--project` (`.codeninja/settings.json`) or `--local`
+(`.codeninja/settings.local.json`) is given, anywhere after `/config`; both together, or either without a value or
+`--unset`, print the usage line. A change keeps every other key of the file, matches existing key names ignoring case,
+and writes the file with a 2-space indent. The new content must pass the same validation as at startup before it
+atomically replaces the file; otherwise the file is unchanged and one line names the key and the reason. A file that
+is already invalid is never written. Project files cannot turn Jev or a decision point on, and `defaultProfile` must
+name a built-in profile or one defined in the target file or a layer below it. When a higher layer sets the same key,
+a `note:` line names the file whose value applies.
+
+`context.warnPercent`, `handoff.testCommands` and `hooks.maxStopContinuations` apply to the running session at once
+(`Applied now.`); every other key applies from the next start (`Applies from the next start.`), including
+`context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
+`defaultProfile`, `providers.maxRepairs`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`,
+`tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
+`jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
+`subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`,
+`search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
+`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, MCP
+servers, hook lists and `jev.apiKey` are left to the files, and `.claude` files are never written.
 
 ### Hook lists
 

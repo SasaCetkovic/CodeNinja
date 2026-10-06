@@ -8,7 +8,8 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 /// The REPL's suggestions for the <see cref="LineEditor"/>: built-in commands then skills for a <c>/word</c> at the
-/// start of the line; the argument of <c>/profile</c>, <c>/mode</c>, <c>/reasoning</c> and <c>/resume</c>; and project
+/// start of the line; the argument of <c>/profile</c>, <c>/mode</c>, <c>/reasoning</c>, <c>/resume</c> and <c>/config</c>
+/// (or <c>/settings</c>), whose keys show their effective values; and project
 /// files for a word starting with <c>@</c>. Items match case-insensitively by prefix, an exact match first and the rest
 /// in their own order; files by substring of the relative path, ordered by a match at a path-segment start, then
 /// length, then ordinal. Every match is returned (files up to 200, sessions the 8 most recent); the editor shows them
@@ -28,6 +29,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("/resume", "Resume a saved session"),
         new("/diff", "Show every change since the session started"),
         new("/context", "Show what fills the model's context"),
+        new("/config", "View and change settings"),
         new("/handoff", "Write a handoff and offer a fresh session"),
         new("/edit", "Write the next prompt in $VISUAL or $EDITOR"),
         new("/reasoning", "Toggle reasoning display"),
@@ -57,9 +59,11 @@ public sealed class ReplSuggestions : ISuggestionSource
     private readonly Func<string?> _currentSessionId;
     private readonly SensitiveFiles _sensitiveFiles;
     private readonly Func<CancellationToken, Task<List<string>>> _discoverFiles;
+    private readonly Func<Settings> _effectiveSettings;
 
     private IReadOnlyList<Suggestion>? _profiles;
     private IReadOnlyList<Suggestion>? _sessions;
+    private IReadOnlyList<Suggestion>? _settingKeys;
     private IReadOnlyList<string>? _files;
 
     /// <param name="projectRoot">The project root that file suggestions are relative to.</param>
@@ -71,9 +75,11 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// <param name="sensitiveFiles">The denylist file suggestions leave out.</param>
     /// <param name="discoverFiles">Lists the project's files as absolute paths; <see cref="RepositoryFiles.DiscoverAsync"/>
     /// over the whole project when null.</param>
+    /// <param name="effectiveSettings">The merged settings whose values the <c>/config</c> keys show; <paramref name="settings"/>
+    /// when null.</param>
     public ReplSuggestions(string projectRoot, Settings settings, Func<SkillCatalog> skills, Func<Profile, bool> hasSignIn,
         string sessionFolder, Func<string?> currentSessionId, SensitiveFiles sensitiveFiles,
-        Func<CancellationToken, Task<List<string>>>? discoverFiles = null)
+        Func<CancellationToken, Task<List<string>>>? discoverFiles = null, Func<Settings>? effectiveSettings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
@@ -84,17 +90,21 @@ public sealed class ReplSuggestions : ISuggestionSource
         _currentSessionId = currentSessionId ?? throw new ArgumentNullException(nameof(currentSessionId));
         _sensitiveFiles = sensitiveFiles ?? throw new ArgumentNullException(nameof(sensitiveFiles));
         _discoverFiles = discoverFiles ?? (ct => RepositoryFiles.DiscoverAsync(_projectRoot, null, ct));
+        _effectiveSettings = effectiveSettings ?? (() => _settings);
     }
 
-    /// <summary>Whether <paramref name="word"/> names a built-in command (including <c>/quit</c>), ignoring case.</summary>
+    /// <summary>Whether <paramref name="word"/> names a built-in command (including <c>/quit</c> and <c>/settings</c>),
+    /// ignoring case.</summary>
     public static bool IsBuiltInCommand(string word) =>
         string.Equals(word, "/quit", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(word, "/settings", StringComparison.OrdinalIgnoreCase) ||
         Commands.Any(c => string.Equals(c.Item, word, StringComparison.OrdinalIgnoreCase));
 
     public void BeginPrompt()
     {
         _profiles = null;
         _sessions = null;
+        _settingKeys = null;
         _files = null;
     }
 
@@ -160,6 +170,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         "/mode" => () => Modes,
         "/reasoning" => () => ReasoningValues,
         "/resume" => () => _sessions ??= SessionItems(),
+        "/config" or "/settings" => () => _settingKeys ??= SettingItems(),
         _ => null
     };
 
@@ -187,6 +198,10 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
         return items;
     }
+
+    /// <summary>Every <c>/config</c> key in catalog order, with its effective value.</summary>
+    private IReadOnlyList<Suggestion> SettingItems() =>
+        SettingsEditor.Values(_effectiveSettings()).Select(v => new Suggestion(v.Key.Name, v.Value)).ToArray();
 
     /// <summary>This project's most recent sessions except the open one, newest first, with their last-write time.</summary>
     private IReadOnlyList<Suggestion> SessionItems()
