@@ -908,7 +908,7 @@ public sealed class LineEditorTests : IDisposable
     public void TheRowShowsAJoinerNextToALoneSurrogateAsAPlaceholder()
     {
         // A lone surrogate cannot be xUnit inline data.
-        foreach (var (text, row) in new[] { ("a\u200d\ud800", "a_\ud800"), ("\ud800\u200da", "\ud800_a"), ("\udc00\u200da", "\udc00_a") })
+        foreach (var (text, row) in new[] { ("a\u200d\ud800", "a__"), ("\ud800\u200da", "__a"), ("\udc00\u200da", "__a") })
         {
             var run = PasteKeys(null, Paste(text), Enter);
             Assert.Equal(text, run.Read().Line);
@@ -926,6 +926,110 @@ public sealed class LineEditorTests : IDisposable
         var run = PasteKeys(null, Paste(text), Enter);
         Assert.Equal(text, run.Read().Line);
         Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheRowShowsALoneSurrogateAsAPlaceholder()
+    {
+        // A lone surrogate cannot be xUnit inline data.
+        foreach (string text in new[] { "a\ud800b", "a\udc00b" })
+        {
+            var run = PasteKeys(null, Paste(text), Enter);
+            Assert.Equal(text, run.Read().Line);
+            string output = run.Output.ToString();
+            Assert.Equal("a_b", LastRow(output));
+            Assert.DoesNotContain(text[1], output);
+        }
+    }
+
+    [Theory]
+    [InlineData("a\u115Fb\u1160c\u3164d\uFFA0e", "a_b_c_d_e")]
+    [InlineData("a\uE000b", "a_b")]
+    [InlineData("a\U000F0000b", "a__b")]
+    [InlineData("a\uFFFFb", "a_b")]
+    [InlineData("a\U0010FFFFb", "a__b")]
+    [InlineData("a\u0378b", "a_b")]
+    public void TheRowShowsBlankCharactersAsPlaceholders(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Theory]
+    [InlineData("\u0301a", "_a")]
+    [InlineData("a\n\u0301", "a↵_")]
+    [InlineData("\u0301\u0302", "__")]
+    [InlineData("a\u202E\u0301", "a__")]
+    [InlineData("\uE000\u0301", "__")]
+    [InlineData("\u3164\u20DD", "__")]
+    [InlineData("\u093Ea", "_a")]
+    [InlineData("\t\u0301", " _")]
+    public void TheRowShowsAMarkWithoutABaseAsAPlaceholder(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Theory]
+    [InlineData("\uFE0Fa", "_a")]
+    [InlineData("a\uFE0F\uFE0F", "a\uFE0F_")]
+    [InlineData("a\U000E0100\U000E0101", "a\U000E0100__")]
+    [InlineData("e\u0301\uFE00", "e\u0301\uFE00")]
+    [InlineData("a\u200D\uFE0F", "a\u200D_")]
+    [InlineData("e\uFE00\u0301\uFE01", "e\uFE00\u0301_")]
+    [InlineData("a\u034F\u034F", "a\u034F_")]
+    [InlineData("\u17B4a", "_a")]
+    [InlineData("a\u17B5\u17B5", "a\u17B5_")]
+    [InlineData("a\u180B\u180F", "a\u180B_")]
+    [InlineData("a\u180C\u180D", "a\u180C_")]
+    public void TheRowShowsAnInvisibleMarkOnlyDirectlyAfterABaseOrAVisibleMark(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Theory]
+    [InlineData("e\u0301\u0302")]
+    [InlineData(" \u0301")]
+    [InlineData("\u2764\uFE0F")]
+    [InlineData("1\uFE0F\u20E3")]
+    [InlineData("\U0001F3F3\uFE0F\u200D\U0001F308")]
+    [InlineData("\u09B0\u200D\u09CD\u09AF")]
+    [InlineData("\u1100\u1161\u11A8")]
+    public void TheRowKeepsCorrectlyJoinedSequences(string text)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(text, LastRow(run.Output.ToString()));
+    }
+
+    [Theory]
+    [InlineData("\uE000\u200Da", "__a")]
+    [InlineData("\u0600\uE000", "__")]
+    [InlineData("\uE000\u200D\u0301", "___")]
+    public void TheRowShowsAJoinerOrPrependSignNextToABlankCharacterAsAPlaceholder(string text, string row)
+    {
+        var run = PasteKeys(null, Paste(text), Enter);
+        Assert.Equal(text, run.Read().Line);
+        Assert.Equal(row, LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void TheCursorColumnCountsABlankPlaceholder()
+    {
+        var run = PasteKeys(null, Paste("a\u3164b"), Left);
+        var editor = run.Pause();
+        Assert.Equal(("a\u3164b", 2), (editor.Text, editor.Cursor));
+        // "> a_" before the cursor.
+        Assert.Equal(2 + 2, CursorColumn(run.Output.ToString()));
+
+        // "> _a" before the cursor at the end.
+        var stranded = PasteKeys(null, Paste("\u0301a"));
+        stranded.Pause();
+        Assert.Equal(2 + 2, CursorColumn(stranded.Output.ToString()));
     }
 
     [Fact]

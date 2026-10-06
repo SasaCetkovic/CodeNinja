@@ -63,10 +63,13 @@ public enum LineEditorOutcome
 /// marker arrives; Ctrl+C ends the paste and clears the line. The row shows a line break as <c>↵</c> and a tab as a
 /// space. It shows a <c>_</c>, one per UTF-16 unit, for every other control character (one in an accepted suggestion,
 /// for example), for U+2028 and U+2029, and for every Format character outside its joining context. A bidi control
-/// such as U+202E is always a <c>_</c>. A ZWJ or ZWNJ shows only between two characters that are not control, Format,
-/// space or separator characters (nor a line edge), a Prepend sign only before such a character, and a tag character
-/// only inside an emoji tag sequence such as a subdivision flag. The submitted line keeps them all. No list is shown
-/// while the text holds a line break.
+/// such as U+202E is always a <c>_</c>, and so, whatever surrounds them, are these characters that can draw blank:
+/// a lone surrogate, a private-use or unassigned code point and a Hangul filler letter. A ZWJ or ZWNJ shows only
+/// between two characters that are not control, Format, space, separator or such blank characters (nor a line edge),
+/// a Prepend sign only before such a character, and a tag character only inside an emoji tag sequence such as a
+/// subdivision flag. A combining mark shows only after a base the row shows, with only shown marks and joiners
+/// between; an invisible mark such as a variation selector shows only directly after the base or a visible mark, and
+/// one at most per base. The submitted line keeps them all. No list is shown while the text holds a line break.
 /// </para>
 /// </remarks>
 public sealed class LineEditor
@@ -363,8 +366,9 @@ public sealed class LineEditor
     /// <summary>
     /// The UTF-16 length from the last grapheme cluster boundary of the whole line before <paramref name="index"/> to
     /// it; 0 at the start. The boundaries are the line's own, found by walking the line from its start.
-    /// <see cref="Scroll"/> walks the displayed line instead, whose clusters can differ (a <c>_</c> placeholder can
-    /// join a following combining mark); it already handles a cursor inside a displayed cluster.
+    /// <see cref="Scroll"/> walks the displayed line instead, whose clusters can differ (a placeholder splits a cluster
+    /// of the line: a private-use character and its mark show as two <c>_</c>); it already handles a cursor inside a
+    /// displayed cluster.
     /// </summary>
     private int ClusterLengthBefore(int index)
     {
@@ -513,38 +517,69 @@ public sealed class LineEditor
 
     /// <summary>
     /// The line as the row shows it: a line break as <c>↵</c>, a tab as a space, and as one <c>_</c> per UTF-16 unit
-    /// every other Control character (an ESC from an accepted suggestion, for example), U+2028, U+2029 and every Format
-    /// character outside its joining context (<see cref="Hidden"/>; a bidi control, for example), so the terminal gets
-    /// none of them. A whole emoji tag sequence (<see cref="TagSequenceLength"/>) shows as it is. The result has the
-    /// line's length, so indices into the line are indices into this.
+    /// every other Control character (an ESC from an accepted suggestion, for example), U+2028, U+2029, every Format
+    /// character outside its joining context and every <see cref="Blank"/> character (<see cref="Hidden"/>; a bidi
+    /// control, for example), so the terminal gets none of them. A whole emoji tag sequence
+    /// (<see cref="TagSequenceLength"/>) shows as it is. A combining mark shows only when the row shows a base before
+    /// it (a character that is not a mark nor Format) with only shown marks and shown joiners between; an
+    /// <see cref="InvisibleMark"/> shows only directly after a shown base or visible mark, and only one per base. Every
+    /// other mark is a <c>_</c> too. The result has the line's length, so indices into the line are indices into this.
     /// </summary>
     private static string Displayed(string text)
     {
         var builder = new StringBuilder(text.Length);
+        // Whether the row shows a base before i with only shown marks and joiners after it, whether the last
+        // character it shows is a base or a visible mark, and whether it shows an invisible mark on that base.
+        bool based = false, direct = false, selected = false;
         for (int i = 0; i < text.Length;)
         {
             int sequence = TagSequenceLength(text, i);
             int length = sequence > 0 ? sequence : char.IsSurrogatePair(text, i) ? 2 : 1;
             char c = text[i];
+            var category = CharUnicodeInfo.GetUnicodeCategory(text, i);
+            bool mark = category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
+                or UnicodeCategory.EnclosingMark;
+            bool invisible = mark && InvisibleMark(ScalarAt(text, i));
+            bool shown = c is not ('\n' or '\t')
+                && (sequence > 0 || (!Hidden(text, i) && (!mark || (invisible ? direct && !selected : based))));
             if (c == '\n')
                 builder.Append('↵');
             else if (c == '\t')
                 builder.Append(' ');
-            else if (sequence > 0 || !Hidden(text, i))
+            else if (shown)
                 builder.Append(text, i, length);
             else
                 builder.Append('_', length);
+
+            // A tag sequence starts with U+1F3F4, a symbol, so it is a base.
+            if (!shown)
+                based = direct = false;
+            else if (category == UnicodeCategory.Format)
+                (based, direct) = (based && c is ('\u200C' or '\u200D'), false);
+            else if (mark)
+                (direct, selected) = (!invisible, selected || invisible);
+            else
+                (based, direct, selected) = (true, true, false);
             i += length;
         }
         return builder.ToString();
     }
 
     /// <summary>
+    /// Whether <paramref name="scalar"/> is a combining mark that draws nothing: the combining grapheme joiner, the
+    /// Khmer inherent vowels, the Mongolian free variation selectors and the variation selectors.
+    /// </summary>
+    private static bool InvisibleMark(int scalar) =>
+        scalar is 0x034F or 0x17B4 or 0x17B5 or (>= 0x180B and <= 0x180D) or 0x180F or (>= 0xFE00 and <= 0xFE0F)
+            or (>= 0xE0100 and <= 0xE01EF);
+
+    /// <summary>
     /// Whether the row shows the character at <paramref name="index"/> as placeholders: a Control character (the
-    /// caller handles <c>\n</c> and tab), U+2028, U+2029, and a Format character outside its joining context. ZWNJ and
-    /// ZWJ show only between two <see cref="Joinable"/> characters, a Prepend number sign only before one, and the emoji
-    /// tag characters only inside a whole tag sequence, which the caller copies before asking; every other Format
-    /// character (a bidi control, for example) is hidden. These candidates are the Format (Cf) characters with
+    /// caller handles <c>\n</c> and tab), U+2028, U+2029, a <see cref="Blank"/> character, and a Format character
+    /// outside its joining context. ZWNJ and ZWJ show only between two <see cref="Joinable"/> characters, a Prepend
+    /// number sign only before one, and the emoji tag characters only inside a whole tag sequence, which the caller
+    /// copies before asking; every other Format character (a bidi control, for example) is hidden. Marks are the
+    /// caller's (<see cref="Displayed"/>). These candidates are the Format (Cf) characters with
     /// Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29 GraphemeBreakProperty);
     /// <c>LineEditorTests.TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster</c> checks them against the
     /// runtime's <see cref="StringInfo"/>.
@@ -553,6 +588,7 @@ public sealed class LineEditor
     {
         var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
         if (category is UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return true;
+        if (Blank(text, index)) return true;
         if (category != UnicodeCategory.Format) return false;
         int after = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
         int before = index >= 2 && char.IsSurrogatePair(text[index - 2], text[index - 1]) ? index - 2 : index - 1;
@@ -566,12 +602,24 @@ public sealed class LineEditor
 
     /// <summary>
     /// Whether the scalar at <paramref name="index"/> is one a joiner or a Prepend sign can join: any but a Control,
-    /// Format, space or line or paragraph separator character or a lone surrogate. The line's start and end are not.
+    /// Format, space or line or paragraph separator character or a <see cref="Blank"/> one. The line's start and end
+    /// are not.
     /// </summary>
     private static bool Joinable(string text, int index) =>
-        index >= 0 && index < text.Length && CharUnicodeInfo.GetUnicodeCategory(text, index) is not (UnicodeCategory.Control
-            or UnicodeCategory.Format or UnicodeCategory.SpaceSeparator or UnicodeCategory.LineSeparator
-            or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Surrogate);
+        index >= 0 && index < text.Length && !Blank(text, index) && CharUnicodeInfo.GetUnicodeCategory(text, index) is not (
+            UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.SpaceSeparator
+            or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator);
+
+    /// <summary>
+    /// Whether the row always shows the character at <paramref name="index"/> as placeholders, whatever surrounds it:
+    /// a lone surrogate, a private-use or unassigned code point (a noncharacter included), and the Hangul filler
+    /// letters U+115F, U+1160, U+3164 and U+FFA0. Unassigned means in the runtime's Unicode data
+    /// (<see cref="CharUnicodeInfo"/>), so a character from a later Unicode version is one too.
+    /// </summary>
+    private static bool Blank(string text, int index) =>
+        CharUnicodeInfo.GetUnicodeCategory(text, index) is UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse
+            or UnicodeCategory.OtherNotAssigned
+        || text[index] is '\u115F' or '\u1160' or '\u3164' or '\uFFA0';
 
     /// <summary>
     /// The UTF-16 length of the emoji tag sequence at <paramref name="index"/> (U+1F3F4, one or more tag characters
