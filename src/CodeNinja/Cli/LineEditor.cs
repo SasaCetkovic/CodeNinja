@@ -70,6 +70,9 @@ public enum LineEditorOutcome
 /// subdivision flag. A combining mark shows only after a base the row shows, with only shown marks and joiners
 /// between; an invisible mark such as a variation selector shows only directly after the base or a visible mark, and
 /// one at most per base. The submitted line keeps them all. No list is shown while the text holds a line break.
+/// Suggestion rows show each item and description by the same rule, a line break as a space, and every Format
+/// character the rule keeps as a <c>_</c>, so a mark the rule keeps after a joiner or a tag sequence then follows that
+/// <c>_</c>; accepting a suggestion still inserts its item as it is.
 /// </para>
 /// </remarks>
 public sealed class LineEditor
@@ -499,7 +502,7 @@ public sealed class LineEditor
         if (_list is { } list)
         {
             var items = list.Items.Skip(_top).Take(MaxRows).ToArray();
-            int itemWidth = items.Max(s => DisplayWidth.Of(DisplayText.Safe(s.Item)));
+            int itemWidth = items.Max(s => DisplayWidth.Of(SuggestionText(s.Item)));
             for (int i = _top; i < _top + items.Length; i++)
             {
                 output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width - 1, i == _highlight)).Append(ClearLineEnd);
@@ -524,8 +527,9 @@ public sealed class LineEditor
     /// it (a character that is not a mark nor Format) with only shown marks and shown joiners between; an
     /// <see cref="InvisibleMark"/> shows only directly after a shown base or visible mark, and only one per base. Every
     /// other mark is a <c>_</c> too. The result has the line's length, so indices into the line are indices into this.
+    /// A line break is not a base. <paramref name="lineBreak"/> is what a <c>\n</c> shows as.
     /// </summary>
-    private static string Displayed(string text)
+    private static string Displayed(string text, char lineBreak = '↵')
     {
         var builder = new StringBuilder(text.Length);
         // Whether the row shows a base before i with only shown marks and joiners after it, whether the last
@@ -543,7 +547,7 @@ public sealed class LineEditor
             bool shown = c is not ('\n' or '\t')
                 && (sequence > 0 || (!Hidden(text, i) && (!mark || (invisible ? direct && !selected : based))));
             if (c == '\n')
-                builder.Append('↵');
+                builder.Append(lineBreak);
             else if (c == '\t')
                 builder.Append(' ');
             else if (shown)
@@ -686,13 +690,24 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    /// <c>&lt;item&gt;  &lt;description&gt;</c>, made safe, the item padded to <paramref name="itemWidth"/> columns and
-    /// the row cut to <paramref name="width"/> columns; inverse when highlighted.
+    /// A suggestion item or description as its row shows it: the editor row's rule (<see cref="Displayed"/>) with every
+    /// line ending (<see cref="string.ReplaceLineEndings(string)"/>: CR, LF, CRLF, FF, NEL, LS, PS) shown as one space,
+    /// then <see cref="DisplayText.Safe"/>, which turns each Format character the rule keeps (a joiner in context, a
+    /// Prepend sign, an emoji tag sequence) into one <c>_</c> per scalar; a mark the rule keeps after such a joiner or
+    /// tag sequence then follows that <c>_</c>. <see cref="ToolActivityRenderer.Fit"/> runs
+    /// <see cref="DisplayText.Safe"/> again and changes nothing, so the row is measured on the text it draws.
+    /// </summary>
+    private static string SuggestionText(string text) => DisplayText.Safe(Displayed(text.ReplaceLineEndings("\n"), ' '));
+
+    /// <summary>
+    /// <c>&lt;item&gt;  &lt;description&gt;</c>, each field made safe on its own (<see cref="SuggestionText"/>), the
+    /// item padded to <paramref name="itemWidth"/> columns and the row cut to <paramref name="width"/> columns; inverse
+    /// when highlighted.
     /// </summary>
     private static string Row(Suggestion suggestion, int itemWidth, int width, bool highlighted)
     {
-        string item = DisplayText.Safe(suggestion.Item);
-        string description = DisplayText.Safe(suggestion.Description);
+        string item = SuggestionText(suggestion.Item);
+        string description = SuggestionText(suggestion.Description);
         string line = description.Length == 0
             ? item
             : item + new string(' ', Math.Max(0, itemWidth - DisplayWidth.Of(item))) + "  " + description;

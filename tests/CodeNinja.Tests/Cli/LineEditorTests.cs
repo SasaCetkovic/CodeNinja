@@ -1126,4 +1126,145 @@ public sealed class LineEditorTests : IDisposable
         Assert.Throws<IOException>(() => run.Read());
         Assert.Equal("c", run.Read().Line);
     }
+
+    /// <summary>
+    /// A run with <paramref name="suggestions"/> listed for the typed <c>o</c>, at <paramref name="width"/> columns: its
+    /// output and the rows of its last redraw without their styling.
+    /// </summary>
+    private static (string Output, string[] Rows) SuggestionRows(int width, params Suggestion[] suggestions)
+    {
+        var source = new FixedSource((line, _) => line.Length == 0 ? null : new SuggestionList(0, line.Length, suggestions, true));
+        var run = Keys(source, "o");
+        run.Width = width;
+        run.Pause();
+        string output = run.Output.ToString();
+        return (output, Rows(output).Select(row => row.Replace("\u001b[7m", "").Replace("\u001b[2m", "")
+            .Replace("\u001b[0m", "")).ToArray());
+    }
+
+    /// <summary>The lone surrogates, private-use, unassigned and Hangul filler characters of <paramref name="text"/>.</summary>
+    private static IEnumerable<string> BlankCharacters(string text)
+    {
+        for (int i = 0; i < text.Length;)
+        {
+            int length = char.IsSurrogatePair(text, i) ? 2 : 1;
+            if (CharUnicodeInfo.GetUnicodeCategory(text, i) is UnicodeCategory.Surrogate or UnicodeCategory.PrivateUse
+                    or UnicodeCategory.OtherNotAssigned
+                || text[i] is '\u115F' or '\u1160' or '\u3164' or '\uFFA0')
+                yield return text.Substring(i, length);
+            i += length;
+        }
+    }
+
+    [Theory]
+    [InlineData("a\u3164b", "a_b")]
+    [InlineData("a\u115Fb\u1160c\uFFA0d", "a_b_c_d")]
+    [InlineData("a\uE000b", "a_b")]
+    [InlineData("a\U000F0000b", "a__b")]
+    [InlineData("a\u0378b", "a_b")]
+    [InlineData("a\uFFFFb", "a_b")]
+    [InlineData("\u0301x", "_x")]
+    [InlineData("a\n\u0301", "a _")]
+    [InlineData("a\r\n\u0301", "a _")]
+    [InlineData("a\u2029\u0301", "a _")]
+    [InlineData("\uE000\u0301", "__")]
+    [InlineData("a\uFE0F\uFE0F", "a\uFE0F_")]
+    [InlineData("a\u200D\uFE0F", "a__")]
+    [InlineData("e\u0301", "e\u0301")]
+    [InlineData("\u2764\uFE0F", "\u2764\uFE0F")]
+    [InlineData("first\nline\u202E", "first line_")]
+    [InlineData("\U0001F468\u200D\U0001F469", "\U0001F468_\U0001F469")]
+    [InlineData("\u06001", "_1")]
+    [InlineData("a\r\nb", "a b")]
+    [InlineData("a\rb\fc\u0085d\u2028e", "a b c d e")]
+    [InlineData("a\tb", "a b")]
+    [InlineData("a\u001b[31mb", "a_[31mb")]
+    [InlineData("a\u009Bb", "a_b")]
+    [InlineData("a\u0007b\u007Fc", "a_b_c")]
+    [InlineData("\u0646\u200C\u0647", "\u0646_\u0647")]
+    [InlineData(Flag, "\U0001F3F4______")]
+    [InlineData("1\u0600", "1_")]
+    public void SuggestionRowsShowItemsAndDescriptionsByTheRowsPlaceholderRule(string text, string drawn)
+    {
+        // DW-243: as an item, and as a description, each field on its own.
+        var (asItem, itemRows) = SuggestionRows(80, new Suggestion(text));
+        Assert.Equal([drawn], itemRows);
+        var (asDescription, descriptionRows) = SuggestionRows(80, new Suggestion("x", text));
+        Assert.Equal(["x  " + drawn], descriptionRows);
+        foreach (string blank in BlankCharacters(text))
+        {
+            Assert.DoesNotContain(blank, asItem, StringComparison.Ordinal);
+            Assert.DoesNotContain(blank, asDescription, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SuggestionRowsShowALoneSurrogateAsAPlaceholder()
+    {
+        // A lone surrogate cannot be xUnit inline data.
+        foreach (string text in new[] { "a\ud800b", "a\udc00b" })
+        {
+            var (asItem, itemRows) = SuggestionRows(80, new Suggestion(text));
+            Assert.Equal(["a_b"], itemRows);
+            Assert.DoesNotContain(text[1], asItem);
+            var (asDescription, descriptionRows) = SuggestionRows(80, new Suggestion("x", text));
+            Assert.Equal(["x  a_b"], descriptionRows);
+            Assert.DoesNotContain(text[1], asDescription);
+        }
+    }
+
+    [Fact]
+    public void SuggestionRowsPadTheItemColumnOnTheDrawnText()
+    {
+        var (output, _) = SuggestionRows(80, new Suggestion("abcd", "d1"), new Suggestion("a\u3164b", "d2"));
+        Assert.Contains("\r\n\u001b[7mabcd  d1\u001b[0m\u001b[K", output);
+        Assert.Contains("\r\na_b\u001b[2m   d2\u001b[0m\u001b[K", output);
+
+        // Baseless marks take a column each as placeholders, so they widen the item column.
+        var (marks, _) = SuggestionRows(80, new Suggestion("a", "d1"), new Suggestion("\u0301\u0302\u0303", "d2"));
+        Assert.Contains("\r\n\u001b[7ma    d1\u001b[0m\u001b[K", marks);
+        Assert.Contains("\r\n___\u001b[2m  d2\u001b[0m\u001b[K", marks);
+    }
+
+    /// <summary>A subdivision flag: an emoji tag sequence of six tag characters.</summary>
+    private const string Flag = "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F";
+
+    [Fact]
+    public void SuggestionRowsPadTheItemColumnOnKeptFormatCharactersAsPlaceholders()
+    {
+        // The joiner the rule keeps draws as a _, so the emoji item takes 5 columns.
+        var (emoji, _) = SuggestionRows(80, new Suggestion("\U0001F468\u200D\U0001F469", "d1"), new Suggestion("abc", "d2"));
+        Assert.Contains("\r\n\u001b[7m\U0001F468_\U0001F469  d1\u001b[0m\u001b[K", emoji);
+        Assert.Contains("\r\nabc\u001b[2m    d2\u001b[0m\u001b[K", emoji);
+
+        // The six tag characters draw as one _ each, so the flag item takes 8 columns.
+        var (flag, _) = SuggestionRows(80, new Suggestion("a", "d1"), new Suggestion(Flag, "d2"));
+        Assert.Contains("\r\n\u001b[7ma" + new string(' ', 7) + "  d1\u001b[0m\u001b[K", flag);
+        Assert.Contains("\r\n\U0001F3F4______\u001b[2m  d2\u001b[0m\u001b[K", flag);
+    }
+
+    [Fact]
+    public void ASuggestionRowIsCutOnTheDrawnText()
+    {
+        // At 10 columns the prompt is cut too, so the row is read from the whole output.
+        var source = new FixedSource((line, _) => line.Length == 0 ? null : new SuggestionList(0, line.Length,
+            [new("x", string.Concat(Enumerable.Repeat("\U000F0000", 10)))], true));
+        var run = Keys(source, "o");
+        run.Width = 10;
+        run.Pause();
+        string output = run.Output.ToString();
+        Assert.Contains("\r\n\u001b[7mx  _____\u2026\u001b[0m\u001b[K", output);
+        Assert.DoesNotContain("\U000F0000", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AcceptingASuggestionWithABlankCharacterInsertsTheRawItem()
+    {
+        var source = new FixedSource((line, _) => line == "o"
+            ? new SuggestionList(0, line.Length, [new("a\u3164b\u0301", "d")], true)
+            : null);
+        var run = Keys(source, "o", Tab, Enter);
+        Assert.Equal("a\u3164b\u0301 ", run.Read().Line);
+        Assert.Contains("\u001b[7ma_b\u0301  d\u001b[0m", run.Output.ToString());
+    }
 }
