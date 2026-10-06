@@ -155,6 +155,46 @@ public sealed class ContextMeterTests
     }
 
     [Fact]
+    public void Tracker_First_IsUnsetInitially()
+    {
+        Assert.Null(new PromptTokenTracker().First);
+    }
+
+    [Fact]
+    public void Tracker_First_IgnoresRecordsWithoutTokens()
+    {
+        var tracker = new PromptTokenTracker();
+        tracker.Record(Call(null));
+        Assert.Null(tracker.First);
+        tracker.Record(Call(300));
+        tracker.Record(Call(null));
+        Assert.Equal(300, tracker.First);
+    }
+
+    [Fact]
+    public void Tracker_First_IsKeptAcrossLaterRecords()
+    {
+        var tracker = new PromptTokenTracker();
+        tracker.Record(Call(300));
+        tracker.Record(Call(350));
+        tracker.Record(Call(200));
+        Assert.Equal(300, tracker.First);
+        Assert.Equal(200, tracker.Last);
+    }
+
+    [Fact]
+    public void Tracker_First_IsClearedByReset_AndSetAgainByTheNextRecord()
+    {
+        var tracker = new PromptTokenTracker();
+        tracker.Record(Call(300));
+        tracker.Reset();
+        Assert.Null(tracker.First);
+        tracker.Record(Call(900));
+        tracker.Record(Call(950));
+        Assert.Equal(900, tracker.First);
+    }
+
+    [Fact]
     public async Task Tracker_IsThreadSafe()
     {
         var tracker = new PromptTokenTracker();

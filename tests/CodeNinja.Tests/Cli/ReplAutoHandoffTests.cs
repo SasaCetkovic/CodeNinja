@@ -502,11 +502,11 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
         OneShotTerminal? terminal = null;
-        var handler = new ScriptedHandler(ReadNotes("c1", 900), [Content(Notes)])
+        var handler = new ScriptedHandler(ReadNotes("c1", 100), ReadNotes("c2", 900), [Content(Notes)])
         {
             OnRequest = index =>
             {
-                if (index == 1) terminal!.HandleCancelKey();
+                if (index == 2) terminal!.HandleCancelKey();
             }
         };
         var stdout = new StringWriter();
@@ -520,7 +520,8 @@ public sealed class ReplAutoHandoffTests : IDisposable
 
         Assert.Equal(id, repl.Session.SessionId);
         Assert.Empty(HandoffFiles());
-        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Equal(3, handler.Bodies.Count);
+        Assert.Equal(Handoff.NotesPrompt, UserTexts(handler.Bodies[2])[^1]);
         var last = JsonDocument.Parse(stdout.ToString().TrimEnd('\n').Split('\n')[^1]).RootElement;
         Assert.Equal("error", last.GetProperty("type").GetString());
         Assert.True(last.GetProperty("cancelled").GetBoolean());
@@ -533,7 +534,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
         Directory.CreateDirectory(Path.Combine(Project, ".agents"));
         File.WriteAllText(Handoffs, "a file where the folder should be");
-        var handler = new ScriptedHandler(ReadNotes("c1", 900), [Content(Notes)]);
+        var handler = new ScriptedHandler(ReadNotes("c1", 100), ReadNotes("c2", 900), [Content(Notes)]);
         var stdout = new StringWriter();
         var jsonLines = new JsonLinesOutput(stdout);
         var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
@@ -555,7 +556,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     public async Task OneShot_FreshFileFirstWriteFails_Exits1_DeletesTheFreshFile_AndTheSessionStays()
     {
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
-        var handler = new ScriptedHandler(ReadNotes("c1", 900), [Content(Notes)]);
+        var handler = new ScriptedHandler(ReadNotes("c1", 100), ReadNotes("c2", 900), [Content(Notes)]);
         var stdout = new StringWriter();
         var jsonLines = new JsonLinesOutput(stdout);
         var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
@@ -586,7 +587,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         string expected = $"cannot create session file {freshPath}: disk full";
         Assert.Equal(expected, _stderr.ToString().ReplaceLineEndings("\n").Split('\n')
             .Single(line => line.StartsWith("cannot create session file ", StringComparison.Ordinal)));
-        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Equal(3, handler.Bodies.Count);
         string[] stdoutLines = stdout.ToString().TrimEnd('\n').Split('\n');
         Assert.Single(stdoutLines, line => line.Contains("\"type\":\"error\""));
         var last = JsonDocument.Parse(stdoutLines[^1]).RootElement;

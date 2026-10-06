@@ -8,8 +8,8 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// FR28 through <see cref="Program.Main"/>: a one-shot run that hands off to a fresh session by itself, in text and jsonl
-/// mode, after a round over <c>context.handoffPercent</c> or a too-long rejection, and the <c>context.maxHandoffs</c>
-/// limit. The scripted model tells the sessions apart by their messages: the notes request ends with
+/// mode, after a round over <c>context.handoffPercent</c> and past the session's starting fill or a too-long rejection,
+/// and the <c>context.maxHandoffs</c> limit. The scripted model tells the sessions apart by their messages: the notes request ends with
 /// <see cref="Handoff.NotesPrompt"/>, and a fresh session's first user message carries the handoff block.
 /// </summary>
 [Collection("SequentialCli")]
@@ -161,17 +161,26 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         new(id, "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath });
 
     /// <summary>
-    /// The threshold script: the original turn reads at <paramref name="originalTokens"/>, the notes come back, and each
-    /// fresh session reads once at <paramref name="freshTokens"/> and then answers <c>Done.</c>.
+    /// The threshold script: each request of a session's turn reads once per entry of its token list, reporting that
+    /// entry as its prompt tokens, and then answers <c>Done.</c> at the last entry plus 50. The original turn's list is
+    /// <paramref name="original"/> (default 100, then 600: it starts under the threshold and crosses on its second
+    /// round), each fresh session's is <paramref name="fresh"/> (default 200), and the notes come back at 650. The first
+    /// read of session <c>n</c> (the original is 1) has the id <c>c&lt;n&gt;</c>, a later one <c>c&lt;n&gt;.&lt;round&gt;</c>.
     /// </summary>
-    private IAsyncEnumerable<ChatResponseUpdate> Threshold(Request request, long originalTokens = 600, long freshTokens = 200) =>
-        request switch
+    private IAsyncEnumerable<ChatResponseUpdate> Threshold(Request request, long[]? original = null, long[]? fresh = null)
+    {
+        if (request.Kind == Kind.Notes)
         {
-            { Kind: Kind.Notes } => Reply(new TextContent(Notes), 650),
-            { Kind: Kind.Original } => Reply(ReadCall("c1"), originalTokens),
-            { Rounds: 0 } => Reply(ReadCall($"c{request.FreshSessions + 1}"), freshTokens),
-            _ => Reply(new TextContent("Done."), freshTokens + 50)
-        };
+            return Reply(new TextContent(Notes), 650);
+        }
+        long[] reads = request.Kind == Kind.Original ? original ?? [100, 600] : fresh ?? [200];
+        if (request.Rounds < reads.Length)
+        {
+            string id = request.Rounds == 0 ? $"c{request.FreshSessions + 1}" : $"c{request.FreshSessions + 1}.{request.Rounds}";
+            return Reply(ReadCall(id), reads[request.Rounds]);
+        }
+        return Reply(new TextContent("Done."), reads[^1] + 50);
+    }
 
     private string[] HandoffFiles() =>
         Directory.Exists(Handoffs) ? Directory.GetFiles(Handoffs).Order(StringComparer.Ordinal).ToArray() : [];
@@ -206,8 +215,8 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
 
-        // Original read, notes, fresh read, fresh answer: the original's second request is never sent.
-        Assert.Equal(4, _requests.Count);
+        // Two original reads, notes, fresh read, fresh answer: the original's third request is never sent.
+        Assert.Equal(5, _requests.Count);
 
         string file = Assert.Single(HandoffFiles());
         string relative = Relative(file);
@@ -230,18 +239,19 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Assert.Contains($"handoff: wrote {relative}; continuing in session {newId}\n", stderr);
 
         // The fresh session's first user message: the mode block, the handoff block and the continue prompt.
-        var freshUser = _requests[2].Single(m => m.Role == ChatRole.User).Text;
+        var freshUser = _requests[3].Single(m => m.Role == ChatRole.User).Text;
         Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + Handoff.ContextBlock(text) + "\n" + Handoff.ContinuePrompt, freshUser);
-        Assert.Equal(2, _requests[2].Count);
+        Assert.Equal(2, _requests[3].Count);
 
         // Resuming the old session shows its history plus the notes request and answer, nothing more.
         var (store, loaded) = SessionStore.Open(SessionStore.PathFor(SessionFolder, oldId));
         store.Dispose();
         var messages = loaded.Units.SelectMany(u => u.Messages).ToList();
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.User, ChatRole.Assistant],
+        Assert.Equal(
+            [ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant, ChatRole.Tool, ChatRole.User, ChatRole.Assistant],
             messages.Select(m => m.Role));
-        Assert.Equal(Handoff.NotesPrompt, messages[3].Text);
-        Assert.Equal(Notes, messages[4].Text);
+        Assert.Equal(Handoff.NotesPrompt, messages[5].Text);
+        Assert.Equal(Notes, messages[6].Text);
     }
 
     [Fact]
@@ -258,6 +268,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         [
             "start",
             "usage", "assistant", "toolCall", "toolResult",
+            "usage", "assistant", "toolCall", "toolResult",
             "usage", "assistant",
             "handoff",
             "usage", "assistant", "toolCall", "toolResult",
@@ -266,15 +277,15 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         ], Types(events));
 
         string oldId = events[0].GetProperty("sessionId").GetString()!;
-        var handoff = events[7];
+        var handoff = events[11];
         string newId = handoff.GetProperty("to").GetString()!;
         Assert.Equal(oldId, handoff.GetProperty("from").GetString());
         Assert.NotEqual(oldId, newId);
         Assert.Equal(Relative(Assert.Single(HandoffFiles())), handoff.GetProperty("file").GetString());
-        Assert.Equal(Notes, events[6].GetProperty("text").GetString());
-        Assert.Equal(650, events[5].GetProperty("inputTokens").GetInt64());
-        Assert.Equal("c2", events[10].GetProperty("id").GetString());
-        Assert.Equal("c2", events[11].GetProperty("id").GetString());
+        Assert.Equal(Notes, events[10].GetProperty("text").GetString());
+        Assert.Equal(650, events[9].GetProperty("inputTokens").GetInt64());
+        Assert.Equal("c2", events[14].GetProperty("id").GetString());
+        Assert.Equal("c2", events[15].GetProperty("id").GetString());
         Assert.Equal("Done.", events[^1].GetProperty("text").GetString());
         Assert.DoesNotContain("handoff: wrote", stderr);
         Assert.Single(HandoffEvents(oldId));
@@ -307,17 +318,18 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             "start",
             "usage", "assistant", "toolCall", "toolResult",
             "usage", "assistant", "toolCall", "toolResult",
+            "usage", "assistant", "toolCall", "toolResult",
             "handoff",
             "usage", "assistant", "toolCall", "toolResult",
             "usage", "assistant",
             "result"
         ], Types(events));
-        Assert.Equal(Notes, events[6].GetProperty("text").GetString());
-        Assert.Equal("n1", events[7].GetProperty("id").GetString());
-        Assert.Equal("n1", events[8].GetProperty("id").GetString());
-        Assert.Equal("notExecuted", events[8].GetProperty("outcome").GetString());
-        Assert.Equal(TurnLoop.NotExecutedResult, events[8].GetProperty("result").GetString());
-        Assert.Equal(Relative(Assert.Single(HandoffFiles())), events[9].GetProperty("file").GetString());
+        Assert.Equal(Notes, events[10].GetProperty("text").GetString());
+        Assert.Equal("n1", events[11].GetProperty("id").GetString());
+        Assert.Equal("n1", events[12].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", events[12].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, events[12].GetProperty("result").GetString());
+        Assert.Equal(Relative(Assert.Single(HandoffFiles())), events[13].GetProperty("file").GetString());
     }
 
     [Fact]
@@ -350,7 +362,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         WriteSettings();
         Script(request => request.Kind == Kind.Notes
             ? throw new InvalidOperationException("no notes request expected")
-            : Threshold(request, originalTokens: 1000));
+            : Threshold(request, original: [100, 1000]));
 
         var (exitCode, stdout, stderr) = Run("-p", "Read notes");
 
@@ -373,10 +385,129 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Limit_AnotherCrossingInTheFreshSession_Exits1_WithoutASecondFile()
+    public void Limit_AnotherCrossingInTheFreshSession_Continues_WithoutASecondFile_AndExits0()
     {
         WriteSettings(maxHandoffs: 1);
-        Script(request => Threshold(request, freshTokens: 900));
+        Script(request => Threshold(request, fresh: [200, 900]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        Assert.DoesNotContain("maxHandoffs", stderr);
+        Assert.DoesNotContain("Error:", stderr);
+        Assert.Single(HandoffFiles());
+        Assert.Equal(2, SessionIds().Length);
+        // Two original reads, notes, then the fresh session's two reads and its answer, all in that session.
+        Assert.Equal(6, _requests.Count);
+        Assert.EndsWith(Handoff.ContinuePrompt, _requests[^1].Single(m => m.Role == ChatRole.User).Text);
+    }
+
+    [Fact]
+    public void Limit_InJsonl_ContinuesToTheResult_WithoutASecondHandoff()
+    {
+        WriteSettings(maxHandoffs: 1);
+        Script(request => Threshold(request, fresh: [200, 900]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+
+        Assert.True(exitCode == 0, stderr);
+        var events = Events(stdout);
+        Assert.Single(events, e => e.GetProperty("type").GetString() == "handoff");
+        Assert.DoesNotContain("error", Types(events));
+        var result = events[^1];
+        Assert.Equal("result", result.GetProperty("type").GetString());
+        Assert.Equal("Done.", result.GetProperty("text").GetString());
+        Assert.Single(HandoffFiles());
+    }
+
+    [Fact]
+    public void MaxHandoffsZero_ACrossingDoesNotHandOff_AndTheRunCompletes()
+    {
+        WriteSettings(maxHandoffs: 0);
+        Script(request => Threshold(request));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        Assert.DoesNotContain("Error:", stderr);
+        Assert.Empty(HandoffFiles());
+        // Both reads and the answer, all in the original session.
+        Assert.Equal(3, _requests.Count);
+        Assert.Single(SessionIds());
+    }
+
+    [Fact]
+    public void StartingFill_OverTheThreshold_ThatDoesNotGrow_NeverHandsOff()
+    {
+        WriteSettings(handoffPercent: 10);
+        Script(request => Threshold(request, original: [300, 300]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        Assert.Empty(HandoffFiles());
+        Assert.Equal(3, _requests.Count);
+        Assert.Single(SessionIds());
+    }
+
+    [Fact]
+    public void StartingFill_OverTheThreshold_ThatGrows_HandsOffAfterThatRound()
+    {
+        WriteSettings(handoffPercent: 10);
+        Script(request => Threshold(request, original: [300, 350, 400]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        Assert.Single(HandoffFiles());
+        // Two original reads, notes, fresh read, fresh answer: the original's third read is never sent.
+        Assert.Equal(5, _requests.Count);
+        Assert.Equal(Handoff.NotesPrompt, _requests[2][^1].Text);
+    }
+
+    [Fact]
+    public void StartingFill_AFreshSessionOverTheThresholdAtItsStart_Continues()
+    {
+        WriteSettings();
+        Script(request => Threshold(request, fresh: [900, 900]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        // Below the limit, yet the fresh session never grows past its starting fill, so it never hands off again.
+        Assert.Single(HandoffFiles());
+        Assert.Equal(6, _requests.Count);
+    }
+
+    [Fact]
+    public void StartingFill_FreshSessionsThatStartOverTheThresholdAndGrow_HandOffUpToTheLimit_ThenContinue()
+    {
+        WriteSettings(maxHandoffs: 2);
+        Script(request => Threshold(request, fresh: [900, 950]));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("Done.\n", stdout);
+        Assert.DoesNotContain("Error:", stderr);
+        Assert.Equal(2, HandoffFiles().Length);
+        Assert.Equal(3, SessionIds().Length);
+        // Original 2 reads, notes, first fresh 2 reads, notes, second fresh 2 reads and its answer.
+        Assert.Equal(9, _requests.Count);
+    }
+
+    [Fact]
+    public void Limit_ReachedByTheThreshold_ThenARejection_Exits1_WithTheMaxHandoffsError()
+    {
+        WriteSettings(maxHandoffs: 1);
+        Script(request => request is { Kind: Kind.Fresh }
+            ? request.Rounds == 0 ? Reply(ReadCall("c2"), 200) : Reject()
+            : Threshold(request));
 
         var (exitCode, stdout, stderr) = Run("-p", "Read notes");
 
@@ -384,41 +515,6 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Assert.Equal("", stdout);
         Assert.Contains("Error: the run reached context.maxHandoffs (1) and cannot hand off again\n", stderr);
         Assert.Single(HandoffFiles());
-        // Original read, notes, the fresh session's read; nothing after it.
-        Assert.Equal(3, _requests.Count);
-    }
-
-    [Fact]
-    public void Limit_InJsonl_EndsWithAnErrorEvent()
-    {
-        WriteSettings(maxHandoffs: 1);
-        Script(request => Threshold(request, freshTokens: 900));
-
-        var (exitCode, stdout, _) = Run("-p", "Read notes", "--output-format", "jsonl");
-
-        Assert.Equal(1, exitCode);
-        var events = Events(stdout);
-        Assert.Single(events, e => e.GetProperty("type").GetString() == "handoff");
-        var error = events[^1];
-        Assert.Equal("error", error.GetProperty("type").GetString());
-        Assert.Equal("the run reached context.maxHandoffs (1) and cannot hand off again", error.GetProperty("message").GetString());
-        Assert.False(error.GetProperty("cancelled").GetBoolean());
-    }
-
-    [Fact]
-    public void MaxHandoffsZero_TheFirstCrossingExits1_WithoutAFile()
-    {
-        WriteSettings(maxHandoffs: 0);
-        Script(request => Threshold(request));
-
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
-
-        Assert.Equal(1, exitCode);
-        Assert.Equal("", stdout);
-        Assert.Contains("Error: the run reached context.maxHandoffs (0) and cannot hand off again\n", stderr);
-        Assert.Empty(HandoffFiles());
-        Assert.Single(_requests);
-        Assert.Single(SessionIds());
     }
 
     [Fact]
@@ -482,11 +578,15 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Assert.DoesNotContain("REJECTED-PARTIAL", stdout);
     }
 
-    /// <summary>The original turn reads at <paramref name="tokens"/> and then answers; nothing else reads.</summary>
-    private IAsyncEnumerable<ChatResponseUpdate> ReadOnceAt(Request request, long tokens) => request switch
+    /// <summary>
+    /// The original turn reads at 100, its starting fill, then at <paramref name="tokens"/>, and then answers; nothing
+    /// else reads.
+    /// </summary>
+    private IAsyncEnumerable<ChatResponseUpdate> ReadTwiceUpTo(Request request, long tokens) => request switch
     {
         { Kind: Kind.Notes } => Reply(new TextContent(Notes), tokens),
-        { Kind: Kind.Original, Rounds: 0 } => Reply(ReadCall("c1"), tokens),
+        { Kind: Kind.Original, Rounds: 0 } => Reply(ReadCall("c1"), 100),
+        { Kind: Kind.Original, Rounds: 1 } => Reply(ReadCall("c1.1"), tokens),
         _ => Reply(new TextContent("Done."), 100)
     };
 
@@ -494,14 +594,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     public void ExactlyAtTheThreshold_DoesNotHandOff()
     {
         WriteSettings(handoffPercent: 50);
-        Script(request => ReadOnceAt(request, 500));
+        Script(request => ReadTwiceUpTo(request, 500));
 
         var (exitCode, stdout, stderr) = Run("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
         Assert.Empty(HandoffFiles());
-        Assert.Equal(2, _requests.Count);
+        Assert.Equal(3, _requests.Count);
     }
 
     [Theory]
@@ -510,14 +610,31 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     public void TheDefaultHandoffPercentIs80(long tokens, bool handsOff)
     {
         WriteSettings(handoffPercent: null);
-        Script(request => ReadOnceAt(request, tokens));
+        Script(request => ReadTwiceUpTo(request, tokens));
 
         var (exitCode, stdout, stderr) = Run("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
         Assert.Equal(handsOff ? 1 : 0, HandoffFiles().Length);
-        Assert.Equal(handsOff ? 3 : 2, _requests.Count);
+        Assert.Equal(handsOff ? 4 : 3, _requests.Count);
+    }
+
+    [Fact]
+    public void ARejectionWithTheLimitReached_Exits1_WithTheMaxHandoffsError()
+    {
+        WriteSettings(maxHandoffs: 1);
+        Script(request => request.Kind == Kind.Notes
+            ? throw new InvalidOperationException("no notes request expected")
+            : Reject());
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal("", stdout);
+        Assert.Contains("Error: the run reached context.maxHandoffs (1) and cannot hand off again\n", stderr);
+        Assert.Single(HandoffFiles());
+        Assert.Equal(2, SessionIds().Length);
     }
 
     [Fact]

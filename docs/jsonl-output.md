@@ -66,12 +66,13 @@ Field notes:
   Ctrl+C writes no `usage`.
 - `error.message` is the provider or turn error, `Turn cancelled.` for a cancelled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
-  first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic
-  handoff it is `the run reached context.maxHandoffs (<N>) and cannot hand off again`, the reason a handoff file or
-  the session switch failed, or `Handoff cancelled.` (with `cancelled: true`) after a Ctrl+C while the handoff gathers
-  the files changed or waits for the notes; then no file is written and no fresh session starts. A Ctrl+C at any other
-  point of the handoff (writing the file, recording the baseline, switching sessions or running `SessionStart`) gives
-  `Exited on Ctrl+C.`, possibly after the file or the fresh session already exists. The exit code is 1 either way.
+  first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic handoff
+  it is `the run reached context.maxHandoffs (<N>) and cannot hand off again` after a too-long rejection once the run
+  has reached `context.maxHandoffs`, the reason a handoff file or the session switch failed, or `Handoff cancelled.`
+  (with `cancelled: true`) after a Ctrl+C while the handoff gathers the files changed or waits for the notes; then no
+  file is written and no fresh session starts. A Ctrl+C at any other point of the handoff (writing the file, recording
+  the baseline, switching sessions or running `SessionStart`) gives `Exited on Ctrl+C.`, possibly after the file or the
+  fresh session already exists. The exit code is 1 either way.
 
 ### Root and child events
 
@@ -173,4 +174,6 @@ tool calls keep their `toolCall` and `toolResult` events:
 {"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":9100,"cachedInputTokens":5120,"outputTokens":52,"reasoningTokens":null}
 ```
 
-A run that reaches `context.maxHandoffs` ends with an `error` event and exit code 1 instead of another `handoff`.
+Once a run has reached `context.maxHandoffs`, the `context.handoffPercent` threshold no longer hands off and the run
+continues in its current session. A turn the provider rejects as too long at that point ends the run with an `error`
+event and exit code 1 instead of another `handoff`.

@@ -63,8 +63,10 @@ public partial class Repl
 
     /// <summary>
     /// The one-shot run: the prompt's turn and its Stop hooks, then, while a turn stops for a handoff or fails as too
-    /// long, an automatic handoff (at most <c>context.maxHandoffs</c>) and <see cref="Handoff.ContinuePrompt"/> in the
-    /// fresh session, which follows the same rules (FR28). The last turn's answer is delivered.
+    /// long, an automatic handoff and <see cref="Handoff.ContinuePrompt"/> in the fresh session, which follows the same
+    /// rules (FR28). The last turn's answer is delivered. A turn stops for a handoff only while the run has made fewer
+    /// than <c>context.maxHandoffs</c>, so at the limit it continues in the current session; a too-long rejection at
+    /// the limit ends the run with code 1.
     /// </summary>
     /// <param name="onSessionSwitched">Called after each handoff, once the fresh session is bound.</param>
     private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines, Action? onSessionSwitched,
@@ -86,8 +88,8 @@ public partial class Repl
         int maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
         int handoffs = 0;
         TurnResult result;
-        // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff.
-        _handOffAfterRound = IsOverHandoffPercent;
+        // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
+        _handOffAfterRound = () => handoffs < maxHandoffs && IsOverHandoffPercent();
         try
         {
             while (true)
@@ -103,6 +105,7 @@ public partial class Repl
                     break;
                 }
 
+                // Only a too-long rejection gets here at the limit: the threshold no longer stops a turn there.
                 if (handoffs >= maxHandoffs)
                 {
                     string message = string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -180,11 +183,13 @@ public partial class Repl
 
     /// <summary>
     /// FR28: whether the last provider-reported prompt tokens are over <c>context.handoffPercent</c> of the current
-    /// profile's <c>contextWindow</c>; false without a window or a report.
+    /// profile's <c>contextWindow</c> and have grown past the session's starting fill (its first reported prompt
+    /// tokens), so a session that starts over the threshold hands off only once it grows; false without a window or a
+    /// report.
     /// </summary>
     private bool IsOverHandoffPercent() =>
         _currentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens &&
-        tokens * 100 > (long)HandoffPercent * window;
+        tokens * 100 > (long)HandoffPercent * window && _promptTokens.First is long startingFill && tokens > startingFill;
 
     /// <summary>Whether the last provider-reported prompt tokens already fill the current profile's <c>contextWindow</c>.</summary>
     private bool IsContextFull() =>

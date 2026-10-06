@@ -572,8 +572,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
 | `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>); type /handoff to continue in a fresh session` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
-| `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens are over this percent of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session. The fill must be over this value, so at `100` only a too-long rejection hands off. A profile without `contextWindow` never hands off this way. It is one global setting that applies to every profile. |
-| `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. A run that would hand off once more exits with code 1; `0` turns automatic handoff off, so the first one fails the run. `/handoff` never counts. |
+| `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens are over this percent of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session, provided they have also grown past the session's starting fill, its first reported prompt tokens. So a session that already starts over this value, as with a low value and a large prefix and, in a fresh session, the handoff block, hands off only once its fill grows. The fill must be over this value, so at `100` only a too-long rejection hands off. A profile without `contextWindow` never hands off this way. It is one global setting that applies to every profile. |
+| `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. Once they are used up, the `context.handoffPercent` threshold no longer hands off and the run continues in its current session; `0` turns the threshold handoff off. A turn the provider rejects as too long at the limit still exits with code 1. `/handoff` never counts. |
 | `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. So `cd web && npm test -- --watch=false` matches `npm test`, and `npm testing` does not. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
@@ -1047,10 +1047,15 @@ The offer and the status lines are for the terminal only and never enter a trans
 
 A one-shot run (`-p`) hands off by itself instead of failing at the context limit. After every model round whose tool
 calls all have their results, so the model would be called again, it checks the last provider-reported prompt tokens.
-When they are over `context.handoffPercent` (default `80`) of the profile's `contextWindow`, the run stops before the
-next request. The completed round stays in the session, and no `Stop` hook runs for the interrupted turn. A response
-without tool calls is the final answer: it is delivered, however full the context is. A turn the provider rejects as
-too long (see [Context](#context)) hands off the same way. Both apply to `Stop` hook continuation turns too.
+When they are over `context.handoffPercent` (default `80`) of the profile's `contextWindow` and have grown past the
+session's starting fill, the run stops before the next request. The starting fill is the first provider-reported prompt
+tokens of each session in the run: the startup session and every fresh session after a handoff. For a resumed session
+(`--resume`), it is the first reported prompt tokens of this run. So the first round of a session never hands off, and a
+session that already starts over the threshold, as with a low `context.handoffPercent` and a large prefix and, in a
+fresh session, the handoff block, hands off only once its fill grows. The completed round stays in the session, and no
+`Stop` hook runs for the interrupted turn. A response without tool calls is the final answer: it is delivered, however
+full the context is. A turn the provider rejects as too long (see [Context](#context)) hands off the same way. Both
+apply to `Stop` hook continuation turns too.
 
 The automatic handoff writes the same file as `/handoff`, with `reviewed: false` in its front matter, and no offer. It
 skips the notes request when the handoff came from a rejection, or when the last prompt tokens already reach the
@@ -1069,13 +1074,16 @@ goes to stdout and the exit code is 0, or 1 after a failure or a cancellation. I
 [`handoff` event](docs/jsonl-output.md) instead, and the fresh session's tool calls keep their `toolCall` and
 `toolResult` events. A call the model makes in the notes request gets a `toolCall` and a `notExecuted` `toolResult`.
 
-One run hands off at most `context.maxHandoffs` (default `3`) times. One more would exit with code 1, without writing a
-file, and print `Error: the run reached context.maxHandoffs (<N>) and cannot hand off again` (in jsonl mode, the
-`error` event carries that message without `Error: `). A failure to write the file or to switch sessions ends the run
-with code 1 and the printed reason. Ctrl+C while the handoff gathers the files changed or waits for the notes cancels
-it: no file is written, no fresh session starts, and the run exits with code 1 (`Handoff cancelled.`). A Ctrl+C at any
-other point of the handoff (writing the file, recording the baseline, switching sessions or running `SessionStart`)
-exits the run with code 1 as `Exited on Ctrl+C.`, possibly after the file or the fresh session already exists.
+One run hands off at most `context.maxHandoffs` (default `3`) times. Once it has, the threshold no longer hands off: the
+run continues in its current session, without a notice, and delivers its final answer as usual; `0` turns the threshold
+handoff off. A turn the provider rejects as too long at the limit cannot continue, so the run exits with code 1, without
+writing a file, and prints `Error: the run reached context.maxHandoffs (<N>) and cannot hand off again` (in jsonl mode,
+the `error` event carries that message without `Error: `). A failure to write the file or to switch sessions ends the
+run with code 1 and the printed reason. Ctrl+C while the handoff gathers the files changed or waits for the notes
+cancels it: no file is written, no fresh session starts, and the run exits with code 1 (`Handoff cancelled.`). A Ctrl+C
+at any other point of the handoff (writing the file, recording the baseline, switching sessions or running
+`SessionStart`) exits the run with code 1 as `Exited on Ctrl+C.`, possibly after the file or the fresh session already
+exists.
 Interactive sessions never hand off by themselves, and `/handoff` never counts against the limit.
 
 #### Reviewing handoffs
