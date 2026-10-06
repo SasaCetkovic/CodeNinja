@@ -56,6 +56,15 @@ public enum LineEditorOutcome
 /// token already equals the highlighted item (then it submits), and Esc hides the list until the token changes. The
 /// list is erased before the line is submitted.
 /// <para>
+/// With no list shown, ↑ and ↓ recall the history given to the constructor (oldest first; the caller records
+/// submitted lines in it between reads): ↑ shows the previous entry whatever is typed, keeping the typed text as the
+/// draft, the newest entry after the history, that ↓ returns to; ↑ at the oldest entry and ↓ at the draft change
+/// nothing. A recalled entry is shown by the row's rules below, with the cursor at its end, and edits like typed text;
+/// moving away and back shows the entry as submitted. A recalled line opens no list, as if Esc had hidden it, so the
+/// next ↑/↓ goes on through history; the first edit of the line brings the list back. Ctrl+C clearing the line, and
+/// each read, leave the navigation, so the next ↑ shows the newest entry.
+/// </para>
+/// <para>
 /// With a key-availability check, the editor takes bracketed paste: after an Esc it reads ahead for the paste markers
 /// <c>ESC [200~</c> (only while keys are available) and, inside a paste, <c>ESC [201~</c> (waiting for each key); keys
 /// that do not complete a marker are replayed as typed. Inside a paste, <c>\r</c>, <c>\n</c> and <c>\r\n</c> each become one <c>\n</c>, a tab is kept,
@@ -94,6 +103,10 @@ public sealed class LineEditor
     private readonly Func<int> _width;
     private readonly ISuggestionSource? _suggestions;
     private readonly Func<bool>? _keyAvailable;
+    private readonly IReadOnlyList<string> _history;
+    // The history entry shown, or _history.Count for the draft: the text typed before the first ↑ of this navigation.
+    private int _historyIndex;
+    private string _draft = string.Empty;
 
     private const string PasteStart = "[200~";
     private const string PasteEnd = "[201~";
@@ -123,14 +136,17 @@ public sealed class LineEditor
     /// <param name="suggestions">The suggestion source; none shows no list.</param>
     /// <param name="keyAvailable">Whether a key can be read without waiting; with none, an Esc reads nothing ahead and
     /// bracketed paste is not recognized.</param>
+    /// <param name="history">The lines ↑ and ↓ recall, oldest first; read at each key, so the caller can add to it
+    /// between reads. None recalls nothing.</param>
     public LineEditor(Func<ConsoleKeyInfo> readKey, Action<string> write, Func<int> width, ISuggestionSource? suggestions = null,
-        Func<bool>? keyAvailable = null)
+        Func<bool>? keyAvailable = null, IReadOnlyList<string>? history = null)
     {
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _width = width ?? throw new ArgumentNullException(nameof(width));
         _suggestions = suggestions;
         _keyAvailable = keyAvailable;
+        _history = history ?? [];
     }
 
     /// <summary>The line as typed so far.</summary>
@@ -167,6 +183,8 @@ public sealed class LineEditor
         _replay.Clear();
         _pasting = false;
         _paste.Clear();
+        _historyIndex = _history.Count;
+        _draft = string.Empty;
         try
         {
             _suggestions?.BeginPrompt();
@@ -213,9 +231,7 @@ public sealed class LineEditor
                     Finish("\r\n");
                     return (LineEditorOutcome.Interrupted, null);
                 }
-                _text = string.Empty;
-                _cursor = 0;
-                _dismissedToken = null;
+                Clear();
             }
             else if (c == '\u0004' || (control && key.Key == ConsoleKey.D))
             {
@@ -238,10 +254,22 @@ public sealed class LineEditor
             }
             else if (key.Key == ConsoleKey.UpArrow || key.Key == ConsoleKey.DownArrow)
             {
-                if (_list is not { } list) continue;
                 int step = key.Key == ConsoleKey.UpArrow ? -1 : 1;
-                _highlight = (_highlight + step + list.Items.Count) % list.Items.Count;
-                ScrollToHighlight();
+                if (_list is { } list)
+                {
+                    _highlight = (_highlight + step + list.Items.Count) % list.Items.Count;
+                    ScrollToHighlight();
+                    Render();
+                    continue;
+                }
+                if (!Recall(step)) continue;
+                UpdateList();
+                // A recalled entry opens no list, so the next ↑/↓ goes on through history; the first edit brings it back.
+                if (_list is not null)
+                {
+                    _dismissedToken = _listToken;
+                    _list = null;
+                }
                 Render();
                 continue;
             }
@@ -339,9 +367,7 @@ public sealed class LineEditor
         else if (c == '\u0003' || (control && key.Key == ConsoleKey.C))
         {
             // The way out when the end marker never arrives.
-            _text = string.Empty;
-            _cursor = 0;
-            _dismissedToken = null;
+            Clear();
         }
         else
         {
@@ -364,6 +390,33 @@ public sealed class LineEditor
         _pasting = false;
         _paste.Clear();
         return false;
+    }
+
+    /// <summary>Clears the line (Ctrl+C) and leaves history navigation, so the next ↑ shows the newest entry.</summary>
+    private void Clear()
+    {
+        _text = string.Empty;
+        _cursor = 0;
+        _dismissedToken = null;
+        _historyIndex = _history.Count;
+        _draft = string.Empty;
+    }
+
+    /// <summary>
+    /// Moves one history entry older (<paramref name="step"/> -1) or newer (1), the draft being the newest. Shows the
+    /// entry with the cursor at its end; the first move away from the draft saves it. False, with nothing changed,
+    /// at the oldest entry or the draft.
+    /// </summary>
+    private bool Recall(int step)
+    {
+        int index = _historyIndex + step;
+        if (index < 0 || index > _history.Count) return false;
+        if (_historyIndex == _history.Count) _draft = _text;
+        _historyIndex = index;
+        _text = index == _history.Count ? _draft : _history[index];
+        _cursor = _text.Length;
+        _dismissedToken = null;
+        return true;
     }
 
     /// <summary>

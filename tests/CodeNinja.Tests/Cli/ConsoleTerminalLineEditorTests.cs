@@ -8,6 +8,8 @@ public sealed class ConsoleTerminalLineEditorTests
     private static readonly ConsoleKeyInfo CtrlC = new('\u0003', ConsoleKey.C, false, false, true);
     private static readonly ConsoleKeyInfo CtrlD = new('\u0004', ConsoleKey.D, false, false, true);
     private static readonly ConsoleKeyInfo Esc = new('\u001b', ConsoleKey.Escape, false, false, false);
+    private static readonly ConsoleKeyInfo Up = new('\0', ConsoleKey.UpArrow, false, false, false);
+    private static readonly ConsoleKeyInfo Down = new('\0', ConsoleKey.DownArrow, false, false, false);
 
     private const string PasteOn = "\u001b[?2004h";
     private const string PasteOff = "\u001b[?2004l";
@@ -59,6 +61,78 @@ public sealed class ConsoleTerminalLineEditorTests
         Assert.Equal("cd", terminal.ReadLine());
         Assert.Equal(2, source.Prompts);
         Assert.Empty(exits);
+    }
+
+    /// <summary>Reads <paramref name="count"/> lines of <paramref name="terminal"/>, each after a <c>&gt; </c> prompt.</summary>
+    private static List<string?> ReadLines(ConsoleTerminal terminal, int count)
+    {
+        var lines = new List<string?>();
+        for (int i = 0; i < count; i++)
+        {
+            terminal.Write("> ");
+            lines.Add(terminal.ReadLine());
+            terminal.WriteLine();
+        }
+        return lines;
+    }
+
+    [Fact]
+    public void ALineSubmittedOnOneReadIsRecalledOnTheNext()
+    {
+        var output = new StringWriter();
+        var exits = new List<int>();
+        using var terminal = Terminal(
+            new Keys("first", Enter, "second", Enter, Up, Up, Enter, Up, Up, "!", Enter, Up, Up, Up, Down, Enter), output, exits);
+        // The history after each read: first, second | …, first | …, second! | the last read moves over it and back.
+        Assert.Equal(["first", "second", "first", "second!", "first"], ReadLines(terminal, 5));
+        Assert.Contains("> first\u001b[K", output.ToString());
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void BlankAndRepeatedSubmissionsAreNotRecorded()
+    {
+        var exits = new List<int>();
+        using var terminal = Terminal(
+            new Keys("a", Enter, Enter, "  ", Enter, "b", Enter, "b", Enter, Up, Up, Enter, Up, Up, Up, Enter), new StringWriter(), exits);
+        // The history is a, b: ↑ twice from the draft is a (the second b was not kept). That submit makes it a, b, a,
+        // and ↑ three times is the oldest a.
+        Assert.Equal(["a", "", "  ", "b", "b", "a", "a"], ReadLines(terminal, 7));
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void ACtrlCClearedLineIsNotRecorded()
+    {
+        var exits = new List<int>();
+        using var terminal = Terminal(new Keys("a", Enter, "typed", CtrlC, "b", Enter, Up, Up, Up, Enter), new StringWriter(), exits);
+        Assert.Equal(["a", "b", "a"], ReadLines(terminal, 3));
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void APastedBlockIsRecalledWithItsLineBreaks()
+    {
+        var output = new StringWriter();
+        var exits = new List<string>();
+        using var terminal = PasteTerminal(new Keys(Esc, "[200~a\rb", Esc, "[201~", Enter, Up, Enter), output, exits);
+        Assert.Equal(["a\nb"], ReadLines(terminal, 1));
+        int pasted = output.ToString().Length;
+        Assert.Equal(["a\nb"], ReadLines(terminal, 1));
+        Assert.Contains("> a↵b", output.ToString()[pasted..]);
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void ThePlainReaderHasNoHistory()
+    {
+        var output = new StringWriter();
+        using var terminal = new ConsoleTerminal(new StringReader("a\n\u001b[A\n"), output, new StringWriter(),
+            onExit: _ => { }, width: 80);
+        Assert.Equal("a", terminal.ReadLine());
+        Assert.Equal("\u001b[A", terminal.ReadLine());
+        Assert.Null(terminal.ReadLine());
+        Assert.Equal("", output.ToString());
     }
 
     [Fact]

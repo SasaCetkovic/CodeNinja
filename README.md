@@ -51,11 +51,20 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | Backspace, Delete | Delete before or at the cursor. |
 | ←, →, Home, End, Ctrl+A, Ctrl+E | Move the cursor. |
 | Enter | Submit the line. |
+| ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
 | Ctrl+D | End the session, on an empty line. |
 | Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
 
 ← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
 sequence such as 👨‍👩‍👧, counts as one.
+
+↑ recalls the inputs submitted in this session, newest first, whatever is typed; the typed text is kept as a draft that
+↓ returns to. A recalled input is edited and submitted like typed text, but moving to another entry drops those edits
+(only the draft is kept), and a pasted block comes back with its line breaks (shown as `↵`). A recalled command opens
+no suggestion list until you edit it, so ↑ keeps walking the history. Every non-blank input is kept, the answers to the
+plan and handoff offers included, except one equal to the input just before it; the history is empty at every start,
+`--resume` included, and nothing is written to disk. Ctrl+C clears the line and the next ↑ starts again from the
+newest input.
 
 Pasting a block of several lines keeps it as one prompt. While the line editor reads, it turns on the terminal's
 bracketed paste, so it can tell a paste from typing: the pasted text, line breaks included, is inserted at the cursor

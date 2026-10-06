@@ -20,7 +20,8 @@ public interface ITerminal : ITurnTerminal
     int Width { get; }
 
     /// <summary>
-    /// Reads a line from the user input stream (null on EOF/Ctrl+D).
+    /// Reads a line from the user input stream (null on EOF/Ctrl+D). An interactive terminal may let ↑/↓ recall this
+    /// terminal's earlier submissions; a non-interactive one keeps none.
     /// </summary>
     string? ReadLine();
 

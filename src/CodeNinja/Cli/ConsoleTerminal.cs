@@ -10,7 +10,9 @@ namespace CodeNinja.Cli;
 /// activity never continues a line of streamed text.
 /// On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine"/>
 /// reads with a <see cref="LineEditor"/> offering <see cref="Suggestions"/>; there, Ctrl+C at the prompt is a key (it
-/// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line.
+/// clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line. The editor recalls the
+/// lines submitted through this terminal with ↑/↓: every non-blank submission is kept, a line equal to the previous
+/// entry once, in memory only for the life of this terminal (the answers to the plan and handoff offers included).
 /// While the line editor reads, bracketed paste is on (<c>ESC[?2004h</c>), so a pasted block stays one line; it is
 /// switched off (<c>ESC[?2004l</c>) when the read ends on any path, and, if the process ends during a read, by a
 /// process-exit handler (exit, SIGINT) or by SIGTERM and SIGHUP handlers, which leave the signal's default action (ending
@@ -26,6 +28,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly Func<ConsoleKeyInfo>? _readKey;
     // Whether a key can be read without waiting; null when the line editor does not take bracketed paste.
     private readonly Func<bool>? _keyAvailable;
+    // The lines the line editor recalls with ↑/↓, oldest first: the non-blank submissions of this process.
+    private readonly List<string> _history = [];
     // Whether bracketed paste is on now, so the process-exit and signal handlers switch it off.
     private volatile bool _pasteModeOn;
     // On a real console, the SIGTERM and SIGHUP handlers; null where registration failed.
@@ -260,14 +264,15 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// <summary>
     /// Reads the line with a <see cref="LineEditor"/> after the prompt already on the current line. Ctrl+C reaches the
     /// editor as a key while it reads; on an empty line it exits with code 1, as Ctrl+C at the prompt always has.
-    /// Bracketed paste, when taken, is on only during the read: it is switched off before that exit.
+    /// Bracketed paste, when taken, is on only during the read: it is switched off before that exit. A submitted line
+    /// joins the history the next read recalls, unless it is blank or equal to the last entry.
     /// </summary>
     private string? ReadEditedLine()
     {
         string prompt;
         lock (_writeLock) prompt = _currentLine;
         var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(intercept: true)), WriteEditorOutput, () => Width,
-            Suggestions, _keyAvailable);
+            Suggestions, _keyAvailable, _history);
 
         bool treatControlCAsInput = false;
         if (_isRealConsole)
@@ -308,6 +313,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
         if (result.Outcome == LineEditorOutcome.Interrupted)
         {
             _onExit(1);
+        }
+        if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line)
+            && (_history.Count == 0 || _history[^1] != line))
+        {
+            _history.Add(line);
         }
         return result.Line;
     }

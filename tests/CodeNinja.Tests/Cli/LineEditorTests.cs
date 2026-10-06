@@ -49,7 +49,9 @@ public sealed class LineEditorTests : IDisposable
 
         /// <param name="keyAvailable">Whether the editor gets a key-availability check (true while a key is queued and
         /// no <see cref="Idle.Gap"/> comes before it), so it takes bracketed paste.</param>
-        public Run(ISuggestionSource? source, IEnumerable<object> keys, bool keyAvailable = false)
+        /// <param name="history">The lines ↑ and ↓ recall, oldest first.</param>
+        public Run(ISuggestionSource? source, IEnumerable<object> keys, bool keyAvailable = false,
+            IReadOnlyList<string>? history = null)
         {
             static IEnumerable<object> Flatten(IEnumerable<object> items) =>
                 items.SelectMany(item => item is object[] nested ? Flatten(nested) : [item]);
@@ -80,7 +82,7 @@ public sealed class LineEditorTests : IDisposable
                 OnKey?.Invoke(++read);
                 return _keys.Dequeue().Key;
             }, text => Output.Append(text), () => Width, source,
-                keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null);
+                keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null, history);
         }
 
         public (LineEditorOutcome Outcome, string? Line) Read(string prompt = "> ") => Editor.ReadLine(prompt);
@@ -97,6 +99,10 @@ public sealed class LineEditorTests : IDisposable
 
     /// <summary>Keys for an editor that takes bracketed paste.</summary>
     private static Run PasteKeys(ISuggestionSource? source, params object[] keys) => new(source, keys, keyAvailable: true);
+
+    /// <summary>Keys for an editor recalling <paramref name="history"/> (oldest first).</summary>
+    private static Run HistoryKeys(IReadOnlyList<string> history, ISuggestionSource? source, params object[] keys) =>
+        new(source, keys, history: history);
 
     private static readonly object[] PasteStart = [Esc, "[200~"];
     private static readonly object[] PasteEnd = [Esc, "[201~"];
@@ -396,6 +402,153 @@ public sealed class LineEditorTests : IDisposable
 
         // With the list hidden, Enter submits and Tab does nothing.
         Assert.Equal("/", Keys(Suggestions(), "/", Esc, Tab, Enter).Read().Line);
+    }
+
+    private static readonly string[] History = ["a", "b"];
+
+    [Fact]
+    public void UpRecallsTheNewestEntryThenOlderOnesAndStaysAtTheOldest()
+    {
+        var newest = HistoryKeys(History, null, Up).Pause();
+        Assert.Equal(("b", 1), (newest.Text, newest.Cursor));
+        Assert.Equal("a", HistoryKeys(History, null, Up, Up).Pause().Text);
+
+        var twice = HistoryKeys(History, null, Up, Up);
+        var thrice = HistoryKeys(History, null, Up, Up, Up);
+        Assert.Equal("a", thrice.Pause().Text);
+        twice.Pause();
+        // The ↑ at the oldest entry redraws nothing.
+        Assert.Equal(twice.Output.ToString(), thrice.Output.ToString());
+    }
+
+    [Fact]
+    public void DownReturnsToTheDraftWithTheCursorAtItsEnd()
+    {
+        Assert.Equal("b", HistoryKeys(History, null, "dra", Up).Pause().Text);
+        var back = HistoryKeys(History, null, "dra", Up, Down).Pause();
+        Assert.Equal(("dra", 3), (back.Text, back.Cursor));
+        Assert.Equal("dra", HistoryKeys(History, null, "dra", Up, Up, Down, Down).Pause().Text);
+    }
+
+    [Fact]
+    public void DownWithNothingNewerChangesNothingAndRedrawsNothing()
+    {
+        var empty = HistoryKeys(History, null, Down);
+        empty.Pause();
+        Assert.Equal("", empty.Output.ToString());
+
+        var typed = HistoryKeys(History, null, "x");
+        var typedThenDown = HistoryKeys(History, null, "x", Down);
+        typed.Pause();
+        Assert.Equal(("x", 1), (typedThenDown.Pause().Text, typedThenDown.Editor.Cursor));
+        Assert.Equal(typed.Output.ToString(), typedThenDown.Output.ToString());
+    }
+
+    [Fact]
+    public void WithNoHistoryTheArrowsChangeNothing()
+    {
+        var plain = Keys(null, "ab");
+        var arrows = Keys(null, "ab", Up, Down, Up);
+        plain.Pause();
+        Assert.Equal(("ab", 2), (arrows.Pause().Text, arrows.Editor.Cursor));
+        Assert.Equal(plain.Output.ToString(), arrows.Output.ToString());
+    }
+
+    [Fact]
+    public void ARecalledEntryIsEditedAndSubmittedLikeTypedText()
+    {
+        Assert.Equal((LineEditorOutcome.Submitted, "b2"), HistoryKeys(History, null, Up, "2", Enter).Read());
+        Assert.Equal("Xb", HistoryKeys(History, null, Up, Left, "X", Enter).Read().Line);
+        Assert.Equal("", HistoryKeys(History, null, Up, Backspace, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void MovingAwayFromAnEditedEntryAndBackShowsItAsSubmitted()
+    {
+        Assert.Equal("b", HistoryKeys(History, null, Up, "2", Up, Down).Pause().Text);
+        Assert.Equal("a", HistoryKeys(History, null, Up, Up, "1", Down, Up).Pause().Text);
+    }
+
+    [Fact]
+    public void WithTheListOpenTheArrowsMoveTheHighlightAndEscThenUpRecalls()
+    {
+        var open = HistoryKeys(History, Suggestions(), "/", Up).Pause();
+        Assert.Equal("/", open.Text);
+        Assert.NotNull(open.List);
+        Assert.Equal(open.List!.Items.Count - 1, open.Highlight);
+
+        var recalled = HistoryKeys(History, Suggestions(), "/", Esc, Up).Pause();
+        Assert.Equal("b", recalled.Text);
+        Assert.Null(recalled.List);
+    }
+
+    [Fact]
+    public void ARecalledCommandOpensNoListUntilItIsEdited()
+    {
+        string[] history = ["a", "/pro"];
+        var recalled = HistoryKeys(history, Suggestions(), Up).Pause();
+        Assert.Equal("/pro", recalled.Text);
+        Assert.Null(recalled.List);
+
+        // ↑ goes on through history instead of moving a list highlight.
+        Assert.Equal("a", HistoryKeys(history, Suggestions(), Up, Up).Pause().Text);
+
+        var edited = HistoryKeys(history, Suggestions(), Up, "f").Pause();
+        Assert.Equal("/prof", edited.Text);
+        Assert.Equal(["/profile"], edited.List!.Items.Select(i => i.Item));
+    }
+
+    [Fact]
+    public void TheDraftIsSavedAgainAfterARoundTrip()
+    {
+        Assert.Equal("draft", HistoryKeys(History, null, "dra", Up, Down, "ft", Up, Down).Pause().Text);
+        // Typed text equal to the newest entry is still the draft.
+        var same = HistoryKeys(History, null, "b", Up).Pause();
+        Assert.Equal(("b", 1), (same.Text, same.Cursor));
+        Assert.Equal("b", HistoryKeys(History, null, "b", Up, Down).Pause().Text);
+        Assert.Equal("a", HistoryKeys(History, null, "b", Up, Up).Pause().Text);
+    }
+
+    [Fact]
+    public void ARecalledMultiLineEntryShowsArrowsOpensNoListAndSubmitsItsLineBreaks()
+    {
+        var run = HistoryKeys(["x\ny"], Suggestions(), Up);
+        var editor = run.Pause();
+        Assert.Equal("x\ny", editor.Text);
+        Assert.Null(editor.List);
+        Assert.Equal("x↵y", LastRow(run.Output.ToString()));
+        Assert.Equal("x\ny", HistoryKeys(["x\ny"], Suggestions(), Up, Enter).Read().Line);
+    }
+
+    [Fact]
+    public void ARecalledEntryIsShownByTheRowsRulesAndSubmittedAsItIs()
+    {
+        var run = HistoryKeys(["a\u202eb\tc"], null, Up, Enter);
+        Assert.Equal("a\u202eb\tc", run.Read().Line);
+        Assert.Equal("a_b c", LastRow(run.Output.ToString()));
+    }
+
+    [Fact]
+    public void CtrlCClearsARecalledEntryAndTheNextUpShowsTheNewest()
+    {
+        var cleared = HistoryKeys(History, null, Up, Up, CtrlC).Pause();
+        Assert.Equal("", cleared.Text);
+        Assert.Equal("b", HistoryKeys(History, null, Up, Up, CtrlC, Up).Pause().Text);
+        // The draft went with the line.
+        Assert.Equal("", HistoryKeys(History, null, "dra", Up, CtrlC, Up, Down).Pause().Text);
+        // Ctrl+C inside a paste clears the line the same way.
+        Assert.Equal("b", new Run(null, [Up, Up, PasteStart, "abc", CtrlC, Up], keyAvailable: true, history: History).Pause().Text);
+    }
+
+    [Fact]
+    public void EachReadStartsAtTheNewestEntryOfTheHistoryAsItIsThen()
+    {
+        var history = new List<string> { "a", "b" };
+        var run = HistoryKeys(history, null, Up, Enter, Up, Enter, Up, Up, Enter);
+        Assert.Equal("b", run.Read().Line);
+        history.Add("c");
+        Assert.Equal("c", run.Read().Line);
+        Assert.Equal("b", run.Read().Line);
     }
 
     [Fact]
