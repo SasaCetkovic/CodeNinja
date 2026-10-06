@@ -207,7 +207,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         var route = Assert.Single(jev.Requests, r => r.Questions.Any(q => q.Id == "profile"));
         var choice = Assert.IsType<ChoiceQuestion>(route.Questions.Single(q => q.Id == "profile"));
         Assert.Equal(offered ? ["parent", "cheap", ChatGpt] : ["parent", "cheap"], choice.Options.Keys);
-        if (offered) Assert.Equal("model gpt-6.1-sol, default reasoning effort low", choice.Options[ChatGpt]);
+        if (offered) Assert.Equal("model gpt-6.1-sol, default reasoning effort high", choice.Options[ChatGpt]);
 
         // The child runs on the routed profile when it was offered, and on the parent's otherwise.
         Assert.Equal(offered ? "gpt-6.1-sol" : "parent-model", handler.Requests[1].GetProperty("model").GetString());

@@ -152,7 +152,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
                 "      Provider Auth: chatgpt",
                 "      Needs: codeninja login chatgpt",
                 "      Protocol: responses",
-                "      Reasoning Effort: low",
+                "      Reasoning Effort: high",
                 "      Prompt Variant: openai",
                 "      Edit Format: searchReplace",
                 "      Context Window: 272000",

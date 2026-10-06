@@ -559,7 +559,7 @@ public sealed class ReplResponsesTests : IDisposable
 
         var body = request.Json();
         Assert.Equal("gpt-6.1-sol", body.GetProperty("model").GetString());
-        Assert.Equal("low", body.GetProperty("reasoning").GetProperty("effort").GetString());
+        Assert.Equal("high", body.GetProperty("reasoning").GetProperty("effort").GetString());
         Assert.False(body.TryGetProperty("temperature", out _));
         Assert.False(body.TryGetProperty("top_p", out _));
         Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim() + "\n\n", body.GetProperty("instructions").GetString());

@@ -150,7 +150,7 @@ public static class BuiltInProfiles
         // The ChatGPT subscription profile (no alias). Source: openai/codex main, commit
         // afb436df8b70bb5bc57b86d9a3e829968988cd21, codex-rs/models-manager/models.json, checked 2026-10-04:
         // gpt-6.1-sol has priority 1 (the default model), is available in every ChatGPT plan, and has
-        // context_window 272000 and default_reasoning_level "low". Codex sends no temperature or top_p, so the profile
+        // context_window 272000 and default_reasoning_level "high". Codex sends no temperature or top_p, so the profile
         // has no sampling. Unverified against the live service: see docs/model-profiles.md.
         profiles[ChatGptGpt61Sol] = new Profile(
             ModelId: "gpt-6.1-sol",
