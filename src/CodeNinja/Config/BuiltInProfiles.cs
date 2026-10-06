@@ -156,7 +156,7 @@ public static class BuiltInProfiles
             ModelId: "gpt-6.1-sol",
             Provider: new ProviderSettings(Endpoint: ChatGptEndpoint, Auth: ProviderSettings.ChatGptAuth),
             Protocol: Profile.ResponsesProtocol,
-            ReasoningEffort: "low",
+            ReasoningEffort: "high",
             PromptVariant: "openai",
             EditFormat: EditFormats.SearchReplace,
             ContextWindow: 272_000,
