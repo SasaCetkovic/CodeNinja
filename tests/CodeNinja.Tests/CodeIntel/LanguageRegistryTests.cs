@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Tests.CodeIntel;
@@ -137,6 +138,11 @@ public class LanguageRegistryTests
     public void VendoredProvenanceAndTypeScriptCompositionMatchPinnedSources()
     {
         var root = RepositoryRoot();
+        var project = XDocument.Load(Path.Combine(root, "src/CodeNinja/CodeNinja.csproj"));
+        var binding = Assert.Single(project.Descendants("PackageReference"),
+            p => (string?)p.Attribute("Include") == "TreeSitter.DotNet");
+        var bindingVersion = (string?)binding.Attribute("Version");
+        Assert.False(string.IsNullOrWhiteSpace(bindingVersion));
         var queries = Path.Combine(root, "src/CodeNinja/CodeIntel/Queries");
         var expected = new Dictionary<string, string>
         {
@@ -151,6 +157,7 @@ public class LanguageRegistryTests
         {
             using var provenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(queries, name, "provenance.json")));
             Assert.Equal("1.3.0", provenance.RootElement.GetProperty("bindingVersion").GetString());
+            Assert.Equal(bindingVersion, provenance.RootElement.GetProperty("bindingVersion").GetString());
             Assert.Equal("8cae484bc033dac6e492ed15166877f3d784850f", provenance.RootElement.GetProperty("bindingCommit").GetString());
             var sources = provenance.RootElement.GetProperty("sources").EnumerateArray().ToList();
             Assert.Equal(name == "typescript" ? 2 : 1, sources.Count);

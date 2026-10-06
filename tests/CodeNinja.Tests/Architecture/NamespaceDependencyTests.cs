@@ -87,15 +87,6 @@ public class NamespaceDependencyTests
     // composition root may reference Prompts) are pinned with synthetic edges, so a widened Allowed entry fails even
     // while the product code happens not to contain that edge.
     [Fact]
-    public void Violations_FlagsPromptsToConfig()
-    {
-        var violations = Violations([new TypeReference(typeof(global::CodeNinja.Prompts.PromptVariants), typeof(global::CodeNinja.Config.Settings), "body")]);
-
-        var violation = Assert.Single(violations);
-        Assert.StartsWith("Prompts -> Config (", violation, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Violations_FlagsPromptsToAnyComponent_AndNonOwnersToPrompts()
     {
         var prompts = typeof(global::CodeNinja.Prompts.PromptVariants);
