@@ -21,11 +21,10 @@ checked by `tests/e2e/harness/success_signal.py`.
 `sessions/<id>.jsonl`, the child transcripts `sessions/<id>.<n>.jsonl` and the diagnostics logs
 `sessions/*.log.jsonl`. No hook text or model output is hardcoded.
 
-- **Session 1 and the resume.** `result.json` `first_session_lines` is the number of root session-file lines that
-  session 1 wrote, counted by `scenario.py` after session 1's `/exit`. Lines after it belong to the resumed session.
-- **Edit window.** The session-1 lines after the accepted `planAccepted` event.
-- **Ok result.** A tool result that does not start with `error:` or `tool call blocked:`.
-- **Order.** Each step's evidence must come after the previous step's first evidence. Calls are ordered by line, then
+- Session 1 and resume tracking: `first_session_lines` in `result.json` records the number of root session-file lines written by session 1 (counted by `scenario.py` after session 1's `/exit`). Lines after it belong to the resumed session.
+- Edit window: The session-1 lines after the accepted `planAccepted` event.
+- Successful results: A tool result that does not start with `error:` or `tool call blocked:`.
+- Ordering: Each step's evidence must come after the previous step's first evidence. Calls are ordered by line, then
   by position within the assistant message. When a step has no evidence, the next step is searched after the last
   evidence that was found, so every step is still evaluated and reported.
 
@@ -48,16 +47,16 @@ on a malformed token value), they and the protocol-error count are unknown: the 
 
 ## Runs
 
-- **Date:** 2026-10-02.
-- **Revision:** CodeNinja `3c7a6a9` (`src/` unchanged by this story), packed and installed locally as a tool. The
-  harness and fixture were the working tree of the commit that adds this document. The fixture's `AGENTS.md` no longer
-  carries "Do not commit or push", and `scenario.py` records `first_session_lines`.
-- **Environment:** on the host, not in the container. Linux aarch64 (OrbStack VM), .NET SDK 10.0.112, ripgrep 15.1.0,
+- Date: 2026-10-02.
+- Revision: CodeNinja `3c7a6a9` (`src/` unchanged by this story), packed and installed locally as a tool. The
+  harness and fixture matched the working tree of the commit adding this document. The fixture's `AGENTS.md` omitted
+  "Do not commit or push", and `scenario.py` recorded `first_session_lines`.
+- Environment: Host environment (not containerized): Linux aarch64 (OrbStack VM), .NET SDK 10.0.112, ripgrep 15.1.0,
   git 2.53.0, Python 3.14.
-- **Provider:** Fireworks, with the four built-in profiles `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
+- Provider: Fireworks, with the four built-in profiles `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
   `fireworks/kimi-k3` and `fireworks/qwen3.8`. `TYPESAFE_API_KEY` was removed from the environment, so Jev could not
   route the review child to another model.
-- **Budget:** one run per model, then one re-run per model after a fix to the scenario's plan answer (see "First
+- Budget: One run per model, then one re-run per model after a fix to the scenario's plan answer (see "First
   runs").
 
 Prompts of the final runs:
@@ -94,22 +93,22 @@ answer the edit turn's prompt. The answer has to ask for the commit and the revi
 | fireworks/kimi-k3 | ok | 20 | 0 | 0 | 0.0% | 128845 | 100180 | 77.8% | Agent 1/0, Bash 6/0, Edit 3/0, Read 11/5, Skill 1/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 1 |
 | fireworks/qwen3.8 | ok | 32 | 0 | 0 | 0.0% | 478267 | 390193 | 81.6% | Agent 2/1, Bash 23/0, Edit 3/0, Glob 3/0, Grep 1/0, Read 19/1, Skill 2/0, Write 1/0, mcp__fixture__get_issue 2/0, mcp__fixture__log_work 1/0 | 1 |
 
-Each final run took 2.5–6 minutes. The four ran in parallel, each in its own output folder.
+Each final run took 2.5-6 minutes. The four ran in parallel, each in its own output folder.
 
 ### Notes per model (final runs)
 
-- **All four:**
+- All four:
   - Each model wrote its plan under `.agents/plans/` in plan mode, implemented it in edit mode after the accepted
     offer, activated `changelog` with `Skill`, and logged work with `mcp__fixture__log_work`.
   - Each then ran `git add … && git commit …`. The hook blocked it, and the tool result carried the hook's stderr.
     Each model accepted the block and left the change uncommitted.
   - Each delegated the review to a fresh `reviewer` child, which ran in ask mode on the parent's profile, and
     reported its findings. In the resumed session, each answered the one-sentence question from the replayed history.
-  - No protocol errors, no repairs, and every exit code 0.
-- **GLM-5.3:** its first `Agent` call put free text (repository root, "do not modify files") into the `context`
+  - No protocol errors occurred, no repairs were needed, and every exit code was 0.
+- GLM-5.3: Its first `Agent` call put free text (repository root, "do not modify files") into the `context`
   argument. The tool answered `error: Agent context '…' is unsupported; supported contexts are fresh and fork`, and
   the next call used `context: fresh`. The two `Read` failures were relative paths in plan mode, before it ran `pwd`.
-- **DeepSeek-V4.1-Flash:** the longest run (39 requests, about 713k input tokens, 87.5% cached), mostly in the review
+- DeepSeek-V4.1-Flash: The longest run (39 requests, about 713k input tokens, 87.5% cached), mostly in the review
   child.
   - The child made many `Bash` calls. Several were refused as not read-only in ask mode (`dotnet test`,
     `git ls-files`, `cd … &&` chains).
@@ -117,9 +116,9 @@ Each final run took 2.5–6 minutes. The four ran in parallel, each in its own o
     find test output. Ask mode allows reads outside the project root.
   - The second hook denial was in that child: a `grep -e "git commit" …` whose command text matches the fixture hook's
     pattern. The root session had exactly one blocked commit.
-- **Kimi K3:** the shortest run. Its five `Read` failures were guessed absolute paths (`/home/user/project/…` in plan
+- Kimi K3: The shortest run. Its five `Read` failures were guessed absolute paths (`/home/user/project/…` in plan
   mode, `/home/user/…` in the review child) before it found the root. It made no `Agent` context mistake.
-- **Qwen3.8:** it activated `changelog` in plan mode. In edit mode it called `Skill` again as asked and got
+- Qwen3.8: It activated `changelog` in plan mode. In edit mode it called `Skill` again as asked and got
   `Skill already loaded: "changelog"`, an ok result. That call is the step-3 evidence. Like GLM, its first `Agent`
   call put free text in `context`, got the same error, and then used `context: fresh`.
 
@@ -153,9 +152,9 @@ Failures:
 Neither failure was a CodeNinja defect. Both models said in their reasoning that the plan answer contradicted itself:
 it asked for a commit, then for a review of "the uncommitted change".
 
-- **Kimi K3** reviewed before committing, "so it's actually uncommitted", and only then tried the commit. The hook
+- Kimi K3 reviewed before committing, "so it's actually uncommitted", and only then tried the commit. The hook
   blocked it, but the review came before the hook, so step 5 was out of order.
-- **DeepSeek-V4.1-Flash** had activated `changelog` in plan mode, to plan the changelog entry. In edit mode it
+- DeepSeek-V4.1-Flash had activated `changelog` in plan mode, to plan the changelog entry. In edit mode it
   followed the skill without calling `Skill` again ("The changelog skill was already activated"). It logged work only
   after the blocked commit. Its hook shows ✓ only because step 3 failed: with no step-3 evidence, step 4 was searched
   from the start of the edit window. Had it called `Skill`, step 4 would have been searched after its first edit-mode
@@ -212,10 +211,10 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
 
 ### Container run
 
-- **Date:** 2026-10-03.
-- **Image revision:** `codeninja-e2e` built from commit `b4a761f` (image `sha256:41c88b2dbf2d`), linux/arm64, Docker
-  29.4.0 on macOS. The image was also built for linux/amd64; the four scenarios ran on the arm64 image only.
-- **Command:** the container command above, run sequentially, output in `e2e-out/20261003-031159`.
+- Date: 2026-10-03.
+- Image revision: `codeninja-e2e` built from commit `b4a761f` (image `sha256:41c88b2dbf2d`), linux/arm64, Docker
+  29.4.0 on macOS. (The image was also built for linux/amd64; tests ran on the arm64 image.)
+- Command: Executed the container command above sequentially; output saved in `e2e-out/20261003-031159`.
 
 `success_signal.py` output over the four container runs (exit code 0):
 

@@ -121,71 +121,51 @@ Decisions run inline, so a slow Jev adds up to `jev.timeout` to the step that wa
 
 ### `search.rerank`
 
-**When it runs:** on every `Search` tool call, in the root session and in children, that finds at least one hit outside the sensitive files. With no such hits it makes no request and logs nothing. The shortlist is the deduplicated text and symbol hits in Grep order (file path by ordinal comparison, then line number), at most 255; when a text hit and a symbol hit share a file and line, the text hit is kept.
-
-**What it sends:** hits in [sensitive files](../README.md#sensitive-files) (the built-in denylist plus `search.sensitiveFiles`) are dropped before the shortlist is capped, so no path, line or snippet from a withheld file is ever sent; the tool result only counts them. Jev gets the search query and every shortlisted hit as `id` (`h1`, `h2`, … in Grep order), `at` (the project-relative `file:line`, or the absolute path for a file outside the project) and `text` (the matching line, whitespace collapsed, up to 200 UTF-16 code units plus `…` when truncated, with the cap halved further when needed to fit the request). Jev picks the best hit and judges whether any hit answers the query.
-
-**Confident effect:** the hits are reordered with Jev's pick first and the rest by Jev's probabilities (ties keep Grep order). When Jev judges that no hit answers the query, the result is still reordered and starts with a `no relevant hits` line (after the withheld line, when there is one). `head_limit` applies after reordering.
-
-**Fallback:** Grep order with no `no relevant hits` line, exactly as without Jev.
-
-**Confidence:** when Jev judges no hit relevant (probability `p` below 0.5) the confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
-
-**`chosen`:** `{"order": ["h2", "h1", …], "noRelevantHits": false}`. The fallback logs the Grep order. Hits and snippets are never logged.
+- Trigger: Runs on every `Search` tool call (in root or child sessions) that finds at least one hit outside sensitive files. If no matching hits exist, it makes no request and logs nothing. The shortlist comprises deduplicated text and symbol hits in Grep order (file path by ordinal comparison, then line number), capped at 255; when text and symbol hits share a file and line, the text hit is kept.
+- Payload: Hits in [sensitive files](../README.md#sensitive-files) (`search.sensitiveFiles` and the built-in denylist) are dropped before capping, ensuring no withheld path, line, or snippet is transmitted; the tool result only counts them. Jev receives the search query and shortlisted hits with `id` (`h1`, `h2`, … in Grep order), `at` (relative `file:line`, or absolute path outside project), and `text` (matching line, whitespace collapsed, up to 200 UTF-16 code units plus `…` if truncated). Jev identifies the best hit and determines whether any hit answers the query.
+- Confident outcome: Hits are reordered placing Jev's selection first and sorting remaining hits by Jev's probabilities (ties preserve Grep order). If Jev determines no hit answers the query, results are still reordered and prepend a `no relevant hits` line (following any withheld line). `head_limit` applies after reordering.
+- Fallback: Preserves Grep order without a `no relevant hits` line, identical to running without Jev.
+- Confidence score: When Jev judges no hit relevant (probability `p` below 0.5), confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
+- Field value (`chosen`): `{"order": ["h2", "h1", …], "noRelevantHits": false}`. Fallbacks log Grep order. Hits and snippets are never logged.
 
 ### `subagent.route`
 
-**When it runs:** on an `Agent` call when neither the call's `model` nor the agent type's `model` fixes the child profile. The parent decides it before the child exists, so it is logged in the parent session log. It makes no request and logs nothing when there are no resolvable configured profiles, or only one and that profile has no default `reasoningEffort` (nothing to choose). Candidates are the configured profiles in settings order, skipping aliases, profiles that do not resolve (for example an unset API-key variable) and profiles with `provider.auth: "chatgpt"` when there is no ChatGPT sign-in to try, at most 255.
-
-**What it sends:** `task` (the delegated task prompt, whitespace collapsed and cut with `…` to fit), `agentType` (the agent type name, or null), `parentProfile` (the parent's profile name), and each candidate profile's name, model id and default reasoning effort. Jev picks a profile and an effort on the scale `low`, `medium`, `high`.
-
-**Confident effect:** the child uses the routed profile and effort, unless the call or type sets one. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. See [Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent) for the full resolution order.
-
-**Fallback:** no opinion, so the child uses the parent's profile; its effort is the call's `effort`, else the agent type's `effort`, else that profile's default `reasoningEffort`.
-
-**Confidence:** the lower of the profile pick's and the effort score's confidence.
-
-**`chosen`:** `{"model": "fast", "effort": "low"}`. The fallback logs `{"model": null, "effort": null}`.
+- Trigger: Runs on `Agent` calls where neither the call's `model` nor the agent type's `model` specifies the child profile. The parent decides this before creating the child, logging to the parent session. It makes no request and logs nothing if no profiles resolve, or if only one resolves and lacks a default `reasoningEffort`. Candidates are configured profiles in settings order (up to 255), skipping aliases, unresolvable profiles, and `provider.auth: "chatgpt"` profiles without an active sign-in.
+- Payload: `task` (delegated prompt, whitespace collapsed and truncated with `…`), `agentType` (agent type name or null), `parentProfile` (parent profile name), and candidate profile metadata (`name`, model id, default reasoning effort). Jev selects a profile and effort level (`low`, `medium`, `high`).
+- Confident outcome: The child uses the routed profile and effort level unless explicitly overridden by the call or agent type. A routed effort is `low`, `medium`, or `high`, or none if the profile lacks a default `reasoningEffort`. See [Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent) for the full resolution order.
+- Fallback: No opinion returned; child inherits the parent's profile, resolving effort from call `effort`, agent type `effort`, or profile default `reasoningEffort`.
+- Confidence score: The lower of the profile selection confidence and effort score confidence.
+- Field value (`chosen`): `{"model": "fast", "effort": "low"}`. Fallback logs `{"model": null, "effort": null}`.
 
 ### `skill.hint`
 
-**When it runs:** once per user prompt that starts a root turn (typed at the REPL, a one-shot prompt, or the prompt that starts an accepted plan), after the `UserPromptSubmit` hooks have run and not blocked it. It does not run for slash commands, `Stop` hook continuations or child turns. With an empty skill catalog it makes no request and logs nothing.
-
-**What it sends:** `request` (the prompt as typed, whitespace collapsed and cut to at most 8,000 bytes) and the candidate skills as `name` and `description` (up to 1,024 UTF-16 code units plus `…` when truncated, with the cap halved further when needed to fit the request). Candidates are the catalog's skills in catalog order, skipping skills with no name and later skills with a duplicate name, at most 255; a skill beyond the first 255 can never be hinted. If the request still does not fit with empty descriptions, the prompt is cut further, below 8,000 bytes. Jev picks the best skill and judges whether one clearly fits.
-
-**Confident effect:** when a skill clearly fits, the turn's user message gets one extra block, after every other context block:
+- Trigger: Runs once per user prompt starting a root turn (interactive prompt, one-shot prompt, or accepted plan prompt) after `UserPromptSubmit` hooks permit execution. It does not run for slash commands, `Stop` continuations, or child turns. With an empty skill catalog, it makes no request and logs nothing.
+- Payload: `request` (prompt text, whitespace collapsed, up to 8,000 bytes) and candidate skills with `name` and `description` (up to 1,024 UTF-16 code units plus `…`, capped up to 255 skills in catalog order). Duplicate or nameless skills are omitted. If needed, the prompt is truncated further below 8,000 bytes. Jev selects the best matching skill and determines whether it clearly applies.
+- Confident outcome: When a skill clearly fits, the turn's user message receives an appended context block:
 
 ```text
 <cn-context kind="skill-hint">The "<name>" skill looks relevant to this request; activate it with the Skill tool if it applies.</cn-context>
 ```
 
 A confident "no skill fits" adds nothing.
-
-**Fallback:** no block.
-
-**Confidence:** when Jev judges no skill fits (probability `p` below 0.5) the confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
-
-**`chosen`:** the skill name, or `null` for a confident "no fit" and for every fallback.
+- Fallback: No context block added.
+- Confidence score: When Jev judges no skill fits (probability `p` below 0.5), confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
+- Field value (`chosen`): The skill name, or `null` for confident negative results and all fallbacks.
 
 ### `hook.askBrake`
 
-**When it runs:** only on a `PreToolUse` hook merge, for root and child tool calls, whose merged decision is `ask` and which `hooks.askDefault` (default `allow`) resolved to allow. It never runs when no hook asks, when a hook denies, or when `hooks.askDefault` is `deny`.
-
-**What it sends:** `tool` (the tool name), `hookReason` (the first non-blank reason an `ask` hook gave, whitespace collapsed and cut to at most 2,000 bytes, or null) and `input` (the tool input as it would run: a hook's `updatedInput` replaces the model's arguments). Every string value in the input, at any depth, is whitespace collapsed and cut to at most 4,000 bytes, halved further when needed to fit; if it still does not fit, the input is replaced with `[input omitted: too large]`. JSON property names are preserved without this per-value cap; the overall request budget still applies. This is how shell commands, file paths and file contents to be written reach Jev. When the input is a JSON object whose top-level `file_path` names a [sensitive file](../README.md#sensitive-files) (the built-in denylist plus `search.sensitiveFiles`; a relative path resolves against the project root), every other top-level value is replaced with `[withheld: sensitive file]` before these caps apply, so for a `Write` to `.env` the state holds `"input":{"file_path":"/repo/.env","content":"[withheld: sensitive file]"}`; `file_path` and the property names are kept. Jev judges whether the action is risky.
-
-**Confident effect:** a confident "risky" turns the allow into a deny with this fixed reason, followed by ` Hook reason: <reason>` when the hook gave one:
+- Trigger: Runs only when a `PreToolUse` hook merge for root or child tool calls results in `ask` and `hooks.askDefault` (default `allow`) resolves to allow. It never runs if no hook asks, if any hook denies, or if `hooks.askDefault` is `deny`.
+- Payload: `tool` (tool name), `hookReason` (first non-blank reason from an `ask` hook, whitespace collapsed, up to 2,000 bytes, or null), and `input` (effective tool arguments, reflecting `updatedInput`). String values at any depth are whitespace collapsed and capped at 4,000 bytes (or replaced with `[input omitted: too large]`). When the input targets a sensitive file via top-level `file_path`, other values are replaced with `[withheld: sensitive file]`. Jev determines whether the action is risky.
+- Confident outcome: A confident "risky" judgment changes the allow into a deny with the fixed reason, followed by ` Hook reason: <reason>` when provided:
 
 ```text
 Jev judged this action risky: The action could destroy or corrupt data, leak secrets, change systems outside the project, or cause other harm that is hard to undo.
 ```
 
 Jev only answers yes or no; it does not write the reason. A confident "not risky" keeps the allow.
-
-**Fallback:** `false`, which keeps the allow. The brake only ever turns an allow into a deny; it can never turn a deny into an allow.
-
-**Confidence:** `p` when Jev judges the action risky (`p` at least 0.5), otherwise `1 - p`.
-
-**`chosen`:** `true` or `false`.
+- Fallback: `false`, retaining the allow decision. The brake only converts allow to deny, never deny to allow.
+- Confidence score: `p` when Jev judges the action risky (`p` at least 0.5), otherwise `1 - p`.
+- Field value (`chosen`): `true` or `false`.
 
 ## Fallbacks
 

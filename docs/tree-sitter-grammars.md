@@ -58,8 +58,8 @@ CodeIntel. Scanner regression tests include both signature and body references.
 x64/arm64. The explicit runners are `ubuntu-24.04`, `ubuntu-24.04-arm`,
 `macos-15-intel` and `macos-15`, matching the
 [GitHub hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-The matrix is validation infrastructure; remote results are established when the
-workflow executes. Local native execution establishes only the local platform.
+The workflow matrix verifies all four target platforms on GitHub Actions;
+local native execution tests only the host platform.
 Each matrix job packs the tool and inspects all four target RIDs for the core and
 seven native grammar libraries, managed assemblies, six embedded queries, and
 license/provenance notices. The verifier resolves exact manifest resource names

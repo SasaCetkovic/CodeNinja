@@ -53,7 +53,7 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | ←, →, Home, End, Ctrl+A, Ctrl+E | Move the cursor. |
 | Enter | Submit the line. |
 | ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
-| Shift+Tab | Rotate the mode ask → plan → edit → ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
+| Shift+Tab | Rotate the mode ask -> plan -> edit -> ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`, starting from the text typed so far; the saved text is submitted. |
 | Ctrl+D | End the session, on an empty line. |
 | Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
@@ -61,34 +61,32 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 ← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
 sequence such as 👨‍👩‍👧, counts as one.
 
-↑ recalls the inputs submitted in this session, newest first, whatever is typed; the typed text is kept as a draft that
-↓ returns to. A recalled input is edited and submitted like typed text, but moving to another entry drops those edits
-(only the draft is kept), and a pasted block comes back with its line breaks (shown as `↵`). A recalled command opens
-no suggestion list until you edit it, so ↑ keeps walking the history. Every non-blank input is kept, the answers to the
-plan and handoff offers included, except one equal to the input just before it; the history is empty at every start,
-`--resume` included, and nothing is written to disk. Ctrl+C clears the line and the next ↑ starts again from the
-newest input.
+Press ↑ to recall inputs submitted in this session (newest first), regardless of what is currently typed; any in-progress
+typing is preserved as a draft that ↓ returns to. Recalled inputs can be edited and submitted like typed text, but moving
+to another entry drops those edits while retaining the draft. Pasted blocks return with their line breaks (displayed
+as `↵`). Recalled commands do not open a suggestion list until edited, allowing repeated ↑ presses to walk the history.
+Every non-blank input is kept, including answers to plan and handoff offers, deduplicating consecutive identical inputs.
+History starts empty on each run (including `--resume`) and is never written to disk. Pressing Ctrl+C clears the line,
+and the next ↑ starts again from the newest input.
 
-Pasting a block of several lines keeps it as one prompt. While the line editor reads, it turns on the terminal's
-bracketed paste, so it can tell a paste from typing: the pasted text, line breaks included, is inserted at the cursor
-and held until you press Enter, which sends it all as one prompt. A line break shows as `↵` and a tab as a space on
-the input row, and no suggestion list opens while the input holds a line break. Bracketed paste is switched off again
-whenever the line editor stops reading: when you submit, at Ctrl+D or Ctrl+C, and when CodeNinja exits. If the end of
-a paste never arrives, Ctrl+C ends it and clears the line. A terminal without bracketed paste ignores the switch; there
-each pasted line arrives as a line of its own, as before, and Ctrl+G is the way to write a multi-line prompt.
+When you paste multiple lines, the editor keeps them together as a single prompt. While reading input, it enables terminal
+bracketed paste to distinguish pasted text from typing: pasted text, including line breaks, is inserted at the cursor and
+held until you press Enter to send the full prompt. Line breaks appear as `↵` and tabs appear as spaces on the input row;
+suggestion lists do not open while the input contains a line break. Bracketed paste is disabled whenever the editor
+stops reading: upon submission, on Ctrl+D or Ctrl+C, and when CodeNinja exits. If a paste never terminates, press Ctrl+C
+to cancel it and clear the line. Terminals without bracketed paste ignore the switch and process each pasted line
+separately; use Ctrl+G to write multi-line prompts in those environments.
 
-Ctrl+G opens `$VISUAL`, or else `$EDITOR`, on a temporary file (`codeninja-prompt-<id>.md` in the temp folder,
-readable only by you) holding the text typed so far, and waits for the editor to exit. The saved text, trimmed, is then
-submitted as the line, exactly as if you had typed it: a prompt (one user message, line breaks kept), a command when
-it starts with `/`, or the answer at the plan or handoff offer. The file is
-deleted afterwards. Nothing is sent, and the typed text is back on the row, when the file is left empty (`Nothing sent:
-the edited prompt is empty.`), when
-neither variable is set (`Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), when the
-editor fails (`editor '<editor>' exited with code <n>` or `cannot start editor '<editor>': <reason>`, on stderr), when
-the temporary file cannot be created or read back (`cannot create '<path>': <reason>` or `cannot read '<path>':
-<reason>`, on stderr), or when you press Ctrl+C while the editor runs. The key needs the line editor: with piped input
-or `TERM=dumb` there is no external editor. The editor
-value may include arguments (for example `code --wait`), as for [`codeninja prompt edit`](#prompts).
+Ctrl+G opens `$VISUAL` (or `$EDITOR`) on a temporary file (`codeninja-prompt-<id>.md` in the temp folder, readable only
+by you) containing the text typed so far, then waits for the editor to exit. The saved text, trimmed, is then submitted
+as the line, exactly as if typed directly: a prompt (one user message, line breaks kept), a command when starting with `/`,
+or an answer to plan or handoff offers. The file is deleted afterward. No input is sent and the typed text is restored to
+the row if the file is left empty (`Nothing sent: the edited prompt is empty.`), if neither environment variable is set
+(`Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), if the editor fails (`editor '<editor>'
+exited with code <n>` or `cannot start editor '<editor>': <reason>` on stderr), if the temporary file cannot be created
+or read back (`cannot create '<path>': <reason>` or `cannot read '<path>': <reason>` on stderr), or if you press Ctrl+C while
+the editor runs. This shortcut requires the line editor: with piped input or `TERM=dumb`, there is no external editor. The
+editor value may include arguments (such as `code --wait`), matching [`codeninja prompt edit`](#prompts).
 
 While you type, a list of suggestions (`<item>  <description>`, the highlighted one in inverse) opens under the input,
 filtered as you type (by prefix, ignoring case), and closes when nothing matches. It shows up to 8 rows at a time and
@@ -239,24 +237,15 @@ Completions profile.
 
 What a `responses` profile sends:
 
-- **URL:** `POST <endpoint>/responses`; an endpoint that already ends in `/responses` is used as it is. With no
-  `provider.endpoint`, the endpoint is `https://chatgpt.com/backend-api/codex` for `auth: "chatgpt"` and
-  `https://api.openai.com/v1` otherwise.
-- **Headers:** `Authorization: Bearer <token or API key>`, `ChatGPT-Account-ID` when the sign-in names an account,
-  `originator: codex_cli_rs`, `User-Agent: codeninja/<version>` and a `session-id` that stays the same until the
-  profile is switched or the session is resumed. Header `extras` are applied after these, so they can replace them.
-- **Body:** `model`, `stream: true`, `instructions` (the system prompt), `input` (the conversation as message,
-  function-call and function-call-output items), `tools`, `tool_choice`, `parallel_tool_calls: true`,
-  `reasoning` (`effort` from `reasoningEffort`, and `summary: "auto"`), `store: false`,
-  `include: ["reasoning.encrypted_content"]` and `prompt_cache_key` (the `session-id`). `temperature` and `top_p` are
-  sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field
-  of the same name, so `"extras": { "parallel_tool_calls": false }` turns parallel calls off.
+- URL: `POST <endpoint>/responses` (endpoints ending in `/responses` are used as provided). Without `provider.endpoint`, the default is `https://chatgpt.com/backend-api/codex` for `auth: "chatgpt"` and `https://api.openai.com/v1` otherwise.
+- Headers: `Authorization: Bearer <token or API key>`, `ChatGPT-Account-ID` when the sign-in names an account, `originator: codex_cli_rs`, `User-Agent: codeninja/<version>`, and a `session-id` that stays the same until the profile is switched or the session is resumed. Header `extras` are applied after these, so they can replace them.
+- Body: `model`, `stream: true`, `instructions` (system prompt), `input` (conversation items: messages, function calls, function results), `tools`, `tool_choice`, `parallel_tool_calls: true`, `reasoning` (`effort` from `reasoningEffort`, and `summary: "auto"`), `store: false`, `include: ["reasoning.encrypted_content"]`, and `prompt_cache_key` (the `session-id`). `temperature` and `top_p` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name (for example, `"extras": { "parallel_tool_calls": false }`).
 
 The model's reasoning comes back encrypted. CodeNinja stores it in the session as it arrived and sends it back
 unchanged on the next request, which is what lets the model keep its reasoning across tool calls and across
 `--resume`. It goes back only to the provider, model and protocol that produced it: after `/profile` or
 `--resume --profile` with another one, the request carries none of it. The readable reasoning summary is shown in the
-terminal and is never sent back. A network error, a 429 or a 500–504 is retried only until the response starts; an
+terminal and is never sent back. A network error, a 429 or a 500-504 is retried only until the response starts; an
 HTTP 401 on a `chatgpt` profile ends the turn with `; run codeninja login chatgpt`, as does a sign-in that goes
 missing, or can no longer be refreshed, while the session runs. A sign-in that is missing when the session starts
 stops it earlier (see [Sign in with ChatGPT](#sign-in-with-chatgpt)).
@@ -384,21 +373,21 @@ For these profiles the sign-in takes the place of the API key, so a missing sign
 write. The check passes when CodeNinja's own credentials exist, even expired ones, because the first request can
 refresh them, or when a Codex CLI sign-in is usable and has not expired. Otherwise:
 
-- **Starting a session** (interactive or `--prompt`) prints one line on stderr and exits with code 2, before any MCP
+- Starting a session (interactive or `--prompt`) prints one line on stderr and exits with code 2, before any MCP
   server starts and before any request:
 
   ```text
   Cannot use profile 'chatgpt/gpt-6.1-sol': not signed in to ChatGPT; run codeninja login chatgpt
   ```
 
-  The text after the colon says why when a Codex sign-in is the reason: it is kept in the OS keyring, its file is
+  The text after the colon explains why when a Codex sign-in is the reason: it is kept in the OS keyring, its file is
   unusable, or it has expired (`…; run codeninja login chatgpt or refresh the sign-in through the Codex CLI`).
-- **`--resume` and `/resume`** of a session on such a profile print the same `Cannot use profile '<name>': …` line.
+- Session resumes (`--resume` and `/resume`) on such a profile print the same `Cannot use profile '<name>': …` line.
   `--resume` exits with code 2; `/resume` keeps the current session.
-- **`/profile <name>`** prints `Cannot switch to profile '<name>': …` and keeps the current profile.
-- **An `Agent` call** whose child would run on such a profile returns `error: <message>` to the model, and no child
+- Profile switching (`/profile <name>`) prints `Cannot switch to profile '<name>': …` and keeps the current profile.
+- Sub-agent calls (`Agent`) whose child would run on such a profile return `error: <message>` to the model, and no child
   starts.
-- **Jev's `subagent.route`** is not offered the profile as a candidate, so a sub-agent is never routed to a profile
+- Jev routing (`subagent.route`) excludes the profile from candidate evaluation, so a sub-agent is never routed to a profile
   that cannot work.
 
 A sign-in that goes missing while the session runs, or an expired one whose refresh fails, fails the turn instead:
@@ -470,7 +459,7 @@ prints `Unknown mode '<value>'; must be ask, plan or edit` to stderr and exits w
 `--list-profiles`, which ignores `--mode`. In the interactive REPL, the prompt shows the mode (`ask> `, `plan> `,
 `edit> `), and `/ask`, `/plan` and `/edit`, in any letter case, switch to that mode from the next prompt, printing
 nothing: the next prompt shows it. They take no argument; with one they print `Usage: /ask` (`/plan`, `/edit`) and
-change nothing. Shift+Tab at the prompt rotates the mode ask → plan → edit → ask, keeping the typed text (see
+change nothing. Shift+Tab at the prompt rotates the mode ask -> plan -> edit -> ask, keeping the typed text (see
 [Interactive input](#interactive-input)).
 
 - One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
@@ -586,14 +575,14 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
 | `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, `Bash` included, waits for its turn in the write sequencer. Only `Bash`'s own run (bounded by its `timeout` argument) and `Agent` are exempt. |
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
-| `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them, so with the defaults `git diff --output=<file>` writes a file and `rg --pre <program>` runs one. |
+| `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them; for example, under default settings `git diff --output=<file>` writes a file and `rg --pre <program>` runs a command. |
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
 | `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>); type /handoff to continue in a fresh session` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
-| `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens are over this percent of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session, provided they have also grown past the session's starting fill, its first reported prompt tokens. So a session that already starts over this value, as with a low value and a large prefix and, in a fresh session, the handoff block, hands off only once its fill grows. The fill must be over this value, so at `100` only a too-long rejection hands off. A profile without `contextWindow` never hands off this way. It is one global setting that applies to every profile. |
+| `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens exceed this percentage of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session, provided tokens have also grown past the session's starting fill (its first reported prompt tokens). A session that starts above this threshold—such as with a low threshold value, a large prefix, or a handoff block in a fresh session—hands off only after its prompt token count grows further. The fill must exceed this threshold; at `100`, only a context-too-long rejection triggers a handoff. A profile without `contextWindow` never hands off this way. This is a global setting that applies to every profile. |
 | `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. Once they are used up, the `context.handoffPercent` threshold no longer hands off and the run continues in its current session; `0` turns the threshold handoff off. A turn the provider rejects as too long at the limit still exits with code 1. `/handoff` never counts. |
-| `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. So `cd web && npm test -- --watch=false` matches `npm test`, and `npm testing` does not. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. |
+| `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. For example, `cd web && npm test -- --watch=false` matches `npm test`, whereas `npm testing` does not. A higher layer's list replaces the lower one; repeat any default commands you wish to retain. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
@@ -742,7 +731,7 @@ in the session folder, or the child's `<agent_id>.log.jsonl` for a sub-agent's h
 `stderr`. Reaching `hooks.maxStopContinuations` logs a `hook` line with `event`, `outcome` `cap_reached`, `reason`,
 `continuations` and `maxStopContinuations`, a `SessionStart` runner failure logs one with only `event` and
 `error`, and a `.claude` file that cannot be parsed logs one with `file`, `key` (`hooks`) and `error`. Hook errors
-are not shown on screen, so check this log when a hook seems to do nothing.
+are not shown on screen; inspect this log when a hook does not behave as expected.
 
 When a command exits with code 0, its stdout is read as JSON only when it holds nothing but a JSON object, with
 optional surrounding whitespace. Any other output, such as a debug `echo` before the object, makes stdout plain text,
@@ -983,8 +972,8 @@ profile's `contextWindow` or, for an estimated fill, its prompt. The switch itse
 only ever follows a meter line. A profile without `contextWindow` never warns.
 
 When the provider rejects a prompt's request because the context is too long, the REPL prints the `Error: …` line and
-then `the context is too long for the model; type /handoff to continue in a fresh session` on stderr. Nothing more
-happens by itself: the REPL waits for your next input. CodeNinja recognizes the rejection by its text (`HTTP` errors and
+then `the context is too long for the model; type /handoff to continue in a fresh session` on stderr. The REPL takes no
+further automated action and awaits your next input. CodeNinja recognizes the rejection by its text (`HTTP` errors and
 broken streams whose message contains, ignoring case, `context_length_exceeded`, `context length`, `context window`,
 `prompt is too long`, `too many tokens`, `token limit` or `max_new_tokens`).
 
@@ -997,11 +986,11 @@ do not change.
 
 ### Handoff
 
-CodeNinja never summarizes or rewrites a session's history. When a long session's context fills up, `/handoff` in the
-interactive REPL carries what matters into a fresh session instead, through a file you can read and edit. One-shot
-runs do the same by themselves (see [Automatic handoff](#automatic-handoff)). `/handoff` takes no argument other than
-[`review <file>`](#reviewing-handoffs); anything else prints `Usage: /handoff, or /handoff review <file>` and does
-nothing else. In a session with no messages yet it prints `Nothing to hand off: this session has no messages yet.`
+CodeNinja does not summarize or rewrite session history. When context nears capacity in a long session, `/handoff` in the
+interactive REPL transfers the essential state into a fresh session using an editable Markdown file. One-shot
+runs hand off automatically (see [Automatic handoff](#automatic-handoff)). `/handoff` takes no argument other than
+[`review <file>`](#reviewing-handoffs); any other argument prints `Usage: /handoff, or /handoff review <file>` and does
+nothing else. In a session with no messages yet, it prints `Nothing to hand off: this session has no messages yet.`
 
 `/handoff` writes `.agents/handoffs/<yyyyMMddTHHmmssZ>-<slug>.md` in the project root (UTC time; the slug is the
 original task's lowercase ASCII words joined by `-`, at most 40 characters, or `handoff` when it has none; a name that
@@ -1051,7 +1040,7 @@ None.
 …
 ````
 
-CodeNinja writes the facts:
+The handoff file records the following structured sections:
 
 | Section | What it holds |
 |---|---|
@@ -1096,17 +1085,17 @@ The offer and the status lines are for the terminal only and never enter a trans
 
 #### Automatic handoff
 
-A one-shot run (`-p`) hands off by itself instead of failing at the context limit. After every model round whose tool
-calls all have their results, so the model would be called again, it checks the last provider-reported prompt tokens.
-When they are over `context.handoffPercent` (default `80`) of the profile's `contextWindow` and have grown past the
-session's starting fill, the run stops before the next request. The starting fill is the first provider-reported prompt
-tokens of each session in the run: the startup session and every fresh session after a handoff. For a resumed session
-(`--resume`), it is the first reported prompt tokens of this run. So the first round of a session never hands off, and a
-session that already starts over the threshold, as with a low `context.handoffPercent` and a large prefix and, in a
-fresh session, the handoff block, hands off only once its fill grows. The completed round stays in the session, and no
-`Stop` hook runs for the interrupted turn. A response without tool calls is the final answer: it is delivered, however
-full the context is. A turn the provider rejects as too long (see [Context](#context)) hands off the same way. Both
-apply to `Stop` hook continuation turns too.
+A one-shot run (`-p`) hands off automatically rather than failing when the context limit is reached. After each model
+round whose tool calls complete, before calling the model again, CodeNinja checks the last provider-reported prompt tokens.
+When prompt tokens exceed `context.handoffPercent` (default `80`) of the profile's `contextWindow` and have grown past the
+session's starting fill, the run pauses before the next request. The starting fill is the first provider-reported prompt
+token count of each session in the run: the startup session and every fresh session following a handoff. For a resumed session
+(`--resume`), it is the first reported prompt tokens of this run. Consequently, the first round of a session never hands off.
+A session that begins above the threshold (for instance, with a low `context.handoffPercent`, a large prefix, or a handoff
+block in a fresh session) hands off only after its prompt token count increases further. The completed round remains in the
+session, and no `Stop` hook runs for the interrupted turn. A response without tool calls is the final answer and is delivered
+regardless of context fill. A turn the provider rejects as too long (see [Context](#context)) hands off the same way. Both
+rules also apply to `Stop` hook continuation turns.
 
 The automatic handoff writes the same file as `/handoff`, with `reviewed: false` in its front matter, and no offer. It
 skips the notes request when the handoff came from a rejection, or when the last prompt tokens already reach the
@@ -1139,8 +1128,8 @@ Interactive sessions never hand off by themselves, and `/handoff` never counts a
 
 #### Reviewing handoffs
 
-An automatic handoff happens while nobody watches, so its file says `reviewed: false`. Each interactive session lists
-these files first, before the start line, and again after a successful `/resume`:
+Automatic handoffs execute unattended, so their files are marked with `reviewed: false` in the front matter. Interactive sessions
+list unreviewed handoff files before the startup line, and again after a successful `/resume`:
 
 ```text
 Unreviewed handoff: .agents/handoffs/20261005T130405Z-fix-login.md (/handoff review 20261005T130405Z-fix-login.md)
@@ -1252,12 +1241,12 @@ still reach the model through them.
 
 > **Data sent to TypeSafe.** Jev is off by default. It runs only after you turn it on with `"jev": { "enabled": true }` in your user settings file (`<config dir>/settings.json`, see [Settings](#settings)) and a key is available, by default a nonblank `TYPESAFE_API_KEY`. Exporting the key alone sends nothing. While it is on, CodeNinja sends prompt-derived data to `https://api.typesafe.ai`: your prompts, search snippets (query, file paths, including absolute paths for hits outside the project, line numbers and line text; never from [sensitive files](#sensitive-files)), skill names and descriptions, delegated task text, agent type names, the parent profile name and every candidate profile's name and model id, tool names, tool inputs (for example shell commands and file contents a tool would write; for an input whose `file_path` is a sensitive file, only that path) and the free-text reasons hooks give. Project settings (`.codeninja/settings.json` and `.codeninja/settings.local.json`) can only turn Jev off, with `jev.enabled: false`, `jev.<point>.enabled: false` or `"apiKey": ""`. A project file that sets `jev.enabled: true`, `jev.<point>.enabled: true` or a non-empty `jev.apiKey` has no effect: CodeNinja prints one warning per such key on stderr, naming the file and the key, and for `jev.enabled: true` one hint line saying the project recommends Jev and naming the user settings file where you can turn it on. To turn Jev off again, remove the opt-in or set `jev.enabled: false`, or turn off individual points with `jev.<point>.enabled: false`.
 
-Jev, the TypeSafe System One model, makes four small fail-open decisions. When Jev is off, slow, failing or not confident enough, each one does what CodeNinja does without it:
+Jev, the TypeSafe System One model, provides four fail-open decisions. When Jev is disabled, slow, failing, or insufficiently confident, CodeNinja falls back to its default behavior:
 
-- `search.rerank`: reorders `Search` hits and can flag that no hit answers the query; otherwise Grep order.
-- `subagent.route`: picks a profile and effort for a delegated child when the call and agent type leave them open; otherwise the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
-- `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise no hint (see [Skills](#skills)).
-- `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when the action looks risky; otherwise the allow stands.
+- `search.rerank`: reorders `Search` hits and can flag when no hit answers the query; otherwise falls back to Grep order.
+- `subagent.route`: picks a profile and effort for a delegated child when the call and agent type leave them unspecified; otherwise falls back to the parent's profile (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)).
+- `skill.hint`: adds a hint naming a skill that fits the user's prompt; otherwise provides no hint (see [Skills](#skills)).
+- `hook.askBrake`: turns a hook's `ask` that `hooks.askDefault` resolved to allow into a deny when the action appears risky; otherwise allows the action to proceed.
 
 In your user settings file, this enables Jev with the skill hint off:
 
@@ -1312,7 +1301,7 @@ Children inherit the parent's [ask, plan or edit mode](#modes) and cannot spawn 
 
 Fork tasks announce the effective mode and the intersection of child, inherited and mode write scopes. Inherited exchanges are persisted before the child task in its own transcript; sibling forks share the same inherited history and keep their tasks and results isolated.
 
-Reusable types are Markdown files in project `.agents/agents`, project `.claude/agents`, user `~/.agents/agents`, and user `~/.claude/agents`, in that priority order. Project definitions beat user definitions, and native definitions beat Claude definitions at each level. Set `claude.agents` to `false` to disable both Claude roots. Invalid or unreadable files are skipped. An agent file that cannot be loaded writes `warning: cannot discover agent at <path>: <reason>`, and a type that names an unknown model profile writes a warning too, as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and when a resume succeeds; neither is printed to the terminal. Definitions are frozen at startup and refreshed when a session is successfully resumed or a new session starts.
+Reusable types are Markdown files in project `.agents/agents`, project `.claude/agents`, user `~/.agents/agents`, and user `~/.claude/agents`, in that priority order. Project definitions override user definitions, and native definitions take precedence over Claude definitions at each level. Set `claude.agents` to `false` to disable both Claude roots. Invalid or unreadable files are skipped. An agent file that cannot be loaded writes `warning: cannot discover agent at <path>: <reason>`, and a type that names an unknown model profile writes a warning too, as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and when a resume succeeds; neither is printed to the terminal. Definitions are frozen at startup and refreshed when a session is successfully resumed or a new session starts.
 
 For example, `.agents/agents/reviewer.md`:
 
@@ -1333,7 +1322,7 @@ Inspect the delegated change and report actionable findings with evidence.
 
 Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, and `effort`. `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
 
-Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that needs a ChatGPT sign-in nobody made, is not a resolvable profile for the router. With no resolvable configured profiles, or a single one with no default `reasoningEffort` (nothing to choose), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
+Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that lacks a valid ChatGPT sign-in, is not a resolvable profile for the router. With no resolvable configured profiles, or a single profile with no default `reasoningEffort` (offering no alternatives to evaluate), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
 
 Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 

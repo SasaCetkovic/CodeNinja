@@ -166,26 +166,13 @@ live output has shown that the model reaches for a tool CodeNinja doesn't have.
 
 ### What is unverified
 
-Everything, and in particular:
+All aspects are unverified, including:
 
-- **The request shape.** Codex itself drives `gpt-6.1-sol` in its "Responses Lite" request shape: the catalog entry
-  has `use_responses_lite: true`, which makes Codex send the tools and the instructions as `input` items, add the
-  header `x-openai-internal-codex-responses-lite: true` and set `parallel_tool_calls: false`. **CodeNinja does not
-  send that shape.** It sends the standard Responses shape described in the README (`instructions` and `tools` as
-  top-level fields, `parallel_tool_calls: true`, no such header). Whether the subscription endpoint accepts the
-  standard shape for this model is not known, and it is the first thing the operator run settles.
-- **Other catalog values CodeNinja does not follow.** At the same commit the entry also has
-  `default_reasoning_summary: "none"` (CodeNinja sends `reasoning.summary: "auto"`), `default_verbosity: "low"`
-  (CodeNinja sends no verbosity), `prefer_websockets: true` (CodeNinja streams over HTTP) and
-  `minimal_client_version: "0.153.0"` (CodeNinja sends `originator: codex_cli_rs` and
-  `User-Agent: codeninja/<version>`). Whether any of them makes the endpoint reject or change a request is not known.
-- **The sign-in in the container.** The device-code sign-in (`codeninja login chatgpt --device`) has not run against
-  the live issuer, in the container or anywhere else.
-- **The profile's values.** `reasoningEffort: "low"`, no sampling, `contextWindow: 272000` and `loopLimit: 3` are
-  read from the Codex catalog or set by the story; none comes from a CodeNinja run. The context window is the
-  catalog's, not one the endpoint reported.
-- **Tool use, encrypted reasoning replay, token usage and resume** on this model: tested against recorded streams
-  only.
+- Request shape: Codex drives `gpt-6.1-sol` using its "Responses Lite" format (`use_responses_lite: true`, tools and instructions sent as `input` items, header `x-openai-internal-codex-responses-lite: true`, and `parallel_tool_calls: false`). CodeNinja does not send that shape; it uses the standard Responses layout described in the README (`instructions` and `tools` as top-level fields, `parallel_tool_calls: true`, and no custom header). Whether the subscription endpoint accepts this standard shape for `gpt-6.1-sol` is unknown and will be verified in the operator run.
+- Catalog configuration: In the same commit, the Codex entry specifies `default_reasoning_summary: "none"` (CodeNinja sends `reasoning.summary: "auto"`), `default_verbosity: "low"` (CodeNinja sends no verbosity), `prefer_websockets: true` (CodeNinja streams over HTTP), and `minimal_client_version: "0.153.0"` (CodeNinja sends `originator: codex_cli_rs` and `User-Agent: codeninja/<version>`). Whether any of these causes request rejection or modified behavior is unknown.
+- Containerized sign-in: The device-code sign-in flow (`codeninja login chatgpt --device`) has not been executed against the live issuer, in the container or elsewhere.
+- Profile values: `reasoningEffort: "low"`, no sampling, `contextWindow: 272000`, and `loopLimit: 3` were taken from the Codex catalog or design requirements, not measured in a CodeNinja run. The context window reflects the catalog value rather than a reported endpoint limit.
+- Tool usage, encrypted reasoning replay, token tracking, and resume: Tested only against recorded streams for this model.
 
 ### The live run (prepared)
 
@@ -236,17 +223,14 @@ What to read first when it does not pass:
 
 ### What to adjust after the run
 
-All of these are profile data or the prompt file, so none needs a code change:
+### What to adjust after the run
 
-- **Sampling and effort:** `sampling` (none today) and `reasoningEffort` (`low`), from what the endpoint accepts and
-  how the model behaves.
-- **`loopLimit`:** `3`, the value every built-in profile ships; raise it if the model is stopped on calls it
-  legitimately repeats.
-- **The prompt:** `src/CodeNinja/Prompts/openai.md`, from the tool calls the model makes (calls to tools CodeNinja
-  doesn't have, failed `Edit` calls, language drift).
-- **Request fields the endpoint rejects:** `parallel_tool_calls`, `reasoning.summary`, `originator` and `User-Agent`
-  can each be replaced through the profile's `extras` (a body field under its own name, a header as
-  `"header:<name>"`).
+These items are defined in profile data or prompt files and do not require code changes:
+
+- Sampling and reasoning effort (`sampling` and `reasoningEffort`), based on what the endpoint accepts and how the model behaves.
+- Loop limit (`loopLimit`), default `3`; increase this if the model is halted on legitimately repeated calls.
+- Prompt variant (`src/CodeNinja/Prompts/openai.md`), based on model behavior (such as calling tools CodeNinja lacks, failed `Edit` calls, or language drift).
+- Request fields rejected by the endpoint: `parallel_tool_calls`, `reasoning.summary`, `originator`, and `User-Agent` can each be overridden through profile `extras` (body fields by name, headers as `"header:<name>"`).
 
 One thing cannot be fixed in the profile. If the endpoint rejects the standard Responses shape for `gpt-6.1-sol` and
 wants Responses Lite, that is a change to the Responses client, which this story does not make: record the HTTP
@@ -288,7 +272,7 @@ Harness runs on Fireworks (below): eight sessions with 128 model requests betwee
 re-requested by the repair decorator. Every assistant turn's reasoning was stored and replayed on the next request,
 and no provider rejected it.
 
-So R6 is resolved on Fireworks. Replay is accepted and used on all four models, and the provider quirks are
+R6 is resolved on Fireworks. Replay is accepted and used on all four models, and the provider quirks are
 request-parameter rejections handled per profile. Provider rejections are now diagnosable: a non-success response
 raises an error carrying the HTTP status and the first 1000 characters of the body, and each request is logged.
 
@@ -317,7 +301,7 @@ the bytes differ from CodeNinja's), and its stream was read to `[DONE]`:
   tokens). The probe used `https://api.moonshot.ai/v1`, not the built-in `api.moonshot.cn`, because the available
   key authenticates only on `api.moonshot.ai`.
 
-No request needed a resend, and every response ended with a tool call (`finish_reason` `tool_calls`). So Fireworks
+No request needed a resend, and every response ended with a tool call (`finish_reason` `tool_calls`). Both Fireworks
 (all four models) and Moonshot's `api.moonshot.ai` endpoint accept the replay, and the reserved-tool rule needs no
 change for them. The built-in `Kimi K3` endpoint `api.moonshot.cn` was not probed, so it stays unverified for this
 replay. The Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints also stay
@@ -336,7 +320,7 @@ A failed request has `outcome: "error"` and an `error` message (at most 500 char
 the user cancelled is not logged; a timeout is logged as an error. Each repair attempt is its own `provider` line, and
 the repair decorator adds a `retry` line for each discarded attempt. Transient HTTP retries inside the client (429 and
 5xx responses, or connection failures before the first SSE event) happen within one `provider` line and are not
-`retry` lines, so the retry rate counts repair re-requests only. So:
+`retry` lines, so the retry rate counts repair re-requests only. Rates are computed as:
 
 - retry rate = `retry` lines / `provider` lines
 - cache-hit rate = Σ`cachedInputTokens` / Σ`inputTokens`
@@ -404,7 +388,7 @@ profile.
   the hook did not need to fire. That rule has since been removed from the fixture, so the hook alone enforces
   the policy. The end-to-end success-signal runs (plan, accept, edit with skill and MCP tool, blocked commit, fresh
   review sub-agent, resume) on all four profiles are reported in [success-signal.md](success-signal.md).
-- The cache-hit rate was 74–87% per run on Fireworks. Between requests in one session, each request reuses almost the
+- The cache-hit rate was 74-87% per run on Fireworks. Between requests in one session, each request reuses almost the
   whole previous prompt. The misses are on a session's first request, on the first request after resume, and in one
   run on the first request after the plan was accepted.
 - The only failing tool calls were `Read` calls with a guessed path. The model is not told the project root, and
@@ -414,34 +398,16 @@ profile.
 
 ## Tuning decisions
 
-- **Sampling:** vendor recommendations for every model, with one change. Kimi K3's top_p moved from 1.0 to 0.95,
-  because Moonshot allows only 0.95 for `kimi-k3`. The Fireworks harness runs above used 1.0. Otherwise the runs
-  showed no degenerate output, no retries and no language drift, so there was no evidence for a change. Fireworks
-  accepted `top_k` for Qwen3.8. All of this rests on one or two runs per model.
-- **Reasoning effort:** `high` for all four. DeepSeek moved from `medium` to `high` because the model's template
-  accepts only low/high/xhigh/max (Together rejects `medium`).
-- **Prompt variants:** rewritten as short, strict rules (15 lines each at the time). They act through tools rather than guessing,
-  call only listed tools with their exact argument names, prefer `Search`/`Grep`/`Glob`/`Symbols` over `Bash` to find
-  code, read before `Edit`, keep `old_string` exact and unique, emit a call when they announce one, and do not retry
-  failed or blocked calls unchanged. They also carry a language directive: respond, and write code comments, in the
-  user's language, English by default. Per model:
-  - GLM: keep reasoning and answers in English unless the user writes in another language; never drift into Chinese
-    on your own.
-  - DeepSeek: be brief between tool calls.
-  - Kimi: tool calls go in the tool-call field, never inside reasoning or text.
-  - Qwen: no XML or `<tool_call>` text in answers.
-- **`file_path` rule, tuned from the runs:** the variants then told the model to learn the project root from a
-  `Glob`/`Grep` result or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and
-  DeepSeek's from 3 to 1. GLM and Qwen still guessed (3 and 2 failures). The prompt alone does not fix this. The
-  lasting fix belongs in the tools or the context: give the model the project root, or accept project-relative paths
-  like `Grep`/`Glob`/`Search` do. That is recorded as deferred work.
-  - **Superseded by DW-112:** the stable prefix now gives the model the project root. Directly after the variant, the
-    system message says ``The project root is `<root>`. `Read`, `Edit`, `Write` and `Symbols` take an absolute
-    `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line
-    above was removed from all four variants (now 14 lines each). The tools still require absolute paths. The run
-    results above predate the change.
-- **Extras:** the Fireworks profiles drop `preserve_thinking` (HTTP 400) and keep every other vendor extra. No other
-  quirk flag was needed.
+- Sampling: Vendor recommendations for every model, with one adjustment: Kimi K3's top_p moved from 1.0 to 0.95 because Moonshot allows only 0.95 for `kimi-k3`. The Fireworks harness runs above used 1.0. Otherwise the runs showed no degenerate output, retries, or language drift. Fireworks accepted `top_k` for Qwen3.8. These observations rest on one or two runs per model.
+- Reasoning effort: `high` for all four models. DeepSeek moved from `medium` to `high` because the model template accepts only low/high/xhigh/max (Together rejects `medium`).
+- Prompt variants: Rewritten as concise, strict rules (15 lines each initially). They instruct models to act through tools rather than guessing, call only listed tools with exact argument names, prefer `Search`/`Grep`/`Glob`/`Symbols` over `Bash` to find code, read before calling `Edit`, keep `old_string` exact and unique, emit a call whenever announced, and avoid retrying failed or blocked calls unchanged. They also enforce responding and writing comments in the user's language (English by default). Specific per-model directives:
+  - GLM: Keep reasoning and responses in English unless the user writes in another language; never drift into Chinese unprompted.
+  - DeepSeek: Remain brief between tool calls.
+  - Kimi: Place tool calls in the tool-call field, never inside reasoning or text.
+  - Qwen: Emit no XML or `<tool_call>` syntax in answers.
+- Path handling rule: The variants previously instructed the model to determine the project root via `Glob`/`Grep` or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and DeepSeek's from 3 to 1, while GLM and Qwen still guessed (3 and 2 failures).
+  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (now 14 lines each). Tools still require absolute paths. The run results above predate this change.
+- Extras: The Fireworks profiles omit `preserve_thinking` (which caused HTTP 400) and retain every other vendor extra. No other quirk flags were needed.
 
 ## Edit format
 
@@ -479,7 +445,7 @@ done
 python3 tests/e2e/harness/diagnostics_summary.py "$OUT"/runs/*
 ```
 
-Each run took 1–8 minutes and about 90k–600k input tokens, most of them cached.
+Each run took 1-8 minutes and about 90k-600k input tokens, most of them cached.
 
 For the full success-signal scenario and its verifier (`success_signal.py`), see
 [success-signal.md](success-signal.md#reproducing).

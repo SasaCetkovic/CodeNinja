@@ -9,7 +9,7 @@ workflow. Until the package is published, the [README](../README.md#installation
 Choose the project license, one with an SPDX identifier (step 2's `PackageLicenseExpression` accepts only an SPDX
 expression), and add its text as `LICENSE` at the repository root (`.gitignore` already un-ignores it).
 
-The package also redistributes third-party notices, which must stay in it: the upstream license and `provenance.json`
+The package also redistributes third-party notices that must remain inside it: the upstream license and `provenance.json`
 of each tags query in `src/CodeNinja/CodeIntel/Queries/`, and the tree-sitter binding, core and grammar notices in
 `src/CodeNinja/CodeIntel/NativeLicenses/` (see [tree-sitter-grammars.md](tree-sitter-grammars.md)). They are packed
 under `tools/net10.0/any/CodeIntel/`.
@@ -25,7 +25,7 @@ ship the notices they require.
 ## 2. Set the package metadata
 
 In `src/CodeNinja/CodeNinja.csproj`, set `Authors`, `RepositoryUrl` and `PackageLicenseExpression` (the SPDX
-expression of the license chosen in step 1). None of them is set today; with `Authors` unset, pack writes
+expression of the license chosen in step 1). None of these is currently set; with `Authors` unset, pack writes
 `<authors>CodeNinja</authors>`.
 
 ## 3. Claim the `codeninja` ID
