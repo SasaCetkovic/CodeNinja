@@ -3,6 +3,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -26,6 +27,8 @@ public enum OutputFormat
 /// the stream is closed and every later write is dropped. Display-only: nothing here reaches the model.
 /// A root model response's <c>assistant</c> event comes before its first root tool event: the response's streamed text
 /// and reasoning are held until a root call starts or completes, or the response commits, whichever is first.
+/// A call the turn loop commits as not executed gets its <c>toolCall</c> and a <c>notExecuted</c> <c>toolResult</c>
+/// (<see cref="CallNotExecuted"/>), so every committed call is on the stream.
 /// </summary>
 public sealed class JsonLinesOutput
 {
@@ -110,6 +113,33 @@ public sealed class JsonLinesOutput
         {
             Write(agentId == null, ToolCallEvent(call.Context, call.Function, call.Arguments, agentId), result);
         }
+    }
+
+    /// <summary>
+    /// A call committed as <c>error: not executed</c> (<see cref="TurnLoop.NotExecutedResult"/>): it never reached the
+    /// tool path, so its <c>toolCall</c> line, with the arguments the model sent, comes here right before its
+    /// <c>toolResult</c> with the <c>notExecuted</c> outcome.
+    /// </summary>
+    public void CallNotExecuted(FunctionCallContent call, string? agentId = null)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        var toolCall = new JsonObject
+        {
+            ["type"] = "toolCall",
+            ["id"] = call.CallId,
+            ["name"] = call.Name,
+            ["input"] = Input(call.Arguments)
+        };
+        AddAgentId(toolCall, agentId);
+        var result = new JsonObject
+        {
+            ["type"] = "toolResult",
+            ["id"] = call.CallId,
+            ["outcome"] = "notExecuted",
+            ["result"] = TurnLoop.NotExecutedResult
+        };
+        AddAgentId(result, agentId);
+        Write(agentId == null, toolCall, result);
     }
 
     /// <summary>A text delta of the open root model response.</summary>
@@ -248,10 +278,10 @@ public sealed class JsonLinesOutput
         return toolCall;
     }
 
-    private static JsonNode Input(AIFunctionArguments arguments)
+    private static JsonNode Input(IEnumerable<KeyValuePair<string, object?>>? arguments)
     {
         var input = new JsonObject();
-        foreach (var (name, value) in arguments)
+        foreach (var (name, value) in arguments ?? [])
         {
             JsonNode? node;
             try

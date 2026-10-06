@@ -1,6 +1,9 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.Cli;
+using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
@@ -458,12 +461,145 @@ public sealed class JsonLinesOutputTests
     }
 
     [Fact]
-    public void OneShotTerminal_TextMode_ResponseCompletedWritesNothing()
+    public void CallNotExecuted_WritesToolCallThenNotExecutedResult_AfterTheOpenResponse()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+        output.ResponseText("let me look");
+
+        output.CallNotExecuted(new FunctionCallContent("call_1", "Read",
+            new Dictionary<string, object?> { ["file_path"] = "/tmp/a.txt" }));
+        output.CallNotExecuted(new FunctionCallContent("call_2", "Glob"));
+        output.Assistant("let me look", null);
+
+        var lines = Lines();
+        Assert.Equal(["start", "assistant", "toolCall", "toolResult", "toolCall", "toolResult"], Types(lines));
+        Assert.Equal("let me look", lines[1].GetProperty("text").GetString());
+        Assert.Equal("call_1", lines[2].GetProperty("id").GetString());
+        Assert.Equal("Read", lines[2].GetProperty("name").GetString());
+        Assert.Equal("/tmp/a.txt", lines[2].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("call_1", lines[3].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", lines[3].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, lines[3].GetProperty("result").GetString());
+        // A call without arguments has an empty input object.
+        Assert.Equal("{}", lines[4].GetProperty("input").GetRawText());
+        Assert.All(lines, line => Assert.False(line.TryGetProperty("agentId", out _)));
+    }
+
+    [Fact]
+    public void ChildCallNotExecuted_CarriesAgentId_LeavesTheRootResponseOpen_DroppedAfterClose()
+    {
+        var output = new JsonLinesOutput(_stdout);
+        output.Start("s", "p", AgentMode.Ask);
+
+        output.CallNotExecuted(new FunctionCallContent("c1", "Read"), "s.1");
+        output.ResponseText("root text");
+        output.Assistant("root text", null);
+        output.Result("done");
+        output.CallNotExecuted(new FunctionCallContent("c2", "Read"), "s.1");
+
+        var lines = Lines();
+        Assert.Equal(["start", "toolCall", "toolResult", "assistant", "result"], Types(lines));
+        Assert.Equal("s.1", lines[1].GetProperty("agentId").GetString());
+        Assert.Equal("s.1", lines[2].GetProperty("agentId").GetString());
+        // The child's events did not write the root response; it is written when it commits.
+        Assert.Equal("root text", lines[3].GetProperty("text").GetString());
+    }
+
+    private sealed class ScriptedClient(Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> stream) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotImplementedException();
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, CancellationToken cancellationToken = default) => stream(cancellationToken);
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    private static readonly Profile TestProfile = new(ModelId: "m", Provider: new ProviderSettings("https://example.com", "k"));
+
+    private static ChatResponseUpdate CallsUpdate(params string[] ids) => new()
+    {
+        Role = ChatRole.Assistant,
+        Contents = ids.Select(id => (AIContent)new FunctionCallContent(id, "Read",
+            new Dictionary<string, object?> { ["file_path"] = id + ".txt" })).ToList()
+    };
+
+    /// <summary>Runs one turn through <see cref="TurnLoop"/>, a jsonl <see cref="OneShotTerminal"/> and
+    /// <see cref="JsonLinesOutput"/>, closing the stream the way a cancelled one-shot run does.</summary>
+    private async Task<TurnResult> RunCancelledTurnAsync(
+        Func<OneShotTerminal, JsonLinesOutput, CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> stream)
+    {
+        var output = new JsonLinesOutput(_stdout);
+        using var terminal = new OneShotTerminal(_stdout, new StringWriter(), onExit: _ => { }, jsonLines: output);
+        output.Start("s", "p", AgentMode.Ask);
+        var session = new CodeNinja.Session.Session("/tmp/repo", TestProfile);
+        var result = await new TurnLoop(session, new ScriptedClient(ct => stream(terminal, output, ct)), terminal)
+            .RunTurnAsync("Q", new ChatMessage(ChatRole.System, "prefix"));
+        output.Error("Turn cancelled.", cancelled: true);
+        return result;
+    }
+
+    [Fact]
+    public async Task CancelledAfterSomeResults_WritesNotExecutedCallsAfterTheRanOnes_ThenTheCancelledError()
+    {
+        async IAsyncEnumerable<ChatResponseUpdate> Stream(OneShotTerminal terminal, JsonLinesOutput output,
+            [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("two reads")] };
+            yield return CallsUpdate("c1", "c2");
+            // c1 runs through the choke point, which reports it; then Ctrl+C before c2 runs.
+            var context = Context("c1", "Read", new AIFunctionArguments(new Dictionary<string, object?> { ["file_path"] = "c1.txt" }));
+            output.ToolCallStarted(new ToolCallStarted(context, context.Function, context.Arguments!));
+            output.ToolCallCompleted(Completed(context, started: true, ToolCallOutcome.Succeeded, "1\tline\n"));
+            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("c1", "1\tline\n")] };
+            terminal.HandleCancelKey();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        var result = await RunCancelledTurnAsync(Stream);
+
+        Assert.True(result.IsCancelled);
+        var lines = Lines();
+        Assert.Equal(["start", "assistant", "toolCall", "toolResult", "toolCall", "toolResult", "error"], Types(lines));
+        Assert.Equal("two reads", lines[1].GetProperty("text").GetString());
+        Assert.Equal(["c1", "c1", "c2", "c2"], lines[2..6].Select(l => l.GetProperty("id").GetString()));
+        Assert.Equal("succeeded", lines[3].GetProperty("outcome").GetString());
+        Assert.Equal("c2.txt", lines[4].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("notExecuted", lines[5].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, lines[5].GetProperty("result").GetString());
+        Assert.True(lines[6].GetProperty("cancelled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CancelledBeforeAnyResult_WritesNoToolEventsForTheDiscardedRound()
+    {
+        async IAsyncEnumerable<ChatResponseUpdate> Stream(OneShotTerminal terminal, JsonLinesOutput output,
+            [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return CallsUpdate("c1", "c2");
+            terminal.HandleCancelKey();
+            ct.ThrowIfCancellationRequested();
+        }
+
+        var result = await RunCancelledTurnAsync(Stream);
+
+        Assert.True(result.IsCancelled);
+        Assert.Equal(["start", "error"], Types(Lines()));
+    }
+
+    [Fact]
+    public void OneShotTerminal_TextMode_ResponseCompletedAndCallNotExecutedWriteNothing()
     {
         var stderr = new StringWriter();
         using var terminal = new OneShotTerminal(_stdout, stderr);
 
         terminal.ResponseCompleted("text", "reasoning");
+        terminal.CallNotExecuted(new FunctionCallContent("c1", "Read"));
 
         Assert.Null(terminal.JsonLines);
         Assert.Empty(_stdout.ToString());

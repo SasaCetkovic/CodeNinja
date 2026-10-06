@@ -415,6 +415,35 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
+    public void RoundLimit_CallCutOff_WritesToolCallAndNotExecutedResult_StderrMatchesTextMode_Exit0()
+    {
+        // The last allowed request goes out without tools, so the call it gets back is committed as InvalidToolCall;
+        // no repairs keeps that response to one request.
+        WriteSettings(""", "tools": { "maxIterations": 1 }, "providers": { "maxRepairs": 0 }""");
+        Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => RepeatThenAnswer(m,
+            n => new FunctionCallContent($"call_{n}", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath }), 2, "done"));
+
+        var text = Run(["-p", "read notes"]);
+        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal(text.ExitCode, exitCode);
+        Assert.Equal(text.Stderr, stderr);
+        var events = Events(stdout);
+        Assert.Equal(["start", "usage", "assistant", "toolCall", "toolResult", "usage", "assistant", "toolCall", "toolResult", "result"],
+            Types(events));
+        Assert.Equal("call_1", events[3].GetProperty("id").GetString());
+        Assert.Equal("succeeded", events[4].GetProperty("outcome").GetString());
+        Assert.Equal("call_2", events[7].GetProperty("id").GetString());
+        Assert.Equal("InvalidToolCall", events[7].GetProperty("name").GetString());
+        Assert.Equal("Read", events[7].GetProperty("input").GetProperty("name").GetString());
+        Assert.Equal("call_2", events[8].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", events[8].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, events[8].GetProperty("result").GetString());
+        Assert.All(events, e => Assert.False(e.TryGetProperty("agentId", out _)));
+    }
+
+    [Fact]
     public void NoPrompt_Exits2_StdoutEmpty_OneStderrLineNamingPromptAndStdin()
     {
         var (exitCode, stdout, stderr) = Run(["--output-format", "jsonl"]);

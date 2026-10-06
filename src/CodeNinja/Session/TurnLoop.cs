@@ -35,7 +35,8 @@ public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = nu
 /// Streams text and dimmed reasoning, collapses reasoning per round, and commits one exchange unit per
 /// completed round (assistant message + one tool message holding a result for every call, in call order).
 /// On failure/cancel the trailing assistant message is discarded when none of its calls ran; otherwise it is
-/// committed with the results that exist and <c>error: not executed</c> for the rest.
+/// committed with the results that exist and <c>error: not executed</c> for the rest. Every call committed as not
+/// executed, on any path, is reported through <see cref="ITurnTerminal.CallNotExecuted"/> once the commit succeeds.
 /// </summary>
 public class TurnLoop
 {
@@ -363,6 +364,7 @@ public class TurnLoop
         }
 
         IReadOnlyList<ChatMessage>? functionResults = null;
+        var notExecuted = round.Calls.Where(call => !round.Results.ContainsKey(call.CallId)).ToList();
         if (round.Calls.Count > 0)
         {
             var resultContents = round.Calls
@@ -375,6 +377,11 @@ public class TurnLoop
         }
 
         _session.CommitAssistantExchange(assistantMessage, functionResults);
+        // Before ResponseCompleted, so the round's response is still the open one when its not-executed calls report.
+        foreach (var call in notExecuted)
+        {
+            _terminal.CallNotExecuted(call);
+        }
         _terminal.ResponseCompleted(round.Text.ToString(), round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
         return assistantMessage;
     }

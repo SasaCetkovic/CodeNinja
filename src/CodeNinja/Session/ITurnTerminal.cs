@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace CodeNinja.Session;
 
 /// <summary>
@@ -31,6 +33,15 @@ public interface ITurnTerminal
     /// Called once per committed round, never for a rejected repair attempt. Does nothing by default.
     /// </summary>
     void ResponseCompleted(string text, string? reasoning)
+    {
+    }
+
+    /// <summary>
+    /// Reports one call committed with <see cref="TurnLoop.NotExecutedResult"/>: it never ran (the round limit was
+    /// reached, or the turn was cancelled or failed first). Called after the round is committed and before its
+    /// <see cref="ResponseCompleted"/>, once per such call in call order. Does nothing by default.
+    /// </summary>
+    void CallNotExecuted(FunctionCallContent call)
     {
     }
 

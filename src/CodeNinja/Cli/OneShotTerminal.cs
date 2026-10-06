@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace CodeNinja.Cli;
 
 /// <summary>
@@ -109,6 +111,15 @@ public class OneShotTerminal : ITerminal, IDisposable
     public void ResponseCompleted(string text, string? reasoning)
     {
         _jsonLines?.Assistant(text, reasoning);
+    }
+
+    /// <summary>
+    /// Writes the call's <c>toolCall</c> and <c>notExecuted</c> <c>toolResult</c> events in jsonl mode; nothing in text
+    /// mode.
+    /// </summary>
+    public void CallNotExecuted(FunctionCallContent call)
+    {
+        _jsonLines?.CallNotExecuted(call);
     }
 
     public void WriteRetry(string reason)

@@ -34,11 +34,11 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `type` | Fields | Written |
 |--------|--------|---------|
 | `start` | `schemaVersion` (`1`), `sessionId`, `profile` (the profile's settings name), `mode` (`ask`, `plan` or `edit`) | Once, first. |
-| `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
-| `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook` or `stoppedRepeated`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path. A call never handed to a tool (the tool-call round limit was reached, or the turn was cancelled before it ran) gets no `toolCall` or `toolResult`, though the transcript records `error: not executed` for it. |
+| `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`; for a call that never ran, the arguments the transcript records for it), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
+| `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook`, `stoppedRepeated` or `notExecuted`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path, and for a call that never ran when its round is saved. |
 | `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
 | `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call), `description`, `profile` | When a child starts. |
-| `subagentFinish` | `agentId`, `outcome` (`completed`, `cancelled` or `failed`), `toolCalls` | When a child that started ends. |
+| `subagentFinish` | `agentId`, `outcome` (`completed`, `cancelled` or `failed`), `toolCalls` (the calls handed to a tool; `notExecuted` calls are not counted) | When a child that started ends. |
 | `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
 | `error` | `message`, `cancelled` (`true` for a cancellation) | Last, when the run fails or is cancelled. |
@@ -51,8 +51,16 @@ Field notes:
   (`error: cancelled`). `blockedByGate` means the mode gate refused the call. `blockedByHook` means a `PreToolUse` hook
   blocked it, or a `PostToolUse` hook blocked its result. `stoppedRepeated` means the model already made this exact call
   (same tool, same arguments) the profile's `loopLimit` times in a row, so it was not run; its `toolCall` comes just
-  before its `toolResult`, and the run's exit code follows the usual rules. `result` is the whole text the model got:
-  truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook context.
+  before its `toolResult`, and the run's exit code follows the usual rules. `notExecuted` means the call was never
+  handed to a tool: the tool-call round limit (`tools.maxIterations`) was reached, or the turn was cancelled or failed
+  before the call ran while other calls of the same response had already run. A call the model makes while a handoff
+  asks it for its notes is never run either. Its `result` is `error: not executed`, as the transcript records it, and
+  its `toolCall` comes just before it. At the round limit the last request is sent without tools, so a call in its
+  response is unknown to it: after the repair attempts it is recorded, and streamed, as an `InvalidToolCall` call whose
+  `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn cancelled or failed before any
+  call of its last response ran does not save that response, so those calls get no events. `result` is the whole text
+  the model got: truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook
+  context.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
   Ctrl+C writes no `usage`.
@@ -84,6 +92,8 @@ the stream as the `result` of the parent's `Agent` call.
   code 0, as text mode does after it printed the answer. A Ctrl+C after `error` writes nothing either and exits with
   code 1.
 - A call's `toolCall` comes before its `toolResult`.
+- The `notExecuted` calls of a response come after the events of its calls that ran, in the order the model made
+  them; a child's come before its `subagentFinish`.
 - A request's `usage` is written when its response has finished streaming, before the tool calls of that response
   run.
 - A response's `assistant` comes after its `usage` and before the `toolCall` of its first call. A repair attempt
@@ -151,8 +161,9 @@ The stream stays one stream with one `start`, so `sessionId` appears only there,
 `handoff` event's `to`. The schema version stays `1`: readers that do not know `handoff` skip it.
 
 Around a handoff, the stream has the old session's last round (its `usage`, `assistant`, `toolCall` and `toolResult`
-events), then the notes request's `usage` and `assistant` (none when the notes were skipped), then `handoff`, then the
-fresh session's events, whose tool calls keep their `toolCall` and `toolResult` events:
+events), then the notes request's `usage` and `assistant` (none when the notes were skipped; a call made in that
+response adds its `toolCall` and `notExecuted` `toolResult`), then `handoff`, then the fresh session's events, whose
+tool calls keep their `toolCall` and `toolResult` events:
 
 ```
 {"type":"toolResult","id":"call_7","outcome":"succeeded","result":"…"}

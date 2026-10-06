@@ -282,6 +282,45 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
+    public void Jsonl_ACallInTheNotesResponse_StreamsAsNotExecuted_BeforeTheHandoff()
+    {
+        static async IAsyncEnumerable<ChatResponseUpdate> NotesWithCall(FunctionCallContent call)
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(Notes)] };
+            yield return new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                Contents = [call, new UsageContent(new UsageDetails { InputTokenCount = 650, OutputTokenCount = 5 })]
+            };
+        }
+
+        WriteSettings();
+        Script(request => request.Kind == Kind.Notes ? NotesWithCall(ReadCall("n1")) : Threshold(request));
+
+        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+
+        Assert.True(exitCode == 0, stderr);
+        var events = Events(stdout);
+        Assert.Equal(
+        [
+            "start",
+            "usage", "assistant", "toolCall", "toolResult",
+            "usage", "assistant", "toolCall", "toolResult",
+            "handoff",
+            "usage", "assistant", "toolCall", "toolResult",
+            "usage", "assistant",
+            "result"
+        ], Types(events));
+        Assert.Equal(Notes, events[6].GetProperty("text").GetString());
+        Assert.Equal("n1", events[7].GetProperty("id").GetString());
+        Assert.Equal("n1", events[8].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", events[8].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, events[8].GetProperty("result").GetString());
+        Assert.Equal(Relative(Assert.Single(HandoffFiles())), events[9].GetProperty("file").GetString());
+    }
+
+    [Fact]
     public void Rejection_SkipsTheNotes_AndContinues()
     {
         WriteSettings(handoffPercent: null);

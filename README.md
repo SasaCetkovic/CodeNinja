@@ -457,10 +457,10 @@ switches the mode from the next prompt; `/mode` with no argument or an unknown o
 
 - One-shot runs (`--prompt`, or a prompt piped on stdin) use `--mode`, or ask without it, also with `--resume`.
   Their stdout holds only the final answer; with `--output-format jsonl` it holds the run's events instead, one JSON
-  object per line (tool calls and results, sub-agents, token use and the final answer; see
-  [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels the running turn; a second Ctrl+C, or one while no turn
-  is running, exits with code 1. A Ctrl+C after the answer (or the jsonl `result`) was written, while the run shuts
-  down, exits with code 0 and writes nothing more.
+  object per line (every tool call the session records and its result, a call that never ran included, sub-agents,
+  token use and the final answer; see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels the running turn;
+  a second Ctrl+C, or one while no turn is running, exits with code 1. A Ctrl+C after the answer (or the jsonl
+  `result`) was written, while the run shuts down, exits with code 0 and writes nothing more.
 - An interactive `--resume` uses `--mode` when it is given. Otherwise it restores the mode of the session's last turn,
   or ask when the session recorded none.
 - `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded
@@ -1067,7 +1067,7 @@ No `UserPromptSubmit` hook and no skill hint run for it. The run then follows th
 goes to stdout and the exit code is 0, or 1 after a failure or a cancellation. In text mode, stderr shows
 `handoff: wrote <path>; continuing in session <new id>`; with `--output-format jsonl`, the stream has a
 [`handoff` event](docs/jsonl-output.md) instead, and the fresh session's tool calls keep their `toolCall` and
-`toolResult` events.
+`toolResult` events. A call the model makes in the notes request gets a `toolCall` and a `notExecuted` `toolResult`.
 
 One run hands off at most `context.maxHandoffs` (default `3`) times. One more would exit with code 1, without writing a
 file, and print `Error: the run reached context.maxHandoffs (<N>) and cannot hand off again` (in jsonl mode, the

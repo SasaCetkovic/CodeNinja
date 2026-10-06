@@ -2673,6 +2673,43 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
+    public async Task JsonlOneShot_ChildIterationExhaustion_WritesNotExecutedCallWithTheChildId_BeforeSubagentFinish()
+    {
+        var parent = new Handler(Agent(), Text("root answer"));
+        var child = new Handler(Call("Glob", new { pattern = "*" }, content: "INTERMEDIATE FIRST"),
+            Call("Glob", new { pattern = "*" }, id: "unanswered", content: "INTERMEDIATE LAST"));
+        var settings = Settings() with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
+        var jsonLines = new JsonLinesOutput(_stdout);
+        using var repl = Create(parent, [child], settings: settings,
+            terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines), jsonLines: jsonLines);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal("error: child reached the tool iteration limit without a final answer", Result(parent.Requests[^1]));
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        string childId = repl.Session.SessionId + ".1";
+        string AgentIdOf(JsonElement e) => e.TryGetProperty("agentId", out var id) ? id.GetString()! : "";
+        Assert.Equal(new[]
+        {
+            "start:", "usage:", "assistant:", "toolCall:", "subagentStart:" + childId,
+            "usage:" + childId, "toolCall:" + childId, "toolResult:" + childId,
+            "usage:" + childId, "toolCall:" + childId, "toolResult:" + childId, "subagentFinish:" + childId,
+            "toolResult:", "usage:", "assistant:", "result:"
+        }, events.Select(e => e.GetProperty("type").GetString() + ":" + AgentIdOf(e)));
+        Assert.Equal("unanswered", events[9].GetProperty("id").GetString());
+        Assert.Equal("unanswered", events[10].GetProperty("id").GetString());
+        Assert.Equal("notExecuted", events[10].GetProperty("outcome").GetString());
+        Assert.Equal(TurnLoop.NotExecutedResult, events[10].GetProperty("result").GetString());
+        // toolCalls counts only the calls handed to the tool path.
+        Assert.Equal(1, events[11].GetProperty("toolCalls").GetInt32());
+        // The child's text never reaches the stream, and the parent's Agent result is unchanged.
+        Assert.DoesNotContain("INTERMEDIATE", _stdout.ToString());
+        Assert.Equal("error: child reached the tool iteration limit without a final answer",
+            events[12].GetProperty("result").GetString());
+    }
+
+    [Fact]
     public async Task JsonlOneShot_TerminalWrappingOneShotTerminal_StillStreamsStartToResult()
     {
         string file = Path.Combine(Project, "read.txt");
@@ -2722,6 +2759,7 @@ public sealed class ReplSubagentTests : IDisposable
         public void WriteReasoningDelta(string delta) => inner.WriteReasoningDelta(delta);
         public void CollapseReasoning(TimeSpan duration) => inner.CollapseReasoning(duration);
         public void ResponseCompleted(string text, string? reasoning) => inner.ResponseCompleted(text, reasoning);
+        public void CallNotExecuted(FunctionCallContent call) => inner.CallNotExecuted(call);
         public void WriteRetry(string reason) => inner.WriteRetry(reason);
         public void WriteError(string error) => inner.WriteError(error);
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => inner.RegisterTurnCancellation(cts);

@@ -211,7 +211,11 @@ public partial class Repl
                 if (scope is not null)
                     blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
             }
-            var loop = new TurnLoop(child, bound.Pipeline, SilentChildTerminal.Instance, tools, invoker);
+            // In a jsonl run the child's calls that never ran are events too, tagged like its other calls.
+            var childTerminal = jsonLines == null
+                ? SilentChildTerminal.Instance
+                : new SilentChildTerminal(call => jsonLines.CallNotExecuted(call, child.SessionId));
+            var loop = new TurnLoop(child, bound.Pipeline, childTerminal, tools, invoker);
             var prefix = fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts);
             // DW-97: escape only the model-facing prompt; routing above keeps the original text.
             var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(prompt), prefix, cancellationToken, blocks)
@@ -407,9 +411,11 @@ public partial class Repl
         return text.ToString();
     }
 
-    private sealed class SilentChildTerminal : ITurnTerminal, IDisposable
+    /// <param name="callNotExecuted">Receives each call the child's loop commits as not executed; null drops it.</param>
+    private sealed class SilentChildTerminal(Action<FunctionCallContent>? callNotExecuted = null) : ITurnTerminal, IDisposable
     {
         internal static readonly SilentChildTerminal Instance = new();
+        public void CallNotExecuted(FunctionCallContent call) => callNotExecuted?.Invoke(call);
         public void Write(string text) { }
         public void WriteLine(string? line = null) { }
         public void WriteReasoningDelta(string delta) { }
