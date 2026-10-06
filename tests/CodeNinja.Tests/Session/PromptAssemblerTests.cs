@@ -145,7 +145,34 @@ public class PromptAssemblerTests
     }
 
     [Fact]
-    public void BuildStablePrefix_LoadsProjectAgentsAndClaudeAndUserClaude_InCorrectOrder()
+    public void BuildStablePrefix_WithOnlyProjectClaude_LoadsItInsteadOfAgents()
+    {
+        string tempProject = Path.Combine(Path.GetTempPath(), "prompt_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempProject);
+
+        try
+        {
+            File.WriteAllText(Path.Combine(tempProject, "CLAUDE.md"), "# Project Claude Guidelines\nGuideline A: Be concise.");
+
+            var profile = new Profile(
+                ModelId: "deepseek-flash",
+                Provider: new ProviderSettings("https://example.com", "key"),
+                Protocol: "chat-completions",
+                PromptVariant: "deepseek"
+            );
+
+            var systemMessage = PromptAssembler.BuildStablePrefix(tempProject, profile, tempProject);
+
+            Assert.Contains("Project Claude Guidelines", systemMessage.Text);
+        }
+        finally
+        {
+            Directory.Delete(tempProject, true);
+        }
+    }
+
+    [Fact]
+    public void BuildStablePrefix_LoadsProjectAgentsThenUserClaude_AndSkipsProjectClaudeWhenAgentsExists()
     {
         string tempProject = Path.Combine(Path.GetTempPath(), "prompt_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempProject);
@@ -171,21 +198,20 @@ public class PromptAssemblerTests
             Assert.Equal(ChatRole.System, systemMessage.Role);
             string text = systemMessage.Text!;
 
-            // Verify all present
+            // AGENTS.md and the user CLAUDE.md are present; the project CLAUDE.md is only a fallback for a project
+            // without AGENTS.md, so it is not loaded beside it (the two commonly carry the same text)
             Assert.Contains("Project Agents Rules", text);
-            Assert.Contains("Project Claude Guidelines", text);
+            Assert.DoesNotContain("Project Claude Guidelines", text);
             Assert.Contains("User Global Preferences", text);
 
-            // Verify order: Variant -> AGENTS.md -> CLAUDE.md -> user CLAUDE.md
+            // Verify order: Variant -> AGENTS.md -> user CLAUDE.md
             int variantIdx = text.IndexOf("Strict tool rules");
             int agentsIdx = text.IndexOf("Project Agents Rules");
-            int claudeIdx = text.IndexOf("Project Claude Guidelines");
             int userClaudeIdx = text.IndexOf("User Global Preferences");
 
             Assert.True(variantIdx >= 0, "Variant must be present");
             Assert.True(variantIdx < agentsIdx, "Variant must precede AGENTS.md");
-            Assert.True(agentsIdx < claudeIdx, "AGENTS.md must precede project CLAUDE.md");
-            Assert.True(claudeIdx < userClaudeIdx, "Project CLAUDE.md must precede user CLAUDE.md");
+            Assert.True(agentsIdx < userClaudeIdx, "AGENTS.md must precede user CLAUDE.md");
         }
         finally
         {

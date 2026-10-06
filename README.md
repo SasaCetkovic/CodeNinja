@@ -913,7 +913,7 @@ gets its token count and its share of the current profile's `contextWindow`:
 | Part | What it counts |
 |---|---|
 | `system prompt` | The [prompt](#prompts) variant and the project-root line. |
-| `project instructions` | `AGENTS.md` and `CLAUDE.md` in the project root, and `~/.claude/CLAUDE.md`. |
+| `project instructions` | `AGENTS.md` in the project root (or `CLAUDE.md` there, only when there is no `AGENTS.md`), and `~/.claude/CLAUDE.md`. |
 | `skill catalog` | The [skill](#skills) list in the system prompt. |
 | `repo map` | The repository map (`codeIntel.repoMapTokens` in [Settings](#settings)). |
 | `built-in tools` | The schemas of the built-in tools, as sent with every request. |

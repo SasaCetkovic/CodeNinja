@@ -11,11 +11,10 @@ namespace CodeNinja.Session;
 /// 1. The profile's prompt variant (project, user or shipped text; see <see cref="PromptLibrary"/>)
 /// 2. The project-root line: the canonical absolute project root, and the absolute <c>file_path</c> rule (DW-112)
 /// 3. The optional child/type prompt
-/// 4. AGENTS.md from the project root (if present)
-/// 5. CLAUDE.md from the project root (if present)
-/// 6. ~/.claude/CLAUDE.md from the user profile (if present)
-/// 7. The frozen skill metadata catalog (if supplied and nonempty)
-/// 8. The frozen, budgeted repository map (if supplied and nonempty)
+/// 4. AGENTS.md from the project root, or CLAUDE.md from the project root when there is no AGENTS.md (if present)
+/// 5. ~/.claude/CLAUDE.md from the user profile (if present)
+/// 6. The frozen skill metadata catalog (if supplied and nonempty)
+/// 7. The frozen, budgeted repository map (if supplied and nonempty)
 /// Nested instruction files in subdirectories are explicitly not loaded in v1.
 /// </summary>
 public static class PromptAssembler
@@ -86,11 +85,10 @@ public static class PromptAssembler
 
         var sections = new List<string>();
 
-        // 2. Project root AGENTS.md
-        AddFile(sections, Path.Combine(projectRoot, "AGENTS.md"));
-
-        // 3. Project root CLAUDE.md
-        AddFile(sections, Path.Combine(projectRoot, "CLAUDE.md"));
+        // 2. Project root AGENTS.md, or CLAUDE.md only when there is no AGENTS.md: the two names commonly carry the
+        //    same instructions (a copy, a hard link or an `@AGENTS.md` import), which would otherwise load twice
+        string agents = Path.Combine(projectRoot, "AGENTS.md");
+        AddFile(sections, File.Exists(agents) ? agents : Path.Combine(projectRoot, "CLAUDE.md"));
 
         // 4. User-level ~/.claude/CLAUDE.md
         if (!string.IsNullOrWhiteSpace(home))
