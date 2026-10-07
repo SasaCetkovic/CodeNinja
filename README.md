@@ -1326,7 +1326,7 @@ effort: high
 Inspect the delegated change and report actionable findings with evidence.
 ```
 
-Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, and `effort`. `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
+Frontmatter requires `name` and `description`. Optional fields are `tools`, `model`, `mode`, `permissionMode`, `writeScope`, `context`, `skills`, `effort`, and `runner` (see [External runners](#external-runners-claude-and-agy), where `model` and `effort` mean something else). `model` is a configured profile name, matched case-insensitively; unknown names (including Claude aliases such as `sonnet` and `inherit`) warn and use the existing profile fallback. Lists use YAML sequences; `tools` also accepts Claude's comma-separated string. `mode` accepts `ask`, `plan`, or `edit` and overrides `permissionMode`; compatibility `permissionMode: plan` maps to plan, and other values map to edit. `context` accepts `fresh` or `fork`. `effort` supplies the child reasoning effort and accepts nonempty provider-specific strings.
 
 Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that lacks a valid ChatGPT sign-in, is not a resolvable profile for the router. With no resolvable configured profiles, or a single profile with no default `reasoningEffort` (offering no alternatives to evaluate), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
 
@@ -1339,6 +1339,53 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
 Once initialized, each child writes several status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), one per tool call (a running count), and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count). Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+
+### External runners: `claude` and `agy`
+
+An agent type can hand its task to another coding agent's CLI instead of a CodeNinja child: Claude Code (`claude -p`)
+or Antigravity (`agy -p`). The CLI works with its own tools, models, settings and sign-in. When `claude` or `agy` is
+an executable on `PATH`, a built-in type of that name is offered to the model; a discovered type with the same name
+replaces it. Any type can use a runner with `runner: claude` or `runner: agy` in its frontmatter; other values make
+the definition invalid (`runner must be claude or agy`).
+
+```markdown
+---
+name: claude-fast
+description: Quick read-only questions answered by Claude Code
+runner: claude
+model: haiku
+effort: low
+---
+Answer briefly and cite file paths.
+```
+
+The CLI runs in the project root, with an empty stdin, as `claude -p <prompt> --output-format stream-json --verbose`
+or `agy -p <prompt> --output-format stream-json`, plus:
+
+- the child's [mode](#modes) (the parent's mode, restricted by the type's `mode` as for other children): in ask and
+  plan mode the CLI runs in its own read-only plan mode (`--permission-mode plan`, `--mode plan`); in edit mode it
+  runs with `--dangerously-skip-permissions`, so it edits files and runs commands without asking;
+- `model` and `effort`, from the call and then the type, passed through as `--model` and `--effort`. They are the
+  CLI's own names (for example `haiku` or `gemini-3.8-flash-low`), not CodeNinja profiles, and `subagent.route` is
+  not consulted;
+- the type's body, as `--append-system-prompt` for `claude` and prepended to the prompt for `agy`.
+
+CodeNinja's mode gate, write scopes and tool hooks do not apply inside the CLI, so a runner refuses `context: "fork"`
+(`error: the <runner> runner does not support fork context`) and, in edit mode, any `writeScope` from the call or the
+type (`error: the <runner> runner does not support writeScope`). A type's `tools` and `skills` are ignored, with an
+`agent-warning` diagnostic. A runner whose binary is not on `PATH` returns
+`error: <runner> is not installed or not on PATH`. None of these starts a child.
+
+A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`, and each
+tool call the CLI reports counts as one) and `subagentStart` and
+`subagentFinish` events like any child, with the runner name as its profile. Its transcript holds the task and the
+final answer, not the CLI's tool calls. The CLI's final result is the `Agent` result; a result it reports as an error,
+or an exit without a result, returns `error: child failed: <first line>` (for an exit,
+`<runner> exited with code <c>: <last stderr line>`, or `<runner> could not start: <reason>`). Ctrl+C kills the CLI and its processes. `SubagentStop` runs as
+for other children; a blocking hook continues the same CLI session (`--resume` for `claude`, `--conversation` for
+`agy`) with the hook's reason as the prompt, followed by its additional context as plain text, up to
+`hooks.maxStopContinuations` times. In the `Agent` tool's list of types, a runner type notes that its `model` and
+`effort` are the CLI's own values.
 
 ## Running the tests
 

@@ -9,11 +9,15 @@ using YamlDotNet.RepresentationModel;
 namespace CodeNinja.Agents;
 
 /// <summary>A frozen reusable agent definition. Null lists are unrestricted; empty lists allow nothing.</summary>
+/// <param name="Runner">An external CLI (<see cref="ExternalRunner.Claude"/> or <see cref="ExternalRunner.Agy"/>) that
+/// runs this type instead of a child session; its <see cref="Model"/> and <see cref="Effort"/> are passed to the CLI
+/// verbatim, and <see cref="Tools"/> and <see cref="Skills"/> are ignored.</param>
 public sealed record AgentTypeDefinition(
     string Name, string Description, string Body, string? FilePath = null,
     IReadOnlyList<string>? Tools = null, string? Model = null, string? Mode = null,
     string? PermissionMode = null, IReadOnlyList<string>? WriteScope = null,
-    string? Context = null, IReadOnlyList<string>? Skills = null, string? Effort = null);
+    string? Context = null, IReadOnlyList<string>? Skills = null, string? Effort = null,
+    string? Runner = null);
 
 /// <summary>Immutable startup/resume snapshot, independent of tool and skill runtime namespaces.</summary>
 public sealed class AgentTypeCatalog
@@ -26,6 +30,15 @@ public sealed class AgentTypeCatalog
         "Independently review a change for correctness, risks and missing verification.",
         "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
         Mode: "ask", Context: "fresh");
+    private static readonly AgentTypeDefinition[] RunnerTypes =
+    [
+        new(ExternalRunner.Claude,
+            "Delegate the task to Claude Code (claude -p) with its own tools and models; read-only unless the session is in edit mode.",
+            string.Empty, Runner: ExternalRunner.Claude),
+        new(ExternalRunner.Agy,
+            "Delegate the task to Antigravity (agy -p) with its own tools and models; read-only unless the session is in edit mode.",
+            string.Empty, Runner: ExternalRunner.Agy)
+    ];
     public static AgentTypeCatalog Default { get; } = new([Reviewer]);
     public IReadOnlyList<AgentTypeDefinition> Entries { get; }
     public string Text { get; }
@@ -34,7 +47,8 @@ public sealed class AgentTypeCatalog
     {
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
         Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
-            $"- {JsonSerializer.Serialize(e.Name, Json)}: {JsonSerializer.Serialize(e.Description, Json)}"));
+            $"- {JsonSerializer.Serialize(e.Name, Json)}: {JsonSerializer.Serialize(e.Description, Json)}" +
+            (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
     }
 
     public AgentTypeDefinition? Find(string name) => Entries.FirstOrDefault(e => e.Name == name);
@@ -50,7 +64,8 @@ public sealed class AgentTypeCatalog
         if (warning is null) return;
         var tools = new HashSet<string>(toolNames, StringComparer.Ordinal);
         var skills = new HashSet<string>(skillNames, StringComparer.Ordinal);
-        foreach (var entry in Entries)
+        // A runner type's lists are ignored, and Read already warned about them.
+        foreach (var entry in Entries.Where(e => e.Runner is null))
         {
             string where = $"agent type '{entry.Name}' at {entry.FilePath ?? entry.Name}";
             foreach (string tool in Unknown(entry.Tools, tools))
@@ -65,8 +80,10 @@ public sealed class AgentTypeCatalog
             (names ?? []).Where(n => !known.Contains(n)).Distinct(StringComparer.Ordinal);
     }
 
+    /// <param name="resolveExecutable">Finds a runner's binary; the built-in <c>claude</c> and <c>agy</c> types are added
+    /// only for a binary it finds. Defaults to <see cref="ExternalRunner.DefaultResolver"/>.</param>
     public static AgentTypeCatalog Discover(string projectRoot, Settings? settings = null,
-        string? userHomeOverride = null, Action<string>? warning = null)
+        string? userHomeOverride = null, Action<string>? warning = null, Func<string, string?>? resolveExecutable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         string home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -78,6 +95,11 @@ public sealed class AgentTypeCatalog
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
         foreach (string root in roots) Visit(root, entries, settings, warning);
         entries.TryAdd(Reviewer.Name, Reviewer);
+        resolveExecutable ??= ExternalRunner.DefaultResolver;
+        foreach (var runnerType in RunnerTypes)
+        {
+            if (resolveExecutable(runnerType.Runner!) is not null) entries.TryAdd(runnerType.Name, runnerType);
+        }
         return new(entries.Values);
     }
 
@@ -161,15 +183,26 @@ public sealed class AgentTypeCatalog
         if (mode is not null && mode is not ("ask" or "plan" or "edit")) throw new FormatException("invalid mode; expected ask, plan or edit");
         if (context is not null && context is not ("fresh" or "fork")) throw new FormatException("invalid context; expected fresh or fork");
         mode ??= permissionMode is null ? null : permissionMode == "plan" ? "plan" : "edit";
+        string? runner = Optional("runner");
+        if (runner is not null && !ExternalRunner.IsKnown(runner))
+            throw new FormatException($"runner must be {ExternalRunner.Claude} or {ExternalRunner.Agy}");
+        var tools = List("tools", true);
+        var skills = List("skills");
         string? model = Optional("model");
-        if (model is not null)
+        if (runner is not null)
+        {
+            if (tools is not null || skills is not null)
+                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {runner} runner");
+            // A runner's model is the CLI's own model name, passed through as given.
+        }
+        else if (model is not null)
         {
             string? canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
             if (canonical is null) Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
             model = canonical;
         }
-        return new(name, description, source[match.Length..], Path.GetFullPath(path), List("tools", true), model,
-            mode, permissionMode, List("writeScope"), context, List("skills"), Optional("effort"));
+        return new(name, description, source[match.Length..], Path.GetFullPath(path), tools, model,
+            mode, permissionMode, List("writeScope"), context, skills, Optional("effort"), runner);
     }
 
     private static void Warn(Action<string>? warning, string path, string reason) =>

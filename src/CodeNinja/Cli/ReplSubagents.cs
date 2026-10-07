@@ -87,6 +87,9 @@ public partial class Repl
                 return "error: Agent effort must be a nonempty string";
             callEffort = effortElement.GetString();
         }
+        if (type?.Runner is not null)
+            return await RunExternalChildAsync(type, arguments, description, prompt, context, callEffort, cancellationToken)
+                .ConfigureAwait(false);
 
         var parent = _session;
         var parentStore = _store;

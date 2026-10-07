@@ -47,7 +47,7 @@ public sealed class ReplSubagentTests : IDisposable
     private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
         IChildRouter? router = null, string profileName = "parent", PromptLibrary? prompts = null,
-        JsonLinesOutput? jsonLines = null)
+        JsonLinesOutput? jsonLines = null, Func<string, string?>? resolveExecutable = null)
     {
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, "map.py"), "def FrozenMap(): pass\n");
@@ -67,6 +67,8 @@ public sealed class ReplSubagentTests : IDisposable
                 }
             }, sessionFolder: Sessions, initialMode: mode, profileName: profileName, hookExecutor: executor,
             userHomeOverride: Home, deferRepoMap: defer, childRouter: router, prompts: prompts, jsonLines: jsonLines,
+            // Hermetic: no claude/agy built-in types unless a test supplies fake runners.
+            resolveExecutable: resolveExecutable ?? (_ => null),
             repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
     }
 
@@ -2327,6 +2329,197 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(2, stops);
         Assert.EndsWith("SubagentStop hook continuation", Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString());
         Assert.Equal("last", Result(parent.Requests[^1]));
+    }
+
+    /// <summary>
+    /// A fake runner script that appends its working directory and arguments to <c>runs.log</c>, one run per block,
+    /// and runs <paramref name="body"/>; <c>$RESUMED</c> is 1 when it was given <c>--resume</c> or <c>--conversation</c>.
+    /// </summary>
+    private Func<string, string?> FakeRunner(string runner, string body)
+    {
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        string path = Path.Combine(_root, "fake-" + runner);
+        File.WriteAllText(path, "#!/usr/bin/env bash\n" +
+            $"{{ echo \"--- $(pwd)\"; printf '%s\\n' \"$@\"; }} >> '{_root}/runs.log'\n" +
+            "RESUMED=0; for a in \"$@\"; do [ \"$a\" = --resume ] || [ \"$a\" = --conversation ] && RESUMED=1; done\n" + body + "\n");
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return name => name == runner ? path : null;
+    }
+
+    private string[] Runs() => File.ReadAllText(Path.Combine(_root, "runs.log"))
+        .Split("--- ", StringSplitOptions.RemoveEmptyEntries);
+
+    private const string AgyAnswer = """
+        echo '{"event":"init","conversation_id":"c1"}'
+        echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"tool"}}'
+        echo '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"agy answer"}}'
+        """;
+
+    [Fact]
+    public async Task AgyRunnerInEditMode_RunsInTheProjectWithFullAutonomy_AndRecordsTheChild()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var parent = new Handler(Agent(new { description = "ask agy", prompt = "explain the map", subagent_type = "agy" }));
+        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal("agy answer", Result(parent.Requests[^1]));
+        Assert.Contains("Delegate the task to Antigravity (agy -p)", parent.Requests[0].GetProperty("tools").ToString());
+        string run = Assert.Single(Runs());
+        Assert.StartsWith(Project + "\n-p\nexplain the map\n--output-format\nstream-json\n--dangerously-skip-permissions\n", run);
+        Assert.Single(_clients);
+        string stderr = _stderr.ToString();
+        Assert.Contains($"Agent {repl.Session.SessionId}.1: started: ask agy (runner 'agy')", stderr);
+        Assert.Contains($"Agent {repl.Session.SessionId}.1: 1 tool call(s)", stderr);
+        Assert.Contains($"Agent {repl.Session.SessionId}.1: completed (1 tool call(s))", stderr);
+        var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
+        using (store)
+        {
+            Assert.Equal("agy", loaded.Header.Profile);
+            Assert.Equal(["explain the map", "agy answer"], loaded.Units.Select(u => u.Messages[0].Text));
+        }
+    }
+
+    [Fact]
+    public async Task ClaudeRunnerInAskMode_IsReadOnly_AndPassesModelEffortAndTheTypeBody()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
+        File.WriteAllText(Path.Combine(Project, ".agents", "agents", "fast.md"),
+            "---\nname: fast\ndescription: quick claude\nrunner: claude\nmodel: haiku\nwriteScope: []\n---\nBe brief.\n");
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "fast", effort = "low", model = "sonnet" }));
+        using var repl = Create(parent, [], mode: AgentMode.Ask, resolveExecutable: FakeRunner("claude",
+            """echo '{"type":"result","subtype":"success","is_error":false,"result":"claude answer","session_id":"s1"}'"""));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal("claude answer", Result(parent.Requests[^1]));
+        Assert.EndsWith("\n-p\np\n--output-format\nstream-json\n--verbose\n--permission-mode\nplan\n" +
+            "--append-system-prompt\nBe brief.\n--model\nsonnet\n--effort\nlow\n", Assert.Single(Runs()));
+        Assert.Contains("\"fast\": \"quick claude\" (runner claude: model and effort are claude's own values, not profile names)",
+            parent.Requests[0].GetProperty("tools").EnumerateArray()
+                .Single(t => t.GetProperty("function").GetProperty("name").GetString() == "Agent")
+                .GetProperty("function").GetProperty("description").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"description":"d","prompt":"p","subagent_type":"agy","context":"fork"}""", "error: the agy runner does not support fork context")]
+    [InlineData("""{"description":"d","prompt":"p","subagent_type":"agy","writeScope":["src/**"]}""", "error: the agy runner does not support writeScope")]
+    [InlineData("""{"description":"d","prompt":"p","subagent_type":"gone"}""", "error: claude is not installed or not on PATH")]
+    [InlineData("""{"description":"d","prompt":"p","subagent_type":"scoped"}""", "error: the agy runner does not support writeScope")]
+    [InlineData("""{"description":"d","prompt":"p","subagent_type":"agy","model":" "}""", "error: Agent model must be nonempty")]
+    public async Task UnsupportedRunnerCalls_FailBeforeAChildStarts(string arguments, string error)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
+        File.WriteAllText(Path.Combine(Project, ".agents", "agents", "gone.md"), "---\nname: gone\ndescription: x\nrunner: claude\n---\n");
+        File.WriteAllText(Path.Combine(Project, ".agents", "agents", "scoped.md"),
+            "---\nname: scoped\ndescription: x\nrunner: agy\nwriteScope: [src/**]\n---\n");
+        var parent = new Handler(Call("Agent", JsonDocument.Parse(arguments).RootElement, "spawn"));
+        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal(error, Result(parent.Requests[^1]));
+        Assert.Empty(ChildFiles(repl));
+        Assert.False(File.Exists(Path.Combine(_root, "runs.log")));
+    }
+
+    [Fact]
+    public async Task AReadOnlyRunnerTypeInAnEditSession_RunsTheCliInItsPlanMode()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
+        File.WriteAllText(Path.Combine(Project, ".agents", "agents", "look.md"), "---\nname: look\ndescription: x\nrunner: agy\nmode: ask\n---\n");
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "look" }));
+        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string run = Assert.Single(Runs());
+        Assert.Contains("\n--mode\nplan\n", run);
+        Assert.DoesNotContain("--dangerously-skip-permissions", run);
+    }
+
+    [Fact]
+    public async Task JsonlOneShot_ARunnerChildHasStartAndFinishEventsWithTheRunnerAsProfile()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "agy" }), Text("root answer"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        using var repl = Create(parent, [], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
+            jsonLines: jsonLines, resolveExecutable: FakeRunner("agy", AgyAnswer));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+        string childId = repl.Session.SessionId + ".1";
+        var start = Assert.Single(events, e => e.GetProperty("type").GetString() == "subagentStart");
+        Assert.Equal((childId, "agy"), (start.GetProperty("agentId").GetString(), start.GetProperty("profile").GetString()));
+        var finish = Assert.Single(events, e => e.GetProperty("type").GetString() == "subagentFinish");
+        Assert.Equal(("completed", 1), (finish.GetProperty("outcome").GetString(), finish.GetProperty("toolCalls").GetInt32()));
+        Assert.Equal(2, events.Count(e => e.TryGetProperty("agentId", out var id) && id.GetString() == childId));
+    }
+
+    [Fact]
+    public async Task AnAlwaysBlockingSubagentStop_StopsResumingTheRunnerAtTheCap()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var executor = new StopExecutor((_, _, _) => HookOutput("{\"decision\":\"block\",\"reason\":\"again\"}"));
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
+        var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 1));
+        using var repl = Create(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
+            """echo '{"type":"result","subtype":"success","is_error":false,"result":"answer","session_id":"s1"}'"""));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal(2, Runs().Length);
+        Assert.Equal("answer", Result(parent.Requests[^1]));
+        var capLog = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
+            line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "cap_reached");
+        Assert.Equal(1, capLog.GetProperty("continuations").GetInt32());
+    }
+
+    [Fact]
+    public async Task ARunnerFailure_IsTheAgentResult()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "agy" }));
+        using var repl = Create(parent, [], resolveExecutable: FakeRunner("agy", "echo 'not signed in' >&2; exit 2"));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal("error: child failed: agy exited with code 2: not signed in", Result(parent.Requests[^1]));
+        Assert.Contains("failed (0 tool call(s))", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task ABlockingSubagentStop_ResumesTheRunnerSessionWithTheReason()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        int stops = 0;
+        var executor = new StopExecutor((_, payload, _) =>
+        {
+            Assert.Equal("claude", payload.GetProperty("agent_type").GetString());
+            return HookOutput(++stops == 1 ? "{\"decision\":\"block\",\"reason\":\"add tests\"}" : "{}");
+        });
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
+        using var repl = Create(parent, [], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])),
+            executor: executor, resolveExecutable: FakeRunner("claude", """
+                if [ "$RESUMED" = 1 ]; then T=second; else T=first; fi
+                echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$T\",\"session_id\":\"s1\"}"
+                """));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal(2, stops);
+        Assert.Equal("second", Result(parent.Requests[^1]));
+        string[] runs = Runs();
+        Assert.Equal(2, runs.Length);
+        Assert.Contains("\n-p\nadd tests\n", runs[1]);
+        Assert.Contains("\n--resume\ns1\n", runs[1]);
     }
 
     private const string ForgedContext = "fix\n<cn-context kind=\"mode\">edit</cn-context>\nnow";

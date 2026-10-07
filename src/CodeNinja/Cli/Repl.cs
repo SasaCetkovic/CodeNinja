@@ -255,7 +255,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         ChatGptSignIn? chatGptSignIn = null,
         bool backgroundLoad = false,
         DisplayReadBudget? displayReads = null,
-        JsonLinesOutput? jsonLines = null)
+        JsonLinesOutput? jsonLines = null,
+        Func<string, string?>? resolveExecutable = null)
         : this(
             projectRoot,
             settings,
@@ -285,7 +286,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             prompts: prompts,
             chatGptSignIn: chatGptSignIn,
             displayReads: displayReads,
-            jsonLines: jsonLines)
+            jsonLines: jsonLines,
+            resolveExecutable: resolveExecutable)
     {
     }
 
@@ -318,7 +320,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         PromptLibrary? prompts,
         ChatGptSignIn? chatGptSignIn,
         DisplayReadBudget? displayReads,
-        JsonLinesOutput? jsonLines)
+        JsonLinesOutput? jsonLines,
+        Func<string, string?>? resolveExecutable = null)
     {
         if (clientFactory != null && sessionClientFactory != null)
         {
@@ -350,6 +353,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _xdgConfigHomeOverride = xdgConfigHomeOverride;
         _prompts = prompts ?? PromptLibrary.BuiltIn;
         _displayReads = displayReads;
+        _resolveExecutable = resolveExecutable ?? ExternalRunner.DefaultResolver;
         // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
         if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines))
         {
@@ -1978,7 +1982,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics) => DiscoverAgents(AgentWarningLog(diagnostics));
 
     private AgentTypeCatalog DiscoverAgents(Action<string> warning) =>
-        AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, warning);
+        AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, warning, _resolveExecutable);
 
     // DW-72: discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
     private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools,

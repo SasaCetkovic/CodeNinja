@@ -22,8 +22,43 @@ public sealed class AgentTypeCatalogTests : IDisposable
     }
     private static string Agent(string name, string fields = "", string body = "PRIVATE BODY") =>
         $"---\nname: {name}\ndescription: description of {name}\n{fields}---\n{body}";
-    private AgentTypeCatalog Discover(List<string>? warnings = null, Settings? settings = null) =>
-        AgentTypeCatalog.Discover(Project, settings, Home, warnings is null ? null : warnings.Add);
+    private AgentTypeCatalog Discover(List<string>? warnings = null, Settings? settings = null,
+        Func<string, string?>? resolveExecutable = null) =>
+        AgentTypeCatalog.Discover(Project, settings, Home, warnings is null ? null : warnings.Add, resolveExecutable ?? (_ => null));
+
+    [Fact]
+    public void RunnerTypesAreBuiltInOnlyForBinariesOnPath_AndADiscoveredTypeReplacesOne()
+    {
+        Assert.Equal(["claude", "reviewer"],
+            Discover(resolveExecutable: name => name == "claude" ? "/bin/claude" : null).Entries.Select(e => e.Name));
+        var builtIn = Discover(resolveExecutable: name => "/bin/" + name).Find("agy")!;
+        Assert.Equal("agy", builtIn.Runner);
+        Assert.Contains("agy -p", builtIn.Description);
+
+        Write(Native, "claude", Agent("claude", "runner: agy\n"));
+        var replaced = Discover(resolveExecutable: name => "/bin/" + name).Find("claude")!;
+        Assert.Equal("agy", replaced.Runner);
+        Assert.Equal("description of claude", replaced.Description);
+    }
+
+    [Fact]
+    public void RunnerFrontmatter_KeepsModelVerbatim_IgnoresListsWithAWarning_AndRejectsUnknownRunners()
+    {
+        Write(Native, "fast", Agent("fast", "runner: claude\nmodel: haiku\neffort: low\ntools: [Read]\nskills: [x]\n"));
+        string bad = Write(Native, "bad", Agent("bad", "runner: codex\n"));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings);
+        var fast = catalog.Find("fast")!;
+
+        Assert.Equal(("claude", "haiku", "low"), (fast.Runner, fast.Model, fast.Effort));
+        Assert.Null(catalog.Find("bad"));
+        Assert.Contains(warnings, w => w.Contains("agent type 'fast'") && w.Contains("tools and skills are ignored for the claude runner"));
+        Assert.Contains($"warning: cannot discover agent at {bad}: runner must be claude or agy", warnings);
+        var unknown = new List<string>();
+        catalog.WarnUnknownReferences([], [], unknown.Add);
+        Assert.Empty(unknown);
+    }
 
     [Fact]
     public void FourRootsChooseProjectThenNativeAndSortNamesWithoutPublishingBodies()
