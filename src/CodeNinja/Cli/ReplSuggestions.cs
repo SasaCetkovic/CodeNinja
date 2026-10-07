@@ -8,8 +8,8 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 /// The REPL's suggestions for the <see cref="LineEditor"/>: built-in commands then skills for a <c>/word</c> at the
-/// start of the line; the argument of <c>/profile</c>, <c>/reasoning</c>, <c>/resume</c> and <c>/config</c>
-/// (or <c>/settings</c>), whose keys show their effective values; and project
+/// start of the line; the argument of <c>/profile</c>, <c>/reasoning</c>, <c>/resume</c>, <c>/config</c>
+/// (or <c>/settings</c>), whose keys show their effective values, and <c>/mcp</c> (its subcommands); and project
 /// files for a word starting with <c>@</c>. Items match case-insensitively by prefix, an exact match first and the rest
 /// in their own order; files by substring of the relative path, ordered by a match at a path-segment start, then
 /// length, then ordinal. Every match is returned (files up to 200, sessions the 8 most recent); the editor shows them
@@ -32,6 +32,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("/diff", "Show every change since the session started"),
         new("/context", "Show what fills the model's context"),
         new("/config", "View and change settings"),
+        new("/mcp", "List, add and remove MCP servers"),
         new("/handoff", "Write a handoff and offer a fresh session"),
         new("/reasoning", "Toggle reasoning display"),
         new("/help", "Show the commands"),
@@ -40,6 +41,13 @@ public sealed class ReplSuggestions : ISuggestionSource
 
     private static readonly IReadOnlyList<Suggestion> ReasoningValues =
         [new("on", "show reasoning"), new("off", "hide reasoning")];
+
+    private static readonly IReadOnlyList<Suggestion> McpSubcommands =
+    [
+        new("list", "List the MCP servers"),
+        new("add", "Add an MCP server"),
+        new("remove", "Remove an MCP server")
+    ];
 
     private const string SignInNeed = "codeninja login chatgpt";
 
@@ -168,6 +176,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         "/reasoning" => () => ReasoningValues,
         "/resume" => () => _sessions ??= SessionItems(),
         "/config" or "/settings" => () => _settingKeys ??= SettingItems(),
+        "/mcp" => () => McpSubcommands,
         _ => null
     };
 

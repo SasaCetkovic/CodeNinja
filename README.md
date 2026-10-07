@@ -95,8 +95,9 @@ scrolls to keep the highlight visible:
 - a `/word` at the start of the line lists the built-in commands, then the [skill commands](#skills);
 - the argument of `/profile` lists every profile with its model id, or what it still needs (`needs ZHIPU_API_KEY`,
   `needs codeninja login chatgpt`); of `/reasoning`, `on` and `off`; of
-  `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time; and of `/config`
-  (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value;
+  `/resume`, this project's 8 most recent other sessions, newest first, with their last-write time; of `/config`
+  (or `/settings`), every [configurable setting](#changing-settings-in-the-repl) with its effective value; and of
+  `/mcp`, `list`, `add` and `remove`;
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
   also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
   matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
@@ -504,14 +505,14 @@ precedence:
 5. Command line: `--profile <name>` sets `defaultProfile`. No other flag sets a settings key.
 
 When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
-`--list-profiles`) writes it, folder included, with the built-in defaults spelled out, so you have a file to open that
-shows which settings exist and what they default to. It holds every default except `profiles`, `defaultProfile`,
-`mcp.servers`, the hook event lists and the `jev.<point>.threshold` defaults; the built-in profiles stay built in so
-tuning updates keep reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed,
-so a seeded file keeps the values it was written with: after an upgrade that changes a built-in default, delete it to
-get a fresh one, or edit it. A folder or file that cannot be written prints one `warning: cannot write user settings
-file '<path>': <reason>` line and the run continues on the built-in defaults. `codeninja prompt`, `login`, `logout`,
-`--help` and `--version` load no settings and write nothing.
+`--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers)) writes it, folder included, with the built-in defaults
+spelled out, so you have a file to open that shows which settings exist and what they default to. It holds every default
+except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists and the `jev.<point>.threshold` defaults; the
+built-in profiles stay built in so tuning updates keep reaching you. Loading it changes nothing. An existing file,
+whatever its content, is never changed, so a seeded file keeps the values it was written with: after an upgrade that
+changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
+`warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
+`codeninja prompt`, `login`, `logout`, `--help` and `--version` load no settings and write nothing.
 
 Claude Code's `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` contribute their
 `hooks` and nothing else: only the six events CodeNinja runs (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
@@ -626,8 +627,51 @@ a `note:` line names the file whose value applies.
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
-`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, MCP
-servers, hook lists and `jev.apiKey` are left to the files, and `.claude` files are never written.
+`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, hook
+lists and `jev.apiKey` are left to the files, MCP servers to [`/mcp`](#adding-and-removing-mcp-servers), and `.claude`
+files are never written.
+
+### Adding and removing MCP servers
+
+`codeninja mcp` lists, adds and removes [MCP servers](docs/mcp.md) without editing `mcp.servers` by hand. `/mcp` in the
+REPL takes the same arguments.
+
+```bash
+codeninja mcp                     # or: codeninja mcp list
+codeninja mcp add btt --url 'http://127.0.0.1:64832/mcp'
+codeninja mcp add remote --url https://example.com/mcp --header 'Authorization: Bearer ${MCP_TOKEN}'
+codeninja mcp add fs --env 'TOKEN=${FS_TOKEN}' -- npx -y @scope/server /tmp
+codeninja mcp remove btt
+```
+
+- `mcp` or `mcp list` prints one row per MCP server the next start configures, sorted by name. Each row shows the
+  name, the type, the URL or command line, and the file whose definition applies: `(user)`, `(project)`, `(local)` or
+  `(.mcp.json)`. With none, it prints `No MCP servers configured.` A `.mcp.json` server skipped for an unknown key
+  gets no row, and the skip warning a session start prints goes to stderr.
+- `mcp add <name> --url <url> [--header "<Name>: <value>"]...` adds an HTTP server, and
+  `mcp add <name> [--env <NAME>=<value>]... -- <command> [<arg>...]` adds a stdio server. Everything after `--` is the
+  command and its arguments, so the name comes before it. Names hold only letters, digits, `_` and `-`. A name the
+  file already has, in any letter case, is refused (`cannot add <name>: already defined in <path>; remove it first`),
+  so to change a server, remove it and add it again.
+- `mcp remove <name>` removes the server, matched ignoring case, along with `servers` and `mcp` when they are left
+  empty. A name the file doesn't have prints `cannot remove <name>: not defined in <path>`, plus
+  `; defined in <path>` for each other file that has it.
+
+`add` and `remove` change the user file unless `--project` (`.codeninja/settings.json`) or `--local`
+(`.codeninja/settings.local.json`) is given before `--`, and they write it the way `/config` does: an invalid file is
+never written, other keys are kept, and the new content must pass validation before it replaces the file. Changes apply
+from the next start (`Applies from the next start.`), also in the REPL, whose tools stay as the session started: a
+running session never connects a new server. When another file decides the name at the next start, a note follows:
+`note: <path> also defines <name>, and its definition applies.` names `.mcp.json`, or after `add` a higher settings
+file, or after `remove` any other settings file that still defines it, and `note: <path> skips its own <name> for an
+unknown key, so no <name> is configured.` names a `.mcp.json` that skips its server of that name. `.mcp.json` and
+`.claude` files are only read. Header and env values are never printed.
+
+`codeninja mcp` writes the missing user settings file first, as [above](#settings), but needs no `git`, `bash` or `rg`
+and starts no session, MCP server or model request. It exits with code 0 on success, 2 for a usage error, and 1 when
+the change can't be made or a file can't be read, written or validated. `/mcp` splits its arguments like a POSIX shell
+(`'…'`, `"…"`, `\`) without expanding variables, runs while the session is still loading, and sends nothing to the
+model. [docs/mcp.md](docs/mcp.md#adding-and-removing-servers) has the details.
 
 ### Hook lists
 

@@ -131,17 +131,39 @@ public static class SettingsLoader
             current = MergeSettings(current, cliOverrides);
         }
 
-        // Native project MCP definitions replace complete same-name servers after every ordinary layer
-        // (user, project, project-local and CLI). A native server skipped for an unknown key also removes
-        // same-name lower-layer servers, so it is absent rather than silently replaced by a fallback.
-        string mcpPath = Path.Combine(projectRoot, ".mcp.json");
-        if (File.Exists(mcpPath))
+        var (mcp, _, _) = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, diagnostics);
+        if (!ReferenceEquals(mcp, current.Mcp))
         {
-            var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, diagnostics);
-            current = current with { Mcp = MergeMcp(RemoveMcpServers(current.Mcp, skipped), native) };
+            current = current with { Mcp = mcp };
         }
 
         return current;
+    }
+
+    /// <summary>
+    /// Applies the project's native <c>.mcp.json</c> over <paramref name="mcp"/>, the MCP settings of every ordinary
+    /// layer (user, project, project local and CLI) merged. Native definitions replace complete same-name servers,
+    /// names matched ignoring case and the lower layer's spelling kept. A native server skipped for an unknown key also
+    /// removes same-name lower-layer servers, so it is absent rather than silently replaced by a fallback. Both
+    /// <see cref="Load"/> and the <c>mcp</c> listing use this one precedence rule.
+    /// </summary>
+    /// <returns><paramref name="mcp"/> itself when there is no <c>.mcp.json</c>; the names of the file's valid servers;
+    /// and the names it skips for an unknown key, so no server of that name is configured. Both sets ignore case, have no
+    /// name in common, and are empty without the file.</returns>
+    /// <exception cref="SettingsValidationException">The file is invalid.</exception>
+    internal static (McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped) ApplyProjectMcpFile(
+        McpSettings? mcp, string projectRoot, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    {
+        string mcpPath = Path.Combine(projectRoot, ".mcp.json");
+        if (!File.Exists(mcpPath))
+        {
+            var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            return (mcp, none, none);
+        }
+
+        var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, diagnostics);
+        var names = new HashSet<string>(native.Servers?.Keys ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+        return (MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped);
     }
 
     /// <summary>The <c>diagnostics</c> kind of an ignored project settings key.</summary>

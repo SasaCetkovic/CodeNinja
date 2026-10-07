@@ -53,9 +53,10 @@ public sealed class SettingsEditException(string message) : Exception(message);
 /// <see cref="SettingsLoader.LoadAndValidateSettingsFile"/> before a temporary file in the target folder is renamed over
 /// the target, so a failure leaves the file as it was. A target that already fails validation is never written.
 /// <c>profiles</c>, <c>mcp.servers</c>, the hook event lists and <c>jev.apiKey</c> are not in the catalog, and
-/// <c>.claude</c> files are never written.
+/// <c>.claude</c> files are never written. <c>mcp.servers</c> entries are listed, added and removed whole, under the same
+/// file rules, by the members in <c>SettingsEditorMcp.cs</c> (<c>codeninja mcp</c> and <c>/mcp</c>).
 /// </summary>
-public sealed class SettingsEditor
+public sealed partial class SettingsEditor
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -147,7 +148,7 @@ public sealed class SettingsEditor
     {
         ArgumentNullException.ThrowIfNull(valueText);
         var key = Require(name);
-        string path = TargetPath("set", key, target);
+        string path = TargetPath("set", key.Name, target);
         JsonNode? value = ParseValue(valueText);
         if (target != SettingsLayer.User && IsJevSwitch(key) && value?.GetValueKind() == JsonValueKind.True)
         {
@@ -155,9 +156,9 @@ public sealed class SettingsEditor
                 $"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can turn Jev or a decision point on");
         }
 
-        string text = Edit("set", key, path, root => SetValue(root, key, value));
+        string text = Edit("set", key.Name, path, root => SetValue(root, key, value));
         Action<Settings>? check = key.Name == "defaultProfile" ? written => CheckKnownProfile(target, key, written) : null;
-        Write("set", key, path, text, check);
+        Write("set", key.Name, path, text, check);
         return Changed(target, key, path, value is null ? "null" : Text(value));
     }
 
@@ -170,30 +171,30 @@ public sealed class SettingsEditor
     public SettingsChange Unset(SettingsLayer target, string name)
     {
         var key = Require(name);
-        string path = TargetPath("unset", key, target);
+        string path = TargetPath("unset", key.Name, target);
         if (!File.Exists(path))
         {
             throw NotSet(key, path);
         }
 
-        string text = Edit("unset", key, path, root =>
+        string text = Edit("unset", key.Name, path, root =>
         {
             if (!RemoveValue(root, key.Path)) throw NotSet(key, path);
         });
-        Write("unset", key, path, text, check: null);
+        Write("unset", key.Name, path, text, check: null);
         return Changed(target, key, path, value: null);
     }
 
     /// <summary>
     /// The file of <paramref name="target"/>. A user path that is not fully qualified (no home or XDG folder to resolve
     /// against) is refused, as <see cref="UserSettingsFile.Seed"/> skips it, so nothing is written under the working
-    /// folder.
+    /// folder. <paramref name="subject"/>, display-safe, names what is changed in messages.
     /// </summary>
-    private string TargetPath(string verb, SettingsKey key, SettingsLayer target)
+    private string TargetPath(string verb, string subject, SettingsLayer target)
     {
         string path = PathOf(target);
         return Path.IsPathFullyQualified(path) ? path
-            : throw new SettingsEditException($"cannot {verb} {key.Name}: no user settings folder");
+            : throw new SettingsEditException($"cannot {verb} {subject}: no user settings folder");
     }
 
     private static SettingsEditException NotSet(SettingsKey key, string path) =>
@@ -219,9 +220,9 @@ public sealed class SettingsEditor
 
     /// <summary>
     /// The new text of the target: its current content, checked with the loader first, with <paramref name="change"/>
-    /// applied. A missing file starts empty.
+    /// applied. A missing file starts empty. <paramref name="subject"/>, display-safe, names what is changed in messages.
     /// </summary>
-    private static string Edit(string verb, SettingsKey key, string path, Action<JsonObject> change)
+    private static string Edit(string verb, string subject, string path, Action<JsonObject> change)
     {
         string? current = null;
         if (File.Exists(path))
@@ -233,12 +234,12 @@ public sealed class SettingsEditor
             }
             catch (SettingsValidationException ex)
             {
-                throw new SettingsEditException($"cannot {verb} {key.Name}: {ex.Message}");
+                throw new SettingsEditException($"cannot {verb} {subject}: {ex.Message}");
             }
             catch (Exception ex) when (IsFileSystemFailure(ex))
             {
                 throw new SettingsEditException(
-                    $"cannot {verb} {key.Name}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+                    $"cannot {verb} {subject}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
             }
         }
 
@@ -251,7 +252,7 @@ public sealed class SettingsEditor
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
         {
             // A name repeated with the same spelling, or a string that cannot be encoded.
-            throw new SettingsEditException($"cannot {verb} {key.Name}: {DisplayText.Safe(ex.Message)}");
+            throw new SettingsEditException($"cannot {verb} {subject}: {DisplayText.Safe(ex.Message)}");
         }
     }
 
@@ -323,8 +324,9 @@ public sealed class SettingsEditor
     /// Writes <paramref name="text"/> to a temporary file beside the target (the link's final target when it is a
     /// symbolic link), validates it with the loader and runs <paramref name="check"/>, then renames it over the target,
     /// keeping the target's file mode. On any failure the temporary file, and a folder this call created, are removed.
+    /// <paramref name="subject"/>, display-safe, names what is changed in messages.
     /// </summary>
-    private static void Write(string verb, SettingsKey key, string path, string text, Action<Settings>? check)
+    private static void Write(string verb, string subject, string path, string text, Action<Settings>? check)
     {
         string target = ResolveLink(path);
         string directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
@@ -350,7 +352,7 @@ public sealed class SettingsEditor
             }
             catch (SettingsValidationException ex)
             {
-                throw new SettingsEditException($"cannot {verb} {key.Name}: {ex.Reason}");
+                throw new SettingsEditException($"cannot {verb} {subject}: {ex.Reason}");
             }
             check?.Invoke(written);
 
@@ -364,7 +366,7 @@ public sealed class SettingsEditor
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
             throw new SettingsEditException(
-                $"cannot {verb} {key.Name}: cannot write '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+                $"cannot {verb} {subject}: cannot write '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
         }
         finally
         {

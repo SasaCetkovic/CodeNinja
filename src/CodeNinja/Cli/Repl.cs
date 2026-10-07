@@ -753,7 +753,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     private static bool RunsBeforeLoad(string input) =>
         CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/ask" or "/plan"
-            or "/edit" or "/config" or "/settings";
+            or "/edit" or "/config" or "/settings" or "/mcp";
 
     /// <summary>
     /// The command word of <paramref name="input"/>: its text up to the first whitespace character
@@ -1487,6 +1487,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 ConfigCommand(input);
                 return false;
 
+            case "/mcp":
+                McpServersCommand(input);
+                return false;
+
             case "/handoff":
                 if (parts.Length == 3 && string.Equals(parts[1], "review", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2107,6 +2111,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
         _terminal.WriteLine("  /config [<key> [<value>|--unset]] [--project|--local]");
         _terminal.WriteLine("                        List the settings, show one, or set or remove one in a settings file (alias /settings)");
+        _terminal.WriteLine("  /mcp [list]           List the MCP servers the next start configures, and the file of each");
+        _terminal.WriteLine("  /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local]");
+        _terminal.WriteLine("  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]");
+        _terminal.WriteLine("  /mcp remove <name> [--project|--local]");
+        _terminal.WriteLine("                        Add or remove an MCP server in a settings file; applies from the next start");
         _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
         _terminal.WriteLine("                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed");
         _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");

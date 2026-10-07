@@ -218,8 +218,8 @@ public sealed class ReplSuggestionsTests : IDisposable
     public void TheCommandListHasTheThreeModeCommandsAndNoModeOrEditorRow()
     {
         var items = ReplSuggestions.Commands.Select(c => c.Item).ToArray();
-        Assert.Equal(["/profile", "/ask", "/plan", "/edit", "/resume", "/diff", "/context", "/config", "/handoff",
-            "/reasoning", "/help", "/exit"], items);
+        Assert.Equal(["/profile", "/ask", "/plan", "/edit", "/resume", "/diff", "/context", "/config", "/mcp",
+            "/handoff", "/reasoning", "/help", "/exit"], items);
         Assert.Equal(["/edit"], Items(At(Create(), "/ed")));
         Assert.Equal("Switch to edit mode from the next prompt", At(Create(), "/edit")!.Items.Single().Description);
     }

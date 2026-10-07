@@ -26,6 +26,8 @@ Configure user servers in `$XDG_CONFIG_HOME/codeninja/settings.json` (default `~
 }
 ```
 
+To add or remove a server without editing JSON, use `codeninja mcp` or `/mcp` in the REPL (see [Adding and removing servers](#adding-and-removing-servers)).
+
 Native project `.mcp.json` files use `mcpServers`:
 
 ```json
@@ -55,3 +57,39 @@ CodeNinja uses ModelContextProtocol 2.2.0 with its default version negotiation: 
 MCP calls use the shared tool pipeline: argument validation, mode gating, matching PreToolUse hooks, validation and gating of hook-rewritten input, the ordinary tool timeout and cancellation policy, output limits and PostToolUse hooks. The server receives its original raw tool name and the validated arguments. PostToolUse hooks and subsequent model requests receive converted text: text blocks are joined with newlines, structured content is rendered as JSON, images become `[image omitted]`, audio becomes `[audio omitted]`, and binary resources become `[binary resource omitted]`. Text resources retain their URI and text; resource links retain their title or name, URI and description. Empty success returns empty text. Tool results with `isError: true` always begin with `error:`, including empty errors.
 
 A server is marked unavailable only on a transport-level failure: a closed transport, an I/O failure, an HTTP connection failure without a status code, or a completed client (for example an exited stdio process). That call and every later call to the server return exactly `error: server unavailable` without being sent. Its tools remain in the frozen catalog and the session stays usable. Any other call failure, such as an HTTP POST that completes without a JSON-RPC reply, returns exactly `error: MCP call failed` and does not mark the server unavailable, so later calls are still sent. An HTTP server that dies mid-call therefore returns `error: MCP call failed` for the interrupted call and `error: server unavailable` once a later call cannot connect. Remote JSON-RPC errors return `error: remote protocol error (<code>)` without marking a healthy server unavailable. HTTP error responses from a still-open session return `error: HTTP status <code>` and permit later calls; malformed results return `error: invalid MCP result`. Caller cancellation and tool timeouts retain the ordinary cancelled and timed-out results and allow subsequent healthy calls. Transport exception details are omitted to avoid exposing secrets. There is no reconnect or OAuth setup.
+
+## Adding and removing servers
+
+`codeninja mcp` and the REPL command `/mcp` take the same arguments:
+
+| Command | What it does |
+|---|---|
+| `mcp` or `mcp list` | One row per server the next start configures (user, project and local settings merged, then `.mcp.json` over them), sorted by name: the name as the loader spells it, the type, the URL or the command line, and the file whose definition applies, `(user)`, `(project)`, `(local)` or `(.mcp.json)`. The type is `type`, or `http` when it is omitted and `url` is set, else `stdio`. In the command line, an argument that is empty or holds whitespace, a quote or a backslash is shown in single quotes. With no server: `No MCP servers configured.` A `.mcp.json` server skipped for an unknown key gets no row, and the skip warning a session start prints goes to stderr. |
+| `mcp add <name> --url <url> [--header "<Name>: <value>"]...` | Adds `{"type":"http","url":…}` as `mcp.servers.<name>`, with `headers` when `--header` is given. |
+| `mcp add <name> [--env <NAME>=<value>]... -- <command> [<arg>...]` | Adds `{"type":"stdio","command":…}`, with `args` when there are arguments and `env` when `--env` is given. Every word after `--` belongs to the command, including words that start with `-` or `@`. |
+| `mcp remove <name>` | Removes the server, its name matched ignoring case, then `servers` and `mcp` when they are left empty. |
+
+`add` and `remove` change the user file (`$XDG_CONFIG_HOME/codeninja/settings.json`, default `~/.config/codeninja/settings.json`) unless `--project` (`.codeninja/settings.json`) or `--local` (`.codeninja/settings.local.json`) is given before `--`; both together is a usage error.
+
+`add` checks its arguments before anything is read or written:
+
+- The name comes before `--` and holds only ASCII letters, digits, `_` and `-`, the characters of
+  `mcp__<server>__<tool>` names, so the server's tool names show it unchanged, unless the alias passes 64 characters.
+  `remove` accepts any name, since a hand-written one may hold others.
+- Exactly one of `--url` and a command after `--`. `--header` needs `--url`, and `--env` needs a command.
+- A URL without `${` must be an absolute `http` or `https` URL; one with a `${VAR}` reference is checked when the
+  server starts.
+- A header is `Name: value`, name and value trimmed; an env variable is `NAME=value`. A header name given twice (in any
+  letter case) or an env name given twice is refused.
+
+`${VAR}` references are written as typed and expand when the server starts, as in a hand-written definition; quote them in a shell (`--env 'TOKEN=${TOKEN}'`) so the shell does not expand them first. A usage error prints one line naming the problem, never a header or env value (a stray word before `--` is not echoed, since it may be part of an unquoted header), and changes nothing.
+
+`add` refuses a name the target file already defines in any letter case: `cannot add btt: already defined in <path>; remove it first`. An existing definition is never edited in place, so to change one, remove it and add it again; `access`, `tools` and `readOnlyHint` are left to the files, and `mcp.connectTimeout` to `/config`. `remove` of a name the target does not define prints `cannot remove btt: not defined in <path>`, followed by `; defined in <path>` for each other file that does (the user, project and local settings files, then `.mcp.json`, also when it skips its server of that name).
+
+The file is written as `/config` writes it: the target is validated first and an invalid one is never written; every other key is kept, and `mcp`, `servers` and server names match ignoring case; the new content, with a 2-space indent and a trailing newline, must pass validation in a temporary file that then replaces the target, keeping its file mode. A missing file and its folder are created. On any failure the file is unchanged, and one line says why. `.mcp.json` and `.claude` files are never written.
+
+On success, stdout gets `Added MCP server <name> to <path>. Applies from the next start.` or `Removed MCP server <name> from <path>. Applies from the next start.` When another file decides the name at the next start, stderr gets a note. `note: <path> also defines <name>, and its definition applies.` names a `.mcp.json` that defines the name validly, else after `add` the highest settings file above the target that defines it, and after `remove` the highest other settings file that still does. `note: <path> skips its own <name> for an unknown key, so no <name> is configured.` names a `.mcp.json` whose server of that name is skipped, which leaves the name unconfigured whatever the settings files say.
+
+`codeninja mcp` writes the missing user settings file with the defaults first, as `profiles list` does, then makes its change. It needs no `git`, `bash` or `rg`, and starts no session, MCP server or model request. Exit codes: 0 on success, 2 for a usage error, 1 when the change cannot be made or a file cannot be read, written or validated (a list prints that file's settings error).
+
+`/mcp` splits its arguments into words as a POSIX shell does, without expanding anything: `'…'` is literal, `"…"` honours `\"`, `\\`, `\$` and `` \` ``, and an unquoted `\` escapes the next character, so `/mcp add btt --url 'http://127.0.0.1:64832/mcp'` works as typed. An unterminated quote, or any other usage error, also prints the `/mcp` usage line; `/mcp --help` prints the command's help. `/mcp` runs while the session is still loading, and sends nothing to the model, the transcript or the session file. The running session's tool catalog stays frozen: a server added or removed takes effect from the next start, and nothing is connected, reconnected or added in between.

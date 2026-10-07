@@ -134,6 +134,9 @@ public static class CommandLineBuilder
         // Subcommand: prompt (list, show, edit, reset). It loads no settings.
         rootCommand.Add(PromptCommand.Create(openStandardOutput ?? Console.OpenStandardOutput));
 
+        // Subcommand: mcp (list, add, remove). It seeds the user settings file like profiles list, and starts no session.
+        rootCommand.Add(McpCommand.Create());
+
         // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
         var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()),
             cancellationToken);
