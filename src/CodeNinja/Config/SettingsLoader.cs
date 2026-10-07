@@ -538,7 +538,9 @@ public static class SettingsLoader
                 MaxResultChars: present.Contains("maxResultChars") ? tools.MaxResultChars : 0,
                 MaxIterations: present.Contains("maxIterations") ? tools.MaxIterations : 0,
                 TimeoutSeconds: present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0,
-                Bash: tools.Bash)
+                Bash: tools.Bash,
+                Shell: tools.Shell,
+                PowerShell: tools.PowerShell)
         };
     }
 
@@ -744,8 +746,17 @@ public static class SettingsLoader
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
                     break;
                 case "bash":
+                case "powershell":
                     CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    ValidateBashToolObject(filePath, key, property.Value);
+                    ValidateShellToolObject(filePath, key, property.Value);
+                    break;
+                case "shell":
+                    if (property.Value.ValueKind != JsonValueKind.String ||
+                        ReadString(filePath, key, property.Value) is not (Shells.Bash or Shells.PowerShell))
+                    {
+                        throw new SettingsValidationException(filePath, key,
+                            $"Expected '{Shells.Bash}' or '{Shells.PowerShell}' for key '{key}'");
+                    }
                     break;
                 default:
                     throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
@@ -753,7 +764,10 @@ public static class SettingsLoader
         }
     }
 
-    private static void ValidateBashToolObject(string filePath, string parentKey, JsonElement element)
+    /// <summary>
+    /// <c>tools.bash</c> and <c>tools.powershell</c>: a positive <c>timeout</c> in seconds and <c>readOnlyPrefixes</c>.
+    /// </summary>
+    private static void ValidateShellToolObject(string filePath, string parentKey, JsonElement element)
     {
         foreach (var property in Properties(filePath, parentKey, element))
         {
@@ -1582,7 +1596,9 @@ public static class SettingsLoader
             MaxResultChars: higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars,
             MaxIterations: higher.MaxIterations != 0 ? higher.MaxIterations : lower.MaxIterations,
             TimeoutSeconds: higher.TimeoutSeconds != 0 ? higher.TimeoutSeconds : lower.TimeoutSeconds,
-            Bash: MergeBashTool(lower.Bash, higher.Bash));
+            Bash: MergeBashTool(lower.Bash, higher.Bash),
+            Shell: higher.Shell ?? lower.Shell,
+            PowerShell: MergePowerShellTool(lower.PowerShell, higher.PowerShell));
     }
 
     private static BashToolSettings? MergeBashTool(BashToolSettings? lower, BashToolSettings? higher)
@@ -1590,6 +1606,15 @@ public static class SettingsLoader
         if (lower == null) return higher;
         if (higher == null) return lower;
         return new BashToolSettings(
+            Timeout: higher.Timeout ?? lower.Timeout,
+            ReadOnlyPrefixes: higher.ReadOnlyPrefixes ?? lower.ReadOnlyPrefixes);
+    }
+
+    private static PowerShellToolSettings? MergePowerShellTool(PowerShellToolSettings? lower, PowerShellToolSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        return new PowerShellToolSettings(
             Timeout: higher.Timeout ?? lower.Timeout,
             ReadOnlyPrefixes: higher.ReadOnlyPrefixes ?? lower.ReadOnlyPrefixes);
     }

@@ -12,10 +12,11 @@ namespace CodeNinja.Config;
 /// every <see cref="SettingsLoader.Load"/> of a CLI run that loads settings, and never inside <c>Load</c> itself.
 /// The file is create-only: an existing file, valid or not, is never read or changed, and the write is atomic (a
 /// temporary file in the target folder, published only while the target is still absent). It lists every default
-/// except <c>profiles</c>, <c>defaultProfile</c>, <c>mcp.servers</c> and the hook event lists, with the constant-backed
-/// values (<c>tools.bash.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>, <c>handoff.testCommands</c>,
-/// <c>mcp.connectTimeout</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay
-/// built in so tuning updates keep reaching the user.
+/// except <c>profiles</c>, <c>defaultProfile</c>, <c>mcp.servers</c>, the hook event lists and <c>tools.shell</c> (whose
+/// default depends on the OS), with the constant-backed values (<c>tools.bash.*</c>, <c>tools.powershell.*</c>,
+/// <c>providers.maxRepairs</c>, <c>context.warnPercent</c>, <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>) spelled
+/// out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
+/// reaching the user.
 /// </summary>
 public static class UserSettingsFile
 {
@@ -79,7 +80,11 @@ public static class UserSettingsFile
             {
                 Bash = new BashToolSettings(
                     Timeout: BashToolSettings.DefaultTimeoutSeconds,
-                    ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes)
+                    ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes),
+                // tools.shell stays unwritten: its default depends on the OS.
+                PowerShell = new PowerShellToolSettings(
+                    Timeout: PowerShellToolSettings.DefaultTimeoutSeconds,
+                    ReadOnlyPrefixes: PowerShellToolSettings.DefaultReadOnlyPrefixes)
             },
             Jev = (defaults.Jev ?? new JevSettings()) with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

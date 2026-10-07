@@ -8,12 +8,13 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>One model <c>Bash</c> call of a transcript: its command, its outcome (<c>exit code N</c>, or the result's
-/// first line when it has no exit code line) and its output without the outcome line.</summary>
+/// <summary>One model shell call (<c>Bash</c> or <c>PowerShell</c>) of a transcript: its command, its outcome
+/// (<c>exit code N</c>, or the result's first line when it has no exit code line) and its output without the outcome
+/// line.</summary>
 public sealed record HandoffCommand(string Command, string Outcome, string Output);
 
 /// <summary>
-/// The facts of a handoff the harness takes from a transcript (FR27): the original task, every model <c>Bash</c> call,
+/// The facts of a handoff the harness takes from a transcript (FR27): the original task, every model shell call,
 /// the latest one that ran a test command (null when none did; a call that was blocked or not executed did not run)
 /// and the active plan's project-relative path (null when there is none).
 /// </summary>
@@ -113,7 +114,7 @@ public static class Handoff
                 var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
                 switch (call.Name)
                 {
-                    case BashTool.Name:
+                    case BashTool.Name or PowerShellTool.Name:
                         string command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
                         var ran = Command(command, result, readSpill);
                         commands.Add(ran);
@@ -191,7 +192,7 @@ public static class Handoff
     /// <summary>
     /// Whether <paramref name="command"/> runs the test command <paramref name="entry"/>: the entry, trimmed, appears in it
     /// with a word boundary on both sides, where a boundary is the start or end of the text, whitespace, or one of
-    /// <c>;&amp;|()</c>.
+    /// <c>;&amp;|(){}</c>.
     /// </summary>
     public static bool MatchesTestCommand(string command, string entry)
     {
@@ -214,10 +215,10 @@ public static class Handoff
         return false;
     }
 
-    private static bool IsBoundary(char c) => char.IsWhiteSpace(c) || c is ';' or '&' or '|' or '(' or ')';
+    private static bool IsBoundary(char c) => char.IsWhiteSpace(c) || c is ';' or '&' or '|' or '(' or ')' or '{' or '}';
 
     /// <summary>
-    /// A <c>Bash</c> call's outcome and output. A truncated result is read from its spill file when that file can be
+    /// A shell call's outcome and output. A truncated result is read from its spill file when that file can be
     /// read; otherwise its kept part is used. The outcome is <c>exit code N</c> from the output's last
     /// <c>exit code: N</c> line, and the output is what precedes that line; without one, the outcome is the result's
     /// first line and the output the rest.
@@ -265,7 +266,7 @@ public static class Handoff
     private static bool Succeeded(string result) =>
         !result.StartsWith("error:", StringComparison.Ordinal) && !result.StartsWith("tool call blocked:", StringComparison.Ordinal);
 
-    /// <summary>Whether a <c>Bash</c> result shows the command ran: it was not blocked and was not left unexecuted.</summary>
+    /// <summary>Whether a shell result shows the command ran: it was not blocked and was not left unexecuted.</summary>
     private static bool Ran(string result) =>
         !result.StartsWith("tool call blocked:", StringComparison.Ordinal) && result != TurnLoop.NotExecutedResult;
 

@@ -12,7 +12,8 @@ Usage: tests/run-all.sh [--no-tool] [--docker]
 
 Runs from the repository root and stops at the first failing step:
   build    dotnet build CodeNinja.slnx -warnaserror
-  test     dotnet test CodeNinja.slnx
+  test     dotnet test CodeNinja.slnx; without pwsh on PATH, the PowerShell tests that run the real pwsh are
+           skipped, with a note on stderr (pwsh is not a prerequisite)
   tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only)
   harness  python3 -m unittest discover -s tests/e2e/harness, with CODENINJA_CMD set to the installed tool;
            any skipped test fails this step (except with --no-tool)
@@ -60,6 +61,10 @@ if [[ $docker -eq 1 ]] && ! command -v docker >/dev/null 2>&1; then
 fi
 if [[ $missing -ne 0 ]]; then
   exit 1
+fi
+# Not a prerequisite: without it only the tests that run the real pwsh skip
+if ! command -v pwsh >/dev/null 2>&1; then
+  echo "run-all: pwsh is not on PATH: the PowerShell tests that run the real pwsh are skipped" >&2
 fi
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

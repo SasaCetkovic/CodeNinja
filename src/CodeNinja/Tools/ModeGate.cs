@@ -10,7 +10,8 @@ namespace CodeNinja.Tools;
 /// <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c>; <c>write</c> needs every path argument inside the mode's write scope (ask has
 /// none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless a scope is passed to the constructor). Supplied and inherited scopes also restrict plan writes; <c>exec</c> (including a
 /// tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
-/// ask/plan allow a read-only <c>Bash</c> command. Not a security boundary: writes made through <c>Bash</c> are not enforced.
+/// ask/plan allow a read-only <c>Bash</c> or <c>PowerShell</c> command. Not a security boundary: writes made through a
+/// shell tool are not enforced.
 /// </summary>
 public sealed class ModeGate
 {
@@ -19,6 +20,7 @@ public sealed class ModeGate
 
     private readonly string _projectRoot;
     private readonly IReadOnlyList<string> _readOnlyPrefixes;
+    private readonly IReadOnlyList<string> _powerShellReadOnlyPrefixes;
     private readonly IReadOnlyList<Regex> _planScope;
     private readonly IReadOnlyList<Regex> _editScope;
     private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
@@ -29,11 +31,12 @@ public sealed class ModeGate
 
     public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null,
         int delegationDepth = 0, IEnumerable<IEnumerable<string>>? inheritedScopes = null,
-        IEnumerable<string>? allowedTools = null)
+        IEnumerable<string>? allowedTools = null, IEnumerable<string>? powerShellReadOnlyPrefixes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         _readOnlyPrefixes = (readOnlyPrefixes ?? BashToolSettings.DefaultReadOnlyPrefixes).ToList();
+        _powerShellReadOnlyPrefixes = (powerShellReadOnlyPrefixes ?? PowerShellToolSettings.DefaultReadOnlyPrefixes).ToList();
         _planScope = PlanScope.Select(GlobToRegex).ToList();
         var ownScope = (editScope ?? DefaultEditScope).ToArray();
         _editScope = ownScope.Select(GlobToRegex).ToList();
@@ -53,7 +56,11 @@ public sealed class ModeGate
         set => _mode = value;
     }
 
+    /// <summary>The <c>Bash</c> read-only prefixes.</summary>
     public IReadOnlyList<string> ReadOnlyPrefixes => _readOnlyPrefixes;
+
+    /// <summary>The <c>PowerShell</c> read-only prefixes.</summary>
+    public IReadOnlyList<string> PowerShellReadOnlyPrefixes => _powerShellReadOnlyPrefixes;
 
     /// <summary>
     /// The normalized project root (no trailing separator) that write scopes are relative to.
@@ -137,6 +144,15 @@ public sealed class ModeGate
                 ? null
                 : $"tool call blocked: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
                   $"{string.Join(", ", _readOnlyPrefixes)} (without $(, backticks, or unquoted ; | & > < or newlines)";
+        }
+
+        if (string.Equals(function.Name, PowerShellTool.Name, StringComparison.Ordinal))
+        {
+            return PowerShellReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), _powerShellReadOnlyPrefixes)
+                ? null
+                : $"tool call blocked: not available in {mode.ToWire()} mode: PowerShell runs only read-only commands starting with one of: " +
+                  $"{string.Join(", ", _powerShellReadOnlyPrefixes)} (without $ outside single quotes, backticks, curly quotes, " +
+                  "or unquoted ; | & > < ( ) { } or newlines)";
         }
 
         return $"tool call blocked: not available in {mode.ToWire()} mode";

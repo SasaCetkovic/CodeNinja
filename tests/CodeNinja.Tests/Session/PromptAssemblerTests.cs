@@ -356,6 +356,42 @@ public class PromptAssemblerTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(Variants))]
+    public void PowerShellSession_NamesPowerShellWhereTheShippedPromptNamesBash(string variant)
+    {
+        var profile = new Profile(ModelId: "m", PromptVariant: variant);
+        string shipped = PromptVariants.GetVariant(variant).Trim();
+        string home = Path.Combine(Path.GetTempPath(), "cn-no-home-" + Guid.NewGuid().ToString("N"));
+
+        string powerShell = PromptAssembler.ResolveVariant(profile, shellTool: "PowerShell");
+
+        Assert.Contains("`Bash`", shipped);
+        Assert.Equal(shipped.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal), powerShell);
+        Assert.DoesNotContain("`Bash`", powerShell);
+        Assert.Equal(shipped, PromptAssembler.ResolveVariant(profile));
+        Assert.Equal(shipped, PromptAssembler.ResolveVariant(profile, shellTool: "Bash"));
+        Assert.Equal(powerShell, PromptAssembler.BuildPrefixParts("/tmp", profile, home, shellTool: "PowerShell").Variant);
+    }
+
+    [Fact]
+    public void PowerShellSession_ReplacesOnlyBacktickedBash_InUserCopiesToo()
+    {
+        string root = Directory.CreateTempSubdirectory("prompt_shell_").FullName;
+        try
+        {
+            var prompts = new PromptLibrary(root, Path.Combine(root, "project-prompts"));
+            File.WriteAllText(Path.Combine(root, "glm.md"), "Use `Bash` for commands, not `bash`; plain Bash stays.");
+
+            Assert.Equal("Use `PowerShell` for commands, not `bash`; plain Bash stays.",
+                PromptAssembler.ResolveVariant(new Profile(ModelId: "m", PromptVariant: "glm"), prompts, "PowerShell"));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     [Fact]
     public void UnknownPromptVariant_Throws()
     {

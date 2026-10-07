@@ -340,6 +340,115 @@ public sealed class ReplModeTests : IDisposable
         Assert.StartsWith("tool call blocked: not available in ask mode", ToolResult(repl, "call_ls"));
     }
 
+    private static (List<string> Tools, string System, string User, string SkillDescription) FirstRequest(ScriptedHandler handler)
+    {
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var tools = body.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function")).ToList();
+        var messages = body.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        return (
+            tools.Select(t => t.GetProperty("name").GetString()!).ToList(),
+            MessageText(messages.Single(m => m.GetProperty("role").GetString() == "system")),
+            MessageText(messages.Last(m => m.GetProperty("role").GetString() == "user")),
+            tools.Single(t => t.GetProperty("name").GetString() == "Skill").GetProperty("description").GetString()!);
+    }
+
+    [Fact]
+    public void AskBlock_NamesTheShellTool_BashByDefault()
+    {
+        Assert.Equal(
+            "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; Bash runs only read-only commands.</cn-context>",
+            AgentMode.Ask.ContextBlock());
+        Assert.Equal(AgentMode.Ask.ContextBlock(), AgentMode.Ask.ContextBlock("Bash"));
+        Assert.Equal(
+            "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; PowerShell runs only read-only commands.</cn-context>",
+            AgentMode.Ask.ContextBlock("PowerShell"));
+        Assert.Equal(AgentMode.Plan.ContextBlock(), AgentMode.Plan.ContextBlock("PowerShell"));
+        Assert.Equal(AgentMode.Edit.ContextBlock(), AgentMode.Edit.ContextBlock("PowerShell"));
+    }
+
+    [Fact]
+    public async Task ShellPowerShell_FirstRequest_NamesPowerShell_AndAskModeBlocksRemoveItem()
+    {
+        string file = Path.Combine(_projectRoot, "x");
+        File.WriteAllText(file, "keep");
+        var handler = new ScriptedHandler(
+            [ToolCall("call_rm", "PowerShell", new { command = "Remove-Item x" })],
+            [Content("done")]);
+        var settings = CreateSettings();
+        settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
+        using var repl = CreateRepl(handler, "", settings: settings);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("remove x"));
+
+        var (tools, system, user, skill) = FirstRequest(handler);
+        Assert.Contains("PowerShell", tools);
+        Assert.DoesNotContain("Bash", tools);
+        string shipped = CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim();
+        // The variant names PowerShell wherever the shipped prompt says `Bash`.
+        Assert.Contains("`Bash`", shipped);
+        Assert.StartsWith(shipped.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", system);
+        Assert.StartsWith("<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; PowerShell runs only read-only commands.</cn-context>\n", user);
+        Assert.Equal(SkillToolFactory.Description("PowerShell"), skill);
+        Assert.StartsWith("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: git log,",
+            ToolResult(repl, "call_rm"));
+        Assert.Equal("keep", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task ShellUnset_OffWindows_FirstRequestIsTheBashOne()
+    {
+        var handler = new ScriptedHandler([Content("done")]);
+        using var repl = CreateRepl(handler, "");
+
+        Assert.Equal(0, await repl.RunOneShotAsync("hi"));
+
+        var (tools, system, user, skill) = FirstRequest(handler);
+        Assert.Contains("Bash", tools);
+        Assert.DoesNotContain("PowerShell", tools);
+        Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim() + "\n\n", system);
+        Assert.Equal(AgentMode.Ask.ContextBlock() + "\nhi", user);
+        Assert.Equal(SkillToolFactory.DefaultDescription, skill);
+    }
+
+    [Fact]
+    public async Task ShellPowerShell_SlashProfile_TheNextRequestNamesPowerShellInTheOtherVariant()
+    {
+        var handler = new ScriptedHandler([Content("a")], [Content("b")]);
+        var settings = CreateSettings();
+        settings.Profiles!["q"] = new Profile(ModelId: "q", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "openai");
+        settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
+        using var repl = CreateRepl(handler, "hi\n/profile q\nagain\n/exit\n", settings: settings);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(2, handler.Bodies.Count);
+        string openai = CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim();
+        Assert.Contains("run commands only with `Bash`", openai);
+        using var second = JsonDocument.Parse(handler.Bodies[1]);
+        var system = second.RootElement.GetProperty("messages").EnumerateArray().Single(m => m.GetProperty("role").GetString() == "system");
+        Assert.StartsWith(openai.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", MessageText(system));
+    }
+
+    [Fact]
+    public async Task ConfiguredPowerShellPrefixes_ReachTheGate()
+    {
+        var handler = new ScriptedHandler(
+            [ToolCall("call_ls", "PowerShell", new { command = "ls" })],
+            [Content("done")]);
+        var settings = CreateSettings();
+        settings = settings with
+        {
+            Tools = settings.Tools! with { Shell = "powershell", PowerShell = new PowerShellToolSettings(ReadOnlyPrefixes: ["Get-Date"]) }
+        };
+        using var repl = CreateRepl(handler, "", settings: settings);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("run it"));
+
+        Assert.StartsWith("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: Get-Date (",
+            ToolResult(repl, "call_ls"));
+        Assert.Equal(["Get-Date"], repl.Gate.PowerShellReadOnlyPrefixes);
+    }
+
     [Fact]
     public async Task Resume_ReportsResultingMode()
     {

@@ -13,7 +13,8 @@ namespace CodeNinja.Config;
 /// character literal, and every other character (<c>[</c> and <c>{</c> included) is literal. A pattern without <c>/</c> matches the file name. A pattern with <c>/</c> matches the path relative to the
 /// project root, with <c>/</c> separators and an optional leading <c>/</c>; a file outside the root is checked only
 /// against the patterns without <c>/</c>. Matching is case-sensitive, except on Windows. This is hygiene for search
-/// results and Jev requests, not a security boundary: <c>Read</c> and <c>Bash</c> are never filtered.
+/// results and Jev requests, not a security boundary: <c>Read</c> and the shell tool (<c>Bash</c> or <c>PowerShell</c>)
+/// are never filtered.
 /// </remarks>
 public sealed class SensitiveFiles
 {

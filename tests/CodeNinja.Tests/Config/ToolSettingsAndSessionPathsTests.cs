@@ -242,6 +242,94 @@ public class ToolSettingsAndSessionPathsTests
     }
 
     [Fact]
+    public void ShellAndPowerShell_DefaultUnset_DefaultListMatchesSpec()
+    {
+        var tools = BuiltInProfiles.GetDefaultSettings().Tools!;
+        Assert.Null(tools.Shell);
+        Assert.Null(tools.PowerShell);
+        Assert.Equal(600, PowerShellToolSettings.DefaultTimeoutSeconds);
+        Assert.Equal(
+            ["git log", "git diff", "git show", "git status", "git blame", "Get-ChildItem", "Get-Content", "Get-Item",
+             "Get-Location", "Select-String", "Test-Path", "Resolve-Path", "ls", "dir", "cat", "pwd", "rg"],
+            PowerShellToolSettings.DefaultReadOnlyPrefixes);
+    }
+
+    [Fact]
+    public void ShellAndPowerShell_LoadAndMerge_HigherLayerWins_AndAShellOnlyFileKeepsTheOtherToolKeys()
+    {
+        string userFile = WriteTemp("""
+            { "tools": { "shell": "powershell", "maxIterations": 9, "bash": { "timeout": 30 },
+                         "powershell": { "readOnlyPrefixes": ["Get-Content"], "timeout": 20 } } }
+            """);
+        string projectFile = WriteTemp("""{ "tools": { "powershell": { "readOnlyPrefixes": ["git log", "Test-Path"] } } }""");
+        string shellOnlyFile = WriteTemp("""{ "tools": { "shell": "bash" } }""");
+        try
+        {
+            var user = SettingsLoader.MergeSettings(BuiltInProfiles.GetDefaultSettings(), SettingsLoader.LoadAndValidateSettingsFile(userFile));
+            Assert.Equal("powershell", user.Tools!.Shell);
+            Assert.Equal(["Get-Content"], user.Tools.PowerShell!.ReadOnlyPrefixes);
+
+            var project = SettingsLoader.MergeSettings(user, SettingsLoader.LoadAndValidateSettingsFile(projectFile));
+            Assert.Equal("powershell", project.Tools!.Shell);
+            Assert.Equal(["git log", "Test-Path"], project.Tools.PowerShell!.ReadOnlyPrefixes);
+            Assert.Equal(20, project.Tools.PowerShell.Timeout);
+
+            var top = SettingsLoader.MergeSettings(project, SettingsLoader.LoadAndValidateSettingsFile(shellOnlyFile));
+            Assert.Equal("bash", top.Tools!.Shell);
+            Assert.Equal(project.Tools with { Shell = "bash" }, top.Tools);
+            Assert.Equal(9, top.Tools.MaxIterations);
+            Assert.Equal(30, top.Tools.Bash!.Timeout);
+        }
+        finally
+        {
+            File.Delete(userFile);
+            File.Delete(projectFile);
+            File.Delete(shellOnlyFile);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"zsh\"")]
+    [InlineData("1")]
+    [InlineData("\"\"")]
+    [InlineData("\"PowerShell\"")]
+    [InlineData("null")]
+    [InlineData("[\"bash\"]")]
+    public void Shell_Invalid_ThrowsNamingKey(string value)
+    {
+        string file = WriteTemp($$"""{ "tools": { "shell": {{value}} } }""");
+        try
+        {
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(file));
+            Assert.Equal("tools.shell", ex.Key);
+            Assert.Equal("Expected 'bash' or 'powershell' for key 'tools.shell'", ex.Reason);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "tools": { "powershell": { "timeout": 0 } } }""", "tools.powershell.timeout")]
+    [InlineData("""{ "tools": { "powershell": { "readOnlyPrefixes": ["ls", " "] } } }""", "tools.powershell.readOnlyPrefixes")]
+    [InlineData("""{ "tools": { "powershell": { "timeoutMs": 3 } } }""", "tools.powershell.timeoutMs")]
+    [InlineData("""{ "tools": { "powershell": "pwsh" } }""", "tools.powershell")]
+    public void PowerShellSettings_InvalidUnknownOrMalformed_ThrowsNamingKey(string json, string key)
+    {
+        string file = WriteTemp(json);
+        try
+        {
+            var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(file));
+            Assert.Equal(key, ex.Key);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void SessionFolder_UsesXdgStateHome_AndSanitizesProjectRoot_WithHashSuffix()
     {
         string folder = SessionPaths.GetSessionFolder("/home/u/my.repo_x", xdgStateHome: "/state", home: "/home/u");

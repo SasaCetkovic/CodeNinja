@@ -458,6 +458,31 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
+    public async Task Resume_ABashSessionWithShellPowerShell_ReportsToolsAndVariant_AndTheNextRequestNamesPowerShell()
+    {
+        var (id, _, _) = PersistToolSession();
+        var settings = CreateSettings();
+        settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
+        var handler = new ScriptedHandler([Content("again")]);
+        var stderr = new StringWriter();
+
+        using (var repl = CreateRepl(handler, "more\n/exit\n", stderr: stderr, settings: settings))
+        {
+            Assert.True(repl.Resume(id, null));
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Contains("prefix changed: tools, variant (first request won't hit the cache)", stderr.ToString());
+        string variant = PromptVariants.GetVariant("deepseek").Trim();
+        Assert.StartsWith(variant.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", SystemMessage(handler.Bodies[0]));
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var tools = body.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
+        Assert.Contains("PowerShell", tools);
+        Assert.DoesNotContain("Bash", tools);
+    }
+
+    [Fact]
     public void Resume_PrefixDrift_AppendsPrefixEvent_ReportsChangedParts_AndLogsCache()
     {
         var (id, path, _) = PersistToolSession();

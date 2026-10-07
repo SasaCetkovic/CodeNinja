@@ -7,6 +7,7 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
+using CodeNinja.Tests.Tools;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -301,6 +302,23 @@ public sealed class ReplHandoffTests : IDisposable
         // The notes request is logged as a provider call of the old session.
         Assert.Equal(4, CountOf(File.ReadAllText(Path.Combine(Sessions, oldId + ".log.jsonl")), "\"kind\":\"provider\""));
         Assert.Equal(1, CountOf(File.ReadAllText(Path.Combine(Sessions, newId + ".log.jsonl")), "\"kind\":\"provider\""));
+    }
+
+    [PwshFact]
+    public async Task PowerShellSession_RunsTheCommand_AndTheActivityLineAndHandoffShowIt()
+    {
+        const string command = "Write-Output hi; exit 3";
+        var handler = new ScriptedHandler([ToolCall("call_ps", "PowerShell", new { command })], [Content("ran")], [Content(Notes)]);
+        var settings = CreateSettings() with { Tools = new ToolSettings(MaxIterations: 10, Shell: "powershell") };
+        using var repl = CreateRepl(handler, new ScriptedInput("Run it", "/handoff", "n", "/exit"), settings: settings);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        var result = repl.Session.Transcript.SelectMany(m => m.Contents.OfType<FunctionResultContent>()).Single(r => r.CallId == "call_ps");
+        Assert.Equal("hi\nexit code: 3", result.Result as string);
+        Assert.Contains("PowerShell Write-Output hi; exit 3\n", _stdout.ToString());
+        string text = File.ReadAllText(Assert.Single(HandoffFiles()));
+        Assert.Contains($"## Commands run\n\n- `{command}` (exit code 3)\n\n", text);
     }
 
     [Fact]

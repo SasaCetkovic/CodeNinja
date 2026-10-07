@@ -229,6 +229,11 @@ public class UserSettingsFileTests : IDisposable
         Assert.Equal("${TYPESAFE_API_KEY}", doc.RootElement.GetProperty("jev").GetProperty("apiKey").GetString());
         Assert.False(doc.RootElement.GetProperty("jev").GetProperty("enabled").GetBoolean());
         Assert.Equal(600, doc.RootElement.GetProperty("tools").GetProperty("bash").GetProperty("timeout").GetInt32());
+        var powerShell = doc.RootElement.GetProperty("tools").GetProperty("powershell");
+        Assert.Equal(600, powerShell.GetProperty("timeout").GetInt32());
+        Assert.Equal(PowerShellToolSettings.DefaultReadOnlyPrefixes,
+            powerShell.GetProperty("readOnlyPrefixes").EnumerateArray().Select(e => e.GetString()));
+        Assert.False(doc.RootElement.GetProperty("tools").TryGetProperty("shell", out _));
     }
 
     [Fact]
@@ -242,9 +247,13 @@ public class UserSettingsFileTests : IDisposable
         Assert.Null(loaded.Profiles);
         Assert.Null(loaded.DefaultProfile);
         Assert.Equal(BashToolSettings.DefaultReadOnlyPrefixes, loaded.Tools!.Bash!.ReadOnlyPrefixes);
+        Assert.Equal(PowerShellToolSettings.DefaultReadOnlyPrefixes, loaded.Tools.PowerShell!.ReadOnlyPrefixes);
+        Assert.Equal(PowerShellToolSettings.DefaultTimeoutSeconds, loaded.Tools.PowerShell.Timeout);
+        // Its default depends on the OS, so the file leaves it to the platform.
+        Assert.Null(loaded.Tools.Shell);
     }
 
-    // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, providers.maxRepairs,
+    // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, tools.powershell.*, providers.maxRepairs,
     // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
     // jev.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
     // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
@@ -269,7 +278,10 @@ public class UserSettingsFileTests : IDisposable
             {
                 Bash = new BashToolSettings(
                     Timeout: BashToolSettings.DefaultTimeoutSeconds,
-                    ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes)
+                    ReadOnlyPrefixes: BashToolSettings.DefaultReadOnlyPrefixes),
+                PowerShell = new PowerShellToolSettings(
+                    Timeout: PowerShellToolSettings.DefaultTimeoutSeconds,
+                    ReadOnlyPrefixes: PowerShellToolSettings.DefaultReadOnlyPrefixes)
             },
             Jev = bare.Jev! with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),

@@ -1,6 +1,7 @@
 using CodeNinja.Config;
 using CodeNinja.CodeIntel;
 using CodeNinja.Prompts;
+using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -62,7 +63,8 @@ public static class PromptAssembler
     /// Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
     /// the trimmed prompt variant, the project-root line, joined instruction files, and supplied frozen catalog and map.
     /// The variant resolves through <paramref name="prompts"/>, read fresh on every call; without one, only the shipped
-    /// text is used and no prompt folder is read.
+    /// text is used and no prompt folder is read. It names the session's shell tool, <paramref name="shellTool"/>
+    /// (see <see cref="ResolveVariant"/>).
     /// </summary>
     /// <exception cref="UnknownPromptException">The profile's variant resolves in no tier.</exception>
     /// <exception cref="PromptException">The variant's prompt file exists but cannot be read.</exception>
@@ -73,7 +75,8 @@ public static class PromptAssembler
         RepoMapSnapshot? repoMap = null,
         string catalogText = "",
         string typePrompt = "",
-        PromptLibrary? prompts = null)
+        PromptLibrary? prompts = null,
+        string shellTool = BashTool.Name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(profile);
@@ -81,7 +84,7 @@ public static class PromptAssembler
         string home = userHomeDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         // 1. Profile prompt variant
-        string variant = ResolveVariant(profile, prompts);
+        string variant = ResolveVariant(profile, prompts, shellTool);
 
         var sections = new List<string>();
 
@@ -102,14 +105,17 @@ public static class PromptAssembler
 
     /// <summary>
     /// The prefix's variant part for a profile: the effective prompt text from <paramref name="prompts"/> (the shipped
-    /// text when null), trimmed; whitespace only becomes empty.
+    /// text when null), trimmed; whitespace only becomes empty. When the session's shell tool,
+    /// <paramref name="shellTool"/>, is not <c>Bash</c>, each <c>`Bash`</c> (with backticks) in the text names it instead.
     /// </summary>
     /// <exception cref="UnknownPromptException">The profile's variant resolves in no tier.</exception>
     /// <exception cref="PromptException">The variant's prompt file exists but cannot be read.</exception>
-    public static string ResolveVariant(Profile profile, PromptLibrary? prompts = null)
+    public static string ResolveVariant(Profile profile, PromptLibrary? prompts = null, string shellTool = BashTool.Name)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        return (prompts ?? PromptLibrary.BuiltIn).Resolve(profile.PromptVariant).Text.Trim();
+        ArgumentException.ThrowIfNullOrWhiteSpace(shellTool);
+        string text = (prompts ?? PromptLibrary.BuiltIn).Resolve(profile.PromptVariant).Text.Trim();
+        return shellTool == BashTool.Name ? text : text.Replace($"`{BashTool.Name}`", $"`{shellTool}`", StringComparison.Ordinal);
     }
 
     /// <summary>

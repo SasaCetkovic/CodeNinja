@@ -114,9 +114,9 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private Repl CreateRepl(Handler handler, TextReader input, bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
-        TextWriter? stdout = null, TextWriter? stderr = null)
+        TextWriter? stdout = null, TextWriter? stderr = null, Settings? settings = null)
     {
-        var settings = CreateSettings();
+        settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return new Repl(Project, settings, settings.Profiles!["first"], terminal,
             p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions,
@@ -369,6 +369,29 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         }
 
         static IEnumerable<string> NonEmpty(StringWriter w) => Lines(w.ToString()).Where(line => line.Length > 0);
+    }
+
+    [Fact]
+    public async Task PowerShellSession_BackgroundStartNamesPowerShell_AndItsRequestEqualsTheSynchronousStart()
+    {
+        var settings = CreateSettings() with { Tools = new ToolSettings(MaxIterations: 10, Shell: "powershell") };
+        var syncHandler = new Handler();
+        using (var sync = CreateRepl(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false,
+                   stdout: new StringWriter(), stderr: new StringWriter(), settings: settings))
+        {
+            Assert.Equal(0, await sync.RunAsync());
+        }
+
+        var handler = new Handler();
+        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, settings: settings);
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
+        string prefix = Prefix(handler.Bodies[0]);
+        string variant = CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim();
+        Assert.StartsWith(variant.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", prefix);
+        Assert.Contains("`PowerShell`", prefix);
+        Assert.DoesNotContain("`Bash`", prefix);
     }
 
     [Fact]

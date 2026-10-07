@@ -116,6 +116,9 @@ public sealed class HandoffTests : IDisposable
     [InlineData("anything", "", false)]
     [InlineData("cd x && npm test -- --watch=false", " npm test ", true)]
     [InlineData("npm testing", "npm test ", false)]
+    [InlineData("Measure-Command {dotnet test}", "dotnet test", true)]
+    [InlineData("Measure-Command { dotnet test }", "dotnet test", true)]
+    [InlineData("Measure-Command {dotnet testing}", "dotnet test", false)]
     public void TestCommand_MatchesWithAWordBoundaryOnBothSides(string command, string entry, bool matches)
     {
         Assert.Equal(matches, Handoff.MatchesTestCommand(command, entry));
@@ -182,6 +185,28 @@ public sealed class HandoffTests : IDisposable
 
         Assert.Equal("dotnet test", facts.LatestTest!.Command);
         Assert.Equal("exit code 1", facts.LatestTest.Outcome);
+    }
+
+    [Fact]
+    public void PowerShellCalls_AreCommands_AndCanBeTheLatestTest()
+    {
+        var facts = Facts([
+            User("task"),
+            .. Bash("dotnet build", "ok\nexit code: 0"),
+            .. Call(PowerShellTool.Name, new { command = "dotnet test; exit $LASTEXITCODE" }, "Failed a\nexit code: 1"),
+            .. Call(PowerShellTool.Name, new { command = "Remove-Item x" }, "tool call blocked: not available in ask mode: PowerShell runs " +
+                "only read-only commands starting with one of: ls")
+        ]);
+
+        Assert.Equal(
+            [
+                ("dotnet build", "exit code 0"),
+                ("dotnet test; exit $LASTEXITCODE", "exit code 1"),
+                ("Remove-Item x", "tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: ls")
+            ],
+            facts.Commands.Select(c => (c.Command, c.Outcome)));
+        Assert.Same(facts.Commands[1], facts.LatestTest);
+        Assert.Equal("Failed a", Handoff.Tail(facts.LatestTest!.Output));
     }
 
     [Fact]

@@ -180,7 +180,7 @@ public sealed class ToolActivityRenderer
             : ToolArgs.GetString(arguments, "name"),
         GrepTool.Name or GlobTool.Name => ToolArgs.GetString(arguments, "pattern"),
         SearchTool.Name => ToolArgs.GetString(arguments, "query"),
-        BashTool.Name => FirstLine(ToolArgs.GetString(arguments, "command")?.TrimStart()),
+        BashTool.Name or PowerShellTool.Name => FirstLine(ToolArgs.GetString(arguments, "command")?.TrimStart()),
         SkillActivation.Name => ToolArgs.GetString(arguments, "name"),
         "Agent" => ToolArgs.GetString(arguments, "description"),
         // MCP tools (mcp__…) and any other tool, such as InvalidToolCall.

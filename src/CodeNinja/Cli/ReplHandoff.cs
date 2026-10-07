@@ -183,7 +183,7 @@ public partial class Repl
     }
 
     /// <summary>
-    /// A truncated <c>Bash</c> result's spill file, read only when it is inside this project's session folder; null when
+    /// A truncated shell result's spill file, read only when it is inside this project's session folder; null when
     /// it is not or cannot be read.
     /// </summary>
     private string? ReadSpill(string path)

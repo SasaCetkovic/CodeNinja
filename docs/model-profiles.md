@@ -159,8 +159,8 @@ with a ChatGPT sign-in.
 
 `src/CodeNinja/Prompts/openai.md` has the same `Strict tool rules` and `Response language` blocks as the other four
 variants, without their model-specific lines, plus one rule for OpenAI models: edit files only with `Edit` and
-`Write`, delete them only with `Delete` and run commands only with `Bash`, because this harness has no patch tool, no
-other shell tool and no plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
+`Write`, delete them only with `Delete` and run commands only with `Bash` (`PowerShell` in a PowerShell session; see
+[Shell tool](#shell-tool)), because this harness has no patch tool, no other shell tool and no plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
 (`codeninja prompt list|show|edit|reset`, user and project overrides). The rule is a guess made before any run: no
 live output has shown that the model reaches for a tool CodeNinja doesn't have.
 
@@ -415,6 +415,16 @@ profile.
 built only for a model whose `Edit` calls fail in at least half of its attempts in its run, after prompt tuning. The
 runs had 0 failed `Edit` calls out of 3 per model in the final runs, and 0 out of 17 in the first runs. No model is
 near the threshold, but the check rests on 3 `Edit` calls per model in the final runs (one run each).
+
+## Shell tool
+
+The shipped prompt variants name the shell tool as `` `Bash` ``. The shell tool is a session setting, not a profile
+field: `tools.shell` (`bash`, or `powershell` for the `PowerShell` tool; see
+[Shell tool](../README.md#shell-tool) in the README) applies to every profile. In a session whose shell tool is
+`PowerShell`, each `` `Bash` `` (in backticks) in the variant text is sent as `` `PowerShell` ``, project and user
+copies included, so rules such as "prefer `Search`, `Grep`, `Glob` and `Symbols` over `Bash`" and the `openai`
+variant's "run commands only with `Bash`" name the tool the model has. A copy's other wording is sent as it is. The
+runs above all used `Bash`.
 
 ## Reproducing
 

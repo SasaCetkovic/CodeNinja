@@ -159,6 +159,66 @@ public sealed class ModeGateTests : IDisposable
         Assert.NotNull(gate.Check(bash, BashArgs("ls")));
     }
 
+    private const string PowerShellBlockedSuffix =
+        " mode: PowerShell runs only read-only commands starting with one of: git log, git diff, git show, git status, " +
+        "git blame, Get-ChildItem, Get-Content, Get-Item, Get-Location, Select-String, Test-Path, Resolve-Path, ls, dir, cat, " +
+        "pwd, rg (without $ outside single quotes, backticks, curly quotes, or unquoted ; | & > < ( ) { } or newlines)";
+
+    [Theory]
+    [InlineData(AgentMode.Ask, "Get-Content 'a b.txt'")]
+    [InlineData(AgentMode.Ask, "git log -1")]
+    [InlineData(AgentMode.Plan, "get-childitem src")]
+    public void AskAndPlan_PowerShellReadOnly_Allowed(AgentMode mode, string command)
+    {
+        Assert.Null(Gate(mode).Check(new PowerShellTool(_root, null).Create(), BashArgs(command)));
+    }
+
+    [Theory]
+    [InlineData(AgentMode.Ask, "Remove-Item x")]
+    [InlineData(AgentMode.Ask, "Get-Content (rm x)")]
+    [InlineData(AgentMode.Plan, "Get-Content \"$(rm x)\"")]
+    [InlineData(AgentMode.Plan, "ls\nrm x")]
+    [InlineData(AgentMode.Ask, "git log --% '| Out-File injected.txt #'")]
+    public void AskAndPlan_PowerShellNotReadOnly_Blocked_WithThePowerShellReason(AgentMode mode, string command)
+    {
+        Assert.Equal($"tool call blocked: not available in {mode.ToWire()}{PowerShellBlockedSuffix}",
+            Gate(mode).Check(new PowerShellTool(_root, null).Create(), BashArgs(command)));
+    }
+
+    [Fact]
+    public async Task Ask_PowerShellRemoveItem_NotRun_FileStays()
+    {
+        string file = Path.Combine(_root, "x");
+        File.WriteAllText(file, "keep");
+
+        var result = await InvokeThroughChokePoint(Gate(AgentMode.Ask), new PowerShellTool(_root, null).Create(), BashArgs("Remove-Item x"));
+
+        Assert.Equal("tool call blocked: not available in ask" + PowerShellBlockedSuffix, result);
+        Assert.True(File.Exists(file));
+    }
+
+    [Fact]
+    public void ConfiguredPowerShellPrefixes_UsedForPowerShellOnly()
+    {
+        var gate = new ModeGate(_root, ["dotnet --info"], powerShellReadOnlyPrefixes: ["Get-Date"]) { Mode = AgentMode.Ask };
+        var powerShell = new PowerShellTool(_root, null).Create();
+        var bash = new BashTool(_root, null).Create();
+
+        Assert.Equal(["Get-Date"], gate.PowerShellReadOnlyPrefixes);
+        Assert.Null(gate.Check(powerShell, BashArgs("get-date -Format o")));
+        Assert.StartsWith("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: Get-Date (",
+            gate.Check(powerShell, BashArgs("dotnet --info")));
+        Assert.Null(gate.Check(bash, BashArgs("dotnet --info")));
+        Assert.NotNull(gate.Check(bash, BashArgs("Get-Date")));
+        Assert.Equal(PowerShellToolSettings.DefaultReadOnlyPrefixes, new ModeGate(_root).PowerShellReadOnlyPrefixes);
+    }
+
+    [Fact]
+    public void Edit_PowerShell_AnyCommandAllowed()
+    {
+        Assert.Null(Gate(AgentMode.Edit).Check(new PowerShellTool(_root, null).Create(), BashArgs("Remove-Item x; $y = 1")));
+    }
+
     private static AIFunctionArguments DeleteArgs(string path) => Args(("file_path", path));
 
     [Fact]

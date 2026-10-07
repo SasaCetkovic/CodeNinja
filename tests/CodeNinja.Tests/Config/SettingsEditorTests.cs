@@ -44,10 +44,13 @@ public sealed class SettingsEditorTests : IDisposable
     public void TheCatalogHasTheSpecifiedKeysAndNoSecretOrListOfHooks()
     {
         var names = SettingsEditor.Catalog.Select(key => key.Name).ToArray();
-        Assert.Equal(32, names.Length);
+        Assert.Equal(35, names.Length);
         Assert.Contains("defaultProfile", names);
         Assert.Contains("jev.hook.askBrake.threshold", names);
         Assert.Contains("tools.bash.readOnlyPrefixes", names);
+        Assert.Contains("tools.shell", names);
+        Assert.Contains("tools.powershell.timeout", names);
+        Assert.Contains("tools.powershell.readOnlyPrefixes", names);
         Assert.DoesNotContain("jev.apiKey", names);
         Assert.DoesNotContain(names, name => name.StartsWith("profiles", StringComparison.Ordinal) ||
             name.StartsWith("mcp.servers", StringComparison.Ordinal) || name == "hooks.stop");
@@ -68,6 +71,27 @@ public sealed class SettingsEditorTests : IDisposable
         Assert.Equal("0.7", rows.Single(r => r.Key.Name == "jev.skill.hint.threshold").Value);
         Assert.Equal("[\"dotnet test\",\"npm test\",\"pytest\",\"go test\",\"cargo test\"]",
             rows.Single(r => r.Key.Name == "handoff.testCommands").Value);
+    }
+
+    [Fact]
+    public void ShellKeys_ShowThePlatformDefaultAndTheirOwnDefaults_AndAnUnsupportedShellIsRefused()
+    {
+        Assert.Equal(OperatingSystem.IsWindows() ? "\"powershell\"" : "\"bash\"", Row("tools.shell").Value);
+        Assert.Equal("600", Row("tools.powershell.timeout").Value);
+        Assert.Equal("[\"git log\",\"git diff\",\"git show\",\"git status\",\"git blame\",\"Get-ChildItem\",\"Get-Content\"," +
+            "\"Get-Item\",\"Get-Location\",\"Select-String\",\"Test-Path\",\"Resolve-Path\",\"ls\",\"dir\",\"cat\",\"pwd\",\"rg\"]",
+            Row("tools.powershell.readOnlyPrefixes").Value);
+
+        Editor.Set(SettingsLayer.Project, "tools.shell", "powershell");
+        Editor.Set(SettingsLayer.Project, "tools.powershell.readOnlyPrefixes", """["Get-Content"]""");
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.Local, "tools.shell", "zsh"));
+
+        Assert.Equal("cannot set tools.shell: Expected 'bash' or 'powershell' for key 'tools.shell'", ex.Message);
+        Assert.False(File.Exists(LocalPath));
+        Assert.Equal(("\"powershell\"", SettingsLayer.Project), (Row("tools.shell").Value, Row("tools.shell").Source));
+        var settings = Editor.Effective();
+        Assert.Equal("powershell", settings.Tools!.Shell);
+        Assert.Equal(["Get-Content"], settings.Tools.PowerShell!.ReadOnlyPrefixes!);
     }
 
     [Fact]

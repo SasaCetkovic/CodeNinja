@@ -117,9 +117,9 @@ public record ContextSettings(
 
 /// <summary>
 /// Settings of <c>/handoff</c> (<c>handoff.*</c>, FR27). <c>TestCommands</c> (<c>handoff.testCommands</c>) are the
-/// commands whose latest <c>Bash</c> run the handoff file shows as its test output: an array of non-empty strings,
-/// <see cref="DefaultTestCommands"/> when unset. A command matches an entry that appears in it with a word boundary on
-/// both sides. A higher layer's list replaces the lower one.
+/// commands whose latest <c>Bash</c> or <c>PowerShell</c> run the handoff file shows as its test output: an array of
+/// non-empty strings, <see cref="DefaultTestCommands"/> when unset. A command matches an entry that appears in it with a
+/// word boundary on both sides. A higher layer's list replaces the lower one.
 /// </summary>
 public record HandoffSettings(
     [property: JsonPropertyName("testCommands")] IReadOnlyList<string>? TestCommands = null
@@ -142,13 +142,16 @@ public record SamplingSettings(
 );
 
 /// <summary>
-/// Tool execution settings.
+/// Tool execution settings. <c>Shell</c> (<c>tools.shell</c>, a <see cref="Shells"/> value) picks the session's one shell
+/// tool; null is the platform default.
 /// </summary>
 public record ToolSettings(
     [property: JsonPropertyName("maxResultChars")] int MaxResultChars = 10000,
     [property: JsonPropertyName("maxIterations")] int MaxIterations = 40,
     [property: JsonPropertyName("timeoutSeconds")] int TimeoutSeconds = 120,
-    [property: JsonPropertyName("bash")] BashToolSettings? Bash = null
+    [property: JsonPropertyName("bash")] BashToolSettings? Bash = null,
+    [property: JsonPropertyName("shell")] string? Shell = null,
+    [property: JsonPropertyName("powershell")] PowerShellToolSettings? PowerShell = null
 );
 
 /// <summary>
@@ -175,6 +178,36 @@ public record BashToolSettings(
 
     /// <summary>
     /// Timeout in milliseconds used when a call omits <c>timeout</c> (Claude Code's 2 min default), before the cap.
+    /// </summary>
+    public const int DefaultCallTimeoutMs = 120_000;
+}
+
+/// <summary>
+/// Settings of the <c>PowerShell</c> tool (<c>tools.powershell.*</c>).
+/// </summary>
+public record PowerShellToolSettings(
+    [property: JsonPropertyName("timeout")] int? Timeout = null,
+    [property: JsonPropertyName("readOnlyPrefixes")] IReadOnlyList<string>? ReadOnlyPrefixes = null
+)
+{
+    /// <summary>
+    /// Command prefixes <c>PowerShell</c> may run in ask and plan modes when <c>tools.powershell.readOnlyPrefixes</c> is
+    /// unset.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultReadOnlyPrefixes =
+    [
+        "git log", "git diff", "git show", "git status", "git blame",
+        "Get-ChildItem", "Get-Content", "Get-Item", "Get-Location", "Select-String", "Test-Path", "Resolve-Path",
+        "ls", "dir", "cat", "pwd", "rg"
+    ];
+
+    /// <summary>
+    /// Per-call timeout cap in seconds when <c>tools.powershell.timeout</c> is unset.
+    /// </summary>
+    public const int DefaultTimeoutSeconds = 600;
+
+    /// <summary>
+    /// Timeout in milliseconds used when a call omits <c>timeout</c>, before the cap.
     /// </summary>
     public const int DefaultCallTimeoutMs = 120_000;
 }

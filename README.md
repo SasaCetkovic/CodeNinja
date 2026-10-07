@@ -9,6 +9,8 @@ CodeNinja is a CLI coding agent built for .NET 10.
 - ripgrep (`rg`) >= 15
 - `git`
 - `bash`
+- PowerShell 7.6 or later (`pwsh`), only for sessions whose [shell tool](#shell-tool) is `PowerShell`; CodeNinja does
+  not check for it at startup
 
 ## Installation
 
@@ -262,8 +264,8 @@ A profile's `promptVariant` names the system prompt that starts every request. C
 `glm` (the default when `promptVariant` is missing or blank), `kimi`, `openai` and `qwen`, and reads each one as a
 `<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile: the same tool and language rules as
 the others, plus one for OpenAI models, to edit files only with `Edit` and `Write`, delete them only with `Delete`
-and run commands only with `Bash`, because CodeNinja has no patch tool, no other shell tool and no plan-update tool.
-The first of these that exists wins:
+and run commands only with `Bash` (`PowerShell` in a PowerShell session; see below), because CodeNinja has no patch
+tool, no other shell tool and no plan-update tool. The first of these that exists wins:
 
 1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
 2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
@@ -287,6 +289,10 @@ one in the list is not used, and the session runs without that part of the syste
 `prompt edit <new-name>` creates such an empty file for a name that isn't built in: the user copy, or with
 `--project` the project copy when no copy and no built-in prompt has the name. The file is created before the editor
 opens, and it stays if the editor fails or you save nothing. To get a prompt back, save text in the file or delete it.
+
+In a session whose [shell tool](#shell-tool) is `PowerShell`, each `` `Bash` `` (in backticks) in the prompt text in
+effect, built in or copied, is sent as `` `PowerShell` ``, so a rule such as "run commands only with `Bash`" names the
+shell the model has. The files are not changed, and `prompt show` prints them as they are.
 
 When a session starts, and before every `codeninja prompt` command, CodeNinja writes each missing user copy from the
 built-in text. Help, `--version` and profile listing write nothing. CodeNinja records the SHA-256 of what it wrote in
@@ -432,26 +438,29 @@ through the Codex CLI. When Codex's `config.toml` sets `cli_auth_credentials_sto
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
-`Symbols`, `Skill` and `Agent` are read tools, `Write`, `Edit` and `Delete` are write tools, and `Bash` is an exec
-tool. MCP tools get their access as [docs/mcp.md](docs/mcp.md) describes. `Delete` removes one file by absolute
-`file_path`: a symbolic link is removed itself, not its target, and a directory is refused with
-`error: <path> is a directory; Delete removes files only` (remove directories with `Bash`). A missing file returns
-`error: <path> does not exist`.
+`Symbols`, `Skill` and `Agent` are read tools, `Write`, `Edit` and `Delete` are write tools, and the session's
+[shell tool](#shell-tool), `Bash` or `PowerShell`, is an exec tool. MCP tools get their access as
+[docs/mcp.md](docs/mcp.md) describes. `Delete` removes one file by absolute `file_path`: a symbolic link is removed
+itself, not its target, and a directory is refused with `error: <path> is a directory; Delete removes files only`
+(remove directories with the shell tool). A missing file returns `error: <path> does not exist`.
 
-| Mode | Read tools | `Write`, `Edit` and `Delete` | `Bash` |
+| Mode | Read tools | `Write`, `Edit` and `Delete` | `Bash` or `PowerShell` |
 |---|---|---|---|
 | `ask` (the default) | Run. | Blocked. | Read-only commands only. |
 | `plan` | Run. | Only under `.agents/plans/` in the project root. | Read-only commands only. |
 | `edit` | Run. | Anywhere inside the project root. | Any command. |
 
-Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows (see [Settings](#settings)). Other exec tools run
-only in edit mode. Modes are a workflow guard, not a sandbox: read tools accept absolute paths outside the project
-root in every mode, edit mode does not confine `Bash`, and the write check compares path text without resolving
+Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows for `Bash` and
+`tools.powershell.readOnlyPrefixes` allows for `PowerShell` (see [Settings](#settings)). Other exec tools run only in
+edit mode. Modes are a workflow guard, not a sandbox: read tools accept absolute paths outside the project root in
+every mode, edit mode does not confine the shell tool, and the write check compares path text without resolving
 symlinks, so a symlink under the root or under `.agents/plans/` can send a `Write`, `Edit` or `Delete` outside the root.
 
 A call the mode does not allow is not run. Its result is `tool call blocked: not available in <mode> mode`, and the
 turn goes on. For a rejected `Bash` command the result continues with
-`: Bash runs only read-only commands starting with one of: <prefixes> (without $(, backticks, or unquoted ; | & > < or newlines)`.
+`: Bash runs only read-only commands starting with one of: <prefixes> (without $(, backticks, or unquoted ; | & > < or newlines)`,
+and for a rejected `PowerShell` command with
+`: PowerShell runs only read-only commands starting with one of: <prefixes> (without $ outside single quotes, backticks, curly quotes, or unquoted ; | & > < ( ) { } or newlines)`.
 In edit mode, a `Write`, `Edit` or `Delete` path outside the project root returns `error: <path> is outside the write scope`.
 
 Each tool call is checked in this order: its arguments are validated against the tool's schema, the mode gate decides
@@ -489,6 +498,37 @@ answer starting with `/` declines and runs as a command. The handoff prompt goes
 to the user message afterward. When a hook blocks the handoff, or the plan cannot be read
 (`cannot read plan <path>: <reason>`), nothing runs and the mode stays plan. One-shot runs never offer the handoff.
 
+### Shell tool
+
+A session has one shell tool, `Bash` or `PowerShell`, and never both. `tools.shell` (`bash` or `powershell`, see
+[Settings](#settings)) picks it at startup, and it stays for the whole run, in every mode, across `/profile` switches
+and for sub-agents. Unset, it is `bash`, and `powershell` on Windows, where CodeNinja does not start yet (use WSL).
+A resumed session gets the shell tool of the run that resumes it. Calls to the other one in its history stay as they
+are, and the `prefix changed:` notice names `tools`, and `variant` when the prompt names `` `Bash` ``.
+
+- `Bash` runs `bash -c <command>`.
+- `PowerShell` runs `pwsh -NoProfile -NonInteractive -Command <command>` with `NO_COLOR=1` in its environment, so
+  errors and tables come back as plain text. It needs PowerShell 7.6 or later as `pwsh` on `PATH`; Windows
+  PowerShell 5.1 (`powershell.exe`) is not supported. CodeNinja does not check for `pwsh` at startup. When it cannot
+  be started, the call's result is `error: cannot run pwsh: <reason>. PowerShell 7.6 or later must be on PATH`.
+  Without an explicit `exit`, `pwsh -Command` exits with 0 when the last command succeeded and 1 when it failed,
+  whatever code a native program returned, so the tool's description tells the model to end a command with
+  `; exit $LASTEXITCODE` in edit mode when it needs the exact code (the ask- and plan-mode check refuses `$`).
+
+Both take Claude Code's `command` and optional `timeout` (milliseconds), run in the project root with stdin closed,
+and return the combined output followed by `exit code: <n>`. A call that runs past its `timeout`, cut to
+`tools.bash.timeout` or `tools.powershell.timeout`, has its process tree killed and returns
+`error: timed out after <n>s`, followed by any partial output.
+
+Whatever names the shell follows the session's tool: the ask-mode notice to the model (`PowerShell runs only read-only
+commands.`), the read-only check in ask and plan [modes](#modes), the [prompt](#prompts), the `Skill` tool's
+description ("execute scripts with PowerShell"), the [tool activity](#tool-activity) line and the
+[handoff](#handoff) file's `## Commands run` and `## Latest test output`. [Hooks](#hook-lists) see `tool_name`
+`PowerShell`, so a `Bash` matcher does not match its calls, and hook commands still run with `bash -c`. An
+[agent type](#delegating-to-a-sub-agent) whose `tools` allow-list names `Bash` but not `PowerShell` gets no shell tool
+in a PowerShell session (the unknown name is reported only in the session log), so list `PowerShell` for those
+sessions.
+
 ## Settings
 
 Settings are JSON files. CodeNinja reads them once at startup (each REPL or one-shot run), so edits take effect in the
@@ -507,10 +547,10 @@ precedence:
 When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
 `--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers)) writes it, folder included, with the built-in defaults
 spelled out, so you have a file to open that shows which settings exist and what they default to. It holds every default
-except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists and the `jev.<point>.threshold` defaults; the
-built-in profiles stay built in so tuning updates keep reaching you. Loading it changes nothing. An existing file,
-whatever its content, is never changed, so a seeded file keeps the values it was written with: after an upgrade that
-changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
+except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists, the `jev.<point>.threshold` defaults and
+`tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep reaching
+you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
+values it was written with: after an upgrade that changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
 `warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
 `codeninja prompt`, `login`, `logout`, `--help` and `--version` load no settings and write nothing.
 
@@ -578,16 +618,19 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
-| `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, `Bash` included, waits for its turn in the write sequencer. Only `Bash`'s own run (bounded by its `timeout` argument) and `Agent` are exempt. |
+| `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, the shell tool included, waits for its turn in the write sequencer. Only the shell tool's own run (bounded by its `timeout` argument) and `Agent` are exempt. |
+| `tools.shell` | `bash` (`powershell` on Windows) | `bash` or `powershell`: the session's one [shell tool](#shell-tool), `Bash` or `PowerShell`. |
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
 | `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them; for example, under default settings `git diff --output=<file>` writes a file and `rg --pre <program>` runs a command. |
+| `tools.powershell.timeout` | `600` | Positive integer. Longest a `PowerShell` call may run, in seconds, as `tools.bash.timeout` is for `Bash`. |
+| `tools.powershell.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `Get-ChildItem`, `Get-Content`, `Get-Item`, `Get-Location`, `Select-String`, `Test-Path`, `Resolve-Path`, `ls`, `dir`, `cat`, `pwd`, `rg` | Array of non-blank strings. Commands `PowerShell` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, split at spaces and tabs with quotes removed by PowerShell's rules (inside single quotes `''` is a quote and `$` is literal; inside double quotes `""` is a quote), equal the words of one prefix, ignoring case, and it has no backtick, line break, curly quote (`‘ ’ ‚ ‛ “ ” „`) or `--%` (PowerShell's stop-parsing token, with any of its dashes) anywhere, quoted or not, no `$` outside single quotes, no unquoted `;`, `\|`, `&`, `>`, `<`, `(`, `)`, `{` or `}`, and no unterminated quote. `[]` blocks every `PowerShell` call in ask and plan modes. A higher layer's list replaces the lower one. Sub-agents use the same list. Like the `Bash` check, it is a convenience, not a security boundary. |
 | `search.respectIgnore` | `false` | Boolean. Default for the `respectIgnore` argument of `Grep`, `Glob` and the text search of `Search`. `false` also searches files that repository ignore files such as `.gitignore` exclude; `true` skips them, though `.gitignore` applies only inside a git repository. The global gitignore is never applied, hidden files are always searched and `.git` directories never are. `Search` symbol discovery honors ignore rules either way. |
 | `search.sensitiveFiles` | none | Array of non-blank strings, none starting with `!`. Patterns added to the built-in [sensitive-file](#sensitive-files) denylist, whose results `Grep`, `Glob` and `Search` withhold. The lists of all layers are joined, so a project can add patterns but cannot remove the defaults or a pattern from user settings. |
 | `codeIntel.repoMapTokens` | `4096` | Integer. Size budget of the repository map in the system prompt, in tokens by CodeNinja's estimate: one token per four UTF-8 bytes, rounded up, not the model's tokenizer. By that estimate the map, heading included, never exceeds it, though the model's own token count for the map can be higher; definitions that do not fit are left out; with `0` or less, or when nothing fits, the prompt has no map. It is one global setting: it applies to every profile and to the sub-agents that share the map, and profiles have no budget of their own. Earlier versions counted UTF-8 bytes, so the same value now gives a map about four times larger; `1024` gives about the old size. Resuming a session always rebuilds the map, and when the map differs, the `prefix changed:` notice names `repoMap`. |
 | `context.warnPercent` | `60` | Integer from 1 to 100. How full the context may get, in percent of the current profile's `contextWindow`, before the REPL prints `warning: the context is <P>% full (context.warnPercent is <W>); type /handoff to continue in a fresh session` after the [context meter](#context). The warning is printed once and re-arms only after the fill drops below this value (after a prompt, or after a `/profile` switch that puts it there through the new profile's `contextWindow` or, for an estimated fill, its prompt), or when a session starts or is resumed. A profile without `contextWindow` never warns. It is one global setting that applies to every profile. |
 | `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens exceed this percentage of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session, provided tokens have also grown past the session's starting fill (its first reported prompt tokens). A session that starts above this threshold—such as with a low threshold value, a large prefix, or a handoff block in a fresh session—hands off only after its prompt token count grows further. The fill must exceed this threshold; at `100`, only a context-too-long rejection triggers a handoff. A profile without `contextWindow` never hands off this way. This is a global setting that applies to every profile. |
 | `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. Once they are used up, the `context.handoffPercent` threshold no longer hands off and the run continues in its current session; `0` turns the threshold handoff off. A turn the provider rejects as too long at the limit still exits with code 1. `/handoff` never counts. |
-| `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|()`. For example, `cd web && npm test -- --watch=false` matches `npm test`, whereas `npm testing` does not. A higher layer's list replaces the lower one; repeat any default commands you wish to retain. |
+| `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` or `PowerShell` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|(){}`. For example, `cd web && npm test -- --watch=false` and `Measure-Command {npm test}` match `npm test`, whereas `npm testing` does not. A higher layer's list replaces the lower one; repeat any default commands you wish to retain. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
@@ -623,7 +666,8 @@ a `note:` line names the file whose value applies.
 (`Applied now.`); every other key applies from the next start (`Applies from the next start.`), including
 `context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
 `defaultProfile`, `providers.maxRepairs`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`,
-`tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
+`tools.shell`, `tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `tools.powershell.timeout`,
+`tools.powershell.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
@@ -695,8 +739,8 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
 ```
 
 - `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
-  `Delete`, `Bash`, `Grep`, `Glob`, `Search`, `Symbols`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see
-  [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
+  `Delete`, `Bash` or `PowerShell` (the session's [shell tool](#shell-tool)), `Grep`, `Glob`, `Search`, `Symbols`,
+  `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
   with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
   entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
   regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
@@ -756,7 +800,7 @@ Each event adds its own fields and acts on a deny and on additional context as f
 A `UserPromptSubmit` or `PreToolUse` deny drops that event's context. A tool call that ends before its tool returns,
 through invalid arguments (an invalid `updatedInput` included), a gate block, a `PreToolUse` deny, an `updatedInput`
 conflict, a `tools.timeoutSeconds` timeout, an exception or cancellation, gets only its error or block message:
-`PostToolUse` does not run and the `PreToolUse` context is dropped (`Bash`'s own timeout is an ordinary `error:`
+`PostToolUse` does not run and the `PreToolUse` context is dropped (a shell tool's own timeout is an ordinary `error:`
 result that still reaches `PostToolUse`). `tool_name` can also be `InvalidToolCall`, the read tool that answers a
 malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it. A call stopped by
 `loopLimit` reaches no `PreToolUse` or `PostToolUse` hook ([Model profiles](#model-profiles)).
@@ -826,7 +870,7 @@ main argument, or the tool name alone when there is none.
 | `Read`, `Write`, `Edit`, `Delete`, `Symbols` | `file_path`, relative to the project root with `/` separators; a path outside the root, or one that cannot be resolved, is shown as given. `Symbols` called with `name` shows the name. |
 | `Grep`, `Glob` | `pattern` |
 | `Search` | `query` |
-| `Bash` | The first line of `command`, without its leading whitespace. |
+| `Bash`, `PowerShell` | The first line of `command`, without its leading whitespace. |
 | `Skill` | `name` |
 | `Agent` | `description` |
 | MCP tools and any other tool | The call's first argument, in the order the model sent them: a string as its text, any other value as compact JSON. |
@@ -839,8 +883,8 @@ none) and never splits a character from its combining marks.
 
 A call that fails or is blocked prints an outcome line under its line, indented two spaces:
 
-- `error: …`: the first line of a result that starts with `error:`, unless a hook blocked the call. A `Bash` command
-  that exits with a non-zero code is not a failure; its exit code is in the result.
+- `error: …`: the first line of a result that starts with `error:`, unless a hook blocked the call. A `Bash` or
+  `PowerShell` command that exits with a non-zero code is not a failure; its exit code is in the result.
 - `blocked by mode gate: <reason>`: the mode gate refused the call, including a `Write`, `Edit` or `Delete` outside
   the write scope.
 - `blocked by hook: <first line of reason>`: a `PreToolUse` hook blocked the call, or a `PostToolUse` hook blocked
@@ -1097,8 +1141,8 @@ The handoff file records the following structured sections:
 |---|---|
 | `## Original task` | The prompt of the session's first user message, without the context blocks before it. In a session started by a handoff, the original task of that handoff, so a chain of handoffs keeps the first task. |
 | `## Files changed` | One `- <status> <path>` line per file that differs between the session's [`/diff`](#session-diff) baseline and the working tree now: git's status letter (`A`, `M`, `D`, …; a move is a delete and an add) and the path from the repository root, C-quoted when it holds a control character, `"` or `\`. `None.` when nothing changed, `Not available: not a git repository.`, `Not available: no baseline was recorded for this session.`, or `Not available: <reason>` when git fails. |
-| `## Commands run` | Every `Bash` call the model made, in order, with its exit code, or the first line of its result when it has none (for example `error: timed out after 120s` or `tool call blocked: …`). Line breaks in a command are shown as spaces. |
-| `## Latest test output` | The latest `Bash` call that matches `handoff.testCommands` (see [Settings](#settings)) and ran, with its exit code and the last 40 lines (at most 4,000 characters) of its output. A failing or timed-out run counts. A call that was stopped as a repeat or blocked by the mode or by a PreToolUse hook (its result is a `tool call blocked:` notice), or left as `error: not executed` because the turn ended first, is skipped, and the latest earlier matching call that ran is shown instead. A [truncated](#tool-output-truncation) result is read from its spill file when that file can still be read. `No test command was run.` when no matching call ran. |
+| `## Commands run` | Every `Bash` or `PowerShell` call the model made, in order, with its exit code, or the first line of its result when it has none (for example `error: timed out after 120s` or `tool call blocked: …`). Line breaks in a command are shown as spaces. |
+| `## Latest test output` | The latest `Bash` or `PowerShell` call that matches `handoff.testCommands` (see [Settings](#settings)) and ran, with its exit code and the last 40 lines (at most 4,000 characters) of its output. A failing or timed-out run counts. A call that was stopped as a repeat or blocked by the mode or by a PreToolUse hook (its result is a `tool call blocked:` notice), or left as `error: not executed` because the turn ended first, is skipped, and the latest earlier matching call that ran is shown instead. A [truncated](#tool-output-truncation) result is read from its spill file when that file can still be read. `No test command was run.` when no matching call ran. |
 | `## Active plan` | The project-relative path of the last plan a successful `Write` or `Edit` call wrote under `.agents/plans/`, unless a later successful `Delete` removed it; otherwise `None.` |
 
 The model writes `## Notes`: CodeNinja sends one request with the session's system prompt, its history and a fixed
@@ -1211,9 +1255,9 @@ The full output is saved in the session folder,
 [docs/jev.md](docs/jev.md#decision-log) for the sanitizing; `~/.local/state` is used when `XDG_STATE_HOME` is unset,
 blank or a relative path), as `<sessionId>.spill/<callId>.txt`, or
 `<sessionId>.spill/<callId>-<uuid>.txt` when that name is taken. CodeNinja does not delete spill files. When the
-output cannot be saved, the line ends `full output could not be saved: <reason>]` instead. `Bash` keeps at most the
-first 1,000,000 characters of its output and appends `[output capped: further output discarded]`, so its spill file
-is not the complete output.
+output cannot be saved, the line ends `full output could not be saved: <reason>]` instead. `Bash` and `PowerShell` keep
+at most the first 1,000,000 characters of their output and append `[output capped: further output discarded]`, so
+their spill file is not the complete output.
 
 The rule applies to the output a tool itself returns, including an `error:` result the tool returns, MCP tool results
 and the final answer an `Agent` child returns. Messages CodeNinja produces itself are never cut: invalid arguments,
@@ -1284,8 +1328,8 @@ Nothing withheld reaches Jev either. `search.rerank` ranks only the kept hits, a
 names a sensitive file, the `hook.askBrake` state replaces every other top-level value of that input with
 `[withheld: sensitive file]` (see [docs/jev.md](docs/jev.md#hookaskbrake)).
 
-The denylist is hygiene, not a security boundary. `Read` with a sensitive file's exact path, `Bash` (for example
-`cat .env`), `Write`, `Edit`, `Symbols` and the repository map work as before, so a sensitive file's content can
+The denylist is hygiene, not a security boundary. `Read` with a sensitive file's exact path, the shell tool (for
+example `cat .env`), `Write`, `Edit`, `Symbols` and the repository map work as before, so a sensitive file's content can
 still reach the model through them.
 
 ## Jev decisions
@@ -1375,7 +1419,7 @@ Frontmatter requires `name` and `description`. Optional fields are `tools`, `mod
 
 Profile resolution uses call `model`, then type `model`, then the routing opinion, then the current parent profile. Effort resolves from call `effort`, type `effort`, the routing opinion's effort (only when the profile itself came from the routing opinion, since that effort was computed for the routed profile), then the selected profile's `reasoningEffort` (including null). The router is consulted only when neither the call nor the type fixes the model (a fixed model makes both routing fields irrelevant), and its opinion comes from the `subagent.route` Jev decision. A routed model that names no configured profile, or a router fault other than cancellation of the call, is logged as an `agent-route` diagnostic in the parent session log (`outcome` `unknown-model` with the routed `model`, or `router-fault` with the `error`) and treated as no opinion; an unknown call `model` is still an error, and so is a child profile that needs the [ChatGPT sign-in](#sign-in-with-chatgpt) when there is none (`error: not signed in to ChatGPT; run codeninja login chatgpt`; no child starts). A profile whose `${VAR}` key is unset, or that lacks a valid ChatGPT sign-in, is not a resolvable profile for the router. With no resolvable configured profiles, or a single profile with no default `reasoningEffort` (offering no alternatives to evaluate), the router returns no opinion without asking Jev. When Jev is not enabled (no `"jev": { "enabled": true }` in user settings) or `jev.subagent.route.enabled` is `false` (fallback reason `disabled` for both, which takes precedence over a missing key), or there is no Jev key (`jev.apiKey`), the router falls back without a network call. Otherwise the router makes exactly one fail-open request under `jev.timeout`, sending the delegated task prompt (whitespace-collapsed and truncated to fit), the agent type name, the parent profile name, and each candidate profile's name, model id and default effort. A routed effort is `low`, `medium` or `high`, or none when the chosen profile has no default `reasoningEffort`. Any failure (timeout, HTTP or response error, an unusable answer, or confidence below `jev.subagent.route.threshold`) yields no opinion, so resolution falls through to the next source in the order above. Diagnostics record the canonical profile, effective effort and both sources without credentials; overrides never mutate the configured or parent profile. A child's own `search.rerank` and `hook.askBrake` Jev decisions are logged in the child session log (`<sessionId>.log.jsonl` with the child's id), while `subagent.route` stays in the parent session log because the parent decides it before the child exists.
 
-Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
+Explicit call `context`, `model`, `effort`, and `writeScope` override the type's corresponding defaults. Omitted values use the type default, then the ordinary child defaults. A type's mode can only restrict the parent mode. Its `tools` is an additional exact-name, case-sensitive allow-list, including reads, while every tool schema stays available; `skills` names match [discovered skill names](#skills) the same way. A name that matches nothing, such as `read` for `Read` or Claude's `Bash(git:*)`, writes a warning as an `agent-warning` diagnostic to the session log (`<sessionId>.log.jsonl`) at startup and on resume, naming the type, its file and the unknown tool or skill; it is not printed to the terminal. The definition is still loaded; an unknown tool is simply never allowed, and an unknown skill is omitted from the child's catalog. Shell tool names are matched the same way: in a session whose [shell tool](#shell-tool) is `PowerShell`, a type whose `tools` lists `Bash` but not `PowerShell` gets no shell tool, so a type meant for such sessions must list `PowerShell`. Omitted lists are unrestricted; `tools: []` denies all tools, `skills: []` gives fresh children no skills, and `writeScope: []` denies path-gated writes. Parent scopes always apply, even when a call overrides the type scope; hook-rewritten writes are checked again.
 
 Fresh children use the type's Markdown body as their type prompt and its filtered skill catalog for both metadata and activation, alongside frozen root instructions and repository map. Forked children keep the parent's prefix, tool schemas, history, edit format, and skill catalog; type body and skill filters apply only to fresh children. Forks still enforce the type's mode, tools, and effective write scope. Without a valid discovered `reviewer`, a built-in reviewer defaults to fresh context and ask mode. Any valid discovered `reviewer` replaces it.
 
@@ -1455,5 +1499,10 @@ is fixed.
 - `--docker`: also builds the e2e image, tagged `codeninja-e2e`
   (`docker build -f tests/e2e/Dockerfile -t codeninja-e2e .`). That build also runs the fixture's own tests
   (`tests/e2e/fixture/TextStats.slnx`), which the script does not run otherwise. Fails when `docker` is not on `PATH`.
+
+The `PowerShell` tests that run the real `pwsh` are skipped when `pwsh` is not on `PATH`; the others run against a
+stand-in script. In that case the script prints
+`run-all: pwsh is not on PATH: the PowerShell tests that run the real pwsh are skipped` to stderr, which is not a
+failure: `pwsh` is not a prerequisite.
 
 See [tests/e2e/README.md](tests/e2e/README.md) for the e2e container, the scenario harness and the offline self-test.

@@ -87,6 +87,7 @@ public sealed class ToolActivityRendererTests : IDisposable
     [InlineData("Skill", "name", "review-guide", "Skill review-guide")]
     [InlineData("Agent", "description", "inspect repository", "Agent inspect repository")]
     [InlineData("Bash", "command", "  \n  git status\nls", "Bash git status")]
+    [InlineData("PowerShell", "command", "  \n  Get-ChildItem src\nls", "PowerShell Get-ChildItem src")]
     public void MainArgumentPerTool(string tool, string key, string value, string expected)
     {
         var arguments = new Dictionary<string, object?> { ["other"] = "x", [key] = value };

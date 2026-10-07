@@ -69,11 +69,12 @@ public static class AgentModes
     };
 
     /// <summary>
-    /// The <c>&lt;cn-context kind="mode"&gt;</c> block announcing <paramref name="mode"/> to the model.
+    /// The <c>&lt;cn-context kind="mode"&gt;</c> block announcing <paramref name="mode"/> to the model; the ask block names
+    /// the session's shell tool, <paramref name="shellTool"/>.
     /// </summary>
-    public static string ContextBlock(this AgentMode mode) => mode switch
+    public static string ContextBlock(this AgentMode mode, string shellTool = BashTool.Name) => mode switch
     {
-        AgentMode.Ask => "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; Bash runs only read-only commands.</cn-context>",
+        AgentMode.Ask => $"<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; {shellTool} runs only read-only commands.</cn-context>",
         AgentMode.Plan => "<cn-context kind=\"mode\">plan: read-only, except that plans may be written under .agents/plans/.</cn-context>",
         AgentMode.Edit => "<cn-context kind=\"mode\">edit: you may create and edit files and run any command.</cn-context>",
         _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null)

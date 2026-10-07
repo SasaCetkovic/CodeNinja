@@ -26,7 +26,7 @@ public static class BuiltInTools
         symbolIndex ??= new SymbolIndex();
         return
         [
-            new BashTool(projectRoot, settings.Tools?.Bash?.Timeout).Create(),
+            ShellTool(projectRoot, settings.Tools),
             ReadTool.Create(),
             new GrepTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             new GlobTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
@@ -37,6 +37,23 @@ public static class BuiltInTools
             DeleteTool.Create()
         ];
     }
+
+    /// <summary>
+    /// The name of the session's one shell tool (AD-7): <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
+    /// <c>Bash</c> when it is <c>bash</c>, and when it is unset, <c>PowerShell</c> on Windows and <c>Bash</c> elsewhere.
+    /// </summary>
+    public static string ShellToolName(ToolSettings? tools, bool isWindows) =>
+        (tools?.Shell ?? Shells.PlatformDefault(isWindows)) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
+
+    /// <summary>
+    /// <see cref="ShellToolName(ToolSettings?, bool)"/> for this platform.
+    /// </summary>
+    public static string ShellToolName(ToolSettings? tools) => ShellToolName(tools, OperatingSystem.IsWindows());
+
+    private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools) =>
+        ShellToolName(tools) == PowerShellTool.Name
+            ? new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create()
+            : new BashTool(projectRoot, tools?.Bash?.Timeout).Create();
 
     /// <summary>
     /// The session's <c>Search</c> tool; child sessions build theirs here too, so both stay configured alike. Without

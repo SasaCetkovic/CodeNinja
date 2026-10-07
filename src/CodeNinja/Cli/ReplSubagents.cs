@@ -134,11 +134,12 @@ public partial class Repl
         AgentMode typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
         var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)typeMode);
         var childGate = new ModeGate(_projectRoot, _gate.ReadOnlyPrefixes, scope,
-            delegationDepth: 1, inheritedScopes: _gate.WriteScopes, allowedTools: type?.Tools) { Mode = mode };
+            delegationDepth: 1, inheritedScopes: _gate.WriteScopes, allowedTools: type?.Tools,
+            powerShellReadOnlyPrefixes: _gate.PowerShellReadOnlyPrefixes) { Mode = mode };
         var parts = fork ? parentParts : parentParts with
         {
             // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
-            Variant = PromptAssembler.ResolveVariant(profile, _prompts),
+            Variant = PromptAssembler.ResolveVariant(profile, _prompts, _shellTool),
             TypePrompt = type?.Body ?? DefaultSubagentPrompt,
             Catalog = catalog.Text
         };
@@ -209,7 +210,7 @@ public partial class Repl
             };
             ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (profile '{DisplayText.Safe(profileName)}')");
             jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, profileName);
-            var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock() };
+            var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock(_shellTool) };
             if (!fork)
             {
                 blocks.Add(await GitContextAsync(cancellationToken).ConfigureAwait(false));
@@ -303,13 +304,13 @@ public partial class Repl
         }
     }
 
-    private static string ForkModeContext(ModeGate gate)
+    private string ForkModeContext(ModeGate gate)
     {
         var scopes = gate.WriteScopes.ToList();
         if (gate.Mode == AgentMode.Ask) scopes.Add(Array.Empty<string>());
         else if (gate.Mode == AgentMode.Plan) scopes.Add(ModeGate.PlanScope);
         const string closingTag = "</cn-context>";
-        return gate.Mode.ContextBlock()[..^closingTag.Length] +
+        return gate.Mode.ContextBlock(_shellTool)[..^closingTag.Length] +
             " Effective writeScope: writes must satisfy every scope array (intersection): " +
             JsonSerializer.Serialize(scopes) + ". The mode gate remains authoritative." + closingTag;
     }

@@ -63,6 +63,40 @@ public sealed class BuiltInToolSetTests
         Assert.Contains("up to 60000 ms", tools.OfType<AIFunction>().Single(t => t.Name == "Bash").Description);
     }
 
+    [Theory]
+    [InlineData(null, true, "PowerShell")]
+    [InlineData(null, false, "Bash")]
+    [InlineData("bash", true, "Bash")]
+    [InlineData("bash", false, "Bash")]
+    [InlineData("powershell", true, "PowerShell")]
+    [InlineData("powershell", false, "PowerShell")]
+    public void ShellToolName_FollowsToolsShell_ElseThePlatform(string? shell, bool isWindows, string expected)
+    {
+        Assert.Equal(expected, BuiltInTools.ShellToolName(new ToolSettings(Shell: shell), isWindows));
+        if (shell is null) Assert.Equal(expected, BuiltInTools.ShellToolName(null, isWindows));
+    }
+
+    [Fact]
+    public void ShellPowerShell_ReplacesBash_WithItsOwnTimeout()
+    {
+        var tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create("/tmp/repo", new Settings(Tools: new ToolSettings(
+            Bash: new BashToolSettings(30), Shell: "powershell", PowerShell: new PowerShellToolSettings(Timeout: 60)))));
+
+        Assert.Equal(["Delete", "Edit", "Glob", "Grep", "PowerShell", "Read", "Search", "Symbols", "Write"], tools.Select(t => t.Name));
+        var tool = Assert.IsType<ToolFunction>(tools.Single(t => t.Name == "PowerShell"));
+        Assert.Equal("exec", ToolFunction.ToolAccess(tool));
+        Assert.True(tool.ManagesOwnTimeout);
+        Assert.Contains("up to 60000 ms", tool.Description);
+    }
+
+    [Fact]
+    public void ShellBash_EqualsTheUnsetSetOffWindows()
+    {
+        var bash = PromptAssembler.BuildToolsParameter(BuiltInTools.Create("/tmp/repo", new Settings(Tools: new ToolSettings(Shell: "bash"))));
+
+        Assert.Equal(CanonicalJson(Build()), CanonicalJson(bash));
+    }
+
     [Fact]
     public void ToolAccess_MissingMetadata_IsExec()
     {

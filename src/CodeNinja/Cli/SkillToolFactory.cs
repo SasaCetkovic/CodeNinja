@@ -12,6 +12,14 @@ public static class SkillToolFactory
     public const string DefaultDescription =
         "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
 
+    /// <summary>
+    /// The description for a session whose shell tool is <paramref name="shellTool"/>: <see cref="DefaultDescription"/>
+    /// for <c>Bash</c>, otherwise the same text naming that tool.
+    /// </summary>
+    public static string Description(string shellTool) => shellTool == BashTool.Name
+        ? DefaultDescription
+        : DefaultDescription.Replace($"with {BashTool.Name} when", $"with {shellTool} when", StringComparison.Ordinal);
+
     public static ToolFunction Create(
         Func<SkillCatalog> catalogProvider,
         Func<int>? maxResultChars = null,

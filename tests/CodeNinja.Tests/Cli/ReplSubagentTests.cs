@@ -1609,6 +1609,40 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Contains("<cn-context kind=\"writeScope\">", Assert.Single(Messages(child.Requests[0], "user")).GetProperty("content").GetString());
     }
 
+    [Theory]
+    [InlineData("fresh")]
+    [InlineData("fork")]
+    public async Task PowerShellSession_ChildNamesPowerShell_AndInheritsItsReadOnlyPrefixes(string context)
+    {
+        var settings = Settings();
+        settings = settings with
+        {
+            Tools = settings.Tools! with { Shell = "powershell", PowerShell = new PowerShellToolSettings(ReadOnlyPrefixes: ["Get-Date"]) }
+        };
+        var parent = new Handler(Agent(context == "fresh"
+            ? new { description = "test", prompt = "task", context, model = "child" }
+            : (object)new { description = "test", prompt = "task", context }));
+        var child = new Handler(Call("PowerShell", new { command = "Remove-Item map.py" }), Text("child done"));
+        using var repl = Create(parent, [child], settings: settings);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Equal("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: " +
+            "Get-Date (without $ outside single quotes, backticks, curly quotes, or unquoted ; | & > < ( ) { } or newlines)",
+            Result(child.Requests[^1]));
+        Assert.True(File.Exists(Path.Combine(Project, "map.py")));
+        string task = Messages(child.Requests[0], "user")[^1].GetProperty("content").GetString()!;
+        Assert.StartsWith(AgentMode.Ask.ContextBlock("PowerShell")[..^"</cn-context>".Length], ModeContext(task));
+        var tools = child.Requests[0].GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function")).ToList();
+        Assert.Contains(tools, t => t.GetProperty("name").GetString() == "PowerShell");
+        Assert.DoesNotContain(tools, t => t.GetProperty("name").GetString() == "Bash");
+        Assert.Equal(SkillToolFactory.Description("PowerShell"),
+            tools.Single(t => t.GetProperty("name").GetString() == "Skill").GetProperty("description").GetString());
+        // A fresh child's variant (the child profile's qwen) names PowerShell too; a fork keeps the parent's prefix.
+        string variant = PromptVariants.GetVariant(context == "fresh" ? "qwen" : "glm").Trim();
+        Assert.StartsWith(variant.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", Prefix(child.Requests[0]));
+    }
+
     [Fact]
     public async Task FinalOutputUsesParentTruncationAndAbsoluteSpillAndExcludesIntermediateReasoning()
     {

@@ -284,6 +284,8 @@ public sealed class ContextCliTests : IDisposable
     [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
     [InlineData("""{ "context": { "warnPercent": "60" } }""", "context.warnPercent")]
     [InlineData("""{ "context": { "foo": 1 } }""", "context.foo")]
+    [InlineData("""{ "tools": { "shell": "zsh" } }""", "tools.shell")]
+    [InlineData("""{ "tools": { "shell": 1 } }""", "tools.shell")]
     public void BadSettings_AreASettingsErrorWithExitCode2(string json, string key)
     {
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), json);

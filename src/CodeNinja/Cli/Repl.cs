@@ -65,6 +65,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly McpConnections _mcpConnections;
     private readonly bool _ownsMcpConnections;
     private readonly ToolSettings _toolSettings;
+    // The session's one shell tool, Bash or PowerShell (tools.shell), fixed at startup: the mode blocks, the prompt variant
+    // and the Skill description name it.
+    private readonly string _shellTool;
     private ToolInvoker _toolInvoker;
     private DiagnosticsLog _diagnostics;
     private readonly BufferedHookDiagnostics? _earlyDiagnostics;
@@ -382,11 +385,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             // Tools and the choke point are built once per session (AD-5, AD-7).
             _toolSettings = _settings.Tools ?? new ToolSettings();
+            _shellTool = BuiltInTools.ShellToolName(_toolSettings);
             var skillTool = SkillToolFactory.Create(
                 () => _skillCatalog,
                 () => _toolSettings.MaxResultChars,
                 message => SkillWarningSink(_diagnostics)(message),
-                () => _session?.Transcript ?? []);
+                () => _session?.Transcript ?? [],
+                description: SkillToolFactory.Description(_shellTool));
             _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             _tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, _currentProfile.EditFormat,
@@ -394,7 +399,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
             _invalidToolCall = InvalidToolCallTool.Create(_tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
-            _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes) { Mode = initialMode };
+            _gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes,
+                powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes) { Mode = initialMode };
             _requestedMode = initialMode;
 
             _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
@@ -407,7 +413,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(_earlyDiagnostics));
             if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, _tools, _skillCatalog, _earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, _currentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
-                prompts: _prompts);
+                prompts: _prompts, shellTool: _shellTool);
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
             // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead, and a
@@ -1270,7 +1276,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
 
         _announcedMode = mode;
-        return [mode.ContextBlock()];
+        return [mode.ContextBlock(_shellTool)];
     }
 
     /// <summary>
@@ -1341,7 +1347,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
             if (SignInProblem(resolved) is { } signInProblem) throw signInProblem;
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, _session.RepoMap, _skillCatalog.Text,
-                prompts: _prompts);
+                prompts: _prompts, shellTool: _shellTool);
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, _sessionCallIds, _toolInvoker, _diagnostics, RecordRootProviderCall);
         }
@@ -2056,7 +2062,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
         agentCatalog.WarnUnknownReferences(newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text,
-            prompts: _prompts);
+            prompts: _prompts, shellTool: _shellTool);
         var prefix = PromptAssembler.BuildStablePrefix(parts);
         var hashes = PrefixHashes.Compute(newTools, parts);
         return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings,

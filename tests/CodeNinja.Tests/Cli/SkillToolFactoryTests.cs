@@ -41,6 +41,15 @@ public sealed class SkillToolFactoryTests : IDisposable
     }
 
     [Fact]
+    public void Description_NamesTheSessionShellTool()
+    {
+        Assert.Equal(SkillToolFactory.DefaultDescription, SkillToolFactory.Description("Bash"));
+        Assert.Equal(
+            "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with PowerShell when needed.",
+            SkillToolFactory.Description("PowerShell"));
+    }
+
+    [Fact]
     public void Create_CustomDescription_PreservesProvidedDescription()
     {
         var catalog = SkillCatalog.Empty;
