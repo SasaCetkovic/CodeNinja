@@ -853,8 +853,9 @@ they never enter the transcript, a tool result, the session file or the model's 
 
 Calls in one batch can run at the same time, and so can `Agent` children. Each line, outcome and diff is written
 whole, and when another line was written after a call's line, that line is printed again before its outcome or diff,
-so each sits under its own call. Sub-agent `Agent <id>:` status lines are unchanged (see
-[Delegating to a sub-agent](#delegating-to-a-sub-agent)), and a child's own tool calls are not shown.
+so each sits under its own call. Sub-agent `Agent <id>:` status lines are never repeated, and a child's running
+tool-call count, rewritten in place on an interactive stderr, starts a new line after any tool line (see
+[Delegating to a sub-agent](#delegating-to-a-sub-agent)); a child's own tool calls are not shown.
 
 ### Session diff
 
@@ -1338,7 +1339,7 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
-Once initialized, each child writes several status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), one per tool call (a running count), and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count). Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+Once initialized, each child writes status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), a running tool-call count, and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`). On an interactive stderr (a terminal, not redirected, `TERM` set and not `dumb`) the count is one line that each call rewrites in place (`1 tool call`, then `2 tool calls`, …), and the finish line replaces it. A count line is rewritten only while it is the last line CodeNinja wrote: after any other line, such as a tool activity line, another child's status line or a `Skill` warning, the next count starts a new line, so parallel children never overwrite each other's lines. CodeNinja only tracks what it writes itself, so text typed or echoed while a child runs, or a window made narrower after a count line was written, can leave a stray fragment of a count line. Count and finish lines are cut to the terminal width, like tool activity lines. Where stderr cannot be rewritten (redirected to a file or pipe, or `TERM` unset, empty or `dumb`), no count lines are written: only the start and finish lines, which are not cut. Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
 ### External runners: `claude` and `agy`
 
@@ -1376,8 +1377,9 @@ type (`error: the <runner> runner does not support writeScope`). A type's `tools
 `agent-warning` diagnostic. A runner whose binary is not on `PATH` returns
 `error: <runner> is not installed or not on PATH`. None of these starts a child.
 
-A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`, and each
-tool call the CLI reports counts as one) and `subagentStart` and
+A runner child gets a child id, status lines (the start line names the runner, as `(runner 'claude')`; each
+tool call the CLI reports counts as one in the running count and the finish line, which behave as for any child) and
+`subagentStart` and
 `subagentFinish` events like any child, with the runner name as its profile. Its transcript holds the task and the
 final answer, not the CLI's tool calls. The CLI's final result is the `Agent` result; a result it reports as an error,
 or an exit without a result, returns `error: child failed: <first line>` (for an exit,

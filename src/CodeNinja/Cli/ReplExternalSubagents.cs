@@ -49,11 +49,16 @@ public partial class Repl
 
         int toolCount = 0;
         string outcome = "failed";
+        // Identifies this child's count line, which each call rewrites in place on a terminal that can.
+        var countLine = new object();
         try
         {
             ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (runner '{runner}')");
             jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, runner);
-            void ToolCall() => ChildStatus(child.SessionId, $"{Interlocked.Increment(ref toolCount)} tool call(s)");
+            void ToolCall()
+            {
+                lock (countLine) ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
+            }
             ExternalRunRequest Request(string text, string? resumeId) => new(runner, executable, text,
                 FullAutonomy: mode == AgentMode.Edit, WorkingDirectory: _projectRoot, Model: model, Effort: effort,
                 SystemPrompt: string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim(), ResumeId: resumeId);
@@ -103,7 +108,7 @@ public partial class Repl
         }
         finally
         {
-            ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))");
+            ChildStatus(child.SessionId, $"{outcome} ({ToolCalls(Volatile.Read(ref toolCount))})", countLine);
             jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
         }
     }

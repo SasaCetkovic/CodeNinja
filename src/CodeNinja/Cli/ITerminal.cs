@@ -31,4 +31,18 @@ public interface ITerminal : ITurnTerminal
     /// first when streamed text left the cursor mid-line; a one-shot run writes it to stderr.
     /// </summary>
     void WriteToolActivity(string lines);
+
+    /// <summary>
+    /// Whether <see cref="ReplaceErrorLine"/> rewrites the last stderr line in place: true only on a real console whose
+    /// stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.
+    /// </summary>
+    bool CanReplaceErrorLine => false;
+
+    /// <summary>
+    /// Replaces the last whole line written to stderr with <paramref name="line"/> (<c>ESC[1A</c> <c>\r</c>
+    /// <c>ESC[2K</c>, then the line and <c>\n</c>). The caller makes sure that line is the last one on the screen and
+    /// that <paramref name="line"/> does not wrap. Where <see cref="CanReplaceErrorLine"/> is false it writes the line
+    /// as <see cref="ITurnTerminal.WriteError"/> does.
+    /// </summary>
+    void ReplaceErrorLine(string line) => WriteError(line);
 }

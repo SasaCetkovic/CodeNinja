@@ -194,6 +194,8 @@ public partial class Repl
         }));
         int toolCount = 0;
         string outcome = "failed";
+        // Identifies this child's count line, which each call rewrites in place on a terminal that can.
+        var countLine = new object();
         var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
         try
@@ -201,8 +203,8 @@ public partial class Repl
             var ficc = (FunctionInvokingChatClient)bound.Pipeline;
             ficc.FunctionInvoker = async (call, ct) =>
             {
-                int count = Interlocked.Increment(ref toolCount);
-                ChildStatus(child.SessionId, $"{count} tool call(s)");
+                // One child's calls can run concurrently; counting and drawing together keeps the drawn count rising.
+                lock (countLine) ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
             ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (profile '{DisplayText.Safe(profileName)}')");
@@ -275,7 +277,7 @@ public partial class Repl
         {
             try
             {
-                ChildStatus(child.SessionId, $"{outcome} ({Volatile.Read(ref toolCount)} tool call(s))");
+                ChildStatus(child.SessionId, $"{outcome} ({ToolCalls(Volatile.Read(ref toolCount))})", countLine);
                 jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
             }
             finally { DisposeIfNotCurrent(bound.Provider); }
@@ -351,10 +353,22 @@ public partial class Repl
 
     /// <summary>
     /// Writes one whole <c>Agent &lt;id&gt;:</c> status line to stderr under the tool activity lock, so it never mixes
-    /// with a tool line; a write exception propagates.
+    /// with a tool line; a write exception propagates. With <paramref name="countLine"/> (a finish line), the line
+    /// replaces that child's count line when it is still the last line on a terminal that can rewrite it.
     /// </summary>
-    private void ChildStatus(string id, string message) =>
-        _toolActivity.WriteStatus($"Agent {DisplayText.Safe(id)}: {message}");
+    private void ChildStatus(string id, string message, object? countLine = null) =>
+        _toolActivity.WriteStatus($"Agent {DisplayText.Safe(id)}: {message}", countLine);
+
+    /// <summary>
+    /// Writes a child's running tool-call count as one <c>Agent &lt;id&gt;:</c> line that the next count rewrites in
+    /// place while it is the last line; nothing where stderr cannot be rewritten. A write exception propagates.
+    /// </summary>
+    private void ChildProgress(string id, object countLine, string message) =>
+        _toolActivity.WriteProgress(countLine, $"Agent {DisplayText.Safe(id)}: {message}");
+
+    /// <summary><c>1 tool call</c>, otherwise <c>N tool calls</c>.</summary>
+    internal static string ToolCalls(int count) =>
+        count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
 
     private static string OneLineStatus(string text) => string.Join(' ',
         text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));

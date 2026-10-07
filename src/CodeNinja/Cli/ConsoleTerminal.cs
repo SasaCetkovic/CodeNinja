@@ -25,6 +25,9 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly TextWriter _out;
     private readonly TextWriter _error;
     private readonly bool _isRealConsole;
+    // Whether stderr lines can be rewritten: a real console writing to the process's own, rewritable stderr, or the
+    // rewritableError test seam.
+    private readonly bool _realError;
     private readonly bool _useLineEditor;
     private readonly Func<ConsoleKeyInfo>? _readKey;
     // Whether a key can be read without waiting; null when the line editor does not take bracketed paste.
@@ -78,6 +81,8 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// <param name="keyAvailable">Test seam: with the line editor in use, whether a key can be read without waiting; when
     /// set, the editor takes bracketed paste and the terminal switches paste mode on around each read, as it does on a
     /// real console (where <see cref="Console.KeyAvailable"/> is used). Unset in production.</param>
+    /// <param name="rewritableError">Test seam: whether <see cref="CanReplaceErrorLine"/> is true; when null, it is true
+    /// only for the process's own stderr where <see cref="ErrorLineRewritable.Value"/>. Unset in production.</param>
     public ConsoleTerminal(
         TextReader? inReader = null,
         TextWriter? outWriter = null,
@@ -85,13 +90,15 @@ public class ConsoleTerminal : ITerminal, IDisposable
         Action<int>? onExit = null,
         int? width = null,
         Func<ConsoleKeyInfo>? readKey = null,
-        Func<bool>? keyAvailable = null)
+        Func<bool>? keyAvailable = null,
+        bool? rewritableError = null)
     {
         _in = inReader ?? Console.In;
         _out = outWriter ?? Console.Out;
         _error = errorWriter ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
         _isRealConsole = inReader == null && outWriter == null;
+        _realError = rewritableError ?? (_isRealConsole && errorWriter == null && ErrorLineRewritable.Value);
         _width = width;
         _readKey = readKey;
         _useLineEditor = readKey != null || (_isRealConsole && IsInteractiveTerminal());
@@ -131,6 +138,9 @@ public class ConsoleTerminal : ITerminal, IDisposable
     }
 
     public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
+
+    /// <summary>True on a real console whose stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.</summary>
+    public bool CanReplaceErrorLine => _realError;
 
     private static bool IsInteractiveTerminal()
     {
@@ -235,6 +245,36 @@ public class ConsoleTerminal : ITerminal, IDisposable
             _error.WriteLine(error);
             _error.Flush();
             // On a terminal both streams share the screen, so a whole stderr line leaves the cursor at a line start.
+            _atLineStart = true;
+            _currentLine = string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Rewrites the last stderr line in place where <see cref="CanReplaceErrorLine"/>; otherwise writes the line as
+    /// <see cref="WriteError"/> does.
+    /// </summary>
+    public void ReplaceErrorLine(string line)
+    {
+        if (!CanReplaceErrorLine)
+        {
+            WriteError(line);
+            return;
+        }
+
+        lock (_writeLock)
+        {
+            // Stdout left mid-line since the count line: moving up would land on the wrong row.
+            if (!_atLineStart)
+            {
+                _error.WriteLine(line);
+                _error.Flush();
+                _atLineStart = true;
+                _currentLine = string.Empty;
+                return;
+            }
+            _error.Write(ErrorLineRewritable.Replace + line + "\n");
+            _error.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
         }

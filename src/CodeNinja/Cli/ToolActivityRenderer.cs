@@ -16,7 +16,8 @@ namespace CodeNinja.Cli;
 /// </summary>
 /// <remarks>
 /// Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus"/>:
-/// sub-agent status lines, a <c>Skill</c> warning) also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
+/// sub-agent status lines, a <c>Skill</c> warning; <see cref="WriteProgress"/>: a sub-agent's running tool-call count)
+/// also take, so concurrent calls and children never mix mid-line. When another line was written after a call's line, the call's line
 /// is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
 /// <see cref="DisplayText.Safe"/> and are cut to <see cref="ITerminal.Width"/> columns (<see cref="DisplayWidth"/>: a
 /// wide character counts two, a combining mark none); diff lines are not cut. A change over the
@@ -39,6 +40,8 @@ public sealed class ToolActivityRenderer
     private readonly object _lock = new();
     // The call whose line is the last line written; null after any other line.
     private object? _lastCall;
+    // The key of the progress line (WriteProgress) that is the last line written; null after any other line.
+    private object? _lastProgress;
 
     /// <param name="projectRoot">The root that <c>Read</c>/<c>Write</c>/<c>Edit</c>/<c>Delete</c>/<c>Symbols</c> paths are shown relative to.</param>
     public ToolActivityRenderer(ITerminal terminal, string projectRoot)
@@ -59,6 +62,7 @@ public sealed class ToolActivityRenderer
         {
             _terminal.WriteToolActivity(line + "\n");
             _lastCall = call.Context;
+            _lastProgress = null;
         }
     }
 
@@ -91,6 +95,7 @@ public sealed class ToolActivityRenderer
                 : body.ToString();
             _terminal.WriteToolActivity(block);
             _lastCall = call.Context;
+            _lastProgress = null;
         }
     }
 
@@ -99,12 +104,61 @@ public sealed class ToolActivityRenderer
     /// <c>Agent &lt;id&gt;:</c> status line, a <c>Skill</c> warning); the next outcome or diff repeats its call's line. The
     /// text is written as given, and a write exception propagates to the caller.
     /// </summary>
-    public void WriteStatus(string line)
+    /// <param name="progressKey">For the line that ends a progress line's run (a sub-agent's finish line): when that
+    /// key's <see cref="WriteProgress"/> line is the last line written and the terminal can rewrite it, this line
+    /// replaces it. On a terminal that can rewrite lines, a line with a key is cut to the terminal width.</param>
+    public void WriteStatus(string line, object? progressKey = null)
     {
+        if (progressKey != null && _terminal.CanReplaceErrorLine)
+        {
+            line = Fit(line, _terminal.Width);
+        }
         lock (_lock)
         {
+            bool replace = progressKey != null && ReferenceEquals(_lastProgress, progressKey) && _terminal.CanReplaceErrorLine;
             _lastCall = null;
-            _terminal.WriteError(line);
+            _lastProgress = null;
+            if (replace)
+            {
+                _terminal.ReplaceErrorLine(line);
+            }
+            else
+            {
+                _terminal.WriteError(line);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes a line that the next progress line with the same <paramref name="key"/> rewrites in place (a sub-agent's
+    /// running tool-call count), under the same lock as <see cref="WriteStatus"/>. The line is rewritten only while it is
+    /// the last line written; after any other line the next one is a new line. On a terminal that cannot rewrite a line
+    /// (<see cref="ITerminal.CanReplaceErrorLine"/> false) nothing is written. The line is cut to the terminal width, so
+    /// a rewrite never wraps; a write exception propagates to the caller.
+    /// </summary>
+    public void WriteProgress(object key, string line)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!_terminal.CanReplaceErrorLine)
+        {
+            return;
+        }
+
+        line = Fit(line, _terminal.Width);
+        lock (_lock)
+        {
+            bool replace = ReferenceEquals(_lastProgress, key);
+            _lastCall = null;
+            _lastProgress = null;
+            if (replace)
+            {
+                _terminal.ReplaceErrorLine(line);
+            }
+            else
+            {
+                _terminal.WriteError(line);
+            }
+            _lastProgress = key;
         }
     }
 
@@ -253,6 +307,38 @@ public sealed class ToolActivityRenderer
 
         return safe[..DisplayWidth.PrefixLength(safe, width - 1)] + "…";
     }
+}
+
+/// <summary>
+/// Whether the process's stderr is a terminal a line can be rewritten on: not redirected, and <c>TERM</c> set and not
+/// <c>dumb</c>; and the sequence that moves to the start of the last line and clears it.
+/// </summary>
+public static class ErrorLineRewritable
+{
+    /// <summary><c>ESC[1A</c> <c>\r</c> <c>ESC[2K</c>: up one line, to its start, and clear it.</summary>
+    public const string Replace = "\u001b[1A\r\u001b[2K";
+
+    private static readonly Lazy<bool> Rewritable = new(() =>
+    {
+        try
+        {
+            return Evaluate(Console.IsErrorRedirected, Environment.GetEnvironmentVariable("TERM"));
+        }
+        catch
+        {
+            return false;
+        }
+    });
+
+    /// <summary>The process's stderr, evaluated once.</summary>
+    public static bool Value => Rewritable.Value;
+
+    /// <summary>
+    /// False when stderr is redirected, or when <paramref name="term"/> is unset, empty or <c>dumb</c> (an unknown
+    /// terminal may print the escape sequence instead of acting on it).
+    /// </summary>
+    public static bool Evaluate(bool errorRedirected, string? term) =>
+        !errorRedirected && !string.IsNullOrEmpty(term) && !string.Equals(term, "dumb", StringComparison.Ordinal);
 }
 
 /// <summary>

@@ -471,7 +471,7 @@ public sealed class ReplToolActivityTests : IDisposable
         string parentId = Regex.Escape(repl.Session.SessionId);
         var lines = Lines(_stderr).Where(line => line.Length > 0).ToArray();
         var known = new Regex(
-            $"^(Agent inspect [ab]|Read map\\.txt|Agent {parentId}\\.[12]: (started: inspect [ab] \\(profile 'p'\\)|1 tool call\\(s\\)|completed \\(1 tool call\\(s\\)\\)))$");
+            $"^(Agent inspect [ab]|Read map\\.txt|Agent {parentId}\\.[12]: (started: inspect [ab] \\(profile 'p'\\)|completed \\(1 tool call\\)))$");
         Assert.All(lines, line =>
         {
             Assert.Matches(known, line);
@@ -484,9 +484,10 @@ public sealed class ReplToolActivityTests : IDisposable
         {
             string prefix = $"Agent {repl.Session.SessionId}.{child}: ";
             var own = lines.Where(line => line.StartsWith(prefix, StringComparison.Ordinal)).Select(line => line[prefix.Length..]).ToArray();
-            Assert.Equal(3, own.Length);
+            // stderr is a test writer, which cannot be rewritten, so no count line is written.
+            Assert.Equal(2, own.Length);
             Assert.Matches("^started: inspect [ab] \\(profile 'p'\\)$", own[0]);
-            Assert.Equal(["1 tool call(s)", "completed (1 tool call(s))"], own[1..]);
+            Assert.Equal("completed (1 tool call)", own[1]);
         }
         // A child's own tool calls are not shown.
         Assert.DoesNotContain(lines, line => line.StartsWith("Glob", StringComparison.Ordinal));

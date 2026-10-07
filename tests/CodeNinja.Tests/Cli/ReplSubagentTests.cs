@@ -427,8 +427,9 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.DoesNotContain("CHILD", _stdout.ToString());
         Assert.DoesNotContain("CHILD", _stderr.ToString());
         Assert.Contains("started:", _stderr.ToString());
-        Assert.Contains("1 tool call(s)", _stderr.ToString());
-        Assert.Contains("completed (1 tool call(s))", _stderr.ToString());
+        // Test writers cannot be rewritten, so no count line is written; the finish line has the count.
+        Assert.DoesNotContain(": 1 tool call" + Environment.NewLine, _stderr.ToString());
+        Assert.Contains("completed (1 tool call)" + Environment.NewLine, _stderr.ToString());
         if (!interactive) Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
         Assert.NotSame(_clients[0].Ids, _clients[1].Ids);
         Assert.True(child.Disposed);
@@ -520,14 +521,17 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Theory]
-    [InlineData("started:")]
-    [InlineData("tool call(s)")]
-    [InlineData("completed")]
-    public async Task ThrowingStatusWriterStillDisposesChildProvider(string marker)
+    [InlineData("started:", false)]
+    [InlineData("completed", false)]
+    [InlineData("started:", true)]
+    [InlineData("tool call", true)]
+    [InlineData("completed", true)]
+    public async Task ThrowingStatusWriterStillDisposesChildProvider(string marker, bool rewritable)
     {
         var parent = new Handler(Agent());
         var child = new Handler(Call("Glob", new { pattern = "*" }), Text("child final"));
-        using var terminal = new OneShotTerminal(_stdout, new ThrowingStatusWriter(marker));
+        using var oneShot = new OneShotTerminal(_stdout, new ThrowingStatusWriter(marker));
+        ITerminal terminal = rewritable ? new RewritableTerminal(oneShot) : oneShot;
         using var repl = Create(parent, [child], terminalOverride: terminal);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
@@ -537,6 +541,88 @@ public sealed class ReplSubagentTests : IDisposable
         // Child transcript locks are also released even when reporting completion throws.
         var (store, _) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
         store.Dispose();
+    }
+
+    /// <summary>The screen a <see cref="RewritableTerminal"/> log leaves: a replace takes the place of the last line.</summary>
+    private static List<string> Screen(RewritableTerminal terminal)
+    {
+        var screen = new List<string>();
+        foreach (var (replace, line) in terminal.Log)
+        {
+            if (replace) screen[^1] = line;
+            else screen.Add(line);
+        }
+        return screen;
+    }
+
+    [Fact]
+    public async Task RewritableStderrRewritesOneCountLineThatTheFinishLineReplaces()
+    {
+        var parent = new Handler(Agent(), Text("root answer"));
+        var child = new Handler(Call("Glob", new { pattern = "a*" }, "c1"), Call("Glob", new { pattern = "b*" }, "c2"),
+            Call("Glob", new { pattern = "c*" }, "c3"), Text("child final"));
+        using var oneShot = new OneShotTerminal(_stdout, _stderr);
+        var terminal = new RewritableTerminal(oneShot);
+        using var repl = Create(parent, [child], terminalOverride: terminal);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string agent = $"Agent {repl.Session.SessionId}.1: ";
+        Assert.Equal([
+            (false, "Agent inspect repository\n"),
+            (false, agent + "started: inspect repository (profile 'parent')"),
+            (false, agent + "1 tool call"),
+            (true, agent + "2 tool calls"),
+            (true, agent + "3 tool calls"),
+            (true, agent + "completed (3 tool calls)")], terminal.Log);
+        Assert.Equal(["Agent inspect repository\n", agent + "started: inspect repository (profile 'parent')",
+            agent + "completed (3 tool calls)"], Screen(terminal));
+    }
+
+    [Fact]
+    public async Task RunnerChildCountLineIsReplacedByItsFinishLineOnARewritableStderr()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var parent = new Handler(Agent(new { description = "ask agy", prompt = "p", subagent_type = "agy" }), Text("root answer"));
+        using var oneShot = new OneShotTerminal(_stdout, _stderr);
+        var terminal = new RewritableTerminal(oneShot);
+        using var repl = Create(parent, [], terminalOverride: terminal, resolveExecutable: FakeRunner("agy", AgyAnswer));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string agent = $"Agent {repl.Session.SessionId}.1: ";
+        Assert.Equal([(false, agent + "1 tool call"), (true, agent + "completed (1 tool call)")], terminal.Log[^2..]);
+        Assert.DoesNotContain(agent + "1 tool call", Screen(terminal));
+        Assert.Contains(agent + "completed (1 tool call)", Screen(terminal));
+    }
+
+    [Fact]
+    public async Task ChildWithoutCallsFinishesWithZeroToolCalls()
+    {
+        var parent = new Handler(Agent(), Text("root answer"));
+        var child = new Handler(Text("child final"));
+        using var repl = Create(parent, [child]);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string[] lines = _stderr.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        Assert.Contains($"Agent {repl.Session.SessionId}.1: completed (0 tool calls)", lines);
+    }
+
+    [Fact]
+    public async Task NonRewritableStderrGetsOnlyTheStartAndFinishLines()
+    {
+        var parent = new Handler(Agent(), Text("root answer"));
+        var child = new Handler(Call("Glob", new { pattern = "a*" }, "c1"), Call("Glob", new { pattern = "b*" }, "c2"),
+            Text("child final"));
+        using var repl = Create(parent, [child]);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string agent = $"Agent {repl.Session.SessionId}.1: ";
+        var own = _stderr.ToString().Split('\n').Select(line => line.TrimEnd('\r'))
+            .Where(line => line.StartsWith(agent, StringComparison.Ordinal)).ToArray();
+        Assert.Equal([agent + "started: inspect repository (profile 'parent')", agent + "completed (2 tool calls)"], own);
     }
 
     [Fact]
@@ -1083,8 +1169,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await resumed.RunOneShotAsync("next"));
         string[] errLines = _stderr.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
         Assert.Contains($"Agent {id}__.1: started: inspect repository (profile 'parent')", errLines);
-        Assert.Contains($"Agent {id}__.1: 1 tool call(s)", errLines);
-        Assert.Contains($"Agent {id}__.1: completed (1 tool call(s))", errLines);
+        Assert.DoesNotContain($"Agent {id}__.1: 1 tool call", errLines);
+        Assert.Contains($"Agent {id}__.1: completed (1 tool call)", errLines);
         foreach (string line in errLines)
             CodeNinja.Tests.Config.McpSettingsTests.AssertSafeLabelText(line);
         string childPath = Path.Combine(Sessions, rawId + ".1.jsonl");
@@ -1554,7 +1640,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.DoesNotContain("PARTIAL ANSWER", _stdout.ToString() + _stderr.ToString());
         Assert.DoesNotContain("PRIVATE REASONING", _stdout.ToString() + _stderr.ToString());
         Assert.True(child.Disposed);
-        Assert.Contains("failed (1 tool call(s))", _stderr.ToString());
+        Assert.Contains("failed (1 tool call)", _stderr.ToString());
     }
 
     [Fact]
@@ -2371,8 +2457,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Single(_clients);
         string stderr = _stderr.ToString();
         Assert.Contains($"Agent {repl.Session.SessionId}.1: started: ask agy (runner 'agy')", stderr);
-        Assert.Contains($"Agent {repl.Session.SessionId}.1: 1 tool call(s)", stderr);
-        Assert.Contains($"Agent {repl.Session.SessionId}.1: completed (1 tool call(s))", stderr);
+        Assert.DoesNotContain($"Agent {repl.Session.SessionId}.1: 1 tool call" + Environment.NewLine, stderr);
+        Assert.Contains($"Agent {repl.Session.SessionId}.1: completed (1 tool call)" + Environment.NewLine, stderr);
         var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
         using (store)
         {
@@ -2492,7 +2578,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
         Assert.Equal("error: child failed: agy exited with code 2: not signed in", Result(parent.Requests[^1]));
-        Assert.Contains("failed (0 tool call(s))", _stderr.ToString());
+        Assert.Contains("failed (0 tool calls)", _stderr.ToString());
     }
 
     [Fact]
@@ -2862,7 +2948,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.DoesNotContain("CHILD REASONING", _stdout.ToString());
         Assert.Equal("root answer", events[^1].GetProperty("text").GetString());
         // stderr keeps the child status lines.
-        Assert.Contains($"Agent {childId}: completed (1 tool call(s))", _stderr.ToString());
+        Assert.Contains($"Agent {childId}: completed (1 tool call)", _stderr.ToString());
     }
 
     [Fact]
@@ -2938,6 +3024,43 @@ public sealed class ReplSubagentTests : IDisposable
             Create(new Handler(Text("unused")), [], terminalOverride: terminal, jsonLines: replStream));
 
         Assert.Equal("jsonLines", ex.ParamName);
+    }
+
+    /// <summary>
+    /// Forwards every member to a terminal, and reports that stderr can be rewritten: a replaced line goes to the inner
+    /// terminal's <c>WriteError</c> as written, and <see cref="Log"/> keeps every stderr and tool activity write in
+    /// order, with whether it replaced the last line.
+    /// </summary>
+    private sealed class RewritableTerminal(ITerminal inner) : ITerminal
+    {
+        public List<(bool Replace, string Line)> Log { get; } = [];
+        public bool CanReplaceErrorLine => true;
+        public void ReplaceErrorLine(string line)
+        {
+            inner.WriteError(line);
+            lock (Log) Log.Add((true, line));
+        }
+        public bool ReasoningVisible { get => inner.ReasoningVisible; set => inner.ReasoningVisible = value; }
+        public int Width => inner.Width;
+        public string? ReadLine() => inner.ReadLine();
+        public void WriteToolActivity(string lines)
+        {
+            inner.WriteToolActivity(lines);
+            lock (Log) Log.Add((false, lines));
+        }
+        public void Write(string text) => inner.Write(text);
+        public void WriteLine(string? line = null) => inner.WriteLine(line);
+        public void WriteReasoningDelta(string delta) => inner.WriteReasoningDelta(delta);
+        public void CollapseReasoning(TimeSpan duration) => inner.CollapseReasoning(duration);
+        public void ResponseCompleted(string text, string? reasoning) => inner.ResponseCompleted(text, reasoning);
+        public void CallNotExecuted(FunctionCallContent call) => inner.CallNotExecuted(call);
+        public void WriteRetry(string reason) => inner.WriteRetry(reason);
+        public void WriteError(string error)
+        {
+            inner.WriteError(error);
+            lock (Log) Log.Add((false, error));
+        }
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => inner.RegisterTurnCancellation(cts);
     }
 
     /// <summary>A terminal that is not a <see cref="OneShotTerminal"/> but forwards every member to one.</summary>

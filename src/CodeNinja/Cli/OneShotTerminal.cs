@@ -24,6 +24,7 @@ public class OneShotTerminal : ITerminal, IDisposable
     private bool _answerDelivered;
     private bool _reasoningRendered;
     private readonly int? _width;
+    private readonly bool _rewritableError;
     private readonly JsonLinesOutput? _jsonLines;
 
     public bool ReasoningVisible { get; set; } = false;
@@ -34,12 +35,15 @@ public class OneShotTerminal : ITerminal, IDisposable
     /// <param name="width">The tool activity width; when null, <see cref="Console.WindowWidth"/> on a real console,
     /// otherwise 80.</param>
     /// <param name="jsonLines">The event stream that replaces the plain final answer on stdout; null in text mode.</param>
+    /// <param name="rewritableError">Test seam: whether <see cref="CanReplaceErrorLine"/> is true; when null, it is true
+    /// only on a real console where <see cref="ErrorLineRewritable.Value"/>. Unset in production.</param>
     public OneShotTerminal(
         TextWriter? stdout = null,
         TextWriter? stderr = null,
         Action<int>? onExit = null,
         int? width = null,
-        JsonLinesOutput? jsonLines = null)
+        JsonLinesOutput? jsonLines = null,
+        bool? rewritableError = null)
     {
         _jsonLines = jsonLines;
         _stdout = stdout ?? Console.Out;
@@ -47,6 +51,7 @@ public class OneShotTerminal : ITerminal, IDisposable
         _onExit = onExit ?? (code => Environment.Exit(code));
         _isRealConsole = stdout == null && stderr == null;
         _width = width;
+        _rewritableError = rewritableError ?? (_isRealConsole && ErrorLineRewritable.Value);
 
         if (_isRealConsole)
         {
@@ -132,6 +137,25 @@ public class OneShotTerminal : ITerminal, IDisposable
     public void WriteError(string error)
     {
         _stderr.WriteLine(error);
+        _stderr.Flush();
+    }
+
+    /// <summary>True on a real console whose stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.</summary>
+    public bool CanReplaceErrorLine => _rewritableError;
+
+    /// <summary>
+    /// Rewrites the last stderr line in place where <see cref="CanReplaceErrorLine"/>; otherwise writes the line as
+    /// <see cref="WriteError"/> does.
+    /// </summary>
+    public void ReplaceErrorLine(string line)
+    {
+        if (!CanReplaceErrorLine)
+        {
+            WriteError(line);
+            return;
+        }
+
+        _stderr.Write(ErrorLineRewritable.Replace + line + "\n");
         _stderr.Flush();
     }
 

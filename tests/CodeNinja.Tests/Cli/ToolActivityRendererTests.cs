@@ -359,6 +359,178 @@ public sealed class ToolActivityRendererTests : IDisposable
             _terminal.Writes);
     }
 
+    private ToolActivityRenderer RewritableRenderer(int width = 80)
+    {
+        var renderer = Renderer(width);
+        _terminal.Rewritable = true;
+        return renderer;
+    }
+
+    [Fact]
+    public void ProgressLinesRewriteTheirOwnLineAndTheFinishLineReplacesIt()
+    {
+        var renderer = RewritableRenderer();
+        var child = new object();
+        renderer.WriteStatus("Agent s.1: started: x (profile 'p')");
+        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
+        renderer.WriteProgress(child, "Agent s.1: 2 tool calls");
+        renderer.WriteProgress(child, "Agent s.1: 3 tool calls");
+        renderer.WriteStatus("Agent s.1: completed (3 tool calls)", child);
+        Assert.Equal([
+            "err:Agent s.1: started: x (profile 'p')", "err:Agent s.1: 1 tool call", "replace:Agent s.1: 2 tool calls",
+            "replace:Agent s.1: 3 tool calls", "replace:Agent s.1: completed (3 tool calls)"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void AnotherLineAfterAProgressLineMakesTheNextProgressANewLine()
+    {
+        var renderer = RewritableRenderer();
+        var child = new object();
+        var call = Call("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "a.txt") });
+        var failed = Call("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "b.txt") });
+        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
+        renderer.Started(Started(call));
+        renderer.WriteProgress(child, "Agent s.1: 2 tool calls");
+        renderer.WriteProgress(child, "Agent s.1: 3 tool calls");
+        renderer.WriteStatus("Skill warning");
+        renderer.WriteProgress(child, "Agent s.1: 4 tool calls");
+        renderer.Completed(Completed(failed, "error: boom", ToolCallOutcome.Failed, started: false));
+        renderer.WriteStatus("Agent s.1: completed (4 tool calls)", child);
+        Assert.Equal([
+            "err:Agent s.1: 1 tool call", "out:Read a.txt\n", "err:Agent s.1: 2 tool calls", "replace:Agent s.1: 3 tool calls",
+            "err:Skill warning", "err:Agent s.1: 4 tool calls", "out:Read b.txt\n  error: boom\n",
+            "err:Agent s.1: completed (4 tool calls)"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void InterleavedChildrenNeverRewriteEachOthersLines()
+    {
+        var renderer = RewritableRenderer();
+        var a = new object();
+        var b = new object();
+        renderer.WriteProgress(a, "Agent s.1: 1 tool call");
+        renderer.WriteProgress(b, "Agent s.2: 1 tool call");
+        renderer.WriteProgress(a, "Agent s.1: 2 tool calls");
+        renderer.WriteStatus("Agent s.2: completed (1 tool call)", b);
+        renderer.WriteStatus("Agent s.1: completed (2 tool calls)", a);
+        Assert.Equal([
+            "err:Agent s.1: 1 tool call", "err:Agent s.2: 1 tool call", "err:Agent s.1: 2 tool calls",
+            "err:Agent s.2: completed (1 tool call)", "err:Agent s.1: completed (2 tool calls)"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void ProgressLineIsTheLastCallLineNoMore()
+    {
+        var renderer = RewritableRenderer();
+        var call = Call("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, "a.txt") });
+        renderer.Started(Started(call));
+        renderer.WriteProgress(new object(), "Agent s.1: 1 tool call");
+        renderer.Completed(Completed(call, "error: boom", ToolCallOutcome.Failed));
+        Assert.Equal(["out:Read a.txt\n", "err:Agent s.1: 1 tool call", "out:Read a.txt\n  error: boom\n"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void NonRewritableTerminalGetsNoProgressLinesAndAPlainFinishLine()
+    {
+        var renderer = Renderer();
+        var child = new object();
+        renderer.WriteStatus("Agent s.1: started: x (profile 'p')");
+        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
+        renderer.WriteStatus("Agent s.1: completed (1 tool call)", child);
+        Assert.Equal(["err:Agent s.1: started: x (profile 'p')", "err:Agent s.1: completed (1 tool call)"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void FinishLineWithoutProgressIsANewLine()
+    {
+        var renderer = RewritableRenderer();
+        renderer.WriteStatus("Agent s.1: completed (0 tool calls)", new object());
+        Assert.Equal(["err:Agent s.1: completed (0 tool calls)"], _terminal.Writes);
+    }
+
+    [Fact]
+    public void ProgressAndFinishLinesAreCutToTheWidth()
+    {
+        var renderer = RewritableRenderer(width: 12);
+        var child = new object();
+        renderer.WriteProgress(child, "Agent s.1: 1 tool call");
+        renderer.WriteStatus("Agent s.1: completed (1 tool call)", child);
+        renderer.WriteStatus("Agent s.1: started: a long line (profile 'p')");
+        Assert.Equal(["err:Agent s.1: …", "replace:Agent s.1: …", "err:Agent s.1: started: a long line (profile 'p')"],
+            _terminal.Writes);
+    }
+
+    [Fact]
+    public void ProgressWriteExceptionPropagates()
+    {
+        var renderer = RewritableRenderer();
+        _terminal.ThrowOnError = true;
+        var child = new object();
+        Assert.Throws<IOException>(() => renderer.WriteProgress(child, "Agent s.1: 1 tool call"));
+        Assert.Throws<IOException>(() => renderer.WriteStatus("Agent s.1: completed (1 tool call)", child));
+    }
+
+    [Fact]
+    public void TerminalsWithInjectedWritersCannotRewriteAndWriteAReplacedLineAsANewOne()
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var oneShot = new OneShotTerminal(stdout, stderr);
+        using var console = new ConsoleTerminal(new StringReader(""), stdout, stderr);
+        foreach (ITerminal terminal in new ITerminal[] { oneShot, console })
+        {
+            Assert.False(terminal.CanReplaceErrorLine);
+            terminal.ReplaceErrorLine("line");
+        }
+        Assert.Empty(stdout.ToString());
+        Assert.Equal("line" + Environment.NewLine + "line" + Environment.NewLine, stderr.ToString());
+    }
+
+    [Theory]
+    [InlineData(false, "xterm-256color", true)]
+    [InlineData(true, "xterm-256color", false)]
+    [InlineData(false, "dumb", false)]
+    [InlineData(false, "", false)]
+    [InlineData(false, null, false)]
+    public void StderrIsRewritableOnlyWhenNotRedirectedAndTermIsAKnownTerminal(bool redirected, string? term, bool expected) =>
+        Assert.Equal(expected, ErrorLineRewritable.Evaluate(redirected, term));
+
+    [Fact]
+    public void RewritableTerminalsMoveUpClearAndWriteTheLine()
+    {
+        var stderr = new StringWriter();
+        using var oneShot = new OneShotTerminal(new StringWriter(), stderr, rewritableError: true);
+        using var console = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, rewritableError: true);
+        foreach (ITerminal terminal in new ITerminal[] { oneShot, console })
+        {
+            Assert.True(terminal.CanReplaceErrorLine);
+            terminal.ReplaceErrorLine("line");
+        }
+        Assert.Equal("\u001b[1A\r\u001b[2Kline\n\u001b[1A\r\u001b[2Kline\n", stderr.ToString());
+    }
+
+    [Fact]
+    public void ConsoleTerminalWritesANewLineWhenStdoutLeftTheCursorMidLine()
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        using var console = new ConsoleTerminal(new StringReader(""), stdout, stderr, rewritableError: true);
+
+        console.Write("partial");
+        console.ReplaceErrorLine("line");
+
+        Assert.Equal("line" + Environment.NewLine, stderr.ToString());
+    }
+
+    [Fact]
+    public void NonRewritableFinishLineIsNotCut()
+    {
+        var renderer = Renderer(width: 12);
+        string finish = "Agent s.1: completed (32 tool calls)";
+        renderer.WriteStatus(finish, new object());
+        Assert.Equal(["err:" + finish], _terminal.Writes);
+    }
+
     [Fact]
     public void StatusWriteExceptionPropagates()
     {
@@ -377,7 +549,7 @@ public sealed class ToolActivityRendererTests : IDisposable
             {
                 var call = Call("Read", new Dictionary<string, object?> { ["file_path"] = Path.Combine(Project, $"f{n}-{i}.txt") });
                 renderer.Started(Started(call));
-                renderer.WriteStatus($"Agent {n}: {i} tool call(s)");
+                renderer.WriteStatus($"Agent {n}: {i} tool calls");
                 renderer.Completed(Completed(call, "error: x", ToolCallOutcome.Failed));
             }
         })).ToArray();
@@ -468,6 +640,13 @@ public sealed class ToolActivityRendererTests : IDisposable
     {
         public int TerminalWidth = 80;
         public bool ThrowOnError;
+        public bool Rewritable;
+        public bool CanReplaceErrorLine => Rewritable;
+        public void ReplaceErrorLine(string line)
+        {
+            if (ThrowOnError) throw new IOException("status write failed");
+            Writes.Add("replace:" + line);
+        }
         public List<string> Writes { get; } = [];
         public List<string> Activity { get; } = [];
         public bool ReasoningVisible { get; set; }
