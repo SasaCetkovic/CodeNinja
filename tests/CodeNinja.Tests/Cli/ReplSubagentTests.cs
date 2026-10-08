@@ -831,7 +831,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Batch((tool, Args(allowed), "allowed"), (tool, Args(denied), "denied")), Text("done"));
         using var repl = Create(parent, [child], AgentMode.Edit);
         if (restrictiveParent)
-            typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+            typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
                 new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var results = Messages(child.Requests[^1], "tool");
@@ -861,7 +861,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Batch((tool, Args(intersection), "intersection"),
             (tool, Args(parentOnly), "parent-only"), (tool, Args(childOnly), "child-only")), Text("done"));
         using var repl = Create(parent, [child], AgentMode.Edit);
-        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+        typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var results = Messages(child.Requests[^1], "tool");
@@ -906,7 +906,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(new { description = "hook scope", prompt = "task", writeScope = new[] { "**/shared/**" } }));
         var child = new Handler(Call(tool, Args(allowed)), Text("done"));
         using var repl = Create(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
-        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+        typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(1, hookCalls);
@@ -1519,7 +1519,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("done"));
         using var repl = Create(parent, [child], AgentMode.Edit);
         // Root CLI currently has no write-scope option. Install the gate through a test-only reflection seam.
-        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+        typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["src/allowed.cs"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string block = ModeContext(Messages(child.Requests[0], "user")[^1].GetProperty("content").GetString()!);
@@ -2097,7 +2097,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Write", new { file_path = Path.Combine(Project, "parent-only.txt"), content = "allowed" }, "allowed"),
             ("Write", new { file_path = Path.Combine(Project, "elsewhere.txt"), content = "denied" }, "denied")), Text("done"));
         using var repl = Create(parent, [child], AgentMode.Edit);
-        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+        typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["parent-only.txt"]) { Mode = AgentMode.Edit });
         repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE PARENT"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2797,7 +2797,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Write", new { file_path = denied, content = "denied" }, "denied")), Text("latest"));
         using var repl = Create(parent, [child], mode,
             Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor);
-        typeof(Repl).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
+        typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: [relative]) { Mode = mode });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string continuation = Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString()!;
