@@ -129,13 +129,14 @@ public class BuiltInProfilesTests
     // The built-in settings choose no profile, so a start without --profile or defaultProfile can be told apart; such a
     // start tries GLM-5.3 first, then the other built-in profiles in this order (aliases are not candidates).
     [Fact]
-    public void DefaultSettings_ChooseNoProfile_AndStartCandidatesAreTheNineBuiltInsInOrder()
+    public void DefaultSettings_ChooseNoProfile_AndStartCandidatesAreTheThirteenBuiltInsInOrder()
     {
         Assert.Null(BuiltInProfiles.GetDefaultSettings().DefaultProfile);
         Assert.Equal("GLM-5.3", BuiltInProfiles.DefaultName);
         Assert.Equal(
             ["GLM-5.3", "DeepSeek-V4.1-Flash", "Kimi K3", "Qwen3.8", "fireworks/glm-5.3", "fireworks/deepseek-v4.1-flash",
-             "fireworks/kimi-k3", "fireworks/qwen3.8", "chatgpt/gpt-6.1-sol"],
+             "fireworks/kimi-k3", "fireworks/qwen3.8", "chatgpt/gpt-6.1-sol",
+             "Claude Opus 5.5", "Claude Fable 5.1", "Claude Sonnet 5.5", "Claude Haiku 5.5"],
             BuiltInProfiles.StartCandidates);
         var profiles = BuiltInProfiles.GetBuiltInProfiles();
         // Every built-in profile is a candidate; the other keys are aliases of one.
@@ -200,14 +201,88 @@ public class BuiltInProfilesTests
     }
 
     [Fact]
-    public void EveryProfile_SetsLoopLimit3_AndOnlyTheChatGptProfile_UsesTheSignIn_OrSpeaksResponses()
+    public void EveryProfile_SetsLoopLimit3_OnlyTheChatGptProfileUsesTheSignIn_AndOnlyTheClaudeProfilesSpeakAnthropic()
     {
         foreach (var (name, profile) in BuiltInProfiles.GetBuiltInProfiles())
         {
             bool chatGpt = string.Equals(name, BuiltInProfiles.ChatGptGpt61Sol, StringComparison.OrdinalIgnoreCase);
+            bool claude = profile.ModelId!.StartsWith("claude-", StringComparison.Ordinal);
             Assert.Equal(3, profile.LoopLimit);
             Assert.Equal(chatGpt ? "chatgpt" : null, profile.Provider?.Auth);
-            Assert.Equal(chatGpt ? "responses" : "chat-completions", profile.Protocol);
+            Assert.Equal(chatGpt ? "responses" : claude ? "anthropic" : "chat-completions", profile.Protocol);
+        }
+    }
+
+    public static TheoryData<string, string> ClaudeProfiles => new()
+    {
+        { "Claude Opus 5.5", "claude-opus-5-5" },
+        { "Claude Fable 5.1", "claude-fable-5-1" },
+        { "Claude Sonnet 5.5", "claude-sonnet-5-5" },
+        { "Claude Haiku 5.5", "claude-haiku-5-5" }
+    };
+
+    [Theory]
+    [MemberData(nameof(ClaudeProfiles))]
+    public void ClaudeProfile_HasExactlyTheSpecifiedFields_AndItsModelIdAsItsOneAlias(string name, string modelId)
+    {
+        var profiles = BuiltInProfiles.GetBuiltInProfiles();
+        var profile = profiles[name];
+
+        Assert.Equal(
+            new Profile(
+                ModelId: modelId,
+                Provider: new ProviderSettings(Endpoint: null, ApiKey: "${ANTHROPIC_API_KEY}", Auth: null),
+                Protocol: "anthropic",
+                Sampling: null,
+                ReasoningEffort: "high",
+                PromptVariant: "openai",
+                EditFormat: "searchReplace",
+                Extras: null,
+                ApiKey: null,
+                ContextWindow: 1_000_000,
+                LoopLimit: 3),
+            profile);
+        Assert.Equal([name, modelId], profiles.Where(e => ReferenceEquals(e.Value, profile)).Select(e => e.Key));
+        Assert.Equal(profile, BuiltInProfiles.GetDefaultSettings().Profiles![name]);
+    }
+
+    [Fact]
+    public void ClaudeProfileNames_AreConstants_InStartOrder_AfterTheChatGptProfile()
+    {
+        string[] names = [BuiltInProfiles.ClaudeOpus55, BuiltInProfiles.ClaudeFable51, BuiltInProfiles.ClaudeSonnet55, BuiltInProfiles.ClaudeHaiku55];
+        Assert.Equal(["Claude Opus 5.5", "Claude Fable 5.1", "Claude Sonnet 5.5", "Claude Haiku 5.5"], names);
+        Assert.Equal(names, BuiltInProfiles.StartCandidates.SkipWhile(n => n != BuiltInProfiles.ChatGptGpt61Sol).Skip(1));
+    }
+
+    [Fact]
+    public void ClaudeProfile_PassesSettingsValidation_WhenWrittenAsASettingsProfile()
+    {
+        string file = Path.Combine(Path.GetTempPath(), "cn-claude-profile-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(file, """
+                {
+                    "profiles": {
+                        "mine": {
+                            "modelId": "claude-haiku-5-5",
+                            "provider": { "apiKey": "${ANTHROPIC_API_KEY}" },
+                            "protocol": "anthropic",
+                            "reasoningEffort": "high",
+                            "promptVariant": "openai",
+                            "editFormat": "searchReplace",
+                            "contextWindow": 1000000,
+                            "loopLimit": 3
+                        }
+                    }
+                }
+                """);
+
+            Assert.Equal(BuiltInProfiles.GetBuiltInProfiles()[BuiltInProfiles.ClaudeHaiku55],
+                SettingsLoader.LoadAndValidateSettingsFile(file).Profiles!["mine"]);
+        }
+        finally
+        {
+            File.Delete(file);
         }
     }
 

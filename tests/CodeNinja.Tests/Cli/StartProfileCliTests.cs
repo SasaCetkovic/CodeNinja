@@ -18,13 +18,15 @@ namespace CodeNinja.Tests.Cli;
 public sealed class StartProfileCliTests : IDisposable
 {
     private static readonly string[] KeyVariables =
-        ["ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "FIREWORKS_API_KEY"];
+        ["ZHIPU_API_KEY", "DEEPSEEK_API_KEY", "MOONSHOT_API_KEY", "DASHSCOPE_API_KEY", "FIREWORKS_API_KEY", "ANTHROPIC_API_KEY"];
 
     private const string NoneUsable =
         "no model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; DeepSeek-V4.1-Flash needs DEEPSEEK_API_KEY; " +
         "Kimi K3 needs MOONSHOT_API_KEY; Qwen3.8 needs DASHSCOPE_API_KEY; fireworks/glm-5.3 needs FIREWORKS_API_KEY; " +
         "fireworks/deepseek-v4.1-flash needs FIREWORKS_API_KEY; fireworks/kimi-k3 needs FIREWORKS_API_KEY; " +
         "fireworks/qwen3.8 needs FIREWORKS_API_KEY; chatgpt/gpt-6.1-sol needs codeninja login chatgpt; " +
+        "Claude Opus 5.5 needs ANTHROPIC_API_KEY; Claude Fable 5.1 needs ANTHROPIC_API_KEY; " +
+        "Claude Sonnet 5.5 needs ANTHROPIC_API_KEY; Claude Haiku 5.5 needs ANTHROPIC_API_KEY; " +
         "set one, or choose a profile with --profile or defaultProfile";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-start-profile-").FullName;

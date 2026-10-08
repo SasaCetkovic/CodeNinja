@@ -19,6 +19,7 @@
     <EmbeddedResource Include="CodeIntel/Fixtures/*.scm" />
     <None Update="Providers/ChatGpt/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Providers/Fixtures/responses/*.sse" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Providers/Fixtures/anthropic/*.sse" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -9,10 +9,11 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     What every protocol client shares (AD-4): the origin an assistant message is stamped with, provider resolution,
-///     header and body extras classification, the retry rules before the first SSE event, the non-success throw, and the
-///     string forms of tool results and call arguments. One copy, so <see cref="ChatCompletionsClient" /> and
-///     <see cref="ResponsesClient" /> cannot drift apart.
+///     What every protocol client shares (AD-4): the origin an assistant message is stamped with and the check of that
+///     stamp, provider resolution (with the effective endpoint of an <c>anthropic</c> profile), header and body extras
+///     classification, the retry rules before the first SSE event, the non-success throw, and the string forms of tool
+///     results and call arguments. One copy, so <see cref="ChatCompletionsClient" />, <see cref="ResponsesClient" /> and
+///     <see cref="AnthropicMessagesClient" /> cannot drift apart.
 /// </summary>
 internal static class ProtocolClientSupport
 {
@@ -24,6 +25,9 @@ internal static class ProtocolClientSupport
 
     /// <summary>The provider name of the ChatGPT subscription endpoint.</summary>
     public const string ChatGptProvider = "chatgpt";
+
+    /// <summary>The provider name of the Anthropic API host, <c>api.anthropic.com</c>.</summary>
+    public const string AnthropicProvider = "anthropic";
 
     /// <summary>An error response body is cut to this many characters in the exception message.</summary>
     public const int MaxErrorBodyChars = 1000;
@@ -45,6 +49,31 @@ internal static class ProtocolClientSupport
         ArgumentNullException.ThrowIfNull(profile);
 
         return string.Equals(profile.Protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether <paramref name="profile" /> selects the Anthropic Messages client (the value is matched ignoring case).</summary>
+    public static bool IsAnthropic(Profile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+
+        return string.Equals(profile.Protocol, Profile.AnthropicProtocol, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    ///     The endpoint requests of <paramref name="profile" /> go to: <c>provider.endpoint</c> as written, except that a blank
+    ///     one on an <c>anthropic</c> profile is the default Anthropic provider, the trimmed
+    ///     <see cref="AnthropicMessagesClient.BaseUrlVariable" /> when it is non-blank, else
+    ///     <see cref="AnthropicMessagesClient.DefaultEndpoint" />. The variable is read for <c>anthropic</c> profiles only.
+    /// </summary>
+    public static string? EffectiveEndpoint(Profile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        var endpoint = profile.Provider?.Endpoint;
+        if (!string.IsNullOrWhiteSpace(endpoint) || !IsAnthropic(profile)) return endpoint;
+
+        var baseUrl = Environment.GetEnvironmentVariable(AnthropicMessagesClient.BaseUrlVariable);
+
+        return string.IsNullOrWhiteSpace(baseUrl) ? AnthropicMessagesClient.DefaultEndpoint : baseUrl.Trim();
     }
 
     /// <summary>Whether <paramref name="profile" /> signs its requests with the ChatGPT sign-in (<c>provider.auth: "chatgpt"</c>).</summary>
@@ -74,10 +103,11 @@ internal static class ProtocolClientSupport
 
     public static string ResolveOriginProvider(Profile profile, string provider)
     {
-        if (provider != "custom" || string.IsNullOrWhiteSpace(profile.Provider?.Endpoint)) return provider;
+        var effective = EffectiveEndpoint(profile);
+        if (provider != "custom" || string.IsNullOrWhiteSpace(effective)) return provider;
 
         // Classification remains "custom"; reasoning provenance must distinguish its actual endpoint.
-        var endpoint = profile.Provider.Endpoint.TrimEnd('/');
+        var endpoint = effective.TrimEnd('/');
         if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
             endpoint = uri.AbsoluteUri.TrimEnd('/');
 
@@ -95,11 +125,12 @@ internal static class ProtocolClientSupport
             if (!string.IsNullOrWhiteSpace(pStr)) return pStr;
         }
 
-        var endpoint = profile.Provider?.Endpoint?.ToLowerInvariant();
+        var endpoint = EffectiveEndpoint(profile)?.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
             // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
             if (IsOnChatGptHost(endpoint)) return ChatGptProvider;
+            if (IsOnHost(endpoint, "api.anthropic.com")) return AnthropicProvider;
             if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu")) return "zhipu";
             if (endpoint.Contains("deepseek.com")) return "deepseek";
             if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi")) return "moonshot";
@@ -121,6 +152,27 @@ internal static class ProtocolClientSupport
     {
         return Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) &&
                (uri.Host == "chatgpt.com" || uri.Host.EndsWith(".chatgpt.com", StringComparison.Ordinal));
+    }
+
+    private static bool IsOnHost(string endpoint, string host)
+    {
+        return Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri) && uri.Host == host;
+    }
+
+    /// <summary>Whether <paramref name="msg" /> is stamped with <paramref name="origin" /> (provider, model and protocol, ignoring case).</summary>
+    public static bool HasOrigin(ChatMessage msg, string origin)
+    {
+        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(OriginKey, out var value)) return false;
+
+        // An origin restored from a session file comes back as a JsonElement string.
+        var stamped = value switch
+        {
+            string s => s,
+            JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
+            _ => null
+        };
+
+        return string.Equals(stamped, origin, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

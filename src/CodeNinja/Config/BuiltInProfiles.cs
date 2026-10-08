@@ -13,6 +13,11 @@ namespace CodeNinja.Config;
 ///     It also ships one ChatGPT subscription profile, <see cref="ChatGptGpt61Sol" /> (FR32): the Responses protocol signed
 ///     with the ChatGPT sign-in (<c>codeninja login chatgpt</c>) instead of an API key, with the <c>openai</c> prompt
 ///     variant.
+///     It also ships four Claude profiles (<see cref="ClaudeOpus55" />, <see cref="ClaudeFable51" />,
+///     <see cref="ClaudeSonnet55" />, <see cref="ClaudeHaiku55" />) on the Anthropic Messages protocol with
+///     <c>${ANTHROPIC_API_KEY}</c> and no endpoint, so they reach the default Anthropic provider
+///     (<c>ANTHROPIC_BASE_URL</c>, else <c>https://api.anthropic.com</c>), with the <c>openai</c> prompt variant and no
+///     sampling: the Claude 5 models reject a non-default <c>temperature</c>, <c>top_p</c> or <c>top_k</c>.
 ///     Every built-in profile sets <c>loopLimit</c> 3 (NFR22), here only, never in other code; the Fireworks profiles inherit
 ///     it from their vendor profile.
 ///     Every built-in profile is optional: its key (or sign-in) is needed only when it is used. The built-in settings choose
@@ -34,6 +39,11 @@ public static class BuiltInProfiles
 
     public const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
 
+    public const string ClaudeOpus55 = "Claude Opus 5.5";
+    public const string ClaudeFable51 = "Claude Fable 5.1";
+    public const string ClaudeSonnet55 = "Claude Sonnet 5.5";
+    public const string ClaudeHaiku55 = "Claude Haiku 5.5";
+
     /// <summary>The profile a start without a chosen profile uses when it is usable.</summary>
     public const string DefaultName = Glm53;
 
@@ -42,16 +52,18 @@ public static class BuiltInProfiles
 
     public const string FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
     public const string FireworksApiKey = "${FIREWORKS_API_KEY}";
+    public const string AnthropicApiKey = "${ANTHROPIC_API_KEY}";
 
     /// <summary>
     ///     The profiles a start without a chosen profile tries, in order: <see cref="DefaultName" /> first, then each vendor
-    ///     profile, each Fireworks profile and the ChatGPT profile. Aliases are not candidates.
+    ///     profile, each Fireworks profile, the ChatGPT profile and the Claude profiles. Aliases are not candidates.
     /// </summary>
     public static IReadOnlyList<string> StartCandidates { get; } =
     [
         Glm53, DeepSeekV41Flash, KimiK3, Qwen38,
         FireworksGlm53, FireworksDeepSeekV41Flash, FireworksKimiK3, FireworksQwen38,
-        ChatGptGpt61Sol
+        ChatGptGpt61Sol,
+        ClaudeOpus55, ClaudeFable51, ClaudeSonnet55, ClaudeHaiku55
     ];
 
     public static Dictionary<string, Profile> GetBuiltInProfiles()
@@ -169,12 +181,24 @@ public static class BuiltInProfiles
             LoopLimit: 3
         );
 
+        // The Claude profiles. Source: Anthropic Models API, GET /v1/models, checked 2026-10-08: each model has
+        // max_input_tokens 1000000, supports adaptive thinking only, and takes effort low through max. No endpoint, so
+        // requests go to ANTHROPIC_BASE_URL when it is set, else https://api.anthropic.com.
+        profiles[ClaudeOpus55] = Claude("claude-opus-5-5");
+        profiles[ClaudeFable51] = Claude("claude-fable-5-1");
+        profiles[ClaudeSonnet55] = Claude("claude-sonnet-5-5");
+        profiles[ClaudeHaiku55] = Claude("claude-haiku-5-5");
+
         // Add standard kebab-case aliases
         profiles["glm-5.3"] = profiles[Glm53];
         profiles["deepseek-v4.1-flash"] = profiles[DeepSeekV41Flash];
         profiles["deepseek-flash"] = profiles[DeepSeekV41Flash];
         profiles["kimi-k3"] = profiles[KimiK3];
         profiles["qwen3.8"] = profiles[Qwen38];
+
+        // Each Claude profile is also reachable by its model id.
+        foreach (var name in new[] { ClaudeOpus55, ClaudeFable51, ClaudeSonnet55, ClaudeHaiku55 })
+            profiles[profiles[name].ModelId!] = profiles[name];
 
         return profiles;
     }
@@ -197,6 +221,26 @@ public static class BuiltInProfiles
             Extras = extras,
             ContextWindow = contextWindow
         };
+    }
+
+    /// <summary>
+    ///     A Claude profile: the Anthropic Messages protocol with <see cref="AnthropicApiKey" /> and no endpoint, no sampling
+    ///     and no extras (the models reject non-default sampling), <c>reasoningEffort</c> high and the <c>openai</c> prompt.
+    /// </summary>
+    private static Profile Claude(string modelId)
+    {
+        return new Profile(
+            modelId,
+            new ProviderSettings(ApiKey: AnthropicApiKey),
+            Profile.AnthropicProtocol,
+            ReasoningEffort: "high",
+            PromptVariant: "openai",
+            EditFormat: EditFormats.SearchReplace,
+
+            // Anthropic GET /v1/models: max_input_tokens.
+            ContextWindow: 1_000_000,
+            LoopLimit: 3
+        );
     }
 
     public static Settings GetDefaultSettings()

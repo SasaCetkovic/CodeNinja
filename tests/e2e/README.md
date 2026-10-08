@@ -103,7 +103,8 @@ else `<real home>/.nuget/packages`) so builds inside the scenario reuse the pack
 `CODENINJA_PROJECT_ROOT` and the git repository overrides (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`,
 `GIT_OBJECT_DIRECTORY`, `GIT_COMMON_DIR`) are removed so nothing can target the host project. `CODEX_HOME` is removed
 too: CodeNinja prefers it over `~/.codex`, so a host value would let a scenario reuse the host's Codex CLI sign-in.
-Other variables, including API keys, are passed through.
+Other variables, including API keys and `ANTHROPIC_BASE_URL` (which redirects the built-in Claude profiles), are
+passed through.
 
 `--state-home DIR` is the one exception to the isolation: `XDG_STATE_HOME` is then `DIR`, an existing folder, while
 `HOME` and `XDG_CONFIG_HOME` stay under `<out>/home`. The run's sessions are written under

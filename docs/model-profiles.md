@@ -1,8 +1,9 @@
 # Model profiles
 
-CodeNinja ships built-in profiles for four open-weight models (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8) and
+CodeNinja ships built-in profiles for four open-weight models (GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8),
 one profile for a ChatGPT subscription, `chatgpt/gpt-6.1-sol`, which has
-[its own section](#the-chatgpt-subscription-profile) and is not yet verified against the live service. A profile is a
+[its own section](#the-chatgpt-subscription-profile) and is not yet verified against the live service, and four Claude
+profiles on Anthropic's API, which have [their own section](#the-claude-profiles) too. A profile is a
 model plus a provider, because serving stacks differ in what they accept. Each of the four models has a vendor
 (first-party) profile and a Fireworks profile. The model-level
 tuning (sampling, `reasoningEffort`, prompt variant, `editFormat`) is defined once per model and both of its profiles
@@ -17,7 +18,8 @@ Every built-in profile is optional: the API key in its `${VAR}` (or, for `chatgp
 is needed only when that profile is used. With no profile chosen (no `--profile` and no `defaultProfile` in any
 settings file), a new session uses `GLM-5.3`, the default, when `ZHIPU_API_KEY` is set. Otherwise it uses the first
 usable profile of `GLM-5.3`, `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`,
-`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8` and `chatgpt/gpt-6.1-sol`, in that order,
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`,
+`Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`, in that order,
 and writes `note: no profile chosen and <VAR> is not set for 'GLM-5.3'; using '<profile>'` as the `message` field of
 a `startup-note` record in the session diagnostics log (`<sessionId>.log.jsonl`), not to the terminal (or
 `there is no usable ChatGPT sign-in for 'GLM-5.3'` in place of `<VAR> is not set for 'GLM-5.3'` when a settings file
@@ -45,6 +47,7 @@ Model-level tuning, shared by both profiles of a model:
 | DeepSeek-V4.1-Flash | temperature 1.0 | `high` | `deepseek` | `searchReplace` (`Edit`) |
 | Kimi K3 | temperature 1.0, top_p 0.95 | `high` | `kimi` | `searchReplace` (`Edit`) |
 | Qwen3.8 | temperature 1.0, top_p 0.95, top_k 20 | `high` | `qwen` | `searchReplace` (`Edit`) |
+| Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high` | `openai` | `searchReplace` (`Edit`) |
 
 Every model also sets `loopLimit: 3`, like the ChatGPT profile: the fourth identical tool call in a row within a turn
 is not run (README, [Model profiles](../README.md#model-profiles)).
@@ -61,6 +64,10 @@ Provider-level settings:
 | `fireworks/deepseek-v4.1-flash` | `accounts/fireworks/models/deepseek-v4p1-flash` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
 | `fireworks/kimi-k3` | `accounts/fireworks/models/kimi-k3` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | none | `1048576` |
 | `fireworks/qwen3.8` | `accounts/fireworks/models/qwen3p8-2p4t-a95b` | `https://api.fireworks.ai/inference/v1` | `${FIREWORKS_API_KEY}` | `top_k: 20` | `262144` |
+| `Claude Opus 5.5` (alias `claude-opus-5-5`) | `claude-opus-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Fable 5.1` (alias `claude-fable-5-1`) | `claude-fable-5-1` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Sonnet 5.5` (alias `claude-sonnet-5-5`) | `claude-sonnet-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
+| `Claude Haiku 5.5` (alias `claude-haiku-5-5`) | `claude-haiku-5-5` | none: `ANTHROPIC_BASE_URL`, else `https://api.anthropic.com` | `${ANTHROPIC_API_KEY}` | none | `1000000` |
 
 The context window is the profile's `contextWindow`: the model's window in tokens on that provider, a positive
 integer. It is never sent; only `/context`, the context meter, its `context.warnPercent` warning and a one-shot run's
@@ -76,6 +83,7 @@ or model API, checked on 2026-10-04:
 | `Kimi K3` | `context_length` of `kimi-k3` in `GET /v1/models` on `api.moonshot.ai`. Unverified on `api.moonshot.cn`, the built-in endpoint, which the available key cannot reach. |
 | `Qwen3.8` | Model Studio's list of Qwen3.8 models: "1M". |
 | `fireworks/*` | `contextLength` of each model in the Fireworks model API (`GET /v1/accounts/fireworks/models/<model>`). |
+| `Claude *` | `max_input_tokens` of each model in Anthropic's Models API (`GET /v1/models`), checked on 2026-10-08: 1000000 for all four. |
 
 Where a provider gives the window as "1M", the value is 1,000,000, the lower of its two readings (1,048,576 is the
 other), so the meter warns, and a one-shot run hands off, slightly early rather than late. A settings profile replaces
@@ -83,7 +91,7 @@ the built-in one as a whole, so an override without `contextWindow` has no windo
 without percentages, and one-shot runs never hand off by fill.
 
 A profile whose `${VAR}` does not resolve is never offered as a sub-agent route candidate, so the Fireworks profiles
-stay out of the way when `FIREWORKS_API_KEY` is unset. A start with no profile chosen skips it in the same way (see
+stay out of the way when `FIREWORKS_API_KEY` is unset, and the Claude profiles when `ANTHROPIC_API_KEY` is. A start with no profile chosen skips it in the same way (see
 above). The same holds for a profile with `provider.auth: "chatgpt"`
 when there is no ChatGPT sign-in to try: `chatgpt/gpt-6.1-sol` is a candidate only after `codeninja login chatgpt`,
 or with a Codex CLI sign-in that has not expired.
@@ -244,6 +252,65 @@ No live result exists yet. The operator owes, and records here in place of this 
 2. whether the subscription endpoint accepts CodeNinja's standard Responses request shape for `gpt-6.1-sol`;
 3. the `success_signal.py` and `diagnostics_summary.py` output of the run above (zero protocol errors, the resume);
 4. what was adjusted from it: sampling, `reasoningEffort`, `loopLimit` and `openai.md`.
+
+## The Claude profiles
+
+`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5` run on Anthropic's Messages API
+through CodeNinja's own client (`protocol: "anthropic"`; the README's
+[`anthropic` protocol](../README.md#the-anthropic-protocol) section lists what it sends). Each model id is also an
+alias of its profile. They come after `chatgpt/gpt-6.1-sol` in the start order, so a start with no profile chosen uses
+`Claude Opus 5.5` only when no profile before it is usable: no other built-in key is set and there is no ChatGPT
+sign-in.
+
+### Fields
+
+| Field | Value |
+|---|---|
+| Names | `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5`, `Claude Haiku 5.5` (aliases: their model ids) |
+| `modelId` | `claude-opus-5-5`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5` |
+| `provider.endpoint` | none: `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` (requests go to `<endpoint>/v1/messages`) |
+| `provider.apiKey` | `${ANTHROPIC_API_KEY}` (sent as `x-api-key`) |
+| `protocol` | `anthropic` |
+| `sampling` | none: no `temperature`, `top_p` or `top_k` is sent |
+| `reasoningEffort` | `high` (sent as `output_config.effort`) |
+| `promptVariant` | `openai` |
+| `editFormat` | `searchReplace` (`Edit`) |
+| `extras` | none |
+| `contextWindow` | `1000000` |
+| `loopLimit` | `3` |
+
+### Sources
+
+Anthropic's Models API (`GET /v1/models`), checked on 2026-10-08: each of the four models has `max_input_tokens`
+1000000 (the profile's `contextWindow`), supports adaptive thinking only, and takes `effort` `low` through `max`. The
+Claude 5 models reject a non-default `temperature`, `top_p` or `top_k` with HTTP 400, so the profiles send none. Older
+Claude models reject adaptive thinking: a settings profile for one sets `"extras": { "thinking": { "type": "enabled",
+"budget_tokens": 8000 } }`, which replaces the client's `thinking` field. `max_tokens` is `32000`, room for thinking
+plus the answer within every model's output limit; `extras.max_tokens` changes it.
+
+No Claude-specific prompt ships (NFR14): the profiles use the `openai` variant, which has the shared tool and language
+rules without GLM's language line. Its OpenAI-specific rule (edit only with `Edit` and `Write`, run commands only with
+`Bash`) names CodeNinja's own tools, so it holds for Claude too.
+
+### Live checks
+
+Run on 2026-10-08 with `ANTHROPIC_API_KEY`, in a temporary git project with `HOME`, `XDG_CONFIG_HOME`,
+`XDG_STATE_HOME` and `CODENINJA_PROJECT_ROOT` pointing into it:
+
+- `claude-haiku-5-5`, `-p "Read a.txt and tell me the word in it"`: exit 0; the session file holds the `Read` call, its result and an answer naming the word; both `provider` lines report input and output tokens, and the second request read 5063 of its 5148 input tokens from the prompt cache.
+- `claude-haiku-5-5`, a prompt that makes the model think before it calls `Read`: exit 0; the second request carried the first one's signed `thinking` block back and was accepted. A `--resume` of that session with a new prompt (the earlier turn's thinking left out) also exited 0.
+- `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-fable-5-1`, one-line prompt each: exit 0, no HTTP 400.
+- `Claude Sonnet 5.5` with `ANTHROPIC_BASE_URL` pointing at a local stub: the stub received `POST /gw/v1/messages` with `x-api-key` and `anthropic-version`, and the run answered from it.
+
+The first run found one provider quirk: the API rejects `oneOf`, `allOf` and `anyOf` at the top level of a tool's
+`input_schema` (HTTP 400; `Symbols` has a top-level `oneOf`). The client leaves those three keys out of the top level
+of every tool schema it sends; the tool still checks its arguments against the whole schema.
+
+### What is unverified
+
+- `redacted_thinking` blocks have not appeared in a live response; they are handled from the API's documentation and recorded streams only.
+- Opus, Sonnet and Fable ran one-line prompts only, without a tool call or thinking replay.
+- A forced `tool_choice` (`any` or one tool) together with adaptive thinking has not been sent live. CodeNinja forces only `none` itself (the handoff notes request).
 
 ## Provider findings
 

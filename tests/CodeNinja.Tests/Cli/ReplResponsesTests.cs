@@ -569,29 +569,36 @@ public sealed class ReplResponsesTests : IDisposable
     // ---- Client selection ----
 
     [Theory]
-    [InlineData("responses", true)]
-    [InlineData("Responses", true)]
-    [InlineData("RESPONSES", true)]
-    [InlineData("chat-completions", false)]
-    [InlineData("", false)]
-    [InlineData("anthropic", false)]
-    [InlineData("responses ", false)]
-    public void CreateDefaultClient_PicksTheClientByProtocol_AndUnknownValuesStayOnChatCompletions(string protocol, bool responses)
+    [InlineData("responses", "responses")]
+    [InlineData("Responses", "responses")]
+    [InlineData("RESPONSES", "responses")]
+    [InlineData("chat-completions", "chat-completions")]
+    [InlineData("", "chat-completions")]
+    [InlineData("anthropic", "anthropic")]
+    [InlineData("responses ", "chat-completions")]
+    [InlineData("anthropic-messages", "chat-completions")]
+    public void CreateDefaultClient_PicksTheClientByProtocol_AndUnknownValuesStayOnChatCompletions(string protocol, string expected)
     {
         var profile = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com/v1", "k"), Protocol: protocol);
         var ids = new HashSet<string>(StringComparer.Ordinal);
 
         using var client = Repl.CreateDefaultClient(profile, ids, new ResponsesHandler());
 
-        if (responses)
+        switch (expected)
         {
-            var typed = Assert.IsType<ResponsesClient>(client);
-            Assert.Same(ids, typed.SessionCallIds);
-            Assert.Equal("https://p.example.com/v1/responses", typed.RequestUri.AbsoluteUri);
-        }
-        else
-        {
-            Assert.Same(ids, Assert.IsType<ChatCompletionsClient>(client).SessionCallIds);
+            case "responses":
+                var responses = Assert.IsType<ResponsesClient>(client);
+                Assert.Same(ids, responses.SessionCallIds);
+                Assert.Equal("https://p.example.com/v1/responses", responses.RequestUri.AbsoluteUri);
+                break;
+            case "anthropic":
+                var anthropic = Assert.IsType<AnthropicMessagesClient>(client);
+                Assert.Same(ids, anthropic.SessionCallIds);
+                Assert.Equal("https://p.example.com/v1/v1/messages", anthropic.RequestUri.AbsoluteUri);
+                break;
+            default:
+                Assert.Same(ids, Assert.IsType<ChatCompletionsClient>(client).SessionCallIds);
+                break;
         }
     }
 

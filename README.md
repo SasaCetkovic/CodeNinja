@@ -116,8 +116,10 @@ file replaces `@<text>` with the file's path relative to the project root, in do
 CodeNinja ships built-in profiles for GLM-5.3, DeepSeek-V4.1-Flash, Kimi K3 and Qwen3.8, each on its vendor's API
 (`GLM-5.3`, the default, using `ZHIPU_API_KEY`; `DeepSeek-V4.1-Flash`, using `DEEPSEEK_API_KEY`; `Kimi K3`, using
 `MOONSHOT_API_KEY`; `Qwen3.8`, using `DASHSCOPE_API_KEY`) and on Fireworks (`fireworks/glm-5.3`,
-`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`). Select one with
-`--profile <name>` or `defaultProfile`; `codeninja profiles` lists them. Each model request is logged as a `provider`
+`fireworks/deepseek-v4.1-flash`, `fireworks/kimi-k3`, `fireworks/qwen3.8`, using `FIREWORKS_API_KEY`), plus four Claude
+profiles on Anthropic's API (`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5`, using
+`ANTHROPIC_API_KEY`; see [below](#the-claude-profiles)). Select one with `--profile <name>` or `defaultProfile`;
+`codeninja profiles` lists them. Each model request is logged as a `provider`
 line in the session diagnostics log, with token and cached-token counts. See
 [docs/model-profiles.md](docs/model-profiles.md) for each profile's settings, the provider findings, the tuning runs
 and how to reproduce them.
@@ -126,7 +128,8 @@ No key is required to start: each key is needed only by its own profiles, so set
 new session with no profile chosen (no `--profile` and no `defaultProfile` in any settings file) uses `GLM-5.3` when
 `ZHIPU_API_KEY` is set. Otherwise it uses the first usable built-in profile in this order: `GLM-5.3`,
 `DeepSeek-V4.1-Flash`, `Kimi K3`, `Qwen3.8`, `fireworks/glm-5.3`, `fireworks/deepseek-v4.1-flash`,
-`fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, and says so in the session diagnostics log
+`fireworks/kimi-k3`, `fireworks/qwen3.8`, `chatgpt/gpt-6.1-sol`, `Claude Opus 5.5`, `Claude Fable 5.1`,
+`Claude Sonnet 5.5`, `Claude Haiku 5.5`, and says so in the session diagnostics log
 (`<sessionId>.log.jsonl`) with a `startup-note` record whose `message` field holds the note text, for example
 `note: no profile chosen and ZHIPU_API_KEY is not set for 'GLM-5.3'; using 'fireworks/glm-5.3'`. The note is not
 printed to the terminal. The session is then recorded under that profile, as if it had been passed with `--profile`.
@@ -134,8 +137,9 @@ A profile is usable when every `${VAR}` it references is set and, for `chatgpt/g
 sign-in to try (the credential files are read; nothing is sent). A settings file that replaces one of these profiles
 is judged by its replacement. When
 none is usable, CodeNinja sends nothing and exits with code 2 after one line that says what each profile needs: `no
-model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; …; chatgpt/gpt-6.1-sol needs codeninja login chatgpt; set one,
-or choose a profile with --profile or defaultProfile`. A profile chosen with `--profile` or `defaultProfile` never
+model profile is usable: GLM-5.3 needs ZHIPU_API_KEY; …; chatgpt/gpt-6.1-sol needs codeninja login chatgpt; Claude Opus
+5.5 needs ANTHROPIC_API_KEY; …; Claude Haiku 5.5 needs ANTHROPIC_API_KEY; set one, or choose a profile with --profile
+or defaultProfile`. A profile chosen with `--profile` or `defaultProfile` never
 falls back: an unset key still stops startup with `Environment variable '<variable>' referenced in profile '<name>' is
 not set.` and exit code 2.
 
@@ -148,6 +152,22 @@ service**: the test environment has no ChatGPT subscription, so it has only run 
 particular, the Codex CLI drives this model in a different request shape than CodeNinja sends; see
 [docs/model-profiles.md](docs/model-profiles.md#the-chatgpt-subscription-profile) for the fields, their sources and
 what is unverified.
+
+#### The Claude profiles
+
+`Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5` run the models `claude-opus-5-5`,
+`claude-fable-5-1`, `claude-sonnet-5-5` and `claude-haiku-5-5`, and each model id is also an alias of its profile
+(`--profile claude-haiku-5-5`). They speak [the `anthropic` protocol](#the-anthropic-protocol) with the key in
+`ANTHROPIC_API_KEY`, use the `openai` [prompt](#prompts), `reasoningEffort: "high"`, a `contextWindow` of `1000000`
+and `loopLimit: 3`, and send no sampling: the Claude 5 models reject a `temperature`, `top_p` or `top_k` other than
+their default. They name no endpoint, so they use the default Anthropic provider: `ANTHROPIC_BASE_URL` when it is set
+(for a gateway or proxy that speaks the Messages API; give the base URL without `/v1`), else
+`https://api.anthropic.com`. A start with no profile chosen uses `Claude Opus 5.5` only when no built-in profile before
+it is usable (see above). Each profile was run live once on 2026-10-08; see
+[docs/model-profiles.md](docs/model-profiles.md#the-claude-profiles) for the fields and their sources. A
+[`claude` runner](#external-runners-claude-and-agy) child inherits CodeNinja's environment, so an exported
+`ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` reaches Claude Code too, which reads both and may then use that key and
+endpoint instead of its own sign-in.
 
 Three request features are verified only on Fireworks, Together and Moonshot's `api.moonshot.ai`:
 `stream_options.include_usage`, DeepSeek's `reasoning_effort: "high"` and replayed `reasoning_content`. They are
@@ -214,8 +234,8 @@ lack token counts.
 #### The `responses` protocol
 
 A profile whose `protocol` is `responses` (in any case) sends its requests in the Responses request format of
-OpenAI's Codex CLI instead of Chat Completions. Every other `protocol` value, including one CodeNinja doesn't know,
-runs on Chat Completions. Adding `"auth": "chatgpt"` under `provider` signs each request with the
+OpenAI's Codex CLI instead of Chat Completions. `anthropic` selects [Anthropic's Messages API](#the-anthropic-protocol).
+Every other `protocol` value, including one CodeNinja doesn't know, runs on Chat Completions. Adding `"auth": "chatgpt"` under `provider` signs each request with the
 [ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
 
 ```json
@@ -258,12 +278,49 @@ most likely to need a change there are `originator`, `User-Agent`, `parallel_too
 Each can be replaced through `extras`: a header as `"header:originator"` or `"header:User-Agent"`, a body field under
 its own name.
 
+#### The `anthropic` protocol
+
+A profile whose `protocol` is `anthropic` (in any case) sends its requests to Anthropic's Messages API with CodeNinja's
+own client (no Anthropic SDK). The [Claude profiles](#the-claude-profiles) use it, and so can a settings profile for
+another Claude model or a gateway that speaks the same API:
+
+```json
+{
+  "profiles": {
+    "my-claude": {
+      "modelId": "<model>",
+      "provider": { "endpoint": "https://gateway.example.com", "apiKey": "${MY_GATEWAY_KEY}" },
+      "protocol": "anthropic",
+      "reasoningEffort": "medium",
+      "promptVariant": "openai"
+    }
+  }
+}
+```
+
+What an `anthropic` profile sends:
+
+- URL: `POST <endpoint>/v1/messages` (an endpoint ending in `/v1/messages` is used as provided). Without `provider.endpoint`, the endpoint is `ANTHROPIC_BASE_URL` when that variable is set, else `https://api.anthropic.com`. The variable never replaces an endpoint the profile names, and profiles of other protocols never read it.
+- Headers: `x-api-key` with the profile's key (left out when the profile has none), `anthropic-version: 2023-06-01` and `Accept: text/event-stream`. No `Authorization` header and no beta header is sent. Header `extras` are applied after these, so they can replace them.
+- Body: `model`, `max_tokens` (`32000`), `stream: true`, `cache_control: {"type": "ephemeral"}` (automatic prompt caching), `system` (the system prompt), `messages`, `tools` (`name`, `description`, `input_schema`), `tool_choice` (only with tools, and only when CodeNinja forces a choice: `none`, `any` or one tool), `thinking: {"type": "adaptive", "display": "summarized"}` and `output_config: {"effort": <reasoningEffort>}` (left out without `reasoningEffort`). `temperature`, `top_p` and `top_k` are sent only when `sampling` sets them. Any other entry of `extras` is copied into the body last and replaces a field of the same name: `"extras": { "max_tokens": 64000 }` raises the output limit, and a model that rejects adaptive thinking takes, for example, `"extras": { "thinking": { "type": "enabled", "budget_tokens": 8000 } }`.
+
+The conversation goes into `messages` with consecutive messages of one role merged into one, tool results first, and
+empty text left out. The model's thinking arrives as summarized text, which the terminal shows, plus a signature.
+CodeNinja stores each thinking block as it arrived and sends it back unchanged on the requests of the same turn, which
+the API needs while the model works through tool calls. From the next prompt on, the earlier turns' thinking is not
+sent: a signature is bound to the exact system prompt, tools and earlier messages, which can change between turns (a
+resume with a changed `AGENTS.md`, for example), and dropping an earlier turn's thinking is allowed. Thinking goes back
+only to the provider, model and protocol that produced it, and its readable text is never sent on its own. A network
+error, a 429, a 500-504 or a 529 (overloaded) is retried only until the response starts. A request the API rejects as
+`prompt is too long` is a [too-long rejection](#context), like any other provider's.
+
 ### Prompts
 
 A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships five, `deepseek`,
 `glm` (the default when `promptVariant` is missing or blank), `kimi`, `openai` and `qwen`, and reads each one as a
-`<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile: the same tool and language rules as
-the others, plus one for OpenAI models, to edit files only with `Edit` and `Write`, delete them only with `Delete`
+`<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile and of the
+[Claude profiles](#the-claude-profiles) (no Claude-specific prompt ships): the same tool and language rules as the
+others, plus one for OpenAI models, to edit files only with `Edit` and `Write`, delete them only with `Delete`
 and run commands only with `Bash` (`PowerShell` in a PowerShell session; see below), because CodeNinja has no patch
 tool, no other shell tool and no plan-update tool. The first of these that exists wins:
 

@@ -38,9 +38,10 @@ public record Settings(
 ///     tokens, a positive integer; it is display-only (<c>/context</c>, the context meter and its warning) and never sent.
 ///     Null means the profile has none, so fills are shown without percentages. A settings profile replaces a built-in one
 ///     as a whole, so an override without <c>contextWindow</c> has none.
-///     <c>Protocol</c> <see cref="ResponsesProtocol" /> (any case) selects the Responses protocol client; every other value
-///     runs on Chat Completions. <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth" />) signs each request with
-///     the ChatGPT sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
+///     <c>Protocol</c> <see cref="ResponsesProtocol" /> (any case) selects the Responses protocol client and
+///     <see cref="AnthropicProtocol" /> (any case) the Anthropic Messages client; every other value runs on Chat Completions.
+///     <c>provider.auth: "chatgpt"</c> (<see cref="ProviderSettings.ChatGptAuth" />) signs each request with the ChatGPT
+///     sign-in instead of an API key; it needs <c>protocol: "responses"</c> and no <c>apiKey</c>.
 ///     <c>LoopLimit</c> (<c>loopLimit</c>) is a positive integer: once the model has made the same tool call (same tool, same
 ///     arguments) that many times in a row within one turn, each further identical call is not run and its result tells the
 ///     model to change approach (FR29). Null means calls are never stopped.
@@ -72,6 +73,9 @@ public record Profile(
 {
     /// <summary>The <c>protocol</c> value that selects the Responses protocol client; it is matched ignoring case.</summary>
     public const string ResponsesProtocol = "responses";
+
+    /// <summary>The <c>protocol</c> value that selects the Anthropic Messages client; it is matched ignoring case.</summary>
+    public const string AnthropicProtocol = "anthropic";
 }
 
 /// <summary>

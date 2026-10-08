@@ -585,9 +585,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     ///     The default provider client, and the one place that picks the protocol client: a <see cref="ResponsesClient" />
-    ///     for a profile whose <c>protocol</c> is <c>responses</c> (ignoring case), and a <see cref="ChatCompletionsClient" />
-    ///     for every other value. The client owns (and disposes) its <see cref="HttpClient" /> and synthesizes ids against
-    ///     <paramref name="sessionCallIds" />.
+    ///     for a profile whose <c>protocol</c> is <c>responses</c>, an <see cref="AnthropicMessagesClient" /> for
+    ///     <c>anthropic</c> (both ignoring case), and a <see cref="ChatCompletionsClient" /> for every other value. The client
+    ///     owns (and disposes) its <see cref="HttpClient" /> and synthesizes ids against <paramref name="sessionCallIds" />.
     /// </summary>
     /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
     /// <param name="chatGptSignIn">
@@ -610,6 +610,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
                 return new ResponsesClient(httpClient, profile, access, sessionCallIds: sessionCallIds, disposeHttpClient: true);
             }
+
+            if (ProtocolClientSupport.IsAnthropic(profile))
+                return new AnthropicMessagesClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
 
             return new ChatCompletionsClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
         }

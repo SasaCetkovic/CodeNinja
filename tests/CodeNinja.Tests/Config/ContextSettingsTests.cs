@@ -287,7 +287,15 @@ public sealed class ContextSettingsTests : IDisposable
         { "fireworks/deepseek-v4.1-flash", 1_048_576 },
         { "fireworks/kimi-k3", 1_048_576 },
         { "fireworks/qwen3.8", 262_144 },
-        { "chatgpt/gpt-6.1-sol", 272_000 }
+        { "chatgpt/gpt-6.1-sol", 272_000 },
+        { "Claude Opus 5.5", 1_000_000 },
+        { "claude-opus-5-5", 1_000_000 },
+        { "Claude Fable 5.1", 1_000_000 },
+        { "claude-fable-5-1", 1_000_000 },
+        { "Claude Sonnet 5.5", 1_000_000 },
+        { "claude-sonnet-5-5", 1_000_000 },
+        { "Claude Haiku 5.5", 1_000_000 },
+        { "claude-haiku-5-5", 1_000_000 }
     };
 
     [Theory]

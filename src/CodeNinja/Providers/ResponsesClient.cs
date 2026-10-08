@@ -289,7 +289,7 @@ public sealed class ResponsesClient : IChatClient
     ///     sign-in again and gets a fresh <c>MessageId</c>. A network error, 429 or 500–504 is retried with backoff up to
     ///     the retry limit; nothing after the first event is.
     /// </summary>
-    private async Task<Attempt> OpenAsync(string body, CancellationToken cancellationToken)
+    private async Task<SseAttempt> OpenAsync(string body, CancellationToken cancellationToken)
     {
         for (var attempt = 1;; attempt++)
         {
@@ -328,7 +328,7 @@ public sealed class ResponsesClient : IChatClient
                 await ProtocolClientSupport.ThrowForStatusAsync(response, cancellationToken, secret, hint).ConfigureAwait(false);
             }
 
-            var opened = new Attempt(response, messageId, secret);
+            var opened = new SseAttempt(response, messageId, secret);
             try
             {
                 await opened.ReadFirstEventAsync(cancellationToken).ConfigureAwait(false);
@@ -459,7 +459,7 @@ public sealed class ResponsesClient : IChatClient
             {
                 // Encrypted reasoning first, and only back to the origin that produced it (AD-3). Readable reasoning
                 // text is never sent on this protocol.
-                if (HasOrigin(msg, origin))
+                if (ProtocolClientSupport.HasOrigin(msg, origin))
                     foreach (var reasoning in msg.Contents.OfType<TextReasoningContent>())
                         AddReasoningItems(input, reasoning.ProtectedData);
 
@@ -506,22 +506,6 @@ public sealed class ResponsesClient : IChatClient
             ["role"] = role,
             ["content"] = new JsonArray(new JsonObject { ["type"] = contentType, ["text"] = text })
         };
-    }
-
-    /// <summary>Whether <paramref name="msg" /> is stamped with <paramref name="origin" /> (provider, model and protocol, ignoring case).</summary>
-    private static bool HasOrigin(ChatMessage msg, string origin)
-    {
-        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(ProtocolClientSupport.OriginKey, out var value)) return false;
-
-        // An origin restored from a session file comes back as a JsonElement string.
-        var stamped = value switch
-        {
-            string s => s,
-            JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
-            _ => null
-        };
-
-        return string.Equals(stamped, origin, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -606,49 +590,6 @@ public sealed class ResponsesClient : IChatClient
         }
 
         return assembly.GetName().Version?.ToString(3) ?? "0.0.0";
-    }
-
-    /// <summary>One sent request whose response headers arrived: the response, its SSE events and the attempt's id.</summary>
-    private sealed class Attempt(HttpResponseMessage response, string messageId, string? secret) : IAsyncDisposable
-    {
-        private IAsyncEnumerator<SseItem<string>>? _events;
-        private Stream? _stream;
-
-        public string MessageId { get; } = messageId;
-
-        /// <summary>The credential the request was signed with; it is cut out of every server-provided error text.</summary>
-        public string? Secret { get; } = secret;
-
-        public bool HasFirstEvent { get; private set; }
-
-        public IAsyncEnumerator<SseItem<string>> Events =>
-            _events ?? throw new InvalidOperationException("The stream has not been opened.");
-
-        public async ValueTask DisposeAsync()
-        {
-            try
-            {
-                if (_events != null) await _events.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                try
-                {
-                    if (_stream != null) await _stream.DisposeAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    response.Dispose();
-                }
-            }
-        }
-
-        public async Task ReadFirstEventAsync(CancellationToken cancellationToken)
-        {
-            _stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            _events = SseParser.Create(_stream).EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-            HasFirstEvent = await _events.MoveNextAsync().ConfigureAwait(false);
-        }
     }
 
     /// <summary>What one stream has produced so far. <see cref="Handle" /> turns each SSE event into at most one content.</summary>
