@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -5,7 +6,6 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Providers;
 using CodeNinja.Search;
 using CodeNinja.Session;
@@ -18,30 +18,33 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     internal const string DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
-        "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
-        "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
+                                                  "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
+                                                  "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
 
     private readonly object _childAllocationLock = new();
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
 
-    private ToolFunction CreateAgentTool(AgentTypeCatalog catalog) => new("Agent",
-        "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
-        """
-        {"type":"object","properties":{
-          "description":{"type":"string","minLength":1},
-          "prompt":{"type":"string","minLength":1},
-          "subagent_type":{"type":"string"},
-          "context":{"type":"string","enum":["fresh","fork"],"description":"Omit or use fresh for independent history (a named type may set another default); fork inherits committed parent history."},
-          "model":{"type":"string"},
-          "effort":{"type":"string","minLength":1},
-          "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
-        },"required":["description","prompt"],"additionalProperties":false}
-        """, "read", RunChildAsync, managesOwnTimeout: true);
+    private ToolFunction CreateAgentTool(AgentTypeCatalog catalog)
+    {
+        return new ToolFunction("Agent",
+            "Delegate a task to a sub-agent and return its final answer. Context defaults to fresh (no parent history); fork inherits committed parent history. Delegation depth is one. Optional model is a configured profile name; effort is a nonempty provider-specific reasoning effort; writeScope is an array of project-relative globs. Named types supply defaults and restrictions.\n" + catalog.Text,
+            """
+            {"type":"object","properties":{
+              "description":{"type":"string","minLength":1},
+              "prompt":{"type":"string","minLength":1},
+              "subagent_type":{"type":"string"},
+              "context":{"type":"string","enum":["fresh","fork"],"description":"Omit or use fresh for independent history (a named type may set another default); fork inherits committed parent history."},
+              "model":{"type":"string"},
+              "effort":{"type":"string","minLength":1},
+              "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
+            },"required":["description","prompt"],"additionalProperties":false}
+            """, "read", RunChildAsync, managesOwnTimeout: true);
+    }
 
     /// <summary>
-    /// Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
-    /// model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
+    ///     Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
+    ///     model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
     /// </summary>
     private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, DiagnosticsLog? diagnostics,
         CancellationToken cancellationToken)
@@ -54,63 +57,78 @@ public partial class Repl
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             diagnostics?.Write("agent-route", new { outcome = "router-fault", error = $"{ex.GetType().Name}: {ex.Message}" });
+
             return new ChildRouteOpinion();
         }
+
         if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
                 string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
         {
             diagnostics?.Write("agent-route", new { outcome = "unknown-model", model = route.Model });
+
             return new ChildRouteOpinion();
         }
+
         return route;
     }
 
     private async Task<string> RunChildAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        string? typeName = ToolArgs.GetString(arguments, "subagent_type");
-        AgentTypeDefinition? type = string.IsNullOrEmpty(typeName) ? null : _agentCatalog.Find(typeName);
+        var typeName = ToolArgs.GetString(arguments, "subagent_type");
+        var type = string.IsNullOrEmpty(typeName) ? null : _agentCatalog.Find(typeName);
+
         if (!string.IsNullOrEmpty(typeName) && type is null)
             return $"error: unknown Agent subagent_type '{typeName}'; available types: {string.Join(", ", _agentCatalog.Entries.Select(e => e.Name))}";
-        string? context = ToolArgs.GetString(arguments, "context") ?? type?.Context;
+
+        var context = ToolArgs.GetString(arguments, "context") ?? type?.Context;
+
         if (context is not null && context is not ("fresh" or "fork"))
             return $"error: Agent context '{context}' is unsupported; supported contexts are fresh and fork";
-        bool fork = context == "fork";
-        string description = ToolArgs.GetString(arguments, "description")!;
-        string prompt = ToolArgs.GetString(arguments, "prompt")!;
+
+        var fork = context == "fork";
+        var description = ToolArgs.GetString(arguments, "description")!;
+        var prompt = ToolArgs.GetString(arguments, "prompt")!;
+
         if (string.IsNullOrWhiteSpace(description) || string.IsNullOrWhiteSpace(prompt))
             return "error: Agent description and prompt must be nonempty";
+
         string? callEffort = null;
         if (arguments.TryGetValue("effort", out var effortValue))
         {
             var effortElement = JsonSerializer.SerializeToElement(effortValue);
+
             if (effortElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effortElement.GetString()))
                 return "error: Agent effort must be a nonempty string";
+
             callEffort = effortElement.GetString();
         }
+
         if (type?.Runner is not null)
             return await RunExternalChildAsync(type, arguments, description, prompt, context, callEffort, cancellationToken)
                 .ConfigureAwait(false);
 
-        var parent = _session;
+        var parent = Session;
         var parentStore = _store;
         var catalog = fork ? _skillCatalog : _skillCatalog.Filter(type?.Skills);
+
         // Capture only committed history, before yielding. The entire active spawn unit is absent,
         // so sibling forks receive the same history even while their calls run concurrently.
         var snapshot = fork ? parent.ForkSnapshot() : [];
         var parentParts = _prefixParts;
         var parentPrefix = _currentPrefix;
-        string parentProfileName = _profileName;
-        Profile parentProfile = _currentProfile;
+        var parentProfileName = CurrentProfileName;
+        var parentProfile = CurrentProfile;
         var parentDiagnostics = _diagnostics;
-        string? callModel = ToolArgs.GetString(arguments, "model");
+        var callModel = ToolArgs.GetString(arguments, "model");
         ChildProfileResolution resolution;
         try
         {
             // A call- or type-fixed model makes the resolver ignore both route fields, so routing would be wasted.
             var route = (callModel ?? type?.Model) is null
-                ? await RouteChildAsync(new(prompt, type?.Name, parentProfileName), parentDiagnostics, cancellationToken)
+                ? await RouteChildAsync(new ChildRouteRequest(prompt, type?.Name, parentProfileName), parentDiagnostics, cancellationToken)
                     .ConfigureAwait(false)
                 : new ChildRouteOpinion();
+
             resolution = ChildProfileResolver.Resolve(_settings, parentProfileName, parentProfile,
                 callModel, callEffort, type, route);
         }
@@ -118,33 +136,43 @@ public partial class Repl
         {
             return "error: " + ex.Message;
         }
-        string profileName = resolution.ProfileName;
-        Profile profile = resolution.Profile;
+
+        var profileName = resolution.ProfileName;
+        var profile = resolution.Profile;
+
         // A profile without its ChatGPT sign-in is refused like one whose ${VAR} is unset: no child starts.
         if (SignInProblem(profile) is { } signInProblem) return "error: " + signInProblem.Message;
 
-        string[]? scope = type?.WriteScope?.ToArray();
+        var scope = type?.WriteScope?.ToArray();
         if (arguments.TryGetValue("writeScope", out var value))
         {
             scope = JsonSerializer.SerializeToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
+
             if (scope.Any(string.IsNullOrWhiteSpace)) return "error: Agent writeScope globs must be nonempty";
         }
+
         cancellationToken.ThrowIfCancellationRequested();
+
         // The default child's mode is edit; taking the minimum preserves every parent restriction.
-        AgentMode typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
-        var mode = (AgentMode)Math.Min((int)_gate.Mode, (int)typeMode);
-        var childGate = new ModeGate(_projectRoot, _gate.ReadOnlyPrefixes, scope,
-            delegationDepth: 1, inheritedScopes: _gate.WriteScopes, allowedTools: type?.Tools,
-            powerShellReadOnlyPrefixes: _gate.PowerShellReadOnlyPrefixes) { Mode = mode };
-        var parts = fork ? parentParts : parentParts with
-        {
-            // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
-            Variant = PromptAssembler.ResolveVariant(profile, _prompts, _shellTool),
-            TypePrompt = type?.Body ?? DefaultSubagentPrompt,
-            Catalog = catalog.Text
-        };
-        string spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
-            ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
+        var typeMode = AgentModes.TryParse(type?.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
+        var mode = (AgentMode)Math.Min((int)Gate.Mode, (int)typeMode);
+        var childGate = new ModeGate(_projectRoot, Gate.ReadOnlyPrefixes, scope,
+            1, Gate.WriteScopes, type?.Tools,
+            Gate.PowerShellReadOnlyPrefixes) { Mode = mode };
+
+        var parts = fork
+            ? parentParts
+            : parentParts with
+            {
+                // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
+                Variant = PromptAssembler.ResolveVariant(profile, _prompts, _shellTool),
+                TypePrompt = type?.Body ?? DefaultSubagentPrompt,
+                Catalog = catalog.Text
+            };
+
+        var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
+                          ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
+
         using var childStore = AllocateChild(parent.SessionId, profileName, parts, spawnCallId);
         parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
         var child = new Session.Session(_projectRoot, profile, childStore.SessionId, childStore, parent.RepoMap);
@@ -153,6 +181,7 @@ public partial class Repl
             cancellationToken.ThrowIfCancellationRequested();
             child.CommitUnit(unit);
         }
+
         childStore.AppendModeEvent(mode.ToWire());
         var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
         diagnostics.Write("agent-resolution", new
@@ -160,17 +189,22 @@ public partial class Repl
             profile = profileName, effort = profile.ReasoningEffort,
             profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
         });
+
         // DW-81: the child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
         var childJev = _jevDecisions.WithDiagnostics(diagnostics);
-        var hooks = new HookRunner(_settings, executor: _hookExecutor, diagnostics: diagnostics,
-            askBrake: new JevAskBrake(childJev, _sensitiveFiles));
+        var hooks = new HookRunner(_settings, _hookExecutor, diagnostics,
+            new JevAskBrake(childJev, _sensitiveFiles));
+
         var hookIdentity = new HookAgentIdentity(
-            SessionId: parent.SessionId, TranscriptPath: parentStore.FilePath,
-            AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type?.Name ?? "");
+            parent.SessionId, parentStore.FilePath,
+            child.SessionId, childStore.FilePath, type?.Name ?? "");
+
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
             agentIdentity: hookIdentity, displayReads: _displayReads, diagnostics: diagnostics);
+
         // The child counts repeats against its own profile's limit and logs them to its own log (FR29).
         invoker.SetLoopLimit(profile.LoopLimit, profileName);
+
         // In a jsonl one-shot run, the child's calls and requests are events tagged with its id; its text is not.
         var jsonLines = JsonLines;
         if (jsonLines != null)
@@ -178,36 +212,47 @@ public partial class Repl
             invoker.CallStarted += call => jsonLines.ToolCallStarted(call, child.SessionId);
             invoker.CallCompleted += call => jsonLines.ToolCallCompleted(call, child.SessionId);
         }
+
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.MaxResultChars,
             message => diagnostics.Write("skill-warning", new { message }),
             () => child.Transcript,
-            description: _tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
+            Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
+
         var searchTool = BuiltInTools.CreateSearch(_projectRoot, _settings, new JevSearchRanker(childJev, _projectRoot), _symbolIndex);
+
         // The same schemas and shared MCP handles are retained; only the stateful Skill delegate and the Search tool
         // (whose ranker logs to the child) are replaced.
-        var tools = PromptAssembler.BuildToolsParameter(_tools.Select(t => t.Name switch
+        var tools = PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
         {
             SkillActivation.Name => skillTool,
             SearchTool.Name => searchTool,
             _ => t
         }));
-        int toolCount = 0;
-        string outcome = "failed";
+
+        var toolCount = 0;
+        var outcome = "failed";
+
         // Identifies this child's count line, which each call rewrites in place on a terminal that can.
         var countLine = new object();
         var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
+
         try
         {
             var ficc = (FunctionInvokingChatClient)bound.Pipeline;
             ficc.FunctionInvoker = async (call, ct) =>
             {
                 // One child's calls can run concurrently; counting and drawing together keeps the drawn count rising.
-                lock (countLine) ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
+                lock (countLine)
+                {
+                    ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
+                }
+
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
+
             ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (profile '{DisplayText.Safe(profileName)}')");
             jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, profileName);
             var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock(_shellTool) };
@@ -217,34 +262,43 @@ public partial class Repl
                 if (scope is not null)
                     blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
             }
+
             // In a jsonl run the child's calls that never ran are events too, tagged like its other calls.
             var childTerminal = jsonLines == null
                 ? SilentChildTerminal.Instance
                 : new SilentChildTerminal(call => jsonLines.CallNotExecuted(call, child.SessionId));
+
             var loop = new TurnLoop(child, bound.Pipeline, childTerminal, tools, invoker);
             var prefix = fork ? parentPrefix : PromptAssembler.BuildStablePrefix(parts);
+
             // DW-97: escape only the model-facing prompt; routing above keeps the original text.
             var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(prompt), prefix, cancellationToken, blocks)
                 .ConfigureAwait(false);
-            int continuations = 0;
-            int maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
+
+            var continuations = 0;
+            var maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
             while (true)
             {
                 if (result.IsCancelled)
                 {
                     outcome = "cancelled";
+
                     return "error: cancelled";
                 }
+
                 if (!result.IsSuccess) return "error: child failed: " + OneLineStatus(result.Error?.Message ?? "unknown failure");
                 cancellationToken.ThrowIfCancellationRequested();
+
                 if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
                     return "error: child reached the tool iteration limit without a final answer";
+
                 var stopResult = await hooks.RunHooksAsync("SubagentStop", new HookContext(
-                    SessionId: hookIdentity.SessionId, TranscriptPath: hookIdentity.TranscriptPath, Cwd: _projectRoot,
-                    PermissionMode: mode.ToPermissionMode(), StopHookActive: continuations > 0,
-                    AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
-                    AgentType: hookIdentity.AgentType),
+                        hookIdentity.SessionId, hookIdentity.TranscriptPath, _projectRoot,
+                        mode.ToPermissionMode(), StopHookActive: continuations > 0,
+                        AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
+                        AgentType: hookIdentity.AgentType),
                     cancellationToken).ConfigureAwait(false);
+
                 if (!stopResult.IsBlocked) break;
                 if (continuations >= maxStopContinuations)
                 {
@@ -253,25 +307,34 @@ public partial class Repl
                         @event = "SubagentStop", outcome = "cap_reached", reason = "Max stop continuations reached",
                         continuations, maxStopContinuations
                     });
+
                     break;
                 }
+
                 continuations++;
+
                 // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
                 var continuationBlocks = new List<string> { ForkModeContext(childGate) };
                 if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
                     continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+
                 // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
-                string continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                    ? HookModels.EscapeContextTags(stopResult.Reason) : "SubagentStop hook continuation";
+                var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
+                    ? HookModels.EscapeContextTags(stopResult.Reason)
+                    : "SubagentStop hook continuation";
+
                 result = await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
             }
+
             cancellationToken.ThrowIfCancellationRequested();
             outcome = "completed";
+
             return result.AssistantMessage?.Text ?? string.Empty;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             outcome = "cancelled";
+
             throw;
         }
         finally
@@ -281,26 +344,34 @@ public partial class Repl
                 ChildStatus(child.SessionId, $"{outcome} ({ToolCalls(Volatile.Read(ref toolCount))})", countLine);
                 jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
             }
-            finally { DisposeIfNotCurrent(bound.Provider); }
+            finally
+            {
+                DisposeIfNotCurrent(bound.Provider);
+            }
         }
     }
 
     private static IEnumerable<ExchangeUnit> ForkExchangeUnits(IReadOnlyList<ChatMessage> snapshot)
     {
-        for (int i = 0; i < snapshot.Count; i++)
+        for (var i = 0; i < snapshot.Count; i++)
         {
             var message = snapshot[i];
             if (message.Role == ChatRole.User)
+            {
                 yield return new UserExchangeUnit(message);
+            }
             else if (message.Role == ChatRole.Assistant)
             {
                 var results = new List<ChatMessage>();
                 while (i + 1 < snapshot.Count && snapshot[i + 1].Role == ChatRole.Tool)
                     results.Add(snapshot[++i]);
+
                 yield return new AssistantExchangeUnit(message, results);
             }
             else
+            {
                 throw new InvalidOperationException($"Unexpected committed fork message role '{message.Role}'.");
+            }
         }
     }
 
@@ -309,10 +380,12 @@ public partial class Repl
         var scopes = gate.WriteScopes.ToList();
         if (gate.Mode == AgentMode.Ask) scopes.Add(Array.Empty<string>());
         else if (gate.Mode == AgentMode.Plan) scopes.Add(ModeGate.PlanScope);
+
         const string closingTag = "</cn-context>";
+
         return gate.Mode.ContextBlock(_shellTool)[..^closingTag.Length] +
-            " Effective writeScope: writes must satisfy every scope array (intersection): " +
-            JsonSerializer.Serialize(scopes) + ". The mode gate remains authoritative." + closingTag;
+               " Effective writeScope: writes must satisfy every scope array (intersection): " +
+               JsonSerializer.Serialize(scopes) + ". The mode gate remains authoritative." + closingTag;
     }
 
     private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId)
@@ -320,59 +393,80 @@ public partial class Repl
         lock (_childAllocationLock)
         {
             Directory.CreateDirectory(_sessionFolder);
-            if (!_childNumbers.TryGetValue(parentId, out long highest) || _childNumbersToRefresh.Contains(parentId))
+            if (!_childNumbers.TryGetValue(parentId, out var highest) || _childNumbersToRefresh.Contains(parentId))
             {
-                long diskHighest = Directory.EnumerateFiles(_sessionFolder, parentId + ".*.jsonl")
+                var diskHighest = Directory.EnumerateFiles(_sessionFolder, parentId + ".*.jsonl")
                     .Select(Path.GetFileNameWithoutExtension)
                     .Select(name => long.TryParse(name![(parentId.Length + 1)..], NumberStyles.None,
-                        CultureInfo.InvariantCulture, out var number) ? number : 0).DefaultIfEmpty().Max();
+                        CultureInfo.InvariantCulture, out var number)
+                        ? number
+                        : 0).DefaultIfEmpty().Max();
+
                 _childNumbers[parentId] = highest = Math.Max(highest, diskHighest);
                 _childNumbersToRefresh.Remove(parentId);
             }
-            var hashes = PrefixHashes.Compute(_tools, parts);
+
+            var hashes = PrefixHashes.Compute(Tools, parts);
             while (true)
             {
                 // Advance under the reservation lock, even if another process owns the candidate.
                 _childNumbers[parentId] = highest = checked(highest + 1);
-                string id = parentId + "." + highest.ToString(CultureInfo.InvariantCulture);
+                var id = parentId + "." + highest.ToString(CultureInfo.InvariantCulture);
                 var store = SessionStore.Create(_sessionFolder, id,
                     () => new SessionHeader(id, _projectRoot, profileName, hashes, parentId, spawnCallId));
+
                 try
                 {
                     store.Initialize();
+
                     return store;
                 }
                 catch (SessionInUseException)
                 {
                     store.Dispose();
+
                     // Another process reserved this suffix; CreateNew keeps its bytes intact.
                 }
-                catch { store.Dispose(); throw; }
+                catch
+                {
+                    store.Dispose();
+
+                    throw;
+                }
             }
         }
     }
 
     /// <summary>
-    /// Writes one whole <c>Agent &lt;id&gt;:</c> status line to stderr under the tool activity lock, so it never mixes
-    /// with a tool line; a write exception propagates. With <paramref name="countLine"/> (a finish line), the line
-    /// replaces that child's count line when it is still the last line on a terminal that can rewrite it.
+    ///     Writes one whole <c>Agent &lt;id&gt;:</c> status line to stderr under the tool activity lock, so it never mixes
+    ///     with a tool line; a write exception propagates. With <paramref name="countLine" /> (a finish line), the line
+    ///     replaces that child's count line when it is still the last line on a terminal that can rewrite it.
     /// </summary>
-    private void ChildStatus(string id, string message, object? countLine = null) =>
+    private void ChildStatus(string id, string message, object? countLine = null)
+    {
         _toolActivity.WriteStatus($"Agent {DisplayText.Safe(id)}: {message}", countLine);
+    }
 
     /// <summary>
-    /// Writes a child's running tool-call count as one <c>Agent &lt;id&gt;:</c> line that the next count rewrites in
-    /// place while it is the last line; nothing where stderr cannot be rewritten. A write exception propagates.
+    ///     Writes a child's running tool-call count as one <c>Agent &lt;id&gt;:</c> line that the next count rewrites in
+    ///     place while it is the last line; nothing where stderr cannot be rewritten. A write exception propagates.
     /// </summary>
-    private void ChildProgress(string id, object countLine, string message) =>
+    private void ChildProgress(string id, object countLine, string message)
+    {
         _toolActivity.WriteProgress(countLine, $"Agent {DisplayText.Safe(id)}: {message}");
+    }
 
     /// <summary><c>1 tool call</c>, otherwise <c>N tool calls</c>.</summary>
-    internal static string ToolCalls(int count) =>
-        count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
+    internal static string ToolCalls(int count)
+    {
+        return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
+    }
 
-    private static string OneLineStatus(string text) => string.Join(' ',
-        text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    private static string OneLineStatus(string text)
+    {
+        return string.Join(' ',
+            text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
 
     private async Task<string> GitContextAsync(CancellationToken cancellationToken)
     {
@@ -387,6 +481,7 @@ public partial class Repl
                 ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
             }
         };
+
         string snapshot;
         try
         {
@@ -394,21 +489,33 @@ public partial class Repl
             var output = ReadBoundedAsync(process.StandardOutput, deadline.Token);
             var errors = ReadBoundedAsync(process.StandardError, deadline.Token);
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            snapshot = process.ExitCode == 0 ? await output.ConfigureAwait(false)
+            snapshot = process.ExitCode == 0
+                ? await output.ConfigureAwait(false)
                 : "Git status unavailable: " + OneLineStatus(await errors.ConfigureAwait(false));
+
             await Task.WhenAll(output, errors).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (ex is OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            snapshot = ex is OperationCanceledException ? "Git status unavailable: timed out"
+            throw;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or InvalidOperationException or IOException)
+        {
+            snapshot = ex is OperationCanceledException
+                ? "Git status unavailable: timed out"
                 : "Git status unavailable: " + OneLineStatus(ex.Message);
         }
         finally
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
+            try
+            {
+                if (!process.HasExited) process.Kill(true);
+            }
+            catch (InvalidOperationException)
+            {
+            }
         }
+
         return "<cn-context kind=\"git\">\n" + HookModels.EscapeContextTags(snapshot.TrimEnd()) + "\n</cn-context>";
     }
 
@@ -417,15 +524,17 @@ public partial class Repl
         const int limit = 16_384;
         var text = new StringBuilder();
         var buffer = new char[4096];
-        bool truncated = false;
+        var truncated = false;
         int read;
         while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
         {
-            int keep = Math.Min(read, limit - text.Length);
+            var keep = Math.Min(read, limit - text.Length);
             text.Append(buffer, 0, keep);
             truncated |= keep < read;
         }
+
         if (truncated) text.Append("\n[git status truncated]");
+
         return text.ToString();
     }
 
@@ -433,14 +542,43 @@ public partial class Repl
     private sealed class SilentChildTerminal(Action<FunctionCallContent>? callNotExecuted = null) : ITurnTerminal, IDisposable
     {
         internal static readonly SilentChildTerminal Instance = new();
-        public void CallNotExecuted(FunctionCallContent call) => callNotExecuted?.Invoke(call);
-        public void Write(string text) { }
-        public void WriteLine(string? line = null) { }
-        public void WriteReasoningDelta(string delta) { }
-        public void CollapseReasoning(TimeSpan duration) { }
-        public void WriteRetry(string reason) { }
-        public void WriteError(string error) { }
-        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts) => this;
-        public void Dispose() { }
+
+        public void Dispose()
+        {
+        }
+
+        public void CallNotExecuted(FunctionCallContent call)
+        {
+            callNotExecuted?.Invoke(call);
+        }
+
+        public void Write(string text)
+        {
+        }
+
+        public void WriteLine(string? line = null)
+        {
+        }
+
+        public void WriteReasoningDelta(string delta)
+        {
+        }
+
+        public void CollapseReasoning(TimeSpan duration)
+        {
+        }
+
+        public void WriteRetry(string reason)
+        {
+        }
+
+        public void WriteError(string error)
+        {
+        }
+
+        public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
+        {
+            return this;
+        }
     }
 }

@@ -3,10 +3,10 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-/// Represents a committed exchange unit in the session transcript (AD-2).
-/// An exchange unit is either:
-/// 1. Exactly one user message.
-/// 2. Exactly one assistant message, plus a result for each of its function calls.
+///     Represents a committed exchange unit in the session transcript (AD-2).
+///     An exchange unit is either:
+///     1. Exactly one user message.
+///     2. Exactly one assistant message, plus a result for each of its function calls.
 /// </summary>
 public abstract record ExchangeUnit
 {
@@ -14,42 +14,35 @@ public abstract record ExchangeUnit
 }
 
 /// <summary>
-/// A user message exchange unit.
+///     A user message exchange unit.
 /// </summary>
 public sealed record UserExchangeUnit : ExchangeUnit
 {
-    public ChatMessage UserMessage { get; }
-
     public UserExchangeUnit(ChatMessage userMessage)
     {
         ArgumentNullException.ThrowIfNull(userMessage);
-        if (userMessage.Role != ChatRole.User)
-        {
-            throw new ArgumentException($"UserExchangeUnit requires a user message, received '{userMessage.Role}'.", nameof(userMessage));
-        }
+
+        if (userMessage.Role != ChatRole.User) throw new ArgumentException($"UserExchangeUnit requires a user message, received '{userMessage.Role}'.", nameof(userMessage));
         UserMessage = userMessage;
     }
+
+    public ChatMessage UserMessage { get; }
 
     public override IReadOnlyList<ChatMessage> Messages => [UserMessage];
 }
 
 /// <summary>
-/// An assistant exchange unit comprising an assistant message and any accompanying tool results.
+///     An assistant exchange unit comprising an assistant message and any accompanying tool results.
 /// </summary>
 public sealed record AssistantExchangeUnit : ExchangeUnit
 {
     private readonly List<ChatMessage> _messages;
 
-    public ChatMessage AssistantMessage { get; }
-    public IReadOnlyList<ChatMessage> FunctionResults { get; }
-
     public AssistantExchangeUnit(ChatMessage assistantMessage, IReadOnlyList<ChatMessage>? functionResults = null)
     {
         ArgumentNullException.ThrowIfNull(assistantMessage);
-        if (assistantMessage.Role != ChatRole.Assistant)
-        {
-            throw new ArgumentException($"AssistantExchangeUnit requires an assistant message, received '{assistantMessage.Role}'.", nameof(assistantMessage));
-        }
+
+        if (assistantMessage.Role != ChatRole.Assistant) throw new ArgumentException($"AssistantExchangeUnit requires an assistant message, received '{assistantMessage.Role}'.", nameof(assistantMessage));
 
         AssistantMessage = assistantMessage;
         FunctionResults = functionResults ?? Array.Empty<ChatMessage>();
@@ -57,6 +50,9 @@ public sealed record AssistantExchangeUnit : ExchangeUnit
         _messages = new List<ChatMessage>(1 + FunctionResults.Count) { AssistantMessage };
         _messages.AddRange(FunctionResults);
     }
+
+    public ChatMessage AssistantMessage { get; }
+    public IReadOnlyList<ChatMessage> FunctionResults { get; }
 
     public override IReadOnlyList<ChatMessage> Messages => _messages;
 }

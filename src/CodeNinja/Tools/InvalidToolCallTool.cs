@@ -1,10 +1,8 @@
-using Microsoft.Extensions.AI;
-
 namespace CodeNinja.Tools;
 
 /// <summary>
-/// <c>InvalidToolCall</c>: the reserved tool a malformed call is rewritten to once repairs are exhausted (AD-4).
-/// It lives in FICC's <c>AdditionalTools</c>, never in the <c>tools</c> parameter, and always answers with <c>error:</c>.
+///     <c>InvalidToolCall</c>: the reserved tool a malformed call is rewritten to once repairs are exhausted (AD-4).
+///     It lives in FICC's <c>AdditionalTools</c>, never in the <c>tools</c> parameter, and always answers with <c>error:</c>.
 /// </summary>
 public static class InvalidToolCallTool
 {
@@ -13,16 +11,16 @@ public static class InvalidToolCallTool
     private const string Description = "Reports a malformed tool call back to the model as an error.";
 
     private const string Schema = """
-        {
-          "type": "object",
-          "properties": {
-            "name": { "type": "string", "description": "The tool name the model used" },
-            "raw": { "type": "string", "description": "The raw arguments or markup of the malformed call" }
-          },
-          "required": ["name", "raw"],
-          "additionalProperties": false
-        }
-        """;
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": { "type": "string", "description": "The tool name the model used" },
+                                      "raw": { "type": "string", "description": "The raw arguments or markup of the malformed call" }
+                                    },
+                                    "required": ["name", "raw"],
+                                    "additionalProperties": false
+                                  }
+                                  """;
 
     public static ToolFunction Create(IEnumerable<string> toolNames)
     {
@@ -31,22 +29,16 @@ public static class InvalidToolCallTool
 
         return new ToolFunction(Name, Description, Schema, "read", (args, _) =>
         {
-            string name = ToolArgs.GetString(args, "name") ?? string.Empty;
-            string raw = ToolArgs.GetString(args, "raw") ?? string.Empty;
+            var name = ToolArgs.GetString(args, "name") ?? string.Empty;
+            var raw = ToolArgs.GetString(args, "raw") ?? string.Empty;
 
             string result;
             if (string.IsNullOrWhiteSpace(name))
-            {
                 result = $"error: malformed tool call with no tool name; raw: {raw}";
-            }
             else if (known.Contains(name, StringComparer.Ordinal))
-            {
                 result = $"error: arguments for {name} are not a valid JSON object: {raw}";
-            }
             else
-            {
                 result = $"error: unknown tool '{name}'; available tools: {string.Join(", ", known)}";
-            }
 
             return Task.FromResult(result);
         });

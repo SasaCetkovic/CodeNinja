@@ -10,9 +10,9 @@ using CodeNinja.Tools;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// What the root command was invoked with: the resolved project root and settings, the explicit
-/// <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>, the explicit
-/// <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given).
+///     What the root command was invoked with: the resolved project root and settings, the explicit
+///     <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>, the explicit
+///     <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given).
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -29,12 +29,23 @@ public sealed record CliRequest(
 
 public static class CommandLineBuilder
 {
+    internal const string RedactedPlaceholder = "[redacted]";
+
+    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z", RegexOptions.Compiled);
+
+    private static readonly string[] SecretKeyFragments =
+        ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
+
     /// <param name="onExecute">Runs the session and returns the process exit code.</param>
     /// <param name="cancellationToken">Cancellation token for CLI execution.</param>
-    /// <param name="openStandardOutput">Opens the raw standard output <c>prompt show</c> writes to; defaults to
-    /// <see cref="Console.OpenStandardOutput()"/>.</param>
-    /// <param name="chatGptLogin">Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
-    /// the real one.</param>
+    /// <param name="openStandardOutput">
+    ///     Opens the raw standard output <c>prompt show</c> writes to; defaults to
+    ///     <see cref="Console.OpenStandardOutput()" />.
+    /// </param>
+    /// <param name="chatGptLogin">
+    ///     Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
+    ///     the real one.
+    /// </param>
     public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default,
         Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
     {
@@ -44,12 +55,14 @@ public static class CommandLineBuilder
         {
             Description = "Model profile to use"
         };
+
         rootCommand.Add(profileOption);
 
         var listProfilesOption = new Option<bool>("--list-profiles")
         {
             Description = "List available model profiles"
         };
+
         rootCommand.Add(listProfilesOption);
 
         var resumeOption = new Option<string?>("--resume")
@@ -57,24 +70,28 @@ public static class CommandLineBuilder
             Description = "Resume a saved session (the latest one for this project when no id is given)",
             Arity = ArgumentArity.ZeroOrOne
         };
+
         rootCommand.Add(resumeOption);
 
         var promptOption = new Option<string?>("--prompt", "-p")
         {
             Description = "Prompt to execute in one-shot mode"
         };
+
         rootCommand.Add(promptOption);
 
         var modeOption = new Option<string?>("--mode")
         {
             Description = "Mode: ask, plan or edit (default: ask)"
         };
+
         rootCommand.Add(modeOption);
 
         var outputFormatOption = new Option<string?>("--output-format")
         {
             Description = "One-shot stdout: text (the final answer) or jsonl (one JSON event per line; default: text)"
         };
+
         rootCommand.Add(outputFormatOption);
 
         // Subcommand: profiles
@@ -84,7 +101,7 @@ public static class CommandLineBuilder
         void ExecuteListProfiles()
         {
             var resolver = new ProjectRootResolver();
-            string projectRoot = resolver.ResolveProjectRoot();
+            var projectRoot = resolver.ResolveProjectRoot();
             UserSettingsFile.Seed(Console.Error);
             var settings = SettingsLoader.Load(projectRoot);
             PrintProfiles(settings);
@@ -95,16 +112,19 @@ public static class CommandLineBuilder
             try
             {
                 ExecuteListProfiles();
+
                 return 0;
             }
             catch (SettingsValidationException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
             catch (UnsetEnvironmentVariableException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
         });
@@ -114,16 +134,19 @@ public static class CommandLineBuilder
             try
             {
                 ExecuteListProfiles();
+
                 return 0;
             }
             catch (SettingsValidationException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
             catch (UnsetEnvironmentVariableException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
         });
@@ -140,6 +163,7 @@ public static class CommandLineBuilder
         // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
         var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()),
             cancellationToken);
+
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
@@ -147,22 +171,20 @@ public static class CommandLineBuilder
         {
             try
             {
-                bool listProfiles = parseResult.GetValue(listProfilesOption);
+                var listProfiles = parseResult.GetValue(listProfilesOption);
                 if (listProfiles)
                 {
                     ExecuteListProfiles();
+
                     return 0;
                 }
 
                 var resolver = new ProjectRootResolver();
-                string projectRoot = resolver.ResolveProjectRoot();
+                var projectRoot = resolver.ResolveProjectRoot();
 
-                string? profileName = parseResult.GetValue(profileOption);
+                var profileName = parseResult.GetValue(profileOption);
                 Settings? cliOverrides = null;
-                if (!string.IsNullOrEmpty(profileName))
-                {
-                    cliOverrides = new Settings(DefaultProfile: profileName);
-                }
+                if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
 
                 var diagnosticsBuffer = new BufferedHookDiagnostics();
                 UserSettingsFile.Seed(Console.Error);
@@ -176,42 +198,47 @@ public static class CommandLineBuilder
                     resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
                 }
 
-                bool resume = parseResult.GetResult(resumeOption) != null;
-                string? resumeId = resume ? parseResult.GetValue(resumeOption) : null;
+                var resume = parseResult.GetResult(resumeOption) != null;
+                var resumeId = resume ? parseResult.GetValue(resumeOption) : null;
 
-                bool promptSpecified = parseResult.GetResult(promptOption) != null;
-                string? prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
+                var promptSpecified = parseResult.GetResult(promptOption) != null;
+                var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
                 if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
                 {
                     Console.Error.WriteLine("Prompt cannot be empty.");
+
                     return 2;
                 }
 
                 AgentMode? mode = null;
                 if (parseResult.GetResult(modeOption) != null)
                 {
-                    string? modeText = parseResult.GetValue(modeOption);
+                    var modeText = parseResult.GetValue(modeOption);
                     if (!AgentModes.TryParse(modeText, out var parsedMode))
                     {
                         Console.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
+
                         return 2;
                     }
+
                     mode = parsedMode;
                 }
 
-                OutputFormat outputFormat = OutputFormat.Text;
+                var outputFormat = OutputFormat.Text;
                 if (parseResult.GetResult(outputFormatOption) != null)
                 {
-                    string? formatText = parseResult.GetValue(outputFormatOption);
+                    var formatText = parseResult.GetValue(outputFormatOption);
                     switch (formatText?.Trim().ToLowerInvariant())
                     {
                         case "text":
                             break;
                         case "jsonl":
                             outputFormat = OutputFormat.Jsonl;
+
                             break;
                         default:
                             Console.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
+
                             return 2;
                     }
                 }
@@ -232,16 +259,19 @@ public static class CommandLineBuilder
             catch (SettingsValidationException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
             catch (UnsetEnvironmentVariableException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
             catch (KeyNotFoundException ex)
             {
                 Console.Error.WriteLine(ex.Message);
+
                 return 2;
             }
             catch (PromptException ex)
@@ -249,6 +279,7 @@ public static class CommandLineBuilder
                 // An unknown or unreadable prompt variant is a config error (AD-14). Caught here, because
                 // System.CommandLine would otherwise report it as an unhandled exception with exit code 1.
                 Console.Error.WriteLine(DisplayText.Safe(ex.Message));
+
                 return 2;
             }
         });
@@ -257,18 +288,16 @@ public static class CommandLineBuilder
     }
 
     /// <summary>
-    /// Parses the command-line arguments and invokes the appropriate action.
-    /// If there are parse errors (e.g. unrecognized options), writes them to stderr and returns exit code 2.
+    ///     Parses the command-line arguments and invokes the appropriate action.
+    ///     If there are parse errors (e.g. unrecognized options), writes them to stderr and returns exit code 2.
     /// </summary>
     public static int ParseAndInvoke(RootCommand rootCommand, string[] args)
     {
         var parseResult = rootCommand.Parse(args);
         if (parseResult.Errors.Count > 0)
         {
-            foreach (var error in parseResult.Errors)
-            {
-                Console.Error.WriteLine(error.Message);
-            }
+            foreach (var error in parseResult.Errors) Console.Error.WriteLine(error.Message);
+
             return 2;
         }
 
@@ -281,6 +310,7 @@ public static class CommandLineBuilder
         if (settings.Profiles == null || settings.Profiles.Count == 0)
         {
             Console.WriteLine("  (No profiles configured)");
+
             return;
         }
 
@@ -288,84 +318,46 @@ public static class CommandLineBuilder
         var seenModelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, profile) in settings.Profiles)
         {
-            string key = profile.ModelId ?? name;
-            if (!seenModelIds.Add(key))
-            {
-                continue;
-            }
+            var key = profile.ModelId ?? name;
+
+            if (!seenModelIds.Add(key)) continue;
 
             WriteLabelled($"  - {name}:");
+
             // A value the profile does not set (null) gets no line rather than a label with nothing after it.
-            if (profile.ModelId is { } modelId)
-            {
-                WriteLabelled($"      Model ID: {modelId}");
-            }
-            if (profile.Provider?.Endpoint is { } endpoint)
-            {
-                WriteLabelled($"      Provider Endpoint: {endpoint}");
-            }
+            if (profile.ModelId is { } modelId) WriteLabelled($"      Model ID: {modelId}");
+            if (profile.Provider?.Endpoint is { } endpoint) WriteLabelled($"      Provider Endpoint: {endpoint}");
+
             // The same holds for a profile with no key, such as every chatgpt-auth profile.
-            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
-            {
-                WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
-            }
+            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey) WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
             if (profile.Provider?.Auth is { } auth)
             {
                 WriteLabelled($"      Provider Auth: {auth}");
+
                 // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-                if (auth == ProviderSettings.ChatGptAuth)
-                {
-                    Console.WriteLine("      Needs: codeninja login chatgpt");
-                }
+                if (auth == ProviderSettings.ChatGptAuth) Console.WriteLine("      Needs: codeninja login chatgpt");
             }
-            if (profile.Protocol is { } protocol)
-            {
-                WriteLabelled($"      Protocol: {protocol}");
-            }
+
+            if (profile.Protocol is { } protocol) WriteLabelled($"      Protocol: {protocol}");
+
             // The Sampling line names only the members the profile sets, and is left out when it sets none.
             if (profile.Sampling is { } sampling)
             {
                 var samplingMembers = new List<string>();
-                if (sampling.Temperature is double temperature)
-                {
-                    samplingMembers.Add($"Temperature={temperature}");
-                }
-                if (sampling.TopP is double topP)
-                {
-                    samplingMembers.Add($"TopP={topP}");
-                }
-                if (sampling.TopK is int topK)
-                {
-                    samplingMembers.Add($"TopK={topK}");
-                }
-                if (samplingMembers.Count > 0)
-                {
-                    Console.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
-                }
+                if (sampling.Temperature is double temperature) samplingMembers.Add($"Temperature={temperature}");
+                if (sampling.TopP is double topP) samplingMembers.Add($"TopP={topP}");
+                if (sampling.TopK is int topK) samplingMembers.Add($"TopK={topK}");
+                if (samplingMembers.Count > 0) Console.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
             }
-            if (profile.ReasoningEffort is { } reasoningEffort)
-            {
-                WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
-            }
-            if (profile.PromptVariant is { } promptVariant)
-            {
-                WriteLabelled($"      Prompt Variant: {promptVariant}");
-            }
-            if (profile.EditFormat is { } editFormat)
-            {
-                WriteLabelled($"      Edit Format: {editFormat}");
-            }
-            if (profile.ContextWindow is int contextWindow)
-            {
-                Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
-            }
-            if (profile.LoopLimit is int loopLimit)
-            {
-                Console.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
-            }
+
+            if (profile.ReasoningEffort is { } reasoningEffort) WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
+            if (profile.PromptVariant is { } promptVariant) WriteLabelled($"      Prompt Variant: {promptVariant}");
+            if (profile.EditFormat is { } editFormat) WriteLabelled($"      Edit Format: {editFormat}");
+            if (profile.ContextWindow is int contextWindow) Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
+            if (profile.LoopLimit is int loopLimit) Console.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
-                string extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
+                var extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
                 WriteLabelled($"      Extras: {extrasStr}");
             }
         }
@@ -377,47 +369,41 @@ public static class CommandLineBuilder
         // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
         // Context Window and Loop Limit lines hold only a positive integer, formatted with the invariant culture, and
         // the Needs line is a literal.
-        static void WriteLabelled(string line) => Console.WriteLine(DisplayText.Safe(line));
+        static void WriteLabelled(string line)
+        {
+            Console.WriteLine(DisplayText.Safe(line));
+        }
     }
 
-    internal const string RedactedPlaceholder = "[redacted]";
-
-    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z", RegexOptions.Compiled);
-
-    private static readonly string[] SecretKeyFragments =
-        ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
-
     /// <summary>
-    /// Whether a profile value stored under <paramref name="key"/> may hold a secret: <c>header:*</c> keys become HTTP
-    /// headers, and any key naming a key, secret, token, password, auth, credential, cookie or signature is treated as one.
+    ///     Whether a profile value stored under <paramref name="key" /> may hold a secret: <c>header:*</c> keys become HTTP
+    ///     headers, and any key naming a key, secret, token, password, auth, credential, cookie or signature is treated as one.
     /// </summary>
-    internal static bool IsSecretKey(string key) =>
-        key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
-        || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+    internal static bool IsSecretKey(string key)
+    {
+        return key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
+               || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
-    /// Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference, with
-    /// nothing before or after it, not even a line ending, is shown unchanged (it names a variable and holds no
-    /// secret), anything else prints <see cref="RedactedPlaceholder"/>.
+    ///     Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference, with
+    ///     nothing before or after it, not even a line ending, is shown unchanged (it names a variable and holds no
+    ///     secret), anything else prints <see cref="RedactedPlaceholder" />.
     /// </summary>
     internal static string RedactSecret(string? value)
     {
-        if (value == null)
-        {
-            return string.Empty;
-        }
+        if (value == null) return string.Empty;
 
         return PureEnvReferenceRegex.IsMatch(value) ? value : RedactedPlaceholder;
     }
 
     /// <summary>
-    /// Renders a profile value for listing, redacting it when <paramref name="key"/> is secret-bearing. JSON objects,
-    /// arrays and dictionaries are rendered recursively, applying the same rule to each property.
+    ///     Renders a profile value for listing, redacting it when <paramref name="key" /> is secret-bearing. JSON objects,
+    ///     arrays and dictionaries are rendered recursively, applying the same rule to each property.
     /// </summary>
     internal static string FormatProfileValue(string key, object? value)
     {
         if (IsSecretKey(key))
-        {
             return value switch
             {
                 null => string.Empty,
@@ -426,7 +412,6 @@ public static class CommandLineBuilder
                 JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => string.Empty,
                 _ => RedactedPlaceholder
             };
-        }
 
         return FormatValue(value);
     }
@@ -446,18 +431,17 @@ public static class CommandLineBuilder
                 var parts = new List<string>();
                 foreach (DictionaryEntry entry in dictionary)
                 {
-                    string entryKey = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
+                    var entryKey = Convert.ToString(entry.Key, CultureInfo.InvariantCulture) ?? string.Empty;
                     parts.Add($"{entryKey}={FormatProfileValue(entryKey, entry.Value)}");
                 }
+
                 return "{" + string.Join(", ", parts) + "}";
             }
             case IEnumerable sequence:
             {
                 var parts = new List<string>();
-                foreach (object? item in sequence)
-                {
-                    parts.Add(FormatValue(item));
-                }
+                foreach (var item in sequence) parts.Add(FormatValue(item));
+
                 return "[" + string.Join(", ", parts) + "]";
             }
             default:

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
@@ -5,16 +6,16 @@ using CodeNinja.Config;
 namespace CodeNinja.Session;
 
 /// <summary>
-/// Appends diagnostic events to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>, one camelCase JSON line each:
-/// <c>{ts, session, kind, ...fields}</c>. IO failures are swallowed; diagnostics never break a turn.
+///     Appends diagnostic events to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>, one camelCase JSON line each:
+///     <c>{ts, session, kind, ...fields}</c>. IO failures are swallowed; diagnostics never break a turn.
 /// </summary>
 public sealed class DiagnosticsLog : IHookDiagnostics
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly object _lock = new();
 
     private readonly string _sessionFolder;
     private readonly string _sessionId;
-    private readonly object _lock = new();
 
     public DiagnosticsLog(string sessionFolder, string sessionId)
     {
@@ -32,24 +33,20 @@ public sealed class DiagnosticsLog : IHookDiagnostics
         {
             var line = new JsonObject
             {
-                ["ts"] = DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                ["ts"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
                 ["session"] = _sessionId,
                 ["kind"] = kind
             };
 
             if (JsonSerializer.SerializeToNode(fields, fields?.GetType() ?? typeof(object), JsonOptions) is JsonObject extra)
-            {
                 foreach (var (key, value) in extra.ToList())
-                {
                     if (!line.ContainsKey(key))
                     {
                         extra.Remove(key);
                         line[key] = value;
                     }
-                }
-            }
 
-            string json = line.ToJsonString(JsonOptions) + "\n";
+            var json = line.ToJsonString(JsonOptions) + "\n";
             lock (_lock)
             {
                 Directory.CreateDirectory(_sessionFolder);

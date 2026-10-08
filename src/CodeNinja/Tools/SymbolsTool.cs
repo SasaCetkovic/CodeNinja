@@ -19,19 +19,20 @@ public sealed class SymbolsTool
         "Reads current disk content on each call.";
 
     private const string Schema = """
-        {
-          "type": "object",
-          "properties": {
-            "file_path": { "type": "string", "description": "The absolute path of the file to outline" },
-            "name": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "The exact, case-sensitive definition name to find in the repository" }
-          },
-          "oneOf": [ { "required": ["file_path"] }, { "required": ["name"] } ],
-          "additionalProperties": false
-        }
-        """;
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "file_path": { "type": "string", "description": "The absolute path of the file to outline" },
+                                      "name": { "type": "string", "minLength": 1, "pattern": "\\S", "description": "The exact, case-sensitive definition name to find in the repository" }
+                                    },
+                                    "oneOf": [ { "required": ["file_path"] }, { "required": ["name"] } ],
+                                    "additionalProperties": false
+                                  }
+                                  """;
+
+    private readonly SymbolIndex _index;
 
     private readonly string _projectRoot;
-    private readonly SymbolIndex _index;
 
     public SymbolsTool(string projectRoot, SymbolIndex? index = null)
     {
@@ -40,9 +41,15 @@ public sealed class SymbolsTool
         _index = index ?? new SymbolIndex();
     }
 
-    public ToolFunction Create() => new(Name, Description, Schema, "read", ExecuteAsync);
+    public ToolFunction Create()
+    {
+        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+    }
 
-    public List<string> BuildArguments() => RepositoryFiles.BuildArguments(_projectRoot);
+    public List<string> BuildArguments()
+    {
+        return RepositoryFiles.BuildArguments(_projectRoot);
+    }
 
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
@@ -55,18 +62,23 @@ public sealed class SymbolsTool
             if (args.ContainsKey("file_path"))
             {
                 var path = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+
                 if (!Path.IsPathFullyQualified(path)) return "error: file_path must be an absolute path";
                 path = Path.GetFullPath(path);
+
                 if (Directory.Exists(path)) return $"error: {path} is a directory";
                 if (!File.Exists(path)) return $"error: file not found: {path}";
                 if (!_index.SupportsPath(path)) return $"Unsupported source file: {path}";
 
                 var outline = await _index.ReadFileAsync(path, cancellationToken).ConfigureAwait(false);
-                return outline.Count == 0 ? $"No definitions found in {path}"
+
+                return outline.Count == 0
+                    ? $"No definitions found in {path}"
                     : string.Join('\n', outline.Select(d => $"{d.FilePath}:{d.StartLine}-{d.EndLine}: {d.Kind} {d.Name}"));
             }
 
             var name = ToolArgs.GetString(args, "name");
+
             if (string.IsNullOrWhiteSpace(name)) return "error: name must not be blank";
 
             List<string> files;
@@ -78,9 +90,12 @@ public sealed class SymbolsTool
             {
                 return $"error: repository discovery failed: {ex.Message}";
             }
+
             var definitions = await _index.BuildAsync(files, cancellationToken).ConfigureAwait(false);
             var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
-            return matches.Length == 0 ? $"No definitions found for name '{name}'"
+
+            return matches.Length == 0
+                ? $"No definitions found for name '{name}'"
                 : string.Join('\n', matches.Select(d => $"{d.FilePath}:{d.NameLine}: {d.Kind} {d.Name}"));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

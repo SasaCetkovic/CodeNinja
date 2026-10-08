@@ -8,13 +8,18 @@ using ModelContextProtocol.Protocol;
 namespace CodeNinja.Mcp;
 
 /// <summary>A frozen, raw MCP tool identity and invocation route. CLI/Tools owns schema composition.</summary>
-public sealed record McpToolDescriptor(string Server, string RawName, string Name, string Description,
-    JsonElement InputSchema, string Access,
+public sealed record McpToolDescriptor(
+    string Server,
+    string RawName,
+    string Name,
+    string Description,
+    JsonElement InputSchema,
+    string Access,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
 /// <summary>
-/// Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
-/// <see cref="Server"/> is the server's display label (see <c>DisplayText</c>), not its stored name.
+///     Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
+///     <see cref="Server" /> is the server's display label (see <c>DisplayText</c>), not its stored name.
 /// </summary>
 public sealed record McpStderrDiagnostic(string Server)
 {
@@ -25,14 +30,8 @@ public sealed record McpStderrDiagnostic(string Server)
 public sealed class McpConnections : IAsyncDisposable
 {
     private static readonly TimeSpan ShutdownGrace = TimeSpan.FromMilliseconds(250);
-    private sealed record Connected(string Server, McpClient Client, IAsyncDisposable? Transport,
-        IReadOnlyList<McpClientTool> Tools, string? Access)
-    {
-        public int Unavailable;
-    }
     private readonly Connected[] _connections;
     private int _disposed;
-    public IReadOnlyList<McpToolDescriptor> Tools { get; }
 
     private McpConnections(Connected[] connections)
     {
@@ -44,16 +43,20 @@ public sealed class McpConnections : IAsyncDisposable
                 {
                     ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
                     ct.ThrowIfCancellationRequested();
+
                     if (Volatile.Read(ref c.Unavailable) != 0 || c.Client.Completion.IsCompleted)
                         return "error: server unavailable";
+
                     try
                     {
                         var result = await c.Client.CallToolAsync(t.Name, arguments, cancellationToken: ct).ConfigureAwait(false);
+
                         return McpResultFormatter.Format(result);
                     }
                     catch (Exception) when (ct.IsCancellationRequested)
                     {
                         ct.ThrowIfCancellationRequested();
+
                         throw;
                     }
                     catch (McpProtocolException ex)
@@ -72,11 +75,12 @@ public sealed class McpConnections : IAsyncDisposable
                         return "error: invalid MCP result";
                     }
                     catch (Exception ex) when (ex is ClientTransportClosedException or IOException or HttpRequestException { StatusCode: null } ||
-                        c.Client.Completion.IsCompleted)
+                                               c.Client.Completion.IsCompleted)
                     {
                         // Only transport-level failures (closed transport, I/O, connection-level HTTP failure)
                         // or a completed client mark the server unavailable for the catalog lifetime.
                         Interlocked.Exchange(ref c.Unavailable, 1);
+
                         return "error: server unavailable";
                     }
                     catch (Exception)
@@ -88,16 +92,28 @@ public sealed class McpConnections : IAsyncDisposable
                 }))).OrderBy(t => t.Name, StringComparer.Ordinal).ToArray());
     }
 
-    private static string EffectiveAccess(string? access, Tool tool) => access switch
+    public IReadOnlyList<McpToolDescriptor> Tools { get; }
+
+    public ValueTask DisposeAsync()
     {
-        "read" or "write" or "exec" => access,
-        null => tool.Annotations?.ReadOnlyHint == true ? "read" : "exec",
-        _ => "exec"
-    };
+        return ReleaseOwnedAsync(false);
+    }
+
+    private static string EffectiveAccess(string? access, Tool tool)
+    {
+        return access switch
+        {
+            "read" or "write" or "exec" => access,
+            null => tool.Annotations?.ReadOnlyHint == true ? "read" : "exec",
+            _ => "exec"
+        };
+    }
 
     public static Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
-        Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default) =>
-        ConnectCoreAsync(projectRoot, settings, warning, diagnostics, options => new HttpClientTransport(options), cancellationToken);
+        Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default)
+    {
+        return ConnectCoreAsync(projectRoot, settings, warning, diagnostics, options => new HttpClientTransport(options), cancellationToken);
+    }
 
     // Test seam (reached by reflection): production always builds the SDK HttpClientTransport.
     private static async Task<McpConnections> ConnectCoreAsync(string projectRoot, McpSettings? settings,
@@ -105,29 +121,40 @@ public sealed class McpConnections : IAsyncDisposable
         Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        int seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
+        var seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
+
         if (seconds <= 0) throw new ArgumentOutOfRangeException(nameof(settings), "MCP connect timeout must be positive");
+
         // CancellationTokenSource timers accept at most UInt32.MaxValue - 1 milliseconds.
         var timeout = TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
         var tasks = (settings?.Servers ?? []).OrderBy(x => x.Key, StringComparer.Ordinal)
             .Select(entry => ConnectServerAsync(entry.Key, entry.Value, projectRoot, timeout,
                 warning, diagnostics, httpTransportFactory, cancellationToken)).ToArray();
+
         Connected?[] connected;
-        try { connected = await Task.WhenAll(tasks).ConfigureAwait(false); }
+        try
+        {
+            connected = await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
         catch
         {
             foreach (var task in tasks.Where(t => t.IsCompletedSuccessfully))
-                if (task.Result is { } owned) await ReleaseAsync(owned, abort: true).ConfigureAwait(false);
+                if (task.Result is { } owned)
+                    await ReleaseAsync(owned, true).ConfigureAwait(false);
+
             throw;
         }
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+
             return new McpConnections(connected.OfType<Connected>().ToArray());
         }
         catch
         {
-            foreach (var owned in connected.OfType<Connected>()) await ReleaseAsync(owned, abort: true).ConfigureAwait(false);
+            foreach (var owned in connected.OfType<Connected>()) await ReleaseAsync(owned, true).ConfigureAwait(false);
+
             throw;
         }
     }
@@ -136,7 +163,7 @@ public sealed class McpConnections : IAsyncDisposable
         TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics,
         Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
-        string label = DisplayText.Safe(server);
+        var label = DisplayText.Safe(server);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(timeout);
         McpClient? client = null;
@@ -145,11 +172,12 @@ public sealed class McpConnections : IAsyncDisposable
         try
         {
             IClientTransport transport;
-            string type = settings.Type ?? (settings.Url is null ? "stdio" : "http");
+            var type = settings.Type ?? (settings.Url is null ? "stdio" : "http");
             if (type == "stdio")
             {
                 if (string.IsNullOrWhiteSpace(settings.Command) || settings.Url is not null)
                     throw new InvalidOperationException("Invalid stdio definition");
+
                 transport = new StdioClientTransport(new StdioClientTransportOptions
                 {
                     Name = server,
@@ -158,6 +186,7 @@ public sealed class McpConnections : IAsyncDisposable
                     EnvironmentVariables = settings.Env?.ToDictionary(p => p.Key, p => (string?)Expand(p.Value)),
                     WorkingDirectory = Path.GetFullPath(root),
                     ShutdownTimeout = ShutdownGrace,
+
                     // Untrusted stderr may contain secrets. Record its presence, never its payload.
                     StandardErrorLines = _ => diagnostics?.Write("mcp", new McpStderrDiagnostic(label))
                 });
@@ -166,7 +195,9 @@ public sealed class McpConnections : IAsyncDisposable
             {
                 if (settings.Command is not null || string.IsNullOrWhiteSpace(settings.Url))
                     throw new InvalidOperationException("Invalid HTTP definition");
+
                 var endpoint = new Uri(Expand(settings.Url), UriKind.Absolute);
+
                 if (endpoint.Scheme is not ("http" or "https")) throw new InvalidOperationException("Invalid HTTP URL");
                 transport = httpTransportFactory(new HttpClientTransportOptions
                 {
@@ -174,53 +205,67 @@ public sealed class McpConnections : IAsyncDisposable
                     AdditionalHeaders = settings.Headers?.ToDictionary(p => p.Key, p => Expand(p.Value)),
                     ConnectionTimeout = timeout, MaxReconnectionAttempts = 0
                 });
+
                 // SDK session cleanup sends an uncancelable DELETE. Closing its owned HttpClient on
                 // startup cancellation also aborts cleanup, keeping failure/cancellation within budget.
                 // The callback can run on the CancelAfter timer thread, so disposal failures must not escape.
                 if (transport is IAsyncDisposable httpTransport)
                     abortHttp = budget.Token.Register(() => DisposeSafelyAsync(httpTransport).GetAwaiter().GetResult());
             }
-            else throw new InvalidOperationException("Unsupported transport type");
+            else
+            {
+                throw new InvalidOperationException("Unsupported transport type");
+            }
+
             ownedTransport = transport as IAsyncDisposable;
             client = await McpClient.CreateAsync(transport, new McpClientOptions
             {
                 ClientInfo = new Implementation { Name = "CodeNinja", Version = "0.1.0" },
                 Capabilities = new ClientCapabilities(), InitializationTimeout = timeout
+
                 // ProtocolVersion stays unset to preserve the SDK discovery/initialize fallback.
             }, cancellationToken: budget.Token).ConfigureAwait(false);
+
             var tools = await client.ListToolsAsync(cancellationToken: budget.Token).ConfigureAwait(false);
             budget.Token.ThrowIfCancellationRequested();
             var filtered = tools.Where(t =>
                 (settings.Tools?.Allow is null || settings.Tools.Allow.Contains(t.Name, StringComparer.Ordinal)) &&
                 !(settings.Tools?.Deny?.Contains(t.Name, StringComparer.Ordinal) ?? false)).ToArray();
+
             if (filtered.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count() != filtered.Length)
                 throw new InvalidOperationException("Duplicate server tool names");
+
             foreach (var tool in filtered) ValidateSchemaKeys(tool.ProtocolTool.InputSchema);
             budget.CancelAfter(Timeout.InfiniteTimeSpan);
             budget.Token.ThrowIfCancellationRequested();
+
             return new Connected(server, client, ownedTransport, filtered, settings.Access);
         }
         catch (Exception ex)
         {
             if (client is not null) await ReleaseClientAsync(client, ownedTransport, budget.IsCancellationRequested).ConfigureAwait(false);
             else if (ownedTransport is not null) await DisposeSafelyAsync(ownedTransport).ConfigureAwait(false);
+
             cancellationToken.ThrowIfCancellationRequested();
-            string reason = ex is MissingVariableException variable ? $"missing environment variable '{variable.Variable}'"
+            var reason = ex is MissingVariableException variable ? $"missing environment variable '{variable.Variable}'"
                 : budget.IsCancellationRequested ? "startup timed out" : "connection or tool discovery failed";
+
             warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
             diagnostics?.Write("mcp", new { server = label, reason });
+
             return null;
         }
-        finally { abortHttp.Dispose(); }
+        finally
+        {
+            abortHttp.Dispose();
+        }
     }
 
-    private sealed class MissingVariableException(string variable) : Exception
+    private static string Expand(string value)
     {
-        public string Variable { get; } = variable;
+        return Regex.Replace(value, @"\$\{([^}]+)\}", match =>
+            Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(DisplayText.Safe(match.Groups[1].Value)));
     }
-
-    private static string Expand(string value) => Regex.Replace(value, @"\$\{([^}]+)\}", match =>
-        Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(DisplayText.Safe(match.Groups[1].Value)));
 
     // JsonNode canonicalization rejects duplicate object keys. Validate recursively while failures
     // are still isolated to this server; MCP must not depend on the Tools canonicalizer.
@@ -236,13 +281,16 @@ public sealed class McpConnections : IAsyncDisposable
             }
         }
         else if (schema.ValueKind == JsonValueKind.Array)
+        {
             foreach (var item in schema.EnumerateArray()) ValidateSchemaKeys(item);
+        }
     }
 
-    public ValueTask DisposeAsync() => ReleaseOwnedAsync(abort: false);
-
     /// <summary>Aborts HTTP requests before session cleanup when the owning startup is canceled.</summary>
-    public ValueTask AbortAsync() => ReleaseOwnedAsync(abort: true);
+    public ValueTask AbortAsync()
+    {
+        return ReleaseOwnedAsync(true);
+    }
 
     private async ValueTask ReleaseOwnedAsync(bool abort)
     {
@@ -261,13 +309,35 @@ public sealed class McpConnections : IAsyncDisposable
         var cleanup = DisposeSafelyAsync(client);
         if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(ShutdownGrace)).ConfigureAwait(false) != cleanup)
             await DisposeSafelyAsync(transport).ConfigureAwait(false);
+
         await cleanup.ConfigureAwait(false);
         if (transport is not null) await DisposeSafelyAsync(transport).ConfigureAwait(false);
     }
 
     private static async Task DisposeSafelyAsync(IAsyncDisposable owned)
     {
-        try { await owned.DisposeAsync().ConfigureAwait(false); }
-        catch { /* Cleanup must not mask cancellation or prevent healthy peers from being released. */ }
+        try
+        {
+            await owned.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            /* Cleanup must not mask cancellation or prevent healthy peers from being released. */
+        }
+    }
+
+    private sealed record Connected(
+        string Server,
+        McpClient Client,
+        IAsyncDisposable? Transport,
+        IReadOnlyList<McpClientTool> Tools,
+        string? Access)
+    {
+        public int Unavailable;
+    }
+
+    private sealed class MissingVariableException(string variable) : Exception
+    {
+        public string Variable { get; } = variable;
     }
 }

@@ -4,7 +4,7 @@ using System.Text;
 namespace CodeNinja.Hooks;
 
 /// <summary>
-/// Interface for subprocess execution of hook commands.
+///     Interface for subprocess execution of hook commands.
 /// </summary>
 public interface IHookProcessExecutor
 {
@@ -17,8 +17,10 @@ public interface IHookProcessExecutor
 }
 
 /// <summary>
-/// Default hook executor running 'bash -c <command>' in the specified working directory,
-/// streaming stdin, managing timeouts, and terminating full process trees.
+///     Default hook executor running 'bash -c
+///     <command>
+///         ' in the specified working directory,
+///         streaming stdin, managing timeouts, and terminating full process trees.
 /// </summary>
 public class DefaultHookProcessExecutor : IHookProcessExecutor
 {
@@ -33,14 +35,11 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
     {
         var sw = Stopwatch.StartNew();
 
-        int effectiveTimeout = (timeoutSeconds.HasValue && timeoutSeconds.Value > 0)
+        var effectiveTimeout = timeoutSeconds.HasValue && timeoutSeconds.Value > 0
             ? timeoutSeconds.Value
             : DefaultTimeoutSeconds;
 
-        if (!string.IsNullOrEmpty(stdinPayload) && !stdinPayload.EndsWith('\n'))
-        {
-            stdinPayload += "\n";
-        }
+        if (!string.IsNullOrEmpty(stdinPayload) && !stdinPayload.EndsWith('\n')) stdinPayload += "\n";
 
         var utf8Encoding = new UTF8Encoding(false);
         var psi = new ProcessStartInfo
@@ -56,6 +55,7 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             UseShellExecute = false,
             CreateNoWindow = true
         };
+
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(command);
 
@@ -72,18 +72,19 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         catch (Exception ex)
         {
             sw.Stop();
+
             return new HookProcessOutput(
-                ExitCode: -1,
-                Stdout: string.Empty,
-                Stderr: ex.Message,
-                TimedOut: false,
-                Duration: sw.Elapsed,
-                Exception: ex
+                -1,
+                string.Empty,
+                ex.Message,
+                false,
+                sw.Elapsed,
+                ex
             );
         }
 
         // Asynchronously stream stdin and then close it
-        Task writeStdinTask = Task.Run(async () =>
+        var writeStdinTask = Task.Run(async () =>
         {
             try
             {
@@ -103,7 +104,9 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
                 {
                     process.StandardInput.Close();
                 }
-                catch { }
+                catch
+                {
+                }
             }
         }, effectiveToken);
 
@@ -111,7 +114,7 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
         var stderrTask = process.StandardError.ReadToEndAsync();
 
-        bool timedOut = false;
+        var timedOut = false;
         try
         {
             await process.WaitForExitAsync(effectiveToken);
@@ -123,30 +126,38 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
                 timedOut = true;
                 try
                 {
-                    process.Kill(entireProcessTree: true);
+                    process.Kill(true);
                 }
-                catch { }
+                catch
+                {
+                }
 
                 try
                 {
                     await process.WaitForExitAsync(CancellationToken.None);
                 }
-                catch { }
+                catch
+                {
+                }
             }
             else
             {
                 // Caller requested cancellation
                 try
                 {
-                    process.Kill(entireProcessTree: true);
+                    process.Kill(true);
                 }
-                catch { }
+                catch
+                {
+                }
 
                 try
                 {
                     await writeStdinTask;
                 }
-                catch { }
+                catch
+                {
+                }
 
                 throw;
             }
@@ -156,40 +167,45 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         {
             await writeStdinTask;
         }
-        catch { }
+        catch
+        {
+        }
 
         sw.Stop();
 
-        string stdout = string.Empty;
-        string stderr = string.Empty;
+        var stdout = string.Empty;
+        var stderr = string.Empty;
 
         try
         {
             stdout = await stdoutTask;
         }
-        catch { }
+        catch
+        {
+        }
 
         try
         {
             stderr = await stderrTask;
         }
-        catch { }
+        catch
+        {
+        }
 
         if (timedOut)
         {
-            string timeoutMsg = $"Hook timed out after {effectiveTimeout} seconds";
+            var timeoutMsg = $"Hook timed out after {effectiveTimeout} seconds";
             stderr = string.IsNullOrWhiteSpace(stderr)
                 ? timeoutMsg
                 : $"{stderr}\n{timeoutMsg}";
         }
 
         return new HookProcessOutput(
-            ExitCode: timedOut ? -1 : process.ExitCode,
-            Stdout: stdout,
-            Stderr: stderr,
-            TimedOut: timedOut,
-            Duration: sw.Elapsed,
-            Exception: null
+            timedOut ? -1 : process.ExitCode,
+            stdout,
+            stderr,
+            timedOut,
+            sw.Elapsed
         );
     }
 }

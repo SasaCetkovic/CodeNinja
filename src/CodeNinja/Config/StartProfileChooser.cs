@@ -1,22 +1,21 @@
 namespace CodeNinja.Config;
 
 /// <summary>
-/// The profile a new session starts with when none is chosen (no <c>--profile</c> and no <c>defaultProfile</c> in any
-/// settings file): <see cref="BuiltInProfiles.DefaultName"/> when it is usable, else the first usable of
-/// <see cref="BuiltInProfiles.StartCandidates"/> with a note that says why. Each candidate is taken from the merged
-/// settings, so a file that replaces a built-in profile is honoured. Usable means it resolves without an unset
-/// <c>${VAR}</c> and its ChatGPT sign-in, if it needs one, is usable. Nothing is sent to decide it.
+///     The profile a new session starts with when none is chosen (no <c>--profile</c> and no <c>defaultProfile</c> in any
+///     settings file): <see cref="BuiltInProfiles.DefaultName" /> when it is usable, else the first usable of
+///     <see cref="BuiltInProfiles.StartCandidates" /> with a note that says why. Each candidate is taken from the merged
+///     settings, so a file that replaces a built-in profile is honoured. Usable means it resolves without an unset
+///     <c>${VAR}</c> and its ChatGPT sign-in, if it needs one, is usable. Nothing is sent to decide it.
 /// </summary>
 public static class StartProfileChooser
 {
-    /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>
-    public sealed record Choice(string Name, Profile Profile, string? Note);
-
     private const string SignInNeed = "codeninja login chatgpt";
 
     /// <param name="settings">The merged settings.</param>
-    /// <param name="hasSignIn">Whether a resolved profile's ChatGPT sign-in is usable; true for a profile that needs
-    /// none. It reads credential files only.</param>
+    /// <param name="hasSignIn">
+    ///     Whether a resolved profile's ChatGPT sign-in is usable; true for a profile that needs
+    ///     none. It reads credential files only.
+    /// </param>
     /// <param name="error">When no candidate is usable, the one line that says what each needs; otherwise null.</param>
     /// <returns>The chosen profile, or null when no candidate is usable.</returns>
     public static Choice? Choose(Settings settings, Func<Profile, bool> hasSignIn, out string? error)
@@ -28,12 +27,9 @@ public static class StartProfileChooser
         string? reason = null;
         foreach (var candidate in BuiltInProfiles.StartCandidates)
         {
-            if (settings.Profiles == null || !settings.Profiles.ContainsKey(candidate))
-            {
-                continue;
-            }
+            if (settings.Profiles == null || !settings.Profiles.ContainsKey(candidate)) continue;
 
-            string name = ProfileResolver.CanonicalProfileName(settings, candidate);
+            var name = ProfileResolver.CanonicalProfileName(settings, candidate);
             string need;
             try
             {
@@ -41,9 +37,10 @@ public static class StartProfileChooser
                 if (hasSignIn(resolved))
                 {
                     error = null;
-                    string? note = reason == null
+                    var note = reason == null
                         ? null
                         : $"note: no profile chosen and {reason}; using '{DisplayText.Safe(name)}'";
+
                     return new Choice(name, resolved, note);
                 }
 
@@ -60,6 +57,10 @@ public static class StartProfileChooser
         }
 
         error = $"no model profile is usable: {string.Join("; ", needs)}; set one, or choose a profile with --profile or defaultProfile";
+
         return null;
     }
+
+    /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>
+    public sealed record Choice(string Name, Profile Profile, string? Note);
 }

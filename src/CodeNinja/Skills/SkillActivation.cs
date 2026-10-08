@@ -13,14 +13,16 @@ public sealed class SkillActivation
     public const string Name = "Skill";
     public const string Schema = """{"type":"object","properties":{"name":{"type":"string","description":"Name from the available skills catalog."}},"required":["name"],"additionalProperties":false}""";
     private const string SuccessPrefix = "Skill activated: ";
+
     private static readonly UTF8Encoding Utf8 = new(false, true);
+
     // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly Func<SkillCatalog> _catalog;
     private readonly Func<int> _maxResultChars;
-    private readonly Action<string>? _warning;
-    private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly ConditionalWeakTable<FunctionCallContent, PendingCall> _pending = new();
+    private readonly Action<string>? _warning;
 
     public SkillActivation(Func<SkillCatalog> catalog, Func<int>? maxResultChars = null, Action<string>? warning = null)
     {
@@ -49,8 +51,10 @@ public sealed class SkillActivation
                     if (pending.Completed)
                     {
                         identityState.Gate.Release();
+
                         throw new OperationCanceledException();
                     }
+
                     pending.Identity = name;
                     pending.State = identityState;
                 }
@@ -60,21 +64,30 @@ public sealed class SkillActivation
                 return $"Skill already loaded: {JsonSerializer.Serialize(name, Json)}";
 
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
+
             if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, Json)}";
-            string text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken).ConfigureAwait(false);
-            string body = Body(text);
+            var text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken).ConfigureAwait(false);
+            var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
-            int max = _maxResultChars();
+            var max = _maxResultChars();
             if (max > 0 && body.Length > max)
-            {
+
                 // Diagnostic failures cannot turn a completed read into a failed activation.
-                try { _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body"); }
-                catch { }
-            }
+                try
+                {
+                    _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body");
+                }
+                catch
+                {
+                }
+
             return SuccessPrefix + JsonSerializer.Serialize(skill.Name, Json) + "\nBase directory: " +
-                JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), Json) + "\n\n" + body;
+                   JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), Json) + "\n\n" + body;
         }
-        catch (OperationCanceledException) { return "error: cancelled"; }
+        catch (OperationCanceledException)
+        {
+            return "error: cancelled";
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or DecoderFallbackException)
         {
             return "error: cannot activate skill: " + ex.Message.ReplaceLineEndings(" ");
@@ -90,6 +103,7 @@ public sealed class SkillActivation
         {
             if (pending.Completed) return;
             pending.Completed = true;
+
             if (pending.State is not { } state) return;
             if (SuccessfulIdentity(ResultText(result)) == pending.Identity) state.Loaded = true;
             state.Gate.Release();
@@ -101,62 +115,81 @@ public sealed class SkillActivation
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         var calls = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in messages)
+        foreach (var content in message.Contents)
         {
-            foreach (var content in message.Contents)
-            {
-                if (message.Role == ChatRole.Assistant && content is FunctionCallContent { Name: Name } call)
-                    calls.Add(call.CallId);
-                if (message.Role == ChatRole.Tool && content is FunctionResultContent result &&
-                    result.Exception is null && calls.Contains(result.CallId) &&
-                    SuccessfulIdentity(ResultText(result.Result)) is { } identity)
-                    loaded.Add(identity);
-            }
+            if (message.Role == ChatRole.Assistant && content is FunctionCallContent { Name: Name } call)
+                calls.Add(call.CallId);
+
+            if (message.Role == ChatRole.Tool && content is FunctionResultContent result &&
+                result.Exception is null && calls.Contains(result.CallId) &&
+                SuccessfulIdentity(ResultText(result.Result)) is { } identity)
+                loaded.Add(identity);
         }
+
         return loaded;
     }
 
-    private static string? ResultText(object? result) => result switch
+    private static string? ResultText(object? result)
     {
-        string text => text,
-        JsonElement { ValueKind: JsonValueKind.String } json => json.GetString(),
-        _ => null
-    };
+        return result switch
+        {
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } json => json.GetString(),
+            _ => null
+        };
+    }
 
     private static string? SuccessfulIdentity(string? text)
     {
         if (text is null || !text.StartsWith(SuccessPrefix, StringComparison.Ordinal)) return null;
-        int end = text.IndexOf('\n');
+        var end = text.IndexOf('\n');
+
         if (end < 0 || !text.AsSpan(end + 1).StartsWith("Base directory: ")) return null;
+
         // Decoding accepts both relaxed markers and legacy default-escaped markers from resumed transcripts.
-        try { return JsonSerializer.Deserialize<string>(text[SuccessPrefix.Length..end]); }
-        catch (JsonException) { return null; }
+        try
+        {
+            return JsonSerializer.Deserialize<string>(text[SuccessPrefix.Length..end]);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static string Body(string text)
     {
-        int position = 0;
+        var position = 0;
+
         string? ReadLine()
         {
             if (position >= text.Length) return null;
-            int end = text.IndexOf('\n', position);
+            var end = text.IndexOf('\n', position);
             if (end < 0) end = text.Length;
-            string line = text[position..end];
+            var line = text[position..end];
             position = end < text.Length ? end + 1 : end;
+
             return line.EndsWith('\r') ? line[..^1] : line;
         }
+
         if (ReadLine()?.TrimStart('\uFEFF') != "---") throw new FormatException("missing YAML frontmatter");
         string? line;
-        while ((line = ReadLine()) is not null && line != "---") { }
+        while ((line = ReadLine()) is not null && line != "---")
+        {
+        }
+
         if (line is null) throw new FormatException("missing frontmatter closing delimiter");
+
         return text[position..];
     }
 
     private static FunctionCallContent? BatchKey(FunctionInvocationContext? context)
     {
         if (context?.Messages is not { } messages || context.CallContent is null) return null;
-        int start = messages.Count;
+        var start = messages.Count;
         while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
         var calls = messages.Skip(start).SelectMany(message => message.Contents.OfType<FunctionCallContent>()).ToArray();
+
         return calls.Any(call => ReferenceEquals(call, context.CallContent)) ? calls.FirstOrDefault() : null;
     }
 

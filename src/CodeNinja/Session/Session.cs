@@ -1,25 +1,18 @@
-using CodeNinja.Config;
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
 /// <summary>
-/// Holds the append-only transcript (List&lt;ChatMessage&gt;) and is the only component that writes to it.
-/// Commits one exchange unit at a time (AD-2).
+///     Holds the append-only transcript (List&lt;ChatMessage&gt;) and is the only component that writes to it.
+///     Commits one exchange unit at a time (AD-2).
 /// </summary>
 public class Session
 {
-    private readonly List<ChatMessage> _transcript = new();
     private readonly List<ExchangeUnit> _exchangeUnits = new();
     private readonly object _lock = new();
-    private readonly SessionStore? _store;
-
-    public string SessionId { get; }
-    public Profile CurrentProfile { get; set; }
-    public string ProjectRoot { get; }
-    /// <summary>Frozen root map; child sessions can inject this same object without discovering or parsing files.</summary>
-    public RepoMapSnapshot RepoMap { get; private set; }
+    private readonly List<ChatMessage> _transcript = new();
     private bool _repoMapAdopted;
 
     /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
@@ -30,36 +23,24 @@ public class Session
         CurrentProfile = profile ?? throw new ArgumentNullException(nameof(profile));
         ProjectRoot = projectRoot;
         SessionId = sessionId ?? store?.SessionId ?? Guid.CreateVersion7().ToString();
-        _store = store;
+        Store = store;
         RepoMap = repoMap ?? RepoMapSnapshot.Empty;
     }
 
-    /// <summary>
-    /// The store committed units are persisted to, if any.
-    /// </summary>
-    public SessionStore? Store => _store;
+    public string SessionId { get; }
+    public Profile CurrentProfile { get; set; }
+    public string ProjectRoot { get; }
+
+    /// <summary>Frozen root map; child sessions can inject this same object without discovering or parsing files.</summary>
+    public RepoMapSnapshot RepoMap { get; private set; }
 
     /// <summary>
-    /// Replaces the placeholder map a deferred start gave this session with the one built for it, once; the map is
-    /// frozen from then on, like a map given at construction.
+    ///     The store committed units are persisted to, if any.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The map was already adopted.</exception>
-    public void AdoptRepoMap(RepoMapSnapshot repoMap)
-    {
-        ArgumentNullException.ThrowIfNull(repoMap);
-        lock (_lock)
-        {
-            if (_repoMapAdopted)
-            {
-                throw new InvalidOperationException("The session's repository map was already adopted.");
-            }
-            _repoMapAdopted = true;
-            RepoMap = repoMap;
-        }
-    }
+    public SessionStore? Store { get; }
 
     /// <summary>
-    /// Gets a thread-safe snapshot of all committed messages in the transcript.
+    ///     Gets a thread-safe snapshot of all committed messages in the transcript.
     /// </summary>
     public IReadOnlyList<ChatMessage> Transcript
     {
@@ -73,7 +54,7 @@ public class Session
     }
 
     /// <summary>
-    /// Gets a thread-safe snapshot of all committed exchange units.
+    ///     Gets a thread-safe snapshot of all committed exchange units.
     /// </summary>
     public IReadOnlyList<ExchangeUnit> ExchangeUnits
     {
@@ -87,22 +68,38 @@ public class Session
     }
 
     /// <summary>
-    /// Appends a complete exchange unit to the transcript (AD-2) and persists it through the store, if any,
-    /// before the next unit can start.
+    ///     Replaces the placeholder map a deferred start gave this session with the one built for it, once; the map is
+    ///     frozen from then on, like a map given at construction.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The map was already adopted.</exception>
+    public void AdoptRepoMap(RepoMapSnapshot repoMap)
+    {
+        ArgumentNullException.ThrowIfNull(repoMap);
+        lock (_lock)
+        {
+            if (_repoMapAdopted) throw new InvalidOperationException("The session's repository map was already adopted.");
+            _repoMapAdopted = true;
+            RepoMap = repoMap;
+        }
+    }
+
+    /// <summary>
+    ///     Appends a complete exchange unit to the transcript (AD-2) and persists it through the store, if any,
+    ///     before the next unit can start.
     /// </summary>
     public void CommitUnit(ExchangeUnit unit)
     {
         ArgumentNullException.ThrowIfNull(unit);
         lock (_lock)
         {
-            _store?.AppendUnit(unit);
+            Store?.AppendUnit(unit);
             _exchangeUnits.Add(unit);
             _transcript.AddRange(unit.Messages);
         }
     }
 
     /// <summary>
-    /// Seeds units restored from a session file without persisting them again.
+    ///     Seeds units restored from a session file without persisting them again.
     /// </summary>
     public void Restore(IEnumerable<ExchangeUnit> units)
     {
@@ -118,7 +115,7 @@ public class Session
     }
 
     /// <summary>
-    /// Commits a single user message exchange unit.
+    ///     Commits a single user message exchange unit.
     /// </summary>
     public void CommitUserMessage(ChatMessage userMessage)
     {
@@ -126,7 +123,7 @@ public class Session
     }
 
     /// <summary>
-    /// Commits an assistant message and its associated function result messages.
+    ///     Commits an assistant message and its associated function result messages.
     /// </summary>
     public void CommitAssistantExchange(ChatMessage assistantMessage, IReadOnlyList<ChatMessage>? functionResults = null)
     {
@@ -134,7 +131,7 @@ public class Session
     }
 
     /// <summary>
-    /// Produces an isolated snapshot of all committed units for forking (AD-2).
+    ///     Produces an isolated snapshot of all committed units for forking (AD-2).
     /// </summary>
     public IReadOnlyList<ChatMessage> ForkSnapshot()
     {
@@ -149,16 +146,16 @@ public class Session
                     AuthorName = msg.AuthorName,
                     CreatedAt = msg.CreatedAt
                 };
+
                 if (msg.AdditionalProperties != null)
                 {
                     clone.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                    foreach (var prop in msg.AdditionalProperties)
-                    {
-                        clone.AdditionalProperties[prop.Key] = prop.Value;
-                    }
+                    foreach (var prop in msg.AdditionalProperties) clone.AdditionalProperties[prop.Key] = prop.Value;
                 }
+
                 snapshot.Add(clone);
             }
+
             return snapshot;
         }
     }

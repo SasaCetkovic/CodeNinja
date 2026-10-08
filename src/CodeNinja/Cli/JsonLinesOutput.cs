@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -10,25 +11,25 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// The value of <c>--output-format</c>: <see cref="Text"/> prints only a one-shot run's final answer on stdout,
-/// <see cref="Jsonl"/> writes the run's events there as JSON Lines (<see cref="JsonLinesOutput"/>).
+///     The value of <c>--output-format</c>: <see cref="Text" /> prints only a one-shot run's final answer on stdout,
+///     <see cref="Jsonl" /> writes the run's events there as JSON Lines (<see cref="JsonLinesOutput" />).
 /// </summary>
 public enum OutputFormat
 {
     Text,
-    Jsonl,
+    Jsonl
 }
 
 /// <summary>
-/// The stdout event stream of a one-shot run with <c>--output-format jsonl</c> (docs/jsonl-output.md): one compact
-/// camelCase JSON object per line, each with a <c>type</c>, written whole under one lock so parallel children never
-/// interleave. It is its own versioned schema (<see cref="SchemaVersion"/>), apart from the session file and the
-/// diagnostics log. Nothing is written before <see cref="Start"/>; after <see cref="Result"/> or <see cref="Error"/>
-/// the stream is closed and every later write is dropped. Display-only: nothing here reaches the model.
-/// A root model response's <c>assistant</c> event comes before its first root tool event: the response's streamed text
-/// and reasoning are held until a root call starts or completes, or the response commits, whichever is first.
-/// A call the turn loop commits as not executed gets its <c>toolCall</c> and a <c>notExecuted</c> <c>toolResult</c>
-/// (<see cref="CallNotExecuted"/>), so every committed call is on the stream.
+///     The stdout event stream of a one-shot run with <c>--output-format jsonl</c> (docs/jsonl-output.md): one compact
+///     camelCase JSON object per line, each with a <c>type</c>, written whole under one lock so parallel children never
+///     interleave. It is its own versioned schema (<see cref="SchemaVersion" />), apart from the session file and the
+///     diagnostics log. Nothing is written before <see cref="Start" />; after <see cref="Result" /> or <see cref="Error" />
+///     the stream is closed and every later write is dropped. Display-only: nothing here reaches the model.
+///     A root model response's <c>assistant</c> event comes before its first root tool event: the response's streamed text
+///     and reasoning are held until a root call starts or completes, or the response commits, whichever is first.
+///     A call the turn loop commits as not executed gets its <c>toolCall</c> and a <c>notExecuted</c> <c>toolResult</c>
+///     (<see cref="CallNotExecuted" />), so every committed call is on the stream.
 /// </summary>
 public sealed class JsonLinesOutput
 {
@@ -44,21 +45,36 @@ public sealed class JsonLinesOutput
 
     // Tool arguments hold MEAI values (JsonElement, primitives, dictionaries); AIJsonUtilities knows them all.
     private static readonly JsonSerializerOptions InputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
-
-    private readonly TextWriter _stdout;
     private readonly object _lock = new();
-    private bool _started;
-    private bool _closed;
-    private bool _closedByResult;
+    private readonly StringBuilder _responseReasoning = new();
 
     // The open root model response: what it has streamed so far, and whether its assistant event is written.
     private readonly StringBuilder _responseText = new();
-    private readonly StringBuilder _responseReasoning = new();
+
+    private readonly TextWriter _stdout;
+    private bool _closed;
+    private bool _closedByResult;
     private bool _responseWritten;
+    private bool _started;
 
     public JsonLinesOutput(TextWriter stdout)
     {
         _stdout = stdout ?? throw new ArgumentNullException(nameof(stdout));
+    }
+
+    /// <summary>
+    ///     True once the stream was closed by <see cref="Result" />: the run's successful outcome is on stdout.
+    ///     False while it is open, before <see cref="Start" />, and after <see cref="Error" />.
+    /// </summary>
+    public bool ClosedByResult
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _closedByResult;
+            }
+        }
     }
 
     /// <summary>The first event; it opens the stream. A second call is dropped.</summary>
@@ -66,10 +82,7 @@ public sealed class JsonLinesOutput
     {
         lock (_lock)
         {
-            if (_started || _closed)
-            {
-                return;
-            }
+            if (_started || _closed) return;
 
             _started = true;
             WriteLine(new JsonObject
@@ -83,7 +96,7 @@ public sealed class JsonLinesOutput
         }
     }
 
-    /// <summary>A call about to run, with the arguments it runs with; <paramref name="agentId"/> names a child.</summary>
+    /// <summary>A call about to run, with the arguments it runs with; <paramref name="agentId" /> names a child.</summary>
     public void ToolCallStarted(ToolCallStarted call, string? agentId = null)
     {
         ArgumentNullException.ThrowIfNull(call);
@@ -91,8 +104,8 @@ public sealed class JsonLinesOutput
     }
 
     /// <summary>
-    /// A finished call. A call that never started (gate or <c>PreToolUse</c> block, invalid arguments) gets its
-    /// <c>toolCall</c> line here, right before its <c>toolResult</c>.
+    ///     A finished call. A call that never started (gate or <c>PreToolUse</c> block, invalid arguments) gets its
+    ///     <c>toolCall</c> line here, right before its <c>toolResult</c>.
     /// </summary>
     public void ToolCallCompleted(ToolCallCompleted call, string? agentId = null)
     {
@@ -104,21 +117,18 @@ public sealed class JsonLinesOutput
             ["outcome"] = OutcomeName(call.Outcome),
             ["result"] = call.Result
         };
+
         AddAgentId(result, agentId);
         if (call.Started)
-        {
             Write(agentId == null, result);
-        }
         else
-        {
             Write(agentId == null, ToolCallEvent(call.Context, call.Function, call.Arguments, agentId), result);
-        }
     }
 
     /// <summary>
-    /// A call committed as <c>error: not executed</c> (<see cref="TurnLoop.NotExecutedResult"/>): it never reached the
-    /// tool path, so its <c>toolCall</c> line, with the arguments the model sent, comes here right before its
-    /// <c>toolResult</c> with the <c>notExecuted</c> outcome.
+    ///     A call committed as <c>error: not executed</c> (<see cref="TurnLoop.NotExecutedResult" />): it never reached the
+    ///     tool path, so its <c>toolCall</c> line, with the arguments the model sent, comes here right before its
+    ///     <c>toolResult</c> with the <c>notExecuted</c> outcome.
     /// </summary>
     public void CallNotExecuted(FunctionCallContent call, string? agentId = null)
     {
@@ -130,6 +140,7 @@ public sealed class JsonLinesOutput
             ["name"] = call.Name,
             ["input"] = Input(call.Arguments)
         };
+
         AddAgentId(toolCall, agentId);
         var result = new JsonObject
         {
@@ -138,6 +149,7 @@ public sealed class JsonLinesOutput
             ["outcome"] = "notExecuted",
             ["result"] = TurnLoop.NotExecutedResult
         };
+
         AddAgentId(result, agentId);
         Write(agentId == null, toolCall, result);
     }
@@ -171,17 +183,14 @@ public sealed class JsonLinesOutput
     }
 
     /// <summary>
-    /// One committed root model response: its text (possibly empty) and its reasoning text, or null. Writes its
-    /// <c>assistant</c> event unless a root tool event already wrote it, then opens the next response.
+    ///     One committed root model response: its text (possibly empty) and its reasoning text, or null. Writes its
+    ///     <c>assistant</c> event unless a root tool event already wrote it, then opens the next response.
     /// </summary>
     public void Assistant(string text, string? reasoning)
     {
         lock (_lock)
         {
-            if (!_responseWritten)
-            {
-                WriteOpen(AssistantEvent(text, reasoning));
-            }
+            if (!_responseWritten) WriteOpen(AssistantEvent(text, reasoning));
 
             _responseWritten = false;
             _responseText.Clear();
@@ -189,7 +198,8 @@ public sealed class JsonLinesOutput
         }
     }
 
-    public void SubagentStart(string agentId, string parentCallId, string description, string profile) =>
+    public void SubagentStart(string agentId, string parentCallId, string description, string profile)
+    {
         Write(new JsonObject
         {
             ["type"] = "subagentStart",
@@ -198,9 +208,11 @@ public sealed class JsonLinesOutput
             ["description"] = description,
             ["profile"] = profile
         });
+    }
 
     /// <param name="outcome"><c>completed</c>, <c>cancelled</c> or <c>failed</c>.</param>
-    public void SubagentFinish(string agentId, string outcome, int toolCalls) =>
+    public void SubagentFinish(string agentId, string outcome, int toolCalls)
+    {
         Write(new JsonObject
         {
             ["type"] = "subagentFinish",
@@ -208,6 +220,7 @@ public sealed class JsonLinesOutput
             ["outcome"] = outcome,
             ["toolCalls"] = toolCalls
         });
+    }
 
     /// <summary>One provider request, including a failed one and each repair attempt.</summary>
     public void Usage(ProviderCallRecord record, string? agentId = null)
@@ -224,15 +237,17 @@ public sealed class JsonLinesOutput
             ["outputTokens"] = record.OutputTokens,
             ["reasoningTokens"] = record.ReasoningTokens
         };
+
         AddAgentId(usage, agentId);
         Write(usage);
     }
 
     /// <summary>
-    /// An automatic handoff (FR28): the project-relative handoff <paramref name="file"/>, and the session the run left
-    /// and the one it continues in.
+    ///     An automatic handoff (FR28): the project-relative handoff <paramref name="file" />, and the session the run left
+    ///     and the one it continues in.
     /// </summary>
-    public void Handoff(string file, string from, string to) =>
+    public void Handoff(string file, string from, string to)
+    {
         Write(new JsonObject
         {
             ["type"] = "handoff",
@@ -240,29 +255,24 @@ public sealed class JsonLinesOutput
             ["from"] = from,
             ["to"] = to
         });
-
-    /// <summary>The final answer text mode prints; it closes the stream.</summary>
-    public void Result(string text) => Close(new JsonObject { ["type"] = "result", ["text"] = text }, isResult: true);
-
-    /// <summary>A failed or cancelled run's last line; it closes the stream.</summary>
-    public void Error(string message, bool cancelled) =>
-        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["cancelled"] = cancelled }, isResult: false);
-
-    /// <summary>True once the stream was closed by <see cref="Result"/>: the run's successful outcome is on stdout.
-    /// False while it is open, before <see cref="Start"/>, and after <see cref="Error"/>.</summary>
-    public bool ClosedByResult
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _closedByResult;
-            }
-        }
     }
 
-    private static JsonObject AssistantEvent(string text, string? reasoning) =>
-        new() { ["type"] = "assistant", ["text"] = text, ["reasoning"] = reasoning };
+    /// <summary>The final answer text mode prints; it closes the stream.</summary>
+    public void Result(string text)
+    {
+        Close(new JsonObject { ["type"] = "result", ["text"] = text }, true);
+    }
+
+    /// <summary>A failed or cancelled run's last line; it closes the stream.</summary>
+    public void Error(string message, bool cancelled)
+    {
+        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["cancelled"] = cancelled }, false);
+    }
+
+    private static JsonObject AssistantEvent(string text, string? reasoning)
+    {
+        return new JsonObject { ["type"] = "assistant", ["text"] = text, ["reasoning"] = reasoning };
+    }
 
     private static JsonObject ToolCallEvent(FunctionInvocationContext context, AIFunction function,
         AIFunctionArguments arguments, string? agentId)
@@ -274,7 +284,9 @@ public sealed class JsonLinesOutput
             ["name"] = function.Name,
             ["input"] = Input(arguments)
         };
+
         AddAgentId(toolCall, agentId);
+
         return toolCall;
     }
 
@@ -290,36 +302,44 @@ public sealed class JsonLinesOutput
             }
             catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
             {
-                node = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture);
+                node = Convert.ToString(value, CultureInfo.InvariantCulture);
             }
+
             input[name] = node;
         }
+
         return input;
     }
 
     private static void AddAgentId(JsonObject node, string? agentId)
     {
-        if (agentId != null)
-        {
-            node["agentId"] = agentId;
-        }
+        if (agentId != null) node["agentId"] = agentId;
     }
 
-    private static string OutcomeName(ToolCallOutcome outcome) => outcome switch
+    private static string OutcomeName(ToolCallOutcome outcome)
     {
-        ToolCallOutcome.Succeeded => "succeeded",
-        ToolCallOutcome.Failed => "failed",
-        ToolCallOutcome.BlockedByGate => "blockedByGate",
-        ToolCallOutcome.BlockedByHook => "blockedByHook",
-        ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
-        // A member added without a case here: its own name, not an exception inside the tool path's observer.
-        _ => JsonNamingPolicy.CamelCase.ConvertName(outcome.ToString())
-    };
+        return outcome switch
+        {
+            ToolCallOutcome.Succeeded => "succeeded",
+            ToolCallOutcome.Failed => "failed",
+            ToolCallOutcome.BlockedByGate => "blockedByGate",
+            ToolCallOutcome.BlockedByHook => "blockedByHook",
+            ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
 
-    private void Write(params JsonObject[] events) => Write(false, events);
+            // A member added without a case here: its own name, not an exception inside the tool path's observer.
+            _ => JsonNamingPolicy.CamelCase.ConvertName(outcome.ToString())
+        };
+    }
 
-    /// <param name="rootToolEvent">True for a root call's event, which first writes the open response's
-    /// <c>assistant</c> event when it is not written yet.</param>
+    private void Write(params JsonObject[] events)
+    {
+        Write(false, events);
+    }
+
+    /// <param name="rootToolEvent">
+    ///     True for a root call's event, which first writes the open response's
+    ///     <c>assistant</c> event when it is not written yet.
+    /// </param>
     private void Write(bool rootToolEvent, params JsonObject[] events)
     {
         lock (_lock)
@@ -331,30 +351,21 @@ public sealed class JsonLinesOutput
                     _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
             }
 
-            foreach (var item in events)
-            {
-                WriteOpen(item);
-            }
+            foreach (var item in events) WriteOpen(item);
         }
     }
 
     // Callers hold _lock. Drops the line before Start and after the stream is closed.
     private void WriteOpen(JsonObject item)
     {
-        if (_started && !_closed)
-        {
-            WriteLine(item);
-        }
+        if (_started && !_closed) WriteLine(item);
     }
 
     private void Close(JsonObject last, bool isResult)
     {
         lock (_lock)
         {
-            if (!_started || _closed)
-            {
-                return;
-            }
+            if (!_started || _closed) return;
 
             WriteLine(last);
             _closed = true;

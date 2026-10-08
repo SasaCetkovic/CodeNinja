@@ -11,6 +11,7 @@ public static class McpToolNames
     {
         var sorted = identities.Distinct().OrderBy(x => x.Server, StringComparer.Ordinal)
             .ThenBy(x => x.Tool, StringComparer.Ordinal).ToArray();
+
         var bases = sorted.ToDictionary(x => x, x => Sanitize($"mcp__{x.Server}__{x.Tool}"));
         var lengths = sorted.ToDictionary(x => x, _ => 0);
         var result = new Dictionary<(string Server, string Tool), string>();
@@ -18,29 +19,37 @@ public static class McpToolNames
         {
             foreach (var identity in sorted)
             {
-                string name = bases[identity];
-                int length = lengths[identity];
+                var name = bases[identity];
+                var length = lengths[identity];
                 if (name.Length > 64 && length == 0) lengths[identity] = length = 16;
                 if (length > 0)
                 {
-                    string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+                    var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
                         JsonSerializer.Serialize(new[] { identity.Server, identity.Tool }))));
+
                     name = name[..Math.Min(name.Length, 64 - length - 2)] + "__" + hash[..length];
                 }
+
                 result[identity] = name;
             }
+
             var collisions = result.GroupBy(x => x.Value, StringComparer.Ordinal).Where(g => g.Count() > 1).ToArray();
+
             if (collisions.Length == 0) return result;
             foreach (var collision in collisions)
-                foreach (var entry in collision)
-                {
-                    int length = lengths[entry.Key];
-                    if (length >= 60) throw new InvalidOperationException("MCP tool identity hash collision");
-                    lengths[entry.Key] = length == 0 ? 16 : length + 4;
-                }
+            foreach (var entry in collision)
+            {
+                var length = lengths[entry.Key];
+
+                if (length >= 60) throw new InvalidOperationException("MCP tool identity hash collision");
+                lengths[entry.Key] = length == 0 ? 16 : length + 4;
+            }
         }
     }
 
-    private static string Sanitize(string value) => new(value.Select(c =>
-        c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-' ? c : '_').ToArray());
+    private static string Sanitize(string value)
+    {
+        return new string(value.Select(c =>
+            c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-' ? c : '_').ToArray());
+    }
 }

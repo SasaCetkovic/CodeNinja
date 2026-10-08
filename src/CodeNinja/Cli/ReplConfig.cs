@@ -4,12 +4,12 @@ using CodeNinja.Config;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// <c>/config</c> and its alias <c>/settings</c>: lists the configurable settings (<see cref="SettingsEditor.Catalog"/>)
-/// with their effective value and source, shows one key in each layer, and sets or unsets a key in the user file, or
-/// with <c>--project</c> or <c>--local</c> in the project's. A change to a live key (<c>context.warnPercent</c>,
-/// <c>handoff.testCommands</c>, <c>hooks.maxStopContinuations</c>) replaces that one value in the session's settings at
-/// once; every other key applies from the next start. Display-only: nothing reaches the model, the transcript or the
-/// session file, and it needs nothing from the background startup load.
+///     <c>/config</c> and its alias <c>/settings</c>: lists the configurable settings (<see cref="SettingsEditor.Catalog" />)
+///     with their effective value and source, shows one key in each layer, and sets or unsets a key in the user file, or
+///     with <c>--project</c> or <c>--local</c> in the project's. A change to a live key (<c>context.warnPercent</c>,
+///     <c>handoff.testCommands</c>, <c>hooks.maxStopContinuations</c>) replaces that one value in the session's settings at
+///     once; every other key applies from the next start. Display-only: nothing reaches the model, the transcript or the
+///     session file, and it needs nothing from the background startup load.
 /// </summary>
 public partial class Repl
 {
@@ -21,41 +21,47 @@ public partial class Repl
 
     private SettingsEditor ConfigEditor => new(_projectRoot, _xdgConfigHomeOverride, _userHomeOverride);
 
-    /// <summary>The words after the command word: the key, the value text as typed, the target file and <c>--unset</c>.</summary>
-    internal readonly record struct ConfigArguments(string? Key, string? Value, SettingsLayer Target, bool Unset);
-
     /// <summary>
-    /// Reads the arguments of <c>/config</c>. <c>--project</c>, <c>--local</c> and <c>--unset</c> (any case) may stand
-    /// anywhere after the command word; the key is the first other word and the value is the text from the next other
-    /// word to the last one, as typed, so a flag inside it stays part of the value.
+    ///     Reads the arguments of <c>/config</c>. <c>--project</c>, <c>--local</c> and <c>--unset</c> (any case) may stand
+    ///     anywhere after the command word; the key is the first other word and the value is the text from the next other
+    ///     word to the last one, as typed, so a flag inside it stays part of the value.
     /// </summary>
-    /// <returns>False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key
-    /// or with a value.</returns>
+    /// <returns>
+    ///     False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key
+    ///     or with a value.
+    /// </returns>
     internal static bool TryParseConfigArguments(string input, out ConfigArguments arguments)
     {
         var words = Regex.Matches(input, @"\S+").Skip(1).ToArray();
-        static bool IsFlag(Match word) =>
-            word.Value.ToLowerInvariant() is "--project" or "--local" or "--unset";
 
-        int keyAt = Array.FindIndex(words, word => !IsFlag(word));
-        int valueAt = keyAt < 0 ? -1 : Array.FindIndex(words, keyAt + 1, word => !IsFlag(word));
-        int valueEnd = valueAt < 0 ? -1 : Array.FindLastIndex(words, word => !IsFlag(word));
+        static bool IsFlag(Match word)
+        {
+            return word.Value.ToLowerInvariant() is "--project" or "--local" or "--unset";
+        }
+
+        var keyAt = Array.FindIndex(words, word => !IsFlag(word));
+        var valueAt = keyAt < 0 ? -1 : Array.FindIndex(words, keyAt + 1, word => !IsFlag(word));
+        var valueEnd = valueAt < 0 ? -1 : Array.FindLastIndex(words, word => !IsFlag(word));
         var flags = words.Where((word, i) => IsFlag(word) && (valueAt < 0 || i < valueAt || i > valueEnd))
             .Select(word => word.Value.ToLowerInvariant())
             .ToHashSet();
 
-        string? key = keyAt < 0 ? null : words[keyAt].Value;
-        string? value = valueAt < 0 ? null
+        var key = keyAt < 0 ? null : words[keyAt].Value;
+        var value = valueAt < 0
+            ? null
             : input[words[valueAt].Index..(words[valueEnd].Index + words[valueEnd].Length)];
-        bool unset = flags.Contains("--unset");
+
+        var unset = flags.Contains("--unset");
         var target = flags.Contains("--project") ? SettingsLayer.Project
             : flags.Contains("--local") ? SettingsLayer.Local
             : SettingsLayer.User;
+
         arguments = new ConfigArguments(key, value, target, unset);
-        bool targeted = flags.Contains("--project") || flags.Contains("--local");
+        var targeted = flags.Contains("--project") || flags.Contains("--local");
+
         return !(flags.Contains("--project") && flags.Contains("--local"))
-            && !(unset && (key is null || value is not null))
-            && !(targeted && !unset && value is null);
+               && !(unset && (key is null || value is not null))
+               && !(targeted && !unset && value is null);
     }
 
     private void ConfigCommand(string input)
@@ -63,6 +69,7 @@ public partial class Repl
         if (!TryParseConfigArguments(input, out var arguments))
         {
             _terminal.WriteLine(ConfigUsage);
+
             return;
         }
 
@@ -96,11 +103,8 @@ public partial class Repl
     private void ListSettings()
     {
         var rows = ConfigEditor.List();
-        int width = rows.Max(row => row.Key.Name.Length);
-        foreach (var row in rows)
-        {
-            _terminal.WriteLine(DisplayText.Safe($"{row.Key.Name.PadRight(width)}  {row.Value}  ({LayerName(row.Source)})"));
-        }
+        var width = rows.Max(row => row.Key.Name.Length);
+        foreach (var row in rows) _terminal.WriteLine(DisplayText.Safe($"{row.Key.Name.PadRight(width)}  {row.Value}  ({LayerName(row.Source)})"));
         _terminal.WriteLine(ConfigHint);
     }
 
@@ -111,25 +115,22 @@ public partial class Repl
         _terminal.WriteLine(DisplayText.Safe($"  {LayerName(SettingsLayer.Default),-7}  {key.Default}"));
         foreach (var layer in layers)
         {
-            string ignored = layer.Ignored ? "  (ignored: only user settings can turn Jev on)" : string.Empty;
+            var ignored = layer.Ignored ? "  (ignored: only user settings can turn Jev on)" : string.Empty;
             _terminal.WriteLine(DisplayText.Safe($"  {LayerName(layer.Layer),-7}  {layer.Value}  {layer.Path}{ignored}"));
         }
     }
 
     private void ReportChange(string line, SettingsChange change)
     {
-        bool applied = change.Key.Live && change.Effective is { } effective && ApplyLiveSetting(change.Key, effective);
+        var applied = change.Key.Live && change.Effective is { } effective && ApplyLiveSetting(change.Key, effective);
         _terminal.WriteLine(DisplayText.Safe(line + (applied ? " Applied now." : " Applies from the next start.")));
-        if (change.OverriddenBy is { } path)
-        {
-            _terminal.WriteError(DisplayText.Safe($"note: {path} also sets {change.Key.Name}, and its value applies."));
-        }
+        if (change.OverriddenBy is { } path) _terminal.WriteError(DisplayText.Safe($"note: {path} also sets {change.Key.Name}, and its value applies."));
     }
 
     /// <summary>
-    /// Replaces the one live value <paramref name="key"/> names in the session's settings with its value in
-    /// <paramref name="effective"/>; every other value, profiles included, stays as the session started. A new
-    /// <c>context.warnPercent</c> above the current fill re-arms the context warning, as a <c>/profile</c> switch does.
+    ///     Replaces the one live value <paramref name="key" /> names in the session's settings with its value in
+    ///     <paramref name="effective" />; every other value, profiles included, stays as the session started. A new
+    ///     <c>context.warnPercent</c> above the current fill re-arms the context warning, as a <c>/profile</c> switch does.
     /// </summary>
     private bool ApplyLiveSetting(SettingsKey key, Settings effective)
     {
@@ -152,9 +153,8 @@ public partial class Repl
 
         if (key.Name == "context.warnPercent" && !_contextWarning.IsArmed && CurrentContextFill().Percent is long percent &&
             percent < WarnPercent)
-        {
             _contextWarning.Rearm();
-        }
+
         return true;
     }
 
@@ -171,5 +171,11 @@ public partial class Repl
         }
     }
 
-    private static string LayerName(SettingsLayer layer) => layer.ToString().ToLowerInvariant();
+    private static string LayerName(SettingsLayer layer)
+    {
+        return layer.ToString().ToLowerInvariant();
+    }
+
+    /// <summary>The words after the command word: the key, the value text as typed, the target file and <c>--unset</c>.</summary>
+    internal readonly record struct ConfigArguments(string? Key, string? Value, SettingsLayer Target, bool Unset);
 }

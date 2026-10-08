@@ -6,24 +6,29 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-/// The built-in tool set for a session.
+///     The built-in tool set for a session.
 /// </summary>
 public static class BuiltInTools
 {
     /// <param name="searchRanker">Ranks the <c>Search</c> shortlist; null keeps Grep order (the composition root supplies it).</param>
-    /// <param name="symbolIndex">The index Search and Symbols share; null creates one (the composition root may pass its own
-    /// to share it with further Search instances).</param>
+    /// <param name="symbolIndex">
+    ///     The index Search and Symbols share; null creates one (the composition root may pass its own
+    ///     to share it with further Search instances).
+    /// </param>
     public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null,
         ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
 
-        bool respectIgnore = settings.Search?.RespectIgnore ?? false;
+        var respectIgnore = settings.Search?.RespectIgnore ?? false;
+
         // One denylist (defaults plus search.sensitiveFiles) for Grep, Glob and Search.
         var sensitiveFiles = SensitiveFiles.FromSettings(projectRoot, settings);
+
         // One index so Search and Symbols share the stamp-keyed definition cache.
         symbolIndex ??= new SymbolIndex();
+
         return
         [
             ShellTool(projectRoot, settings.Tools),
@@ -39,38 +44,50 @@ public static class BuiltInTools
     }
 
     /// <summary>
-    /// The name of the session's one shell tool (AD-7): <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
-    /// <c>Bash</c> when it is <c>bash</c>, and when it is unset, <c>PowerShell</c> on Windows and <c>Bash</c> elsewhere.
+    ///     The name of the session's one shell tool (AD-7): <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
+    ///     <c>Bash</c> when it is <c>bash</c>, and when it is unset, <c>PowerShell</c> on Windows and <c>Bash</c> elsewhere.
     /// </summary>
-    public static string ShellToolName(ToolSettings? tools, bool isWindows) =>
-        (tools?.Shell ?? Shells.PlatformDefault(isWindows)) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
+    public static string ShellToolName(ToolSettings? tools, bool isWindows)
+    {
+        return (tools?.Shell ?? Shells.PlatformDefault(isWindows)) == Shells.PowerShell ? PowerShellTool.Name : BashTool.Name;
+    }
 
     /// <summary>
-    /// <see cref="ShellToolName(ToolSettings?, bool)"/> for this platform.
+    ///     <see cref="ShellToolName(ToolSettings?, bool)" /> for this platform.
     /// </summary>
-    public static string ShellToolName(ToolSettings? tools) => ShellToolName(tools, OperatingSystem.IsWindows());
+    public static string ShellToolName(ToolSettings? tools)
+    {
+        return ShellToolName(tools, OperatingSystem.IsWindows());
+    }
 
-    private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools) =>
-        ShellToolName(tools) == PowerShellTool.Name
+    private static ToolFunction ShellTool(string projectRoot, ToolSettings? tools)
+    {
+        return ShellToolName(tools) == PowerShellTool.Name
             ? new PowerShellTool(projectRoot, tools?.PowerShell?.Timeout).Create()
             : new BashTool(projectRoot, tools?.Bash?.Timeout).Create();
+    }
 
     /// <summary>
-    /// The session's <c>Search</c> tool; child sessions build theirs here too, so both stay configured alike. Without
-    /// <paramref name="sensitiveFiles"/>, the denylist is built from <paramref name="projectRoot"/> and
-    /// <c>search.sensitiveFiles</c>.
+    ///     The session's <c>Search</c> tool; child sessions build theirs here too, so both stay configured alike. Without
+    ///     <paramref name="sensitiveFiles" />, the denylist is built from <paramref name="projectRoot" /> and
+    ///     <c>search.sensitiveFiles</c>.
     /// </summary>
     internal static ToolFunction CreateSearch(string projectRoot, Settings settings, ISearchRanker? ranker, SymbolIndex symbolIndex,
-        SensitiveFiles? sensitiveFiles = null) =>
-        new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex,
+        SensitiveFiles? sensitiveFiles = null)
+    {
+        return new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex,
             sensitiveFiles: sensitiveFiles ?? SensitiveFiles.FromSettings(projectRoot, settings)).Create();
+    }
 
     /// <summary>
-    /// Resolves a profile's <c>editFormat</c> to its editing tool: <c>searchReplace</c> (or unset) → <c>Edit</c>.
+    ///     Resolves a profile's <c>editFormat</c> to its editing tool: <c>searchReplace</c> (or unset) → <c>Edit</c>.
     /// </summary>
-    public static ToolFunction EditingTool(string? editFormat) => editFormat switch
+    public static ToolFunction EditingTool(string? editFormat)
     {
-        null or EditFormats.SearchReplace => EditTool.Create(),
-        _ => throw new ArgumentException($"Unsupported editFormat '{editFormat}'; must be '{EditFormats.SearchReplace}'", nameof(editFormat))
-    };
+        return editFormat switch
+        {
+            null or EditFormats.SearchReplace => EditTool.Create(),
+            _ => throw new ArgumentException($"Unsupported editFormat '{editFormat}'; must be '{EditFormats.SearchReplace}'", nameof(editFormat))
+        };
+    }
 }

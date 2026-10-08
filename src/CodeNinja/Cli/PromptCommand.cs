@@ -5,29 +5,27 @@ using CodeNinja.Prompts;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// <c>codeninja prompt list|show|edit|reset</c> (FR23, FR24): manages the prompt files of <see cref="PromptLibrary"/>.
-/// The subcommands load no settings; the project root comes from <see cref="ProjectRootResolver"/>. Each one first opens
-/// the real library, which seeds the user copies. Output never enters a model context. Exit codes: 0 on success, 1 when
-/// a file cannot be read or written or the editor fails, 2 for usage errors (a missing or unknown subcommand, a missing
-/// argument, an invalid or unknown name, no editor). Every stderr line goes through <see cref="DisplayText.Safe"/>.
+///     <c>codeninja prompt list|show|edit|reset</c> (FR23, FR24): manages the prompt files of <see cref="PromptLibrary" />.
+///     The subcommands load no settings; the project root comes from <see cref="ProjectRootResolver" />. Each one first opens
+///     the real library, which seeds the user copies. Output never enters a model context. Exit codes: 0 on success, 1 when
+///     a file cannot be read or written or the editor fails, 2 for usage errors (a missing or unknown subcommand, a missing
+///     argument, an invalid or unknown name, no editor). Every stderr line goes through <see cref="DisplayText.Safe" />.
 /// </summary>
 internal static class PromptCommand
 {
     internal const string NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
 
     /// <summary>
-    /// Builds the real prompt library for <paramref name="projectRoot"/> (the XDG user folder and the project's
-    /// <c>.codeninja/prompts</c>), seeds it and prints each seeding warning to <paramref name="stderr"/>, labelled.
-    /// Seeding never fails: a folder that cannot be written or locked leaves the built-in text in use.
+    ///     Builds the real prompt library for <paramref name="projectRoot" /> (the XDG user folder and the project's
+    ///     <c>.codeninja/prompts</c>), seeds it and prints each seeding warning to <paramref name="stderr" />, labelled.
+    ///     Seeding never fails: a folder that cannot be written or locked leaves the built-in text in use.
     /// </summary>
     public static PromptLibrary Open(string projectRoot, TextWriter stderr)
     {
         ArgumentNullException.ThrowIfNull(stderr);
         var library = new PromptLibrary(PromptPaths.UserDirectory(), PromptPaths.ProjectDirectory(projectRoot));
-        foreach (string warning in library.Seed())
-        {
-            stderr.WriteLine(DisplayText.Safe(warning));
-        }
+        foreach (var warning in library.Seed()) stderr.WriteLine(DisplayText.Safe(warning));
+
         return library;
     }
 
@@ -51,13 +49,16 @@ internal static class PromptCommand
         {
             Description = "Edit the project copy in .codeninja/prompts, creating it from the effective text first"
         };
+
         var edit = new Command("edit", "Open the user copy of a prompt in $VISUAL or $EDITOR, creating it first when missing")
         {
             editName,
             projectOption
         };
+
         edit.SetAction(parseResult => Run((library, _, stderr) =>
             Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr)));
+
         prompt.Add(edit);
 
         var resetName = NameArgument();
@@ -68,65 +69,78 @@ internal static class PromptCommand
         return prompt;
     }
 
-    private static Argument<string> NameArgument() => new("name") { Description = "The prompt name, such as glm" };
+    private static Argument<string> NameArgument()
+    {
+        return new Argument<string>("name") { Description = "The prompt name, such as glm" };
+    }
 
     private static int Run(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand)
     {
-        TextWriter stdout = Console.Out;
-        TextWriter stderr = Console.Error;
-        string projectRoot = new ProjectRootResolver().ResolveProjectRoot();
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        var projectRoot = new ProjectRootResolver().ResolveProjectRoot();
+
         return subcommand(Open(projectRoot, stderr), stdout, stderr);
     }
 
     /// <summary>
-    /// A <c>prompt &lt;name&gt;</c> argument, trimmed and lowercased (invariant culture). Unlike a blank
-    /// <c>promptVariant</c>, a blank argument does not mean the default prompt: it stays blank, which is invalid.
+    ///     A <c>prompt &lt;name&gt;</c> argument, trimmed and lowercased (invariant culture). Unlike a blank
+    ///     <c>promptVariant</c>, a blank argument does not mean the default prompt: it stays blank, which is invalid.
     /// </summary>
-    private static string NormalizeArgument(string? name) => name?.Trim().ToLowerInvariant() ?? string.Empty;
+    private static string NormalizeArgument(string? name)
+    {
+        return name?.Trim().ToLowerInvariant() ?? string.Empty;
+    }
 
     // The valid-name check keeps a blank argument invalid; PromptVariants.IsShipped alone would read it as glm.
-    private static bool IsShipped(string name) => PromptVariants.IsValidName(name) && PromptVariants.IsShipped(name);
+    private static bool IsShipped(string name)
+    {
+        return PromptVariants.IsValidName(name) && PromptVariants.IsShipped(name);
+    }
 
     private static int List(PromptLibrary library, TextWriter stdout, TextWriter stderr)
     {
         var listing = library.List();
-        foreach (string warning in listing.Warnings)
-        {
-            stderr.WriteLine(DisplayText.Safe(warning));
-        }
+        foreach (var warning in listing.Warnings) stderr.WriteLine(DisplayText.Safe(warning));
 
         var rows = listing.Entries.Select(e => (e.Name, Source: SourceLabel(e.Source), UserCopy: UserCopyLabel(e.UserCopy))).ToList();
-        int nameWidth = rows.Select(r => r.Name.Length).Append("NAME".Length).Max();
-        int sourceWidth = rows.Select(r => r.Source.Length).Append("SOURCE".Length).Max();
+        var nameWidth = rows.Select(r => r.Name.Length).Append("NAME".Length).Max();
+        var sourceWidth = rows.Select(r => r.Source.Length).Append("SOURCE".Length).Max();
         stdout.WriteLine($"{"NAME".PadRight(nameWidth)}  {"SOURCE".PadRight(sourceWidth)}  USER COPY");
         foreach (var (name, source, userCopy) in rows)
-        {
+
             // Listed names are valid prompt names, which are printable ASCII.
             stdout.WriteLine($"{name.PadRight(nameWidth)}  {source.PadRight(sourceWidth)}  {userCopy}");
-        }
+
         return 0;
     }
 
-    internal static string SourceLabel(PromptSource source) => source switch
+    internal static string SourceLabel(PromptSource source)
     {
-        PromptSource.Project => "project",
-        PromptSource.User => "user",
-        _ => "built-in"
-    };
+        return source switch
+        {
+            PromptSource.Project => "project",
+            PromptSource.User => "user",
+            _ => "built-in"
+        };
+    }
 
-    internal static string UserCopyLabel(UserCopyState state) => state switch
+    internal static string UserCopyLabel(UserCopyState state)
     {
-        UserCopyState.Missing => "missing",
-        UserCopyState.Unedited => "unedited",
-        UserCopyState.Edited => "edited",
-        UserCopyState.EditedDefaultChanged => "edited, shipped default changed since the edit",
-        _ => "added"
-    };
+        return state switch
+        {
+            UserCopyState.Missing => "missing",
+            UserCopyState.Unedited => "unedited",
+            UserCopyState.Edited => "edited",
+            UserCopyState.EditedDefaultChanged => "edited, shipped default changed since the edit",
+            _ => "added"
+        };
+    }
 
     /// <summary>Writes the effective text's bytes to standard output unchanged, like <c>cat</c>.</summary>
     private static int Show(PromptLibrary library, string? argument, Func<Stream> openStandardOutput, TextWriter stderr)
     {
-        string name = NormalizeArgument(argument);
+        var name = NormalizeArgument(argument);
         ResolvedPrompt resolved;
         try
         {
@@ -138,11 +152,13 @@ internal static class PromptCommand
         catch (UnknownPromptException ex)
         {
             stderr.WriteLine(DisplayText.Safe(ex.Message));
+
             return 2;
         }
         catch (PromptException ex)
         {
             stderr.WriteLine(DisplayText.Safe(ex.Message));
+
             return 1;
         }
 
@@ -150,23 +166,26 @@ internal static class PromptCommand
         using var stdout = openStandardOutput();
         stdout.Write(resolved.Bytes);
         stdout.Flush();
+
         return 0;
     }
 
     private static int Edit(PromptLibrary library, string? argument, bool project, TextWriter stderr)
     {
-        string name = NormalizeArgument(argument);
+        var name = NormalizeArgument(argument);
         if (!PromptVariants.IsValidName(name))
         {
             stderr.WriteLine(DisplayText.Safe(
                 $"invalid prompt name '{name}': use lowercase letters, digits, '.', '_' and '-', starting with a letter or digit, without '..'"));
+
             return 2;
         }
 
-        string? editor = ExternalEditor.Resolve();
+        var editor = ExternalEditor.Resolve();
         if (editor is null)
         {
             stderr.WriteLine(NoEditorMessage);
+
             return 2;
         }
 
@@ -178,27 +197,24 @@ internal static class PromptCommand
         catch (PromptException ex)
         {
             stderr.WriteLine(DisplayText.Safe(ex.Message));
+
             return 1;
         }
 
-        if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved)
-        {
-            return 1;
-        }
+        if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved) return 1;
 
-        if (!project)
-        {
-            WriteOverrideNote(library, name, stderr);
-        }
+        if (!project) WriteOverrideNote(library, name, stderr);
+
         return 0;
     }
 
     private static int Reset(PromptLibrary library, string? argument, TextWriter stderr)
     {
-        string name = NormalizeArgument(argument);
+        var name = NormalizeArgument(argument);
         if (!IsShipped(name))
         {
             stderr.WriteLine(DisplayText.Safe($"'{name}' is not a shipped prompt; shipped: {string.Join(", ", PromptVariants.ShippedNames)}"));
+
             return 2;
         }
 
@@ -210,17 +226,19 @@ internal static class PromptCommand
         catch (PromptException ex)
         {
             stderr.WriteLine(DisplayText.Safe(ex.Message));
+
             return 1;
         }
 
         stderr.WriteLine(DisplayText.Safe($"reset '{path}' to the shipped {name} prompt"));
         WriteOverrideNote(library, name, stderr);
+
         return 0;
     }
 
     /// <summary>
-    /// Tells the user that their user copy is not in effect in this project, because a project copy overrides it. A
-    /// project copy that may not be inspected is a <c>warning:</c> instead; the exit code is unchanged.
+    ///     Tells the user that their user copy is not in effect in this project, because a project copy overrides it. A
+    ///     project copy that may not be inspected is a <c>warning:</c> instead; the exit code is unchanged.
     /// </summary>
     private static void WriteOverrideNote(PromptLibrary library, string name, TextWriter stderr)
     {
@@ -232,12 +250,10 @@ internal static class PromptCommand
         catch (PromptException ex)
         {
             stderr.WriteLine(DisplayText.Safe("warning: " + ex.Message));
+
             return;
         }
 
-        if (overridden)
-        {
-            stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
-        }
+        if (overridden) stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
     }
 }

@@ -5,9 +5,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Providers;
 
 /// <summary>
-/// One model request as seen by <see cref="ProviderDiagnosticsChatClient"/> (logged as a <c>provider</c> diagnostic
-/// event): the model, <c>ok</c> or <c>error</c>, the finish reason, the token counts the provider reported (null when
-/// it reported none) and, for a failure, the exception message (at most 500 characters).
+///     One model request as seen by <see cref="ProviderDiagnosticsChatClient" /> (logged as a <c>provider</c> diagnostic
+///     event): the model, <c>ok</c> or <c>error</c>, the finish reason, the token counts the provider reported (null when
+///     it reported none) and, for a failure, the exception message (at most 500 characters).
 /// </summary>
 public sealed record ProviderCallRecord(
     string? Model,
@@ -17,12 +17,13 @@ public sealed record ProviderCallRecord(
     long? CachedInputTokens,
     long? OutputTokens,
     long? ReasoningTokens,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Error = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Error = null);
 
 /// <summary>
-/// Innermost decorator over the protocol client: reports one <see cref="ProviderCallRecord"/> per streaming request
-/// (so every repair attempt is its own record) and passes every update and exception through unchanged. A failure
-/// after the caller's token is cancelled is not reported. Token counts come from MEAI <see cref="UsageContent"/>; this class never sees wire field names.
+///     Innermost decorator over the protocol client: reports one <see cref="ProviderCallRecord" /> per streaming request
+///     (so every repair attempt is its own record) and passes every update and exception through unchanged. A failure
+///     after the caller's token is cancelled is not reported. Token counts come from MEAI <see cref="UsageContent" />; this class never sees wire field names.
 /// </summary>
 public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 {
@@ -44,10 +45,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false))
-        {
-            updates.Add(update);
-        }
+        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false)) updates.Add(update);
 
         return updates.ToChatResponse();
     }
@@ -55,9 +53,10 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        [EnumeratorCancellation]
+        CancellationToken cancellationToken = default)
     {
-        string? model = options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
+        var model = options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
         string? finishReason = null;
         UsageDetails? usage = null;
 
@@ -71,6 +70,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             ReportError(model, finishReason, usage, ex);
+
             throw;
         }
 
@@ -81,31 +81,22 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                 ChatResponseUpdate current;
                 try
                 {
-                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
-                    {
-                        break;
-                    }
+                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false)) break;
 
                     current = enumerator.Current;
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
                     ReportError(model, finishReason, usage, ex);
+
                     throw;
                 }
 
-                if (current.FinishReason is { } reason)
-                {
-                    finishReason = reason.Value;
-                }
+                if (current.FinishReason is { } reason) finishReason = reason.Value;
 
                 foreach (var content in current.Contents)
-                {
                     if (content is UsageContent uc)
-                    {
                         usage = uc.Details;
-                    }
-                }
 
                 yield return current;
             }
@@ -127,11 +118,8 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 
     private void ReportError(string? model, string? finishReason, UsageDetails? usage, Exception ex)
     {
-        string message = ex.Message;
-        if (message.Length > MaxErrorChars)
-        {
-            message = message[..MaxErrorChars];
-        }
+        var message = ex.Message;
+        if (message.Length > MaxErrorChars) message = message[..MaxErrorChars];
 
         Report(new ProviderCallRecord(
             model,

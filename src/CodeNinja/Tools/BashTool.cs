@@ -4,16 +4,16 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-/// <c>Bash</c>: runs <c>bash -c &lt;command&gt;</c> in the project root (Claude Code shape) and returns the combined
-/// stdout+stderr followed by <c>exit code: &lt;n&gt;</c>. Owns its timeout (capped by <c>tools.bash.timeout</c>) and kills
-/// the whole process tree on timeout or cancellation (<see cref="ShellProcess"/>).
+///     <c>Bash</c>: runs <c>bash -c &lt;command&gt;</c> in the project root (Claude Code shape) and returns the combined
+///     stdout+stderr followed by <c>exit code: &lt;n&gt;</c>. Owns its timeout (capped by <c>tools.bash.timeout</c>) and kills
+///     the whole process tree on timeout or cancellation (<see cref="ShellProcess" />).
 /// </summary>
 public sealed class BashTool
 {
     public const string Name = "Bash";
+    private readonly int _capSeconds;
 
     private readonly string _projectRoot;
-    private readonly int _capSeconds;
 
     public BashTool(string projectRoot, int? capSeconds)
     {
@@ -29,14 +29,17 @@ public sealed class BashTool
         ShellProcess.TimeoutDescription(_capSeconds, BashToolSettings.DefaultCallTimeoutMs) +
         "Prefer the Read, Grep, Glob, Write and Edit tools over cat, grep, find, sed or echo redirection for reading and changing files.";
 
-    public ToolFunction Create() =>
-        new(Name, Description, ShellProcess.Schema, "exec", ExecuteAsync, managesOwnTimeout: true);
+    public ToolFunction Create()
+    {
+        return new ToolFunction(Name, Description, ShellProcess.Schema, "exec", ExecuteAsync, managesOwnTimeout: true);
+    }
 
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var startInfo = ShellProcess.StartInfo("bash", _projectRoot);
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);
+
         return await ShellProcess.RunAsync(startInfo, args, _capSeconds, BashToolSettings.DefaultCallTimeoutMs, cancellationToken)
             .ConfigureAwait(false);
     }

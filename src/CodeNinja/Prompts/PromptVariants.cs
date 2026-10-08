@@ -1,13 +1,14 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.RegularExpressions;
 
 namespace CodeNinja.Prompts;
 
 /// <summary>
-/// The shipped tier of the prompt variants (glm, deepseek, kimi, qwen, openai): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
-/// resources, and nothing else. Each variant is short, states strict tool-use rules, and includes an explicit
-/// response-language directive. <see cref="PromptLibrary"/> layers the user and project copies over this tier.
-/// Also owns the prompt-name rule every tier shares.
+///     The shipped tier of the prompt variants (glm, deepseek, kimi, qwen, openai): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
+///     resources, and nothing else. Each variant is short, states strict tool-use rules, and includes an explicit
+///     response-language directive. <see cref="PromptLibrary" /> layers the user and project copies over this tier.
+///     Also owns the prompt-name rule every tier shares.
 /// </summary>
 public static class PromptVariants
 {
@@ -34,46 +35,50 @@ public static class PromptVariants
     public static IReadOnlyList<string> ShippedNames => Shipped.Value;
 
     /// <summary>
-    /// A prompt name as every tier uses it: null or blank means <see cref="DefaultName"/>, anything else is trimmed and
-    /// lowercased (invariant culture). The result is not necessarily valid; see <see cref="IsValidName"/>.
+    ///     A prompt name as every tier uses it: null or blank means <see cref="DefaultName" />, anything else is trimmed and
+    ///     lowercased (invariant culture). The result is not necessarily valid; see <see cref="IsValidName" />.
     /// </summary>
-    public static string Normalize(string? name) =>
-        string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim().ToLowerInvariant();
+    public static string Normalize(string? name)
+    {
+        return string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim().ToLowerInvariant();
+    }
 
     /// <summary>
-    /// Whether a normalized name is valid: it matches <c>^[a-z0-9][a-z0-9._-]*$</c> and contains no <c>..</c>, so
-    /// <c>&lt;name&gt;.md</c> is always a plain file name inside its folder.
+    ///     Whether a normalized name is valid: it matches <c>^[a-z0-9][a-z0-9._-]*$</c> and contains no <c>..</c>, so
+    ///     <c>&lt;name&gt;.md</c> is always a plain file name inside its folder.
     /// </summary>
-    public static bool IsValidName(string name) =>
-        NamePattern.IsMatch(name) && !name.Contains("..", StringComparison.Ordinal);
+    public static bool IsValidName(string name)
+    {
+        return NamePattern.IsMatch(name) && !name.Contains("..", StringComparison.Ordinal);
+    }
 
-    /// <summary>Whether <paramref name="name"/>, once normalized, is a shipped prompt.</summary>
+    /// <summary>Whether <paramref name="name" />, once normalized, is a shipped prompt.</summary>
     public static bool IsShipped(string? name)
     {
-        string normalized = Normalize(name);
+        var normalized = Normalize(name);
+
         return IsValidName(normalized) && ShippedNames.Contains(normalized, StringComparer.Ordinal);
     }
 
     /// <summary>
-    /// The shipped text of a variant (null or blank means <see cref="DefaultName"/>).
+    ///     The shipped text of a variant (null or blank means <see cref="DefaultName" />).
     /// </summary>
     /// <exception cref="UnknownPromptException">The name is invalid or not shipped.</exception>
     public static string GetVariant(string? variantName)
     {
-        string normalized = Normalize(variantName);
-        return TryGetShipped(normalized, out string? text)
+        var normalized = Normalize(variantName);
+
+        return TryGetShipped(normalized, out var text)
             ? text
-            : throw new UnknownPromptException(normalized, projectDirectory: null, userDirectory: null);
+            : throw new UnknownPromptException(normalized, null, null);
     }
 
     /// <summary>The shipped text for a normalized name, when it is valid and shipped.</summary>
-    internal static bool TryGetShipped(string normalized, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? text)
+    internal static bool TryGetShipped(string normalized, [NotNullWhen(true)] out string? text)
     {
         text = null;
-        if (!IsValidName(normalized) || !ShippedNames.Contains(normalized, StringComparer.Ordinal))
-        {
-            return false;
-        }
+
+        if (!IsValidName(normalized) || !ShippedNames.Contains(normalized, StringComparer.Ordinal)) return false;
 
         lock (Cache)
         {
@@ -85,6 +90,7 @@ public static class PromptVariants
                 Cache[normalized] = text;
             }
         }
+
         return true;
     }
 }

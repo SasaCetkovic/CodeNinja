@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// Configures the FunctionInvokingChatClient layer of the pipeline (AD-3): turn loop → FICC → repair decorator → protocol client.
+///     Configures the FunctionInvokingChatClient layer of the pipeline (AD-3): turn loop → FICC → repair decorator → protocol client.
 /// </summary>
 public static class FunctionInvocation
 {

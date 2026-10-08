@@ -5,18 +5,18 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-/// <c>PowerShell</c>: runs <c>pwsh -NoProfile -NonInteractive -Command &lt;command&gt;</c> (PowerShell 7.6 or later from
-/// PATH) in the project root with <c>NO_COLOR=1</c>, and returns the combined output followed by
-/// <c>exit code: &lt;n&gt;</c>. It shares <c>Bash</c>'s schema and output contract (<see cref="ShellProcess"/>), with its
-/// cap from <c>tools.powershell.timeout</c>. A <c>pwsh</c> that cannot start is one <c>error:</c> line.
+///     <c>PowerShell</c>: runs <c>pwsh -NoProfile -NonInteractive -Command &lt;command&gt;</c> (PowerShell 7.6 or later from
+///     PATH) in the project root with <c>NO_COLOR=1</c>, and returns the combined output followed by
+///     <c>exit code: &lt;n&gt;</c>. It shares <c>Bash</c>'s schema and output contract (<see cref="ShellProcess" />), with its
+///     cap from <c>tools.powershell.timeout</c>. A <c>pwsh</c> that cannot start is one <c>error:</c> line.
 /// </summary>
 public sealed class PowerShellTool
 {
     public const string Name = "PowerShell";
-
-    private readonly string _projectRoot;
     private readonly int _capSeconds;
     private readonly string _executable;
+
+    private readonly string _projectRoot;
 
     /// <param name="executable">The program to run; <c>pwsh</c> from PATH unless a test supplies a stand-in.</param>
     public PowerShellTool(string projectRoot, int? capSeconds, string executable = "pwsh")
@@ -37,8 +37,10 @@ public sealed class PowerShellTool
         ShellProcess.TimeoutDescription(_capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs) +
         "Prefer the Read, Grep, Glob, Write and Edit tools over Get-Content, Select-String, Get-ChildItem, Set-Content or Out-File for reading and changing files.";
 
-    public ToolFunction Create() =>
-        new(Name, Description, ShellProcess.Schema, "exec", ExecuteAsync, managesOwnTimeout: true);
+    public ToolFunction Create()
+    {
+        return new ToolFunction(Name, Description, ShellProcess.Schema, "exec", ExecuteAsync, managesOwnTimeout: true);
+    }
 
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
@@ -47,6 +49,7 @@ public sealed class PowerShellTool
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-Command");
         startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);
+
         // Plain text: without it, redirected errors and tables carry ANSI escapes.
         startInfo.Environment["NO_COLOR"] = "1";
         try
@@ -56,8 +59,9 @@ public sealed class PowerShellTool
         }
         catch (Win32Exception ex)
         {
-            string reason = string.Join(' ', ex.Message.Split(['\r', '\n'],
+            var reason = string.Join(' ', ex.Message.Split(['\r', '\n'],
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).TrimEnd('.');
+
             return $"error: cannot run pwsh: {reason}. PowerShell 7.6 or later must be on PATH";
         }
     }

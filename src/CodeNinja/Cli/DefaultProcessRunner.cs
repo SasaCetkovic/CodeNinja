@@ -20,13 +20,11 @@ public class DefaultProcessRunner : IProcessRunner
             };
 
             using var process = Process.Start(psi);
-            if (process == null)
-            {
-                return new ProcessResult(-1, string.Empty, $"Failed to start process: {fileName}");
-            }
 
-            string stdout = process.StandardOutput.ReadToEnd();
-            string stderr = process.StandardError.ReadToEnd();
+            if (process == null) return new ProcessResult(-1, string.Empty, $"Failed to start process: {fileName}");
+
+            var stdout = process.StandardOutput.ReadToEnd();
+            var stderr = process.StandardError.ReadToEnd();
             process.WaitForExit(10000);
 
             return new ProcessResult(process.ExitCode, stdout, stderr);

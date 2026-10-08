@@ -4,24 +4,24 @@ using System.Text;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// The hunks of a unified diff between two texts of one file, for display (FR21): <c>@@ -a,b +c,d @@</c> headers (a
-/// count of 1 is left out, and an empty side starts at the line before it, so a new file is <c>@@ -0,0 +1,N @@</c>),
-/// <see cref="ContextLines"/> lines of context, merged hunks when at most twice that many unchanged lines separate two
-/// changes, <c>-</c>/<c>+</c>/space prefixes and <c>\ No newline at end of file</c> after a last line without one. There
-/// are no <c>---</c>/<c>+++</c> file headers.
+///     The hunks of a unified diff between two texts of one file, for display (FR21): <c>@@ -a,b +c,d @@</c> headers (a
+///     count of 1 is left out, and an empty side starts at the line before it, so a new file is <c>@@ -0,0 +1,N @@</c>),
+///     <see cref="ContextLines" /> lines of context, merged hunks when at most twice that many unchanged lines separate two
+///     changes, <c>-</c>/<c>+</c>/space prefixes and <c>\ No newline at end of file</c> after a last line without one. There
+///     are no <c>---</c>/<c>+++</c> file headers.
 /// </summary>
 /// <remarks>
-/// Lines are compared with their line break, so a changed line ending or a newline added at the end of the file is a
-/// change. Shown lines leave out their <c>\n</c> or <c>\r\n</c> break, and every other Control, Format, line separator or
-/// paragraph separator character in them, except tab, becomes <c>_</c>; lines are never cut. After the common leading
-/// and trailing lines are set aside, a line-level Myers diff finds a shortest edit script for the rest; when that needs
-/// more than <see cref="MaxEditDistance"/> deleted and added lines, every remaining old line is shown deleted and every
-/// new one added instead. Within a change, deleted lines come before added ones.
-/// <para>
-/// The diff is for display, so its cost is bounded: when the two texts together have more than
-/// <see cref="MaxInputLines"/> lines or more than <see cref="MaxInputChars"/> characters, there are no hunks. That check
-/// comes before the texts are split, so an input over the budget costs no line arrays, edit script or hunks.
-/// </para>
+///     Lines are compared with their line break, so a changed line ending or a newline added at the end of the file is a
+///     change. Shown lines leave out their <c>\n</c> or <c>\r\n</c> break, and every other Control, Format, line separator or
+///     paragraph separator character in them, except tab, becomes <c>_</c>; lines are never cut. After the common leading
+///     and trailing lines are set aside, a line-level Myers diff finds a shortest edit script for the rest; when that needs
+///     more than <see cref="MaxEditDistance" /> deleted and added lines, every remaining old line is shown deleted and every
+///     new one added instead. Within a change, deleted lines come before added ones.
+///     <para>
+///         The diff is for display, so its cost is bounded: when the two texts together have more than
+///         <see cref="MaxInputLines" /> lines or more than <see cref="MaxInputChars" /> characters, there are no hunks. That check
+///         comes before the texts are split, so an input over the budget costs no line arrays, edit script or hunks.
+///     </para>
 /// </remarks>
 public static class UnifiedDiff
 {
@@ -31,8 +31,8 @@ public static class UnifiedDiff
     public const int MaxEditDistance = 2000;
 
     /// <summary>
-    /// The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
-    /// line without one.
+    ///     The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
+    ///     line without one.
     /// </summary>
     public const int MaxInputLines = 40_000;
 
@@ -41,14 +41,10 @@ public static class UnifiedDiff
 
     public const string NoNewlineMarker = "\\ No newline at end of file";
 
-    private enum Kind { Equal, Delete, Insert }
-
-    private readonly record struct Op(Kind Kind, int Old, int New);
-
     /// <summary>
-    /// The hunk lines turning <paramref name="before"/> into <paramref name="after"/>; empty when the texts are equal,
-    /// both have no lines, or together have more than <see cref="MaxInputLines"/> lines or more than
-    /// <see cref="MaxInputChars"/> characters.
+    ///     The hunk lines turning <paramref name="before" /> into <paramref name="after" />; empty when the texts are equal,
+    ///     both have no lines, or together have more than <see cref="MaxInputLines" /> lines or more than
+    ///     <see cref="MaxInputChars" /> characters.
     /// </summary>
     /// <param name="before">The old text; null for a new file, which diffs like an empty one.</param>
     /// <param name="after">The new text.</param>
@@ -56,43 +52,48 @@ public static class UnifiedDiff
     {
         ArgumentNullException.ThrowIfNull(after);
         before ??= string.Empty;
+
         if (string.Equals(before, after, StringComparison.Ordinal) ||
             (long)before.Length + after.Length > MaxInputChars ||
             LineCount(before) + LineCount(after) > MaxInputLines)
-        {
             return [];
-        }
 
         var oldLines = SplitLines(before);
         var newLines = SplitLines(after);
         var ops = Script(oldLines, newLines);
+
         return Hunks(ops, oldLines, newLines);
     }
 
     /// <summary>
-    /// The number of lines <see cref="SplitLines"/> gives, without splitting.
+    ///     The number of lines <see cref="SplitLines" /> gives, without splitting.
     /// </summary>
-    private static int LineCount(string text) =>
-        text.AsSpan().Count('\n') + (text.Length > 0 && text[^1] != '\n' ? 1 : 0);
+    private static int LineCount(string text)
+    {
+        return text.AsSpan().Count('\n') + (text.Length > 0 && text[^1] != '\n' ? 1 : 0);
+    }
 
     /// <summary>
-    /// Splits text into lines that keep their <c>\n</c>; only the last line can lack one.
+    ///     Splits text into lines that keep their <c>\n</c>; only the last line can lack one.
     /// </summary>
     private static List<string> SplitLines(string text)
     {
         var lines = new List<string>();
-        int start = 0;
+        var start = 0;
         while (start < text.Length)
         {
-            int newline = text.IndexOf('\n', start);
+            var newline = text.IndexOf('\n', start);
             if (newline < 0)
             {
                 lines.Add(text[start..]);
+
                 break;
             }
+
             lines.Add(text[start..(newline + 1)]);
             start = newline + 1;
         }
+
         return lines;
     }
 
@@ -100,79 +101,87 @@ public static class UnifiedDiff
     {
         // Equal lines share one id, so the search compares integers.
         var ids = new Dictionary<string, int>(StringComparer.Ordinal);
-        int[] a = oldLines.Select(line => Id(ids, line)).ToArray();
-        int[] b = newLines.Select(line => Id(ids, line)).ToArray();
+        var a = oldLines.Select(line => Id(ids, line)).ToArray();
+        var b = newLines.Select(line => Id(ids, line)).ToArray();
 
-        int prefix = 0;
+        var prefix = 0;
         while (prefix < a.Length && prefix < b.Length && a[prefix] == b[prefix]) prefix++;
-        int suffix = 0;
+        var suffix = 0;
         while (suffix < a.Length - prefix && suffix < b.Length - prefix &&
                a[a.Length - 1 - suffix] == b[b.Length - 1 - suffix]) suffix++;
 
         var ops = new List<Op>(a.Length + b.Length);
-        for (int i = 0; i < prefix; i++) ops.Add(new Op(Kind.Equal, i, i));
+        for (var i = 0; i < prefix; i++) ops.Add(new Op(Kind.Equal, i, i));
 
         int aEnd = a.Length - suffix, bEnd = b.Length - suffix;
         var middle = Myers(a, prefix, aEnd, b, prefix, bEnd, MaxEditDistance);
         if (middle == null)
         {
-            for (int i = prefix; i < aEnd; i++) ops.Add(new Op(Kind.Delete, i, -1));
-            for (int j = prefix; j < bEnd; j++) ops.Add(new Op(Kind.Insert, -1, j));
+            for (var i = prefix; i < aEnd; i++) ops.Add(new Op(Kind.Delete, i, -1));
+            for (var j = prefix; j < bEnd; j++) ops.Add(new Op(Kind.Insert, -1, j));
         }
         else
         {
             ops.AddRange(middle);
         }
 
-        for (int i = 0; i < suffix; i++) ops.Add(new Op(Kind.Equal, aEnd + i, bEnd + i));
+        for (var i = 0; i < suffix; i++) ops.Add(new Op(Kind.Equal, aEnd + i, bEnd + i));
+
         return GroupChanges(ops);
     }
 
     private static int Id(Dictionary<string, int> ids, string line)
     {
-        if (!ids.TryGetValue(line, out int id))
+        if (!ids.TryGetValue(line, out var id))
         {
             id = ids.Count;
             ids[line] = id;
         }
+
         return id;
     }
 
     /// <summary>
-    /// A shortest edit script for <c>a[aStart..aEnd)</c> → <c>b[bStart..bEnd)</c> (Myers, "An O(ND) Difference Algorithm
-    /// and Its Variations", 1986); null when it needs more than <paramref name="maxD"/> edits. Only the diagonals a step
-    /// can reach are kept per step, so memory grows with the square of the edit distance, not with the input.
+    ///     A shortest edit script for <c>a[aStart..aEnd)</c> → <c>b[bStart..bEnd)</c> (Myers, "An O(ND) Difference Algorithm
+    ///     and Its Variations", 1986); null when it needs more than <paramref name="maxD" /> edits. Only the diagonals a step
+    ///     can reach are kept per step, so memory grows with the square of the edit distance, not with the input.
     /// </summary>
     private static List<Op>? Myers(int[] a, int aStart, int aEnd, int[] b, int bStart, int bEnd, int maxD)
     {
         int n = aEnd - aStart, m = bEnd - bStart;
-        int limit = Math.Min(maxD, n + m);
-        int offset = limit + 1;
+        var limit = Math.Min(maxD, n + m);
+        var offset = limit + 1;
         var v = new int[2 * limit + 3];
+
         // trace[d][k + d]: the furthest x on diagonal k after step d.
         var trace = new List<int[]>();
-        for (int d = 0; d <= limit; d++)
+        for (var d = 0; d <= limit; d++)
         {
-            for (int k = -d; k <= d; k += 2)
+            for (var k = -d; k <= d; k += 2)
             {
-                int x = k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])
+                var x = k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])
                     ? v[offset + k + 1]
                     : v[offset + k - 1] + 1;
-                int y = x - k;
+
+                var y = x - k;
                 while (x < n && y < m && a[aStart + x] == b[bStart + y])
                 {
                     x++;
                     y++;
                 }
+
                 v[offset + k] = x;
                 if (x >= n && y >= m)
                 {
                     trace.Add(Window(v, offset, d));
+
                     return Backtrack(trace, n, m, aStart, bStart);
                 }
             }
+
             trace.Add(Window(v, offset, d));
         }
+
         return null;
     }
 
@@ -180,6 +189,7 @@ public static class UnifiedDiff
     {
         var window = new int[2 * d + 1];
         Array.Copy(v, offset - d, window, 0, window.Length);
+
         return window;
     }
 
@@ -187,66 +197,71 @@ public static class UnifiedDiff
     {
         var reversed = new List<Op>();
         int x = n, y = m;
-        for (int d = trace.Count - 1; d > 0; d--)
+        for (var d = trace.Count - 1; d > 0; d--)
         {
-            int[] previous = trace[d - 1];
-            int k = x - y;
+            var previous = trace[d - 1];
+            var k = x - y;
+
             // The same choice the forward pass made for diagonal k at step d, from step d - 1.
-            int prevK = k == -d || (k != d && previous[k - 1 + d - 1] < previous[k + 1 + d - 1]) ? k + 1 : k - 1;
-            int prevX = previous[prevK + d - 1];
-            int prevY = prevX - prevK;
+            var prevK = k == -d || (k != d && previous[k - 1 + d - 1] < previous[k + 1 + d - 1]) ? k + 1 : k - 1;
+            var prevX = previous[prevK + d - 1];
+            var prevY = prevX - prevK;
             while (x > prevX && y > prevY)
             {
                 x--;
                 y--;
                 reversed.Add(new Op(Kind.Equal, aStart + x, bStart + y));
             }
+
             if (x == prevX)
-            {
                 reversed.Add(new Op(Kind.Insert, -1, bStart + prevY));
-            }
             else
-            {
                 reversed.Add(new Op(Kind.Delete, aStart + prevX, -1));
-            }
+
             x = prevX;
             y = prevY;
         }
+
         while (x > 0 && y > 0)
         {
             x--;
             y--;
             reversed.Add(new Op(Kind.Equal, aStart + x, bStart + y));
         }
+
         reversed.Reverse();
+
         return reversed;
     }
 
     /// <summary>
-    /// Puts the deletions of every run of changes before its insertions, keeping each side's order.
+    ///     Puts the deletions of every run of changes before its insertions, keeping each side's order.
     /// </summary>
     private static List<Op> GroupChanges(List<Op> ops)
     {
         var grouped = new List<Op>(ops.Count);
         var inserts = new List<Op>();
         foreach (var op in ops)
-        {
             switch (op.Kind)
             {
                 case Kind.Equal:
                     grouped.AddRange(inserts);
                     inserts.Clear();
                     grouped.Add(op);
+
                     break;
                 case Kind.Delete:
                     grouped.Add(op);
+
                     break;
                 default:
                     inserts.Add(op);
+
                     break;
             }
-        }
+
         grouped.AddRange(inserts);
+
         return grouped;
     }
 
@@ -255,86 +270,107 @@ public static class UnifiedDiff
         // Line positions before each op, so a hunk's ranges are differences of these counters.
         var oldBefore = new int[ops.Count + 1];
         var newBefore = new int[ops.Count + 1];
-        for (int i = 0; i < ops.Count; i++)
+        for (var i = 0; i < ops.Count; i++)
         {
             oldBefore[i + 1] = oldBefore[i] + (ops[i].Kind == Kind.Insert ? 0 : 1);
             newBefore[i + 1] = newBefore[i] + (ops[i].Kind == Kind.Delete ? 0 : 1);
         }
 
         var lines = new List<string>();
-        int index = 0;
+        var index = 0;
         while (index < ops.Count)
         {
             while (index < ops.Count && ops[index].Kind == Kind.Equal) index++;
+
             if (index == ops.Count) break;
 
-            int start = Math.Max(0, index - ContextLines);
-            int end = index;
+            var start = Math.Max(0, index - ContextLines);
+            var end = index;
             while (true)
             {
                 while (end < ops.Count && ops[end].Kind != Kind.Equal) end++;
-                int equalRun = 0;
+                var equalRun = 0;
                 while (end + equalRun < ops.Count && ops[end + equalRun].Kind == Kind.Equal) equalRun++;
-                bool more = end + equalRun < ops.Count;
+                var more = end + equalRun < ops.Count;
                 if (more && equalRun <= 2 * ContextLines)
                 {
                     end += equalRun;
+
                     continue;
                 }
+
                 end = Math.Min(ops.Count, end + ContextLines);
+
                 break;
             }
 
             lines.Add(Header(oldBefore[start], oldBefore[end] - oldBefore[start],
                 newBefore[start], newBefore[end] - newBefore[start]));
-            for (int i = start; i < end; i++)
+
+            for (var i = start; i < end; i++)
             {
                 var op = ops[i];
-                string line = op.Kind == Kind.Insert ? newLines[op.New] : oldLines[op.Old];
-                char prefix = op.Kind switch { Kind.Delete => '-', Kind.Insert => '+', _ => ' ' };
+                var line = op.Kind == Kind.Insert ? newLines[op.New] : oldLines[op.Old];
+                var prefix = op.Kind switch { Kind.Delete => '-', Kind.Insert => '+', _ => ' ' };
                 lines.Add(prefix + Shown(line));
-                if (!line.EndsWith('\n'))
-                {
-                    lines.Add(NoNewlineMarker);
-                }
+                if (!line.EndsWith('\n')) lines.Add(NoNewlineMarker);
             }
+
             index = end;
         }
+
         return lines;
     }
 
-    private static string Header(int oldStart, int oldCount, int newStart, int newCount) =>
-        "@@ -" + Range(oldStart, oldCount) + " +" + Range(newStart, newCount) + " @@";
-
-    private static string Range(int start, int count) => count switch
+    private static string Header(int oldStart, int oldCount, int newStart, int newCount)
     {
-        0 => start.ToString(CultureInfo.InvariantCulture) + ",0",
-        1 => (start + 1).ToString(CultureInfo.InvariantCulture),
-        _ => (start + 1).ToString(CultureInfo.InvariantCulture) + "," + count.ToString(CultureInfo.InvariantCulture)
-    };
+        return "@@ -" + Range(oldStart, oldCount) + " +" + Range(newStart, newCount) + " @@";
+    }
+
+    private static string Range(int start, int count)
+    {
+        return count switch
+        {
+            0 => start.ToString(CultureInfo.InvariantCulture) + ",0",
+            1 => (start + 1).ToString(CultureInfo.InvariantCulture),
+            _ => (start + 1).ToString(CultureInfo.InvariantCulture) + "," + count.ToString(CultureInfo.InvariantCulture)
+        };
+    }
 
     /// <summary>
-    /// A line as shown: without its <c>\n</c> or <c>\r\n</c> break, with Control, Format and line or paragraph
-    /// separator characters other than tab replaced by <c>_</c> (a surrogate pair is one character). <c>/diff</c> shows
-    /// its lines by the same rule (<see cref="WorkingTreeSnapshots.DisplayLines"/>).
+    ///     A line as shown: without its <c>\n</c> or <c>\r\n</c> break, with Control, Format and line or paragraph
+    ///     separator characters other than tab replaced by <c>_</c> (a surrogate pair is one character). <c>/diff</c> shows
+    ///     its lines by the same rule (<see cref="WorkingTreeSnapshots.DisplayLines" />).
     /// </summary>
     internal static string Shown(string line)
     {
-        int length = line.EndsWith("\r\n", StringComparison.Ordinal) ? line.Length - 2
+        var length = line.EndsWith("\r\n", StringComparison.Ordinal) ? line.Length - 2
             : line.EndsWith('\n') ? line.Length - 1
             : line.Length;
+
         var builder = new StringBuilder(length);
-        for (int i = 0; i < length;)
+        for (var i = 0; i < length;)
         {
-            int width = i + 1 < length && char.IsSurrogatePair(line[i], line[i + 1]) ? 2 : 1;
+            var width = i + 1 < length && char.IsSurrogatePair(line[i], line[i + 1]) ? 2 : 1;
             var category = CharUnicodeInfo.GetUnicodeCategory(line, i);
             if (line[i] != '\t' && category is UnicodeCategory.Control or UnicodeCategory.Format
                     or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
                 builder.Append('_');
             else
                 builder.Append(line, i, width);
+
             i += width;
         }
+
         return builder.ToString();
     }
+
+    private enum Kind
+    {
+        Equal,
+        Delete,
+        Insert
+    }
+
+    private readonly record struct Op(Kind Kind, int Old, int New);
 }

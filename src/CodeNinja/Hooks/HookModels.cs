@@ -1,11 +1,11 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 
 namespace CodeNinja.Hooks;
 
 /// <summary>
-/// Possible decisions returned by Claude Code hooks.
+///     Possible decisions returned by Claude Code hooks.
 /// </summary>
 public enum HookDecision
 {
@@ -15,7 +15,7 @@ public enum HookDecision
 }
 
 /// <summary>
-/// Context provided to hook execution.
+///     Context provided to hook execution.
 /// </summary>
 public record HookContext(
     string SessionId,
@@ -35,21 +35,24 @@ public record HookContext(
 )
 {
     /// <summary>
-    /// Effective permission mode string ('default', 'plan', or 'bypassPermissions'); callers map their
-    /// agent mode to this primitive (Hooks does not reference Tools). Null means <c>default</c>.
+    ///     Effective permission mode string ('default', 'plan', or 'bypassPermissions'); callers map their
+    ///     agent mode to this primitive (Hooks does not reference Tools). Null means <c>default</c>.
     /// </summary>
     public string EffectivePermissionMode => PermissionMode ?? "default";
 
     /// <summary>
-    /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
+    ///     Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
     /// </summary>
-    public static string FormatHookContextBlock(string content) => HookModels.FormatHookContextBlock(content);
+    public static string FormatHookContextBlock(string content)
+    {
+        return HookModels.FormatHookContextBlock(content);
+    }
 }
 
 /// <summary>
-/// Hook identity of a sub-agent (AD-8): the parent's <c>session_id</c>/<c>transcript_path</c> plus the child's
-/// <c>agent_id</c>, <c>agent_transcript_path</c> and <c>agent_type</c> (<c>""</c> for an unnamed child).
-/// SubagentStop and the child's PreToolUse/PostToolUse hooks all carry this same identity.
+///     Hook identity of a sub-agent (AD-8): the parent's <c>session_id</c>/<c>transcript_path</c> plus the child's
+///     <c>agent_id</c>, <c>agent_transcript_path</c> and <c>agent_type</c> (<c>""</c> for an unnamed child).
+///     SubagentStop and the child's PreToolUse/PostToolUse hooks all carry this same identity.
 /// </summary>
 public sealed record HookAgentIdentity(
     string SessionId,
@@ -59,73 +62,93 @@ public sealed record HookAgentIdentity(
     string AgentType);
 
 /// <summary>
-/// Helper utilities for hook context and formatting.
+///     Helper utilities for hook context and formatting.
 /// </summary>
 public static class HookModels
 {
+    private static readonly Regex ContextTagPattern = new(
+        "<(/?)(cn-context)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     /// <summary>
-    /// Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
-    /// One trailing newline of the content is dropped so no blank line precedes the closing tag.
-    /// The content is escaped via <see cref="EscapeContextTags"/>: closing <c>&lt;/cn-context</c> and opening
-    /// <c>&lt;cn-context</c> sequences (matched case-insensitively, original casing kept) become
-    /// <c>&lt;\/cn-context</c> and <c>&lt;\cn-context</c>, so the content can neither close the block early nor
-    /// forge a nested context block.
+    ///     Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
+    ///     One trailing newline of the content is dropped so no blank line precedes the closing tag.
+    ///     The content is escaped via <see cref="EscapeContextTags" />: closing <c>&lt;/cn-context</c> and opening
+    ///     <c>&lt;cn-context</c> sequences (matched case-insensitively, original casing kept) become
+    ///     <c>&lt;\/cn-context</c> and <c>&lt;\cn-context</c>, so the content can neither close the block early nor
+    ///     forge a nested context block.
     /// </summary>
     public static string FormatHookContextBlock(string content)
     {
         ArgumentNullException.ThrowIfNull(content);
         if (content.EndsWith("\r\n", StringComparison.Ordinal))
-        {
             content = content[..^2];
-        }
-        else if (content.EndsWith('\n'))
-        {
-            content = content[..^1];
-        }
+        else if (content.EndsWith('\n')) content = content[..^1];
+
         return "<cn-context kind=\"hook\">\n" + EscapeContextTags(content) + "\n</cn-context>";
     }
 
     /// <summary>
-    /// Rewrites every closing <c>&lt;/cn-context</c> sequence in <paramref name="content"/> to
-    /// <c>&lt;\/cn-context</c> and every opening <c>&lt;cn-context</c> sequence to <c>&lt;\cn-context</c>
-    /// (matched case-insensitively and culture-invariantly, keeping the original casing), so content wrapped in a
-    /// <c>&lt;cn-context&gt;</c> block can neither close it early nor forge a nested-looking context block.
-    /// Neither escaped form contains a real tag sequence. Other markup, backslashes and <c>cn-context</c> text not
-    /// preceded by <c>&lt;</c> are left untouched.
+    ///     Rewrites every closing <c>&lt;/cn-context</c> sequence in <paramref name="content" /> to
+    ///     <c>&lt;\/cn-context</c> and every opening <c>&lt;cn-context</c> sequence to <c>&lt;\cn-context</c>
+    ///     (matched case-insensitively and culture-invariantly, keeping the original casing), so content wrapped in a
+    ///     <c>&lt;cn-context&gt;</c> block can neither close it early nor forge a nested-looking context block.
+    ///     Neither escaped form contains a real tag sequence. Other markup, backslashes and <c>cn-context</c> text not
+    ///     preceded by <c>&lt;</c> are left untouched.
     /// </summary>
     public static string EscapeContextTags(string content)
     {
         ArgumentNullException.ThrowIfNull(content);
+
         return ContextTagPattern.Replace(content, m => "<\\" + m.Groups[1].Value + m.Groups[2].Value);
     }
-
-    private static readonly System.Text.RegularExpressions.Regex ContextTagPattern = new(
-        "<(/?)(cn-context)",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 }
 
 /// <summary>
-/// Stdin JSON payload streamed to a hook process.
+///     Stdin JSON payload streamed to a hook process.
 /// </summary>
 public record HookStdinPayload(
-    [property: JsonPropertyName("session_id")] string SessionId,
-    [property: JsonPropertyName("transcript_path")] string TranscriptPath,
-    [property: JsonPropertyName("cwd")] string Cwd,
-    [property: JsonPropertyName("permission_mode")] string PermissionMode,
-    [property: JsonPropertyName("hook_event_name")] string HookEventName,
-    [property: JsonPropertyName("tool_name")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ToolName = null,
-    [property: JsonPropertyName("tool_input")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? ToolInput = null,
-    [property: JsonPropertyName("tool_response")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] object? ToolResponse = null,
-    [property: JsonPropertyName("prompt")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Prompt = null,
-    [property: JsonPropertyName("source")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Source = null,
-    [property: JsonPropertyName("stop_hook_active")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? StopHookActive = null,
-    [property: JsonPropertyName("agent_id")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentId = null,
-    [property: JsonPropertyName("agent_transcript_path")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentTranscriptPath = null,
-    [property: JsonPropertyName("agent_type")] [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgentType = null
+    [property: JsonPropertyName("session_id")]
+    string SessionId,
+    [property: JsonPropertyName("transcript_path")]
+    string TranscriptPath,
+    [property: JsonPropertyName("cwd")]
+    string Cwd,
+    [property: JsonPropertyName("permission_mode")]
+    string PermissionMode,
+    [property: JsonPropertyName("hook_event_name")]
+    string HookEventName,
+    [property: JsonPropertyName("tool_name")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? ToolName = null,
+    [property: JsonPropertyName("tool_input")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    object? ToolInput = null,
+    [property: JsonPropertyName("tool_response")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    object? ToolResponse = null,
+    [property: JsonPropertyName("prompt")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Prompt = null,
+    [property: JsonPropertyName("source")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Source = null,
+    [property: JsonPropertyName("stop_hook_active")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    bool? StopHookActive = null,
+    [property: JsonPropertyName("agent_id")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? AgentId = null,
+    [property: JsonPropertyName("agent_transcript_path")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? AgentTranscriptPath = null,
+    [property: JsonPropertyName("agent_type")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? AgentType = null
 );
 
 /// <summary>
-/// Raw output from executing a hook subprocess.
+///     Raw output from executing a hook subprocess.
 /// </summary>
 public record HookProcessOutput(
     int? ExitCode,
@@ -137,7 +160,7 @@ public record HookProcessOutput(
 );
 
 /// <summary>
-/// Parsed outcome of an individual hook execution.
+///     Parsed outcome of an individual hook execution.
 /// </summary>
 public record HookResult(
     string Command,
@@ -155,7 +178,7 @@ public record HookResult(
 );
 
 /// <summary>
-/// Merged decision and context across parallel matching hooks for an event.
+///     Merged decision and context across parallel matching hooks for an event.
 /// </summary>
 public record MergedHookResult(
     HookDecision? RawDecision,
@@ -171,12 +194,12 @@ public record MergedHookResult(
     public bool HasErrors => Results.Any(r => r.IsError);
 
     public static MergedHookResult Empty { get; } = new(
-        RawDecision: null,
-        EffectiveDecision: HookDecision.Allow,
-        Reason: null,
-        AdditionalContext: null,
-        UpdatedInput: null,
-        HasInputConflict: false,
-        Results: Array.Empty<HookResult>()
+        null,
+        HookDecision.Allow,
+        null,
+        null,
+        null,
+        false,
+        Array.Empty<HookResult>()
     );
 }

@@ -3,25 +3,25 @@ using System.Text.Json.Nodes;
 namespace CodeNinja.Config;
 
 /// <summary>
-/// One MCP server in effect: its name as the loader spells it (the lowest defining layer's spelling), the definition
-/// that applies, and where that definition comes from: <c>user</c>, <c>project</c>, <c>local</c> or <c>.mcp.json</c>.
+///     One MCP server in effect: its name as the loader spells it (the lowest defining layer's spelling), the definition
+///     that applies, and where that definition comes from: <c>user</c>, <c>project</c>, <c>local</c> or <c>.mcp.json</c>.
 /// </summary>
 public sealed record McpServerEntry(string Name, McpServerSettings Definition, string Source);
 
 /// <summary>
-/// A saved <c>mcp add</c> or <c>mcp remove</c>: the server name as given, the file written, and the file whose
-/// definition of that name applies instead (<c>.mcp.json</c>, else after an add a higher layer, after a remove any
-/// other layer), or null when none does or another file cannot be read. <c>SkippedBy</c> is the <c>.mcp.json</c> path
-/// when that file skips its own server of that name for an unknown key, so no server of that name is configured.
+///     A saved <c>mcp add</c> or <c>mcp remove</c>: the server name as given, the file written, and the file whose
+///     definition of that name applies instead (<c>.mcp.json</c>, else after an add a higher layer, after a remove any
+///     other layer), or null when none does or another file cannot be read. <c>SkippedBy</c> is the <c>.mcp.json</c> path
+///     when that file skips its own server of that name for an unknown key, so no server of that name is configured.
 /// </summary>
 public sealed record McpServerChange(string Name, string Path, string? OverriddenBy, string? SkippedBy = null);
 
 /// <summary>
-/// <c>mcp.servers</c> in the CodeNinja settings files (<c>codeninja mcp</c> and <c>/mcp</c>): lists the servers in
-/// effect, and adds or removes one whole definition in one file under the rules of <c>/config</c>: the target is
-/// validated first, every other key is kept, <c>mcp</c>, <c>servers</c> and server names match ignoring case, and the
-/// validated temporary file replaces the target atomically. An existing definition is never edited in place, and
-/// <c>.mcp.json</c> is only read.
+///     <c>mcp.servers</c> in the CodeNinja settings files (<c>codeninja mcp</c> and <c>/mcp</c>): lists the servers in
+///     effect, and adds or removes one whole definition in one file under the rules of <c>/config</c>: the target is
+///     validated first, every other key is kept, <c>mcp</c>, <c>servers</c> and server names match ignoring case, and the
+///     validated temporary file replaces the target atomically. An existing definition is never edited in place, and
+///     <c>.mcp.json</c> is only read.
 /// </summary>
 public sealed partial class SettingsEditor
 {
@@ -31,9 +31,9 @@ public sealed partial class SettingsEditor
     private string ProjectMcpPath => Path.Combine(_projectRoot, ".mcp.json");
 
     /// <summary>
-    /// The MCP servers the next start configures (the user, project and local files merged, then <c>.mcp.json</c> over
-    /// them, as <see cref="SettingsLoader.Load"/> does), sorted by name. The loader's warning for each <c>.mcp.json</c>
-    /// server it skips for an unknown key goes to <paramref name="warnings"/>, as at a session start.
+    ///     The MCP servers the next start configures (the user, project and local files merged, then <c>.mcp.json</c> over
+    ///     them, as <see cref="SettingsLoader.Load" /> does), sorted by name. The loader's warning for each <c>.mcp.json</c>
+    ///     server it skips for an unknown key goes to <paramref name="warnings" />, as at a session start.
     /// </summary>
     /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
     public IReadOnlyList<McpServerEntry> McpServers(TextWriter? warnings = null)
@@ -43,11 +43,13 @@ public sealed partial class SettingsEditor
         var entries = new List<McpServerEntry>();
         foreach (var (name, definition) in mcp?.Servers ?? Enumerable.Empty<KeyValuePair<string, McpServerSettings>>())
         {
-            string source = native.Contains(name) ? ProjectMcpSource
+            var source = native.Contains(name) ? ProjectMcpSource
                 : layers.LastOrDefault(layer => Defines(layer.Settings.Mcp, name)) is { } layer ? LayerLabel(layer.Kind)
                 : "default";
+
             entries.Add(new McpServerEntry(name, definition, source));
         }
+
         return entries
             .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(entry => entry.Name, StringComparer.Ordinal)
@@ -55,67 +57,75 @@ public sealed partial class SettingsEditor
     }
 
     /// <summary>
-    /// Adds <paramref name="definition"/> as <c>mcp.servers.&lt;name&gt;</c> in the file of <paramref name="target"/>,
-    /// creating the file and its folder when missing. It writes <c>type</c>, <c>command</c>, <c>args</c>, <c>env</c>,
-    /// <c>url</c> and <c>headers</c>, those that are set and non-empty.
+    ///     Adds <paramref name="definition" /> as <c>mcp.servers.&lt;name&gt;</c> in the file of <paramref name="target" />,
+    ///     creating the file and its folder when missing. It writes <c>type</c>, <c>command</c>, <c>args</c>, <c>env</c>,
+    ///     <c>url</c> and <c>headers</c>, those that are set and non-empty.
     /// </summary>
-    /// <exception cref="SettingsEditException">The file already defines the name (ignoring case), or it cannot be read,
-    /// validated or written; the file is unchanged.</exception>
+    /// <exception cref="SettingsEditException">
+    ///     The file already defines the name (ignoring case), or it cannot be read,
+    ///     validated or written; the file is unchanged.
+    /// </exception>
     public McpServerChange AddMcpServer(SettingsLayer target, string name, McpServerSettings definition)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(definition);
-        string subject = DisplayText.Safe(name);
-        string path = TargetPath("add", subject, target);
-        string text = Edit("add", subject, path, root =>
+        var subject = DisplayText.Safe(name);
+        var path = TargetPath("add", subject, target);
+        var text = Edit("add", subject, path, root =>
         {
             var servers = ChildObject(ChildObject(root, "mcp", subject), "servers", subject);
+
             if (Matches(servers, name).Any())
-            {
                 throw new SettingsEditException(
                     $"cannot add {subject}: already defined in {DisplayText.Safe(path)}; remove it first");
-            }
+
             servers[name] = ServerNode(definition);
         });
-        Write("add", subject, path, text, check: null);
-        return McpChange(target, name, path, removed: false);
+
+        Write("add", subject, path, text, null);
+
+        return McpChange(target, name, path, false);
     }
 
     /// <summary>
-    /// Removes <c>mcp.servers.&lt;name&gt;</c>, matched ignoring case, from the file of <paramref name="target"/>, then
-    /// <c>servers</c> and <c>mcp</c> when that leaves them empty.
+    ///     Removes <c>mcp.servers.&lt;name&gt;</c>, matched ignoring case, from the file of <paramref name="target" />, then
+    ///     <c>servers</c> and <c>mcp</c> when that leaves them empty.
     /// </summary>
-    /// <exception cref="SettingsEditException">The file does not define the name (the message adds each other file that
-    /// does), or it cannot be read, validated or written; the file is unchanged.</exception>
+    /// <exception cref="SettingsEditException">
+    ///     The file does not define the name (the message adds each other file that
+    ///     does), or it cannot be read, validated or written; the file is unchanged.
+    /// </exception>
     public McpServerChange RemoveMcpServer(SettingsLayer target, string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        string subject = DisplayText.Safe(name);
-        string path = TargetPath("remove", subject, target);
-        if (!File.Exists(path))
-        {
-            throw NotDefined(target, name, path);
-        }
+        var subject = DisplayText.Safe(name);
+        var path = TargetPath("remove", subject, target);
 
-        string text = Edit("remove", subject, path, root =>
+        if (!File.Exists(path)) throw NotDefined(target, name, path);
+
+        var text = Edit("remove", subject, path, root =>
         {
             if (!RemoveValue(root, ["mcp", "servers", name])) throw NotDefined(target, name, path);
         });
-        Write("remove", subject, path, text, check: null);
-        return McpChange(target, name, path, removed: true);
+
+        Write("remove", subject, path, text, null);
+
+        return McpChange(target, name, path, true);
     }
 
-    /// <summary>The object named <paramref name="name"/> (ignoring case, the last of repeated names), created when missing.</summary>
+    /// <summary>The object named <paramref name="name" /> (ignoring case, the last of repeated names), created when missing.</summary>
     private static JsonObject ChildObject(JsonObject parent, string name, string subject)
     {
         if (LastMatch(parent, name) is not { } existing)
         {
             var created = new JsonObject();
             parent[name] = created;
+
             return created;
         }
+
         return parent[existing] as JsonObject
-            ?? throw new SettingsEditException($"cannot add {subject}: '{DisplayText.Safe(existing)}' is not an object");
+               ?? throw new SettingsEditException($"cannot add {subject}: '{DisplayText.Safe(existing)}' is not an object");
     }
 
     private static JsonObject ServerNode(McpServerSettings definition)
@@ -126,6 +136,7 @@ public sealed partial class SettingsEditor
         if (definition.Env is { Count: > 0 } env) node["env"] = StringMap(env);
         if (definition.Url is { } url) node["url"] = url;
         if (definition.Headers is { Count: > 0 } headers) node["headers"] = StringMap(headers);
+
         return node;
     }
 
@@ -133,17 +144,21 @@ public sealed partial class SettingsEditor
     {
         var map = new JsonObject();
         foreach (var (key, value) in values) map[key] = value;
+
         return map;
     }
 
     private SettingsEditException NotDefined(SettingsLayer target, string name, string path)
     {
-        string others = string.Concat(FilesDefining(name, except: target).Select(other => $"; defined in {DisplayText.Safe(other)}"));
-        return new($"cannot remove {DisplayText.Safe(name)}: not defined in {DisplayText.Safe(path)}{others}");
+        var others = string.Concat(FilesDefining(name, target).Select(other => $"; defined in {DisplayText.Safe(other)}"));
+
+        return new SettingsEditException($"cannot remove {DisplayText.Safe(name)}: not defined in {DisplayText.Safe(path)}{others}");
     }
 
-    /// <summary>Every settings file but <paramref name="except"/>'s, then <c>.mcp.json</c>, that defines the name; none
-    /// when a file cannot be read.</summary>
+    /// <summary>
+    ///     Every settings file but <paramref name="except" />'s, then <c>.mcp.json</c>, that defines the name; none
+    ///     when a file cannot be read.
+    /// </summary>
     private IReadOnlyList<string> FilesDefining(string name, SettingsLayer except)
     {
         try
@@ -152,8 +167,10 @@ public sealed partial class SettingsEditor
                 .Where(layer => layer.Kind != except && Defines(layer.Settings.Mcp, name))
                 .Select(layer => layer.Path)
                 .ToList();
+
             var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
             if (native.Contains(name) || skipped.Contains(name)) paths.Add(ProjectMcpPath);
+
             return paths;
         }
         catch (SettingsEditException)
@@ -163,22 +180,24 @@ public sealed partial class SettingsEditor
     }
 
     /// <summary>
-    /// The saved change, with what decides <paramref name="name"/> at the next start instead of the target: a valid
-    /// <c>.mcp.json</c> definition, or <c>.mcp.json</c> skipping its own server of that name; else the highest layer
-    /// that still defines it, above <paramref name="target"/> after an add and any other layer after a remove. Neither is
-    /// named when a file cannot be read, since the change itself is saved by then.
+    ///     The saved change, with what decides <paramref name="name" /> at the next start instead of the target: a valid
+    ///     <c>.mcp.json</c> definition, or <c>.mcp.json</c> skipping its own server of that name; else the highest layer
+    ///     that still defines it, above <paramref name="target" /> after an add and any other layer after a remove. Neither is
+    ///     named when a file cannot be read, since the change itself is saved by then.
     /// </summary>
     private McpServerChange McpChange(SettingsLayer target, string name, string path, bool removed)
     {
         try
         {
             var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
+
             if (native.Contains(name)) return new McpServerChange(name, path, ProjectMcpPath);
             if (skipped.Contains(name)) return new McpServerChange(name, path, null, ProjectMcpPath);
-            string? overriddenBy = ReadLayers()
+            var overriddenBy = ReadLayers()
                 .Where(layer => (removed ? layer.Kind != target : layer.Kind > target) && Defines(layer.Settings.Mcp, name))
                 .Select(layer => layer.Path)
                 .LastOrDefault();
+
             return new McpServerChange(name, path, overriddenBy);
         }
         catch (SettingsEditException)
@@ -187,15 +206,17 @@ public sealed partial class SettingsEditor
         }
     }
 
-    /// <summary><see cref="SettingsLoader.ApplyProjectMcpFile"/> for this project, its skip warnings written to
-    /// <paramref name="warnings"/>.</summary>
+    /// <summary>
+    ///     <see cref="SettingsLoader.ApplyProjectMcpFile" /> for this project, its skip warnings written to
+    ///     <paramref name="warnings" />.
+    /// </summary>
     /// <exception cref="SettingsEditException"><c>.mcp.json</c> cannot be read or fails validation.</exception>
     private (McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped) ApplyProjectMcp(
         McpSettings? layered, TextWriter warnings)
     {
         try
         {
-            return SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings, diagnostics: null);
+            return SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings, null);
         }
         catch (SettingsValidationException ex)
         {
@@ -208,8 +229,13 @@ public sealed partial class SettingsEditor
         }
     }
 
-    private static bool Defines(McpSettings? mcp, string name) =>
-        mcp?.Servers?.Keys.Any(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) == true;
+    private static bool Defines(McpSettings? mcp, string name)
+    {
+        return mcp?.Servers?.Keys.Any(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) == true;
+    }
 
-    private static string LayerLabel(SettingsLayer layer) => layer.ToString().ToLowerInvariant();
+    private static string LayerLabel(SettingsLayer layer)
+    {
+        return layer.ToString().ToLowerInvariant();
+    }
 }

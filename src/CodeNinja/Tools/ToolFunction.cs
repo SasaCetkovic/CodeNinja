@@ -6,9 +6,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-/// A built-in tool exposed to the model as an <see cref="AIFunction"/> (AD-7).
-/// Carries a canonical (recursively key-sorted) JSON schema and <c>cn.access</c> metadata.
-/// Argument validation is not done here: the choke point validates before invoking.
+///     A built-in tool exposed to the model as an <see cref="AIFunction" /> (AD-7).
+///     Carries a canonical (recursively key-sorted) JSON schema and <c>cn.access</c> metadata.
+///     Argument validation is not done here: the choke point validates before invoking.
 /// </summary>
 public sealed class ToolFunction : AIFunction
 {
@@ -16,7 +16,6 @@ public sealed class ToolFunction : AIFunction
     public const string PathArgsKey = "cn.pathArgs";
 
     private readonly Func<AIFunctionArguments, CancellationToken, Task<string>> _handler;
-    private readonly IReadOnlyDictionary<string, object?> _additionalProperties;
 
     public ToolFunction(
         string name,
@@ -40,29 +39,15 @@ public sealed class ToolFunction : AIFunction
         PreserveSuccessfulResult = preserveSuccessfulResult;
         InvocationCompleted = invocationCompleted;
         var properties = new Dictionary<string, object?> { [AccessKey] = access };
-        if (pathArgs is { Count: > 0 })
-        {
-            properties[PathArgsKey] = pathArgs.ToArray();
-        }
-        _additionalProperties = properties;
-    }
-
-    /// <summary>
-    /// The tool's <c>cn.access</c> (<c>read</c>, <c>write</c> or <c>exec</c>); a tool without it is treated as <c>exec</c>.
-    /// </summary>
-    public static string ToolAccess(AIFunction function)
-    {
-        ArgumentNullException.ThrowIfNull(function);
-        return function.AdditionalProperties.TryGetValue(AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
-            ? access
-            : "exec";
+        if (pathArgs is { Count: > 0 }) properties[PathArgsKey] = pathArgs.ToArray();
+        AdditionalProperties = properties;
     }
 
     public override string Name { get; }
 
     /// <summary>
-    /// True when the tool enforces its own timeout (e.g. <c>Bash</c>), so the invoker skips the generic <c>tools.timeoutSeconds</c> limit.
-    /// Deliberately not in <see cref="AdditionalProperties"/>.
+    ///     True when the tool enforces its own timeout (e.g. <c>Bash</c>), so the invoker skips the generic <c>tools.timeoutSeconds</c> limit.
+    ///     Deliberately not in <see cref="AdditionalProperties" />.
     /// </summary>
     public bool ManagesOwnTimeout { get; }
 
@@ -76,7 +61,19 @@ public sealed class ToolFunction : AIFunction
 
     public override JsonElement JsonSchema { get; }
 
-    public override IReadOnlyDictionary<string, object?> AdditionalProperties => _additionalProperties;
+    public override IReadOnlyDictionary<string, object?> AdditionalProperties { get; }
+
+    /// <summary>
+    ///     The tool's <c>cn.access</c> (<c>read</c>, <c>write</c> or <c>exec</c>); a tool without it is treated as <c>exec</c>.
+    /// </summary>
+    public static string ToolAccess(AIFunction function)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+
+        return function.AdditionalProperties.TryGetValue(AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
+            ? access
+            : "exec";
+    }
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
@@ -84,11 +81,12 @@ public sealed class ToolFunction : AIFunction
     }
 
     /// <summary>
-    /// Parses schema JSON and rebuilds every object with its keys ordered ordinally (recursively); array order is kept.
+    ///     Parses schema JSON and rebuilds every object with its keys ordered ordinally (recursively); array order is kept.
     /// </summary>
     public static JsonElement Canonicalize(string schemaJson)
     {
         var node = JsonNode.Parse(schemaJson);
+
         return JsonSerializer.SerializeToElement(SortKeys(node));
     }
 
@@ -98,17 +96,13 @@ public sealed class ToolFunction : AIFunction
         {
             case JsonObject obj:
                 var sorted = new JsonObject();
-                foreach (var kvp in obj.OrderBy(p => p.Key, StringComparer.Ordinal).ToList())
-                {
-                    sorted[kvp.Key] = SortKeys(kvp.Value?.DeepClone());
-                }
+                foreach (var kvp in obj.OrderBy(p => p.Key, StringComparer.Ordinal).ToList()) sorted[kvp.Key] = SortKeys(kvp.Value?.DeepClone());
+
                 return sorted;
             case JsonArray arr:
                 var copy = new JsonArray();
-                foreach (var item in arr)
-                {
-                    copy.Add(SortKeys(item?.DeepClone()));
-                }
+                foreach (var item in arr) copy.Add(SortKeys(item?.DeepClone()));
+
                 return copy;
             default:
                 return node?.DeepClone();
@@ -117,16 +111,13 @@ public sealed class ToolFunction : AIFunction
 }
 
 /// <summary>
-/// Small argument readers tolerant of <see cref="JsonElement"/> values (from the wire) and plain CLR values (from tests).
+///     Small argument readers tolerant of <see cref="JsonElement" /> values (from the wire) and plain CLR values (from tests).
 /// </summary>
 public static class ToolArgs
 {
     public static string? GetString(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null)
-        {
-            return null;
-        }
+        if (!args.TryGetValue(name, out var value) || value is null) return null;
 
         return value switch
         {
@@ -141,10 +132,7 @@ public static class ToolArgs
 
     public static int? GetInt(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null)
-        {
-            return null;
-        }
+        if (!args.TryGetValue(name, out var value) || value is null) return null;
 
         switch (value)
         {
@@ -155,11 +143,12 @@ public static class ToolArgs
             case double d:
                 return (int)Math.Clamp(d, int.MinValue, int.MaxValue);
             case JsonElement { ValueKind: JsonValueKind.Number } je:
-                if (je.TryGetInt32(out int n)) return n;
+                if (je.TryGetInt32(out var n)) return n;
+
                 return (int)Math.Clamp(je.GetDouble(), int.MinValue, int.MaxValue);
-            case JsonElement { ValueKind: JsonValueKind.String } js when int.TryParse(js.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int p):
+            case JsonElement { ValueKind: JsonValueKind.String } js when int.TryParse(js.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var p):
                 return p;
-            case string s when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ps):
+            case string s when int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ps):
                 return ps;
             default:
                 return null;
@@ -168,17 +157,14 @@ public static class ToolArgs
 
     public static bool? GetBool(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null)
-        {
-            return null;
-        }
+        if (!args.TryGetValue(name, out var value) || value is null) return null;
 
         return value switch
         {
             bool b => b,
             JsonElement { ValueKind: JsonValueKind.True } => true,
             JsonElement { ValueKind: JsonValueKind.False } => false,
-            string s when bool.TryParse(s, out bool pb) => pb,
+            string s when bool.TryParse(s, out var pb) => pb,
             _ => null
         };
     }

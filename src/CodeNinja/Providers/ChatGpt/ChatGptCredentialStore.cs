@@ -1,19 +1,22 @@
 using System.Globalization;
+using System.Security;
 using System.Text.Json;
 using CodeNinja.Config;
 
 namespace CodeNinja.Providers.ChatGpt;
 
-/// <summary>What <see cref="ChatGptCredentialStore.Load"/> found: credentials, or none with an optional warning.</summary>
+/// <summary>What <see cref="ChatGptCredentialStore.Load" /> found: credentials, or none with an optional warning.</summary>
 public sealed record ChatGptStoreLoad(ChatGptCredentials? Credentials, string? Warning)
 {
-    public override string ToString() =>
-        $"ChatGptStoreLoad {{ Credentials = {Credentials?.ToString() ?? "null"}, Warning = {Warning} }}";
+    public override string ToString()
+    {
+        return $"ChatGptStoreLoad {{ Credentials = {Credentials?.ToString() ?? "null"}, Warning = {Warning} }}";
+    }
 }
 
 /// <summary>
-/// A credentials file that cannot be written or deleted, or a lock that cannot be taken; the message names the path and
-/// the reason. <see cref="LockBusy"/> marks a lock another process held for the whole wait.
+///     A credentials file that cannot be written or deleted, or a lock that cannot be taken; the message names the path and
+///     the reason. <see cref="LockBusy" /> marks a lock another process held for the whole wait.
 /// </summary>
 public sealed class ChatGptStoreException(string message, Exception? inner = null, bool lockBusy = false)
     : Exception(message, inner)
@@ -22,12 +25,16 @@ public sealed class ChatGptStoreException(string message, Exception? inner = nul
 }
 
 /// <summary>
-/// CodeNinja's own ChatGPT credentials file, <c>$XDG_STATE_HOME/codeninja/auth.json</c> (see
-/// <see cref="AuthPaths.CodeNinjaAuthFile"/>): <c>{"chatgpt":{"idToken","accessToken","refreshToken","accountId",
-/// "expiresAt","lastRefresh"}}</c>, UTF-8 without a BOM, times in ISO 8601 UTC. Each write goes to a temp file created
-/// with mode 0600 in the same folder and then replaces the file in one rename. A missing state folder is created with
-/// mode 0700; an existing folder's mode is never changed. A sibling <c>auth.json.lock</c> serializes refreshes across
-/// processes.
+///     CodeNinja's own ChatGPT credentials file, <c>$XDG_STATE_HOME/codeninja/auth.json</c> (see
+///     <see cref="AuthPaths.CodeNinjaAuthFile" />):
+///     <c>
+///         {"chatgpt":{"idToken","accessToken","refreshToken","accountId",
+///         "expiresAt","lastRefresh"}}
+///     </c>
+///     , UTF-8 without a BOM, times in ISO 8601 UTC. Each write goes to a temp file created
+///     with mode 0600 in the same folder and then replaces the file in one rename. A missing state folder is created with
+///     mode 0700; an existing folder's mode is never changed. A sibling <c>auth.json.lock</c> serializes refreshes across
+///     processes.
 /// </summary>
 public sealed class ChatGptCredentialStore
 {
@@ -51,8 +58,8 @@ public sealed class ChatGptCredentialStore
     public bool Exists => File.Exists(FilePath);
 
     /// <summary>
-    /// Reads the file. A missing file, or one without a <c>chatgpt</c> entry, is no sign-in. A file that cannot be read
-    /// or is corrupt is no sign-in plus a one-line <c>warning:</c> naming it; it is left in place.
+    ///     Reads the file. A missing file, or one without a <c>chatgpt</c> entry, is no sign-in. A file that cannot be read
+    ///     or is corrupt is no sign-in plus a one-line <c>warning:</c> naming it; it is left in place.
     /// </summary>
     public ChatGptStoreLoad Load()
     {
@@ -74,15 +81,10 @@ public sealed class ChatGptCredentialStore
         try
         {
             using var document = JsonDocument.Parse(bytes);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return new ChatGptStoreLoad(null, Warning("it is not a JSON object"));
-            }
 
-            if (!document.RootElement.TryGetProperty("chatgpt", out var entry) || entry.ValueKind == JsonValueKind.Null)
-            {
-                return new ChatGptStoreLoad(null, null);
-            }
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return new ChatGptStoreLoad(null, Warning("it is not a JSON object"));
+
+            if (!document.RootElement.TryGetProperty("chatgpt", out var entry) || entry.ValueKind == JsonValueKind.Null) return new ChatGptStoreLoad(null, null);
 
             return Parse(entry) is { } credentials
                 ? new ChatGptStoreLoad(credentials, null)
@@ -94,14 +96,14 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    /// <summary>Replaces the file with <paramref name="credentials"/> (mode 0600).</summary>
+    /// <summary>Replaces the file with <paramref name="credentials" /> (mode 0600).</summary>
     /// <exception cref="ChatGptStoreException">The folder or the file cannot be written.</exception>
     public void Save(ChatGptCredentials credentials)
     {
         ArgumentNullException.ThrowIfNull(credentials);
-        byte[] bytes = Serialize(credentials);
-        string directory = Path.GetDirectoryName(FilePath)!;
-        string temp = Path.Combine(directory, $".{Path.GetFileName(FilePath)}.{Guid.NewGuid():N}.tmp");
+        var bytes = Serialize(credentials);
+        var directory = Path.GetDirectoryName(FilePath)!;
+        var temp = Path.Combine(directory, $".{Path.GetFileName(FilePath)}.{Guid.NewGuid():N}.tmp");
         try
         {
             EnsureDirectory(directory);
@@ -109,20 +111,22 @@ public sealed class ChatGptCredentialStore
             {
                 Mode = FileMode.CreateNew,
                 Access = FileAccess.Write,
-                Share = FileShare.None,
+                Share = FileShare.None
             };
+
             if (!OperatingSystem.IsWindows()) options.UnixCreateMode = FileMode0600;
             using (var stream = new FileStream(temp, options))
             {
                 stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
+                stream.Flush(true);
             }
 
-            File.Move(temp, FilePath, overwrite: true);
+            File.Move(temp, FilePath, true);
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
             TryDelete(temp);
+
             throw new ChatGptStoreException($"cannot write {FilePath}: {ex.Message}", ex);
         }
     }
@@ -143,17 +147,18 @@ public sealed class ChatGptCredentialStore
         }
 
         TryDelete(LockPath);
+
         return existed;
     }
 
     /// <summary>
-    /// Takes the exclusive refresh lock (an advisory lock on <c>auth.json.lock</c>, created with mode 0600), retrying
-    /// until it is free, <paramref name="timeout"/> passes or the token is cancelled. Dispose the result to release it.
+    ///     Takes the exclusive refresh lock (an advisory lock on <c>auth.json.lock</c>, created with mode 0600), retrying
+    ///     until it is free, <paramref name="timeout" /> passes or the token is cancelled. Dispose the result to release it.
     /// </summary>
     /// <exception cref="ChatGptStoreException">The lock could not be taken in time, or the lock file cannot be created.</exception>
     public async Task<IDisposable> AcquireLockAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        DateTime deadline = DateTime.UtcNow + timeout;
+        var deadline = DateTime.UtcNow + timeout;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -164,20 +169,20 @@ public sealed class ChatGptCredentialStore
                 {
                     Mode = FileMode.OpenOrCreate,
                     Access = FileAccess.ReadWrite,
-                    Share = FileShare.None,
+                    Share = FileShare.None
                 };
+
                 if (!OperatingSystem.IsWindows()) options.UnixCreateMode = FileMode0600;
+
                 return new FileStream(LockPath, options);
             }
             catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException
-                                         and not PathTooLongException)
+                                             and not PathTooLongException)
             {
                 // Another process (or another sign-in in this one) holds the lock.
                 if (DateTime.UtcNow >= deadline)
-                {
                     throw new ChatGptStoreException($"cannot lock {LockPath}: another CodeNinja process holds it", ex,
-                        lockBusy: true);
-                }
+                        true);
             }
             catch (Exception ex) when (IsFileSystemFailure(ex))
             {
@@ -188,22 +193,23 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    private string Warning(string reason) =>
-        $"warning: ignoring the ChatGPT sign-in in {FilePath}: {reason}";
+    private string Warning(string reason)
+    {
+        return $"warning: ignoring the ChatGPT sign-in in {FilePath}: {reason}";
+    }
 
     private static ChatGptCredentials? Parse(JsonElement entry)
     {
         if (entry.ValueKind != JsonValueKind.Object) return null;
-        string? accessToken = ChatGptJwt.NonBlankString(entry, "accessToken");
-        string? refreshToken = ChatGptJwt.NonBlankString(entry, "refreshToken");
+        var accessToken = ChatGptJwt.NonBlankString(entry, "accessToken");
+        var refreshToken = ChatGptJwt.NonBlankString(entry, "refreshToken");
+
         if (accessToken is null || refreshToken is null) return null;
-        if (!TryReadOptionalString(entry, "idToken", out string? idToken)
-            || !TryReadOptionalString(entry, "accountId", out string? accountId)
+        if (!TryReadOptionalString(entry, "idToken", out var idToken)
+            || !TryReadOptionalString(entry, "accountId", out var accountId)
             || !TryReadTime(entry, "expiresAt", out var expiresAt)
             || !TryReadTime(entry, "lastRefresh", out var lastRefresh))
-        {
             return null;
-        }
 
         return new ChatGptCredentials(idToken ?? string.Empty, accessToken, refreshToken,
             string.IsNullOrWhiteSpace(accountId) ? null : accountId, expiresAt, lastRefresh);
@@ -212,24 +218,26 @@ public sealed class ChatGptCredentialStore
     private static bool TryReadOptionalString(JsonElement entry, string name, out string? value)
     {
         value = null;
+
         if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null) return true;
         if (element.ValueKind != JsonValueKind.String) return false;
         value = element.GetString();
+
         return true;
     }
 
     private static bool TryReadTime(JsonElement entry, string name, out DateTimeOffset? value)
     {
         value = null;
+
         if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null) return true;
         if (element.ValueKind != JsonValueKind.String) return false;
         if (!DateTimeOffset.TryParse(element.GetString(), CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
-        {
             return false;
-        }
 
         value = parsed.ToUniversalTime();
+
         return true;
     }
 
@@ -251,6 +259,7 @@ public sealed class ChatGptCredentialStore
         }
 
         buffer.WriteByte((byte)'\n');
+
         return buffer.ToArray();
     }
 
@@ -261,8 +270,8 @@ public sealed class ChatGptCredentialStore
     }
 
     /// <summary>
-    /// Creates each missing folder of <paramref name="directory"/>, outermost first, with mode 0700 (the XDG rule for
-    /// state folders); existing folders are left as they are.
+    ///     Creates each missing folder of <paramref name="directory" />, outermost first, with mode 0700 (the XDG rule for
+    ///     state folders); existing folders are left as they are.
     /// </summary>
     private static void EnsureDirectory(string directory)
     {
@@ -270,21 +279,20 @@ public sealed class ChatGptCredentialStore
         if (OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(directory);
+
             return;
         }
 
         var missing = new Stack<string>();
-        for (string? current = Path.GetFullPath(directory); current is not null && !Directory.Exists(current);
+        for (var current = Path.GetFullPath(directory);
+             current is not null && !Directory.Exists(current);
              current = Path.GetDirectoryName(current))
-        {
             missing.Push(current);
-        }
 
-        while (missing.TryPop(out string? folder))
-        {
+        while (missing.TryPop(out var folder))
+
             // Directory.CreateDirectory(path, mode) gives only the last folder the mode, so each is created on its own.
             Directory.CreateDirectory(folder, FolderMode0700);
-        }
     }
 
     private static void TryDelete(string path)
@@ -298,6 +306,8 @@ public sealed class ChatGptCredentialStore
         }
     }
 
-    private static bool IsFileSystemFailure(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException;
+    private static bool IsFileSystemFailure(Exception ex)
+    {
+        return ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
+    }
 }

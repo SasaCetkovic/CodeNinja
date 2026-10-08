@@ -1,30 +1,32 @@
+using System.Text;
 using CodeNinja.Config;
 
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// Ctrl+G and the REPL's editor launch: <see cref="EditText"/> is the line editor's editor hook, and
-/// <see cref="RunEditor"/> wraps <see cref="ExternalEditor.Edit"/> in the turn's Ctrl+C handling for Ctrl+G and
-/// <c>/handoff</c>.
+///     Ctrl+G and the REPL's editor launch: <see cref="EditText" /> is the line editor's editor hook, and
+///     <see cref="RunEditor" /> wraps <see cref="ExternalEditor.Edit" /> in the turn's Ctrl+C handling for Ctrl+G and
+///     <c>/handoff</c>.
 /// </summary>
 public partial class Repl
 {
     /// <summary>
-    /// Ctrl+G: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode 0600) in the
-    /// temp folder holding <paramref name="initial"/>, the text typed so far, and returns the saved text, trimmed, as the
-    /// line. Returns null, so the typed text stays, for no editor, an editor that fails or cannot start (one stderr
-    /// line), a Ctrl+C while it runs, and an empty file. The file is deleted on every path.
+    ///     Ctrl+G: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode 0600) in the
+    ///     temp folder holding <paramref name="initial" />, the text typed so far, and returns the saved text, trimmed, as the
+    ///     line. Returns null, so the typed text stays, for no editor, an editor that fails or cannot start (one stderr
+    ///     line), a Ctrl+C while it runs, and an empty file. The file is deleted on every path.
     /// </summary>
     private string? EditText(string initial)
     {
-        string? editor = ExternalEditor.Resolve();
+        var editor = ExternalEditor.Resolve();
         if (editor is null)
         {
             _terminal.WriteLine("Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+
             return null;
         }
 
-        string path = Path.Combine(Path.GetTempPath(), $"codeninja-prompt-{Guid.NewGuid()}.md");
+        var path = Path.Combine(Path.GetTempPath(), $"codeninja-prompt-{Guid.NewGuid()}.md");
         try
         {
             try
@@ -32,35 +34,37 @@ public partial class Repl
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
                 if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
                 using var created = new FileStream(path, options);
-                using var writer = new StreamWriter(created, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                using var writer = new StreamWriter(created, new UTF8Encoding(false));
                 writer.Write(initial);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _terminal.WriteError(DisplayText.Safe($"cannot create '{path}': {ex.Message}"));
+
                 return null;
             }
 
-            if (RunEditor(editor, path) != EditorOutcome.Saved)
-            {
-                return null;
-            }
+            if (RunEditor(editor, path) != EditorOutcome.Saved) return null;
 
             string text;
             try
             {
-                text = File.ReadAllText(path, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)).Trim();
+                text = File.ReadAllText(path, new UTF8Encoding(false)).Trim();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _terminal.WriteError(DisplayText.Safe($"cannot read '{path}': {ex.Message}"));
+
                 return null;
             }
+
             if (text.Length == 0)
             {
                 _terminal.WriteLine("Nothing sent: the edited prompt is empty.");
+
                 return null;
             }
+
             return text;
         }
         finally
@@ -77,8 +81,8 @@ public partial class Repl
     }
 
     /// <summary>
-    /// Runs <paramref name="editor"/> on <paramref name="path"/> through <see cref="ExternalEditor.Edit"/>. A Ctrl+C while
-    /// it runs is <see cref="EditorOutcome.Cancelled"/>, as it would cancel a turn, instead of exiting CodeNinja.
+    ///     Runs <paramref name="editor" /> on <paramref name="path" /> through <see cref="ExternalEditor.Edit" />. A Ctrl+C while
+    ///     it runs is <see cref="EditorOutcome.Cancelled" />, as it would cancel a turn, instead of exiting CodeNinja.
     /// </summary>
     private EditorOutcome RunEditor(string editor, string path)
     {

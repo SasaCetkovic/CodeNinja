@@ -8,30 +8,35 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
 
-/// <summary>One model shell call (<c>Bash</c> or <c>PowerShell</c>) of a transcript: its command, its outcome
-/// (<c>exit code N</c>, or the result's first line when it has no exit code line) and its output without the outcome
-/// line.</summary>
+/// <summary>
+///     One model shell call (<c>Bash</c> or <c>PowerShell</c>) of a transcript: its command, its outcome
+///     (<c>exit code N</c>, or the result's first line when it has no exit code line) and its output without the outcome
+///     line.
+/// </summary>
 public sealed record HandoffCommand(string Command, string Outcome, string Output);
 
 /// <summary>
-/// The facts of a handoff the harness takes from a transcript (FR27): the original task, every model shell call,
-/// the latest one that ran a test command (null when none did; a call that was blocked or not executed did not run)
-/// and the active plan's project-relative path (null when there is none).
+///     The facts of a handoff the harness takes from a transcript (FR27): the original task, every model shell call,
+///     the latest one that ran a test command (null when none did; a call that was blocked or not executed did not run)
+///     and the active plan's project-relative path (null when there is none).
 /// </summary>
-public sealed record HandoffFacts(string OriginalTask, IReadOnlyList<HandoffCommand> Commands, HandoffCommand? LatestTest,
+public sealed record HandoffFacts(
+    string OriginalTask,
+    IReadOnlyList<HandoffCommand> Commands,
+    HandoffCommand? LatestTest,
     string? ActivePlan);
 
 /// <summary>
-/// The pure parts of <c>/handoff</c> (FR27): the facts taken from a transcript, the test-command match, the file name,
-/// the file text, the <c>&lt;cn-context kind="handoff"&gt;</c> block and the notes prompt. Nothing here reads the disk
-/// except through the spill reader it is given, and nothing writes but <see cref="WriteNew"/>.
+///     The pure parts of <c>/handoff</c> (FR27): the facts taken from a transcript, the test-command match, the file name,
+///     the file text, the <c>&lt;cn-context kind="handoff"&gt;</c> block and the notes prompt. Nothing here reads the disk
+///     except through the spill reader it is given, and nothing writes but <see cref="WriteNew" />.
 /// </summary>
 public static class Handoff
 {
     /// <summary>The folder handoff files are written to, relative to the project root.</summary>
     public const string Folder = ".agents/handoffs";
 
-    /// <summary>Lines of the latest test output the file keeps, at most <see cref="TailChars"/> characters.</summary>
+    /// <summary>Lines of the latest test output the file keeps, at most <see cref="TailChars" /> characters.</summary>
     public const int TailLines = 40;
 
     public const int TailChars = 4000;
@@ -62,8 +67,8 @@ public static class Handoff
         "Continue the original task from the handoff above. When it is done, give your final answer.";
 
     /// <summary>
-    /// The missing-notes reason when the context is too full for the notes request: it was skipped, or the provider
-    /// rejected it as too long.
+    ///     The missing-notes reason when the context is too full for the notes request: it was skipped, or the provider
+    ///     rejected it as too long.
     /// </summary>
     public const string NotesTooFull = "the context is too full for the model to write them";
 
@@ -81,7 +86,7 @@ public static class Handoff
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// The facts of <paramref name="transcript"/>.
+    ///     The facts of <paramref name="transcript" />.
     /// </summary>
     /// <param name="projectRoot">The project root the active plan's path is made relative to.</param>
     /// <param name="testCommands">The <c>handoff.testCommands</c> entries.</param>
@@ -96,70 +101,60 @@ public static class Handoff
 
         var results = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var message in transcript.Where(m => m.Role == ChatRole.Tool))
-        {
-            foreach (var result in message.Contents.OfType<FunctionResultContent>())
-            {
-                results[result.CallId] = ProtocolClientSupport.ToolResultText(result);
-            }
-        }
+        foreach (var result in message.Contents.OfType<FunctionResultContent>())
+            results[result.CallId] = ProtocolClientSupport.ToolResultText(result);
 
         var commands = new List<HandoffCommand>();
         HandoffCommand? latestTest = null;
         string? activePlan = null;
         foreach (var message in transcript.Where(m => m.Role == ChatRole.Assistant))
+        foreach (var call in message.Contents.OfType<FunctionCallContent>())
         {
-            foreach (var call in message.Contents.OfType<FunctionCallContent>())
+            var result = results.GetValueOrDefault(call.CallId) ?? string.Empty;
+            var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
+            switch (call.Name)
             {
-                string result = results.GetValueOrDefault(call.CallId) ?? string.Empty;
-                var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
-                switch (call.Name)
-                {
-                    case BashTool.Name or PowerShellTool.Name:
-                        string command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
-                        var ran = Command(command, result, readSpill);
-                        commands.Add(ran);
-                        if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry)))
-                        {
-                            latestTest = ran;
-                        }
-                        break;
-                    case WriteTool.Name or EditTool.Name when Succeeded(result):
-                        activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
-                        break;
-                    case DeleteTool.Name when Succeeded(result):
-                        if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan) activePlan = null;
-                        break;
-                }
+                case BashTool.Name or PowerShellTool.Name:
+                    var command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
+                    var ran = Command(command, result, readSpill);
+                    commands.Add(ran);
+                    if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry))) latestTest = ran;
+
+                    break;
+                case WriteTool.Name or EditTool.Name when Succeeded(result):
+                    activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
+
+                    break;
+                case DeleteTool.Name when Succeeded(result):
+                    if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan) activePlan = null;
+
+                    break;
             }
         }
 
         var first = transcript.FirstOrDefault(m => m.Role == ChatRole.User);
+
         return new HandoffFacts(first is null ? string.Empty : OriginalTask(first.Text), commands, latestTest, activePlan);
     }
 
     /// <summary>
-    /// The original task in a first user message's text: the prompt after its leading <c>&lt;cn-context …&gt;</c>
-    /// blocks, or, when one of them is a <c>handoff</c> block, the text under its <c>## Original task</c> heading, so a
-    /// chain of handoffs keeps the first task.
+    ///     The original task in a first user message's text: the prompt after its leading <c>&lt;cn-context …&gt;</c>
+    ///     blocks, or, when one of them is a <c>handoff</c> block, the text under its <c>## Original task</c> heading, so a
+    ///     chain of handoffs keeps the first task.
     /// </summary>
     public static string OriginalTask(string userText)
     {
         ArgumentNullException.ThrowIfNull(userText);
-        string rest = userText;
+        var rest = userText;
         string? chained = null;
         while (rest.StartsWith(ContextOpen, StringComparison.Ordinal))
         {
-            int close = rest.IndexOf(ContextClose, StringComparison.Ordinal);
-            if (close < 0)
-            {
-                break;
-            }
+            var close = rest.IndexOf(ContextClose, StringComparison.Ordinal);
 
-            string block = rest[..close];
-            if (chained == null && block.StartsWith(HandoffBlockOpen, StringComparison.Ordinal))
-            {
-                chained = OriginalTaskSection(block[HandoffBlockOpen.Length..]);
-            }
+            if (close < 0) break;
+
+            var block = rest[..close];
+            if (chained == null && block.StartsWith(HandoffBlockOpen, StringComparison.Ordinal)) chained = OriginalTaskSection(block[HandoffBlockOpen.Length..]);
             rest = rest[(close + ContextClose.Length)..];
             if (rest.StartsWith('\n')) rest = rest[1..];
         }
@@ -169,63 +164,66 @@ public static class Handoff
     }
 
     /// <summary>
-    /// The text under <c>## Original task</c> in a handoff file's text, up to <c>## Files changed</c>, the heading
-    /// <see cref="Render"/> writes right after it (so a task holding another heading line is kept whole); null when the
-    /// heading is not there.
+    ///     The text under <c>## Original task</c> in a handoff file's text, up to <c>## Files changed</c>, the heading
+    ///     <see cref="Render" /> writes right after it (so a task holding another heading line is kept whole); null when the
+    ///     heading is not there.
     /// </summary>
     private static string? OriginalTaskSection(string text)
     {
-        string[] lines = text.Replace("\r\n", "\n").Split('\n');
-        int start = Array.FindIndex(lines, line => line.TrimEnd() == OriginalTaskHeading);
-        if (start < 0)
-        {
-            return null;
-        }
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var start = Array.FindIndex(lines, line => line.TrimEnd() == OriginalTaskHeading);
 
-        int end = Array.FindIndex(lines, start + 1, line => line.TrimEnd() == FilesChangedHeading);
+        if (start < 0) return null;
+
+        var end = Array.FindIndex(lines, start + 1, line => line.TrimEnd() == FilesChangedHeading);
+
         return string.Join('\n', lines[(start + 1)..(end < 0 ? lines.Length : end)]).Trim();
     }
 
-    /// <summary>Undoes <see cref="HookModels.EscapeContextTags"/>.</summary>
-    private static string Unescape(string text) => EscapedContextTag.Replace(text, m => "<" + m.Groups[1].Value + m.Groups[2].Value);
+    /// <summary>Undoes <see cref="HookModels.EscapeContextTags" />.</summary>
+    private static string Unescape(string text)
+    {
+        return EscapedContextTag.Replace(text, m => "<" + m.Groups[1].Value + m.Groups[2].Value);
+    }
 
     /// <summary>
-    /// Whether <paramref name="command"/> runs the test command <paramref name="entry"/>: the entry, trimmed, appears in it
-    /// with a word boundary on both sides, where a boundary is the start or end of the text, whitespace, or one of
-    /// <c>;&amp;|(){}</c>.
+    ///     Whether <paramref name="command" /> runs the test command <paramref name="entry" />: the entry, trimmed, appears in it
+    ///     with a word boundary on both sides, where a boundary is the start or end of the text, whitespace, or one of
+    ///     <c>;&amp;|(){}</c>.
     /// </summary>
     public static bool MatchesTestCommand(string command, string entry)
     {
         ArgumentNullException.ThrowIfNull(command);
         entry = entry?.Trim() ?? string.Empty;
-        if (entry.Length == 0)
-        {
-            return false;
-        }
 
-        for (int index = command.IndexOf(entry, StringComparison.Ordinal); index >= 0;
+        if (entry.Length == 0) return false;
+
+        for (var index = command.IndexOf(entry, StringComparison.Ordinal);
+             index >= 0;
              index = command.IndexOf(entry, index + 1, StringComparison.Ordinal))
         {
-            int after = index + entry.Length;
-            if ((index == 0 || IsBoundary(command[index - 1])) && (after == command.Length || IsBoundary(command[after])))
-            {
-                return true;
-            }
+            var after = index + entry.Length;
+
+            if ((index == 0 || IsBoundary(command[index - 1])) && (after == command.Length || IsBoundary(command[after]))) return true;
         }
+
         return false;
     }
 
-    private static bool IsBoundary(char c) => char.IsWhiteSpace(c) || c is ';' or '&' or '|' or '(' or ')' or '{' or '}';
+    private static bool IsBoundary(char c)
+    {
+        return char.IsWhiteSpace(c) || c is ';' or '&' or '|' or '(' or ')' or '{' or '}';
+    }
 
     /// <summary>
-    /// A shell call's outcome and output. A truncated result is read from its spill file when that file can be
-    /// read; otherwise its kept part is used. The outcome is <c>exit code N</c> from the output's last
-    /// <c>exit code: N</c> line, and the output is what precedes that line; without one, the outcome is the result's
-    /// first line and the output the rest.
+    ///     A shell call's outcome and output. A truncated result is read from its spill file when that file can be
+    ///     read; otherwise its kept part is used. The outcome is <c>exit code N</c> from the output's last
+    ///     <c>exit code: N</c> line, and the output is what precedes that line; without one, the outcome is the result's
+    ///     first line and the output the rest.
     /// </summary>
     private static HandoffCommand Command(string command, string result, Func<string, string?> readSpill)
     {
-        string text = result;
+        var text = result;
         if (TruncationMarker.Matches(result) is { Count: > 0 } markers)
         {
             var marker = markers[^1];
@@ -235,112 +233,113 @@ public static class Handoff
         if (ExitCodeLine.Matches(text) is { Count: > 0 } exits)
         {
             var exit = exits[^1];
+
             return new HandoffCommand(command, "exit code " + exit.Groups[1].Value, text[..exit.Index]);
         }
 
-        int newline = text.IndexOf('\n');
-        if (text.Length == 0)
-        {
-            return new HandoffCommand(command, "no result", string.Empty);
-        }
+        var newline = text.IndexOf('\n');
+
+        if (text.Length == 0) return new HandoffCommand(command, "no result", string.Empty);
+
         return newline < 0
             ? new HandoffCommand(command, text.TrimEnd('\r'), string.Empty)
             : new HandoffCommand(command, text[..newline].TrimEnd('\r'), text[(newline + 1)..]);
     }
 
-    /// <summary>The last <see cref="TailLines"/> lines of <paramref name="output"/>, at most <see cref="TailChars"/> characters.</summary>
+    /// <summary>The last <see cref="TailLines" /> lines of <paramref name="output" />, at most <see cref="TailChars" /> characters.</summary>
     public static string Tail(string output)
     {
         ArgumentNullException.ThrowIfNull(output);
-        string[] lines = output.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-        string tail = string.Join('\n', lines.Skip(Math.Max(0, lines.Length - TailLines)));
+        var lines = output.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+        var tail = string.Join('\n', lines.Skip(Math.Max(0, lines.Length - TailLines)));
         if (tail.Length > TailChars)
         {
             tail = tail[^TailChars..];
             if (char.IsLowSurrogate(tail[0])) tail = tail[1..];
         }
+
         return tail;
     }
 
     /// <summary>Whether a <c>Write</c> or <c>Edit</c> result reports success.</summary>
-    private static bool Succeeded(string result) =>
-        !result.StartsWith("error:", StringComparison.Ordinal) && !result.StartsWith("tool call blocked:", StringComparison.Ordinal);
+    private static bool Succeeded(string result)
+    {
+        return !result.StartsWith("error:", StringComparison.Ordinal) && !result.StartsWith("tool call blocked:", StringComparison.Ordinal);
+    }
 
     /// <summary>Whether a shell result shows the command ran: it was not blocked and was not left unexecuted.</summary>
-    private static bool Ran(string result) =>
-        !result.StartsWith("tool call blocked:", StringComparison.Ordinal) && result != TurnLoop.NotExecutedResult;
+    private static bool Ran(string result)
+    {
+        return !result.StartsWith("tool call blocked:", StringComparison.Ordinal) && result != TurnLoop.NotExecutedResult;
+    }
 
-    /// <summary>The project-relative path of <paramref name="filePath"/> when it is inside <c>.agents/plans/</c>, else null.</summary>
+    /// <summary>The project-relative path of <paramref name="filePath" /> when it is inside <c>.agents/plans/</c>, else null.</summary>
     private static string? PlanPath(string projectRoot, string? filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || !Path.IsPathFullyQualified(filePath))
-        {
-            return null;
-        }
+        if (string.IsNullOrWhiteSpace(filePath) || !Path.IsPathFullyQualified(filePath)) return null;
 
-        string relative = Path.GetRelativePath(projectRoot, Path.GetFullPath(filePath)).Replace(Path.DirectorySeparatorChar, '/');
+        var relative = Path.GetRelativePath(projectRoot, Path.GetFullPath(filePath)).Replace(Path.DirectorySeparatorChar, '/');
+
         return relative.StartsWith(".agents/plans/", StringComparison.Ordinal) && !relative.Split('/').Contains("..")
             ? relative
             : null;
     }
 
     /// <summary>Line breaks become spaces.</summary>
-    private static string OneLine(string text) => text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+    private static string OneLine(string text)
+    {
+        return text.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ');
+    }
 
     /// <summary>
-    /// The slug of a file name: the lowercase ASCII letter and digit runs of <paramref name="task"/> joined by
-    /// <c>-</c>, whole words while they fit in <see cref="MaxSlugLength"/> characters (a longer first word is cut), and
-    /// <c>handoff</c> when there are none.
+    ///     The slug of a file name: the lowercase ASCII letter and digit runs of <paramref name="task" /> joined by
+    ///     <c>-</c>, whole words while they fit in <see cref="MaxSlugLength" /> characters (a longer first word is cut), and
+    ///     <c>handoff</c> when there are none.
     /// </summary>
     public static string Slug(string task)
     {
         ArgumentNullException.ThrowIfNull(task);
         var words = Regex.Matches(task.ToLowerInvariant(), "[a-z0-9]+", RegexOptions.CultureInvariant).Select(m => m.Value);
         var slug = new StringBuilder();
-        foreach (string word in words)
-        {
+
+        foreach (var word in words)
             if (slug.Length == 0)
-            {
                 slug.Append(word.Length > MaxSlugLength ? word[..MaxSlugLength] : word);
-            }
             else if (slug.Length + 1 + word.Length <= MaxSlugLength)
-            {
                 slug.Append('-').Append(word);
-            }
             else
-            {
                 break;
-            }
-        }
+
         return slug.Length == 0 ? "handoff" : slug.ToString();
     }
 
     /// <summary>
-    /// The file name <c>&lt;yyyyMMddTHHmmssZ&gt;-&lt;slug&gt;.md</c>; for <paramref name="attempt"/> 2 and up the name gets
-    /// <c>-&lt;attempt&gt;</c> before <c>.md</c>.
+    ///     The file name <c>&lt;yyyyMMddTHHmmssZ&gt;-&lt;slug&gt;.md</c>; for <paramref name="attempt" /> 2 and up the name gets
+    ///     <c>-&lt;attempt&gt;</c> before <c>.md</c>.
     /// </summary>
     public static string FileName(DateTime createdUtc, string slug, int attempt = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(slug);
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-        string stamp = createdUtc.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+        var stamp = createdUtc.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+
         return attempt == 1 ? $"{stamp}-{slug}.md" : $"{stamp}-{slug}-{attempt.ToString(CultureInfo.InvariantCulture)}.md";
     }
 
     /// <summary>
-    /// Writes <paramref name="content"/> as UTF-8 to a new file in <paramref name="folder"/> (created when missing),
-    /// named by <see cref="FileName"/>, never replacing a file: an existing name gets <c>-2</c>, <c>-3</c>, and so on.
-    /// Returns the path written. A write that fails after the file was created deletes that file and rethrows.
+    ///     Writes <paramref name="content" /> as UTF-8 to a new file in <paramref name="folder" /> (created when missing),
+    ///     named by <see cref="FileName" />, never replacing a file: an existing name gets <c>-2</c>, <c>-3</c>, and so on.
+    ///     Returns the path written. A write that fails after the file was created deletes that file and rethrows.
     /// </summary>
     public static string WriteNew(string folder, DateTime createdUtc, string slug, string content)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentNullException.ThrowIfNull(content);
         Directory.CreateDirectory(folder);
-        byte[] bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
-        for (int attempt = 1; ; attempt++)
+        var bytes = new UTF8Encoding(false).GetBytes(content);
+        for (var attempt = 1;; attempt++)
         {
-            string path = Path.Combine(folder, FileName(createdUtc, slug, attempt));
+            var path = Path.Combine(folder, FileName(createdUtc, slug, attempt));
             FileStream stream;
             try
             {
@@ -359,22 +358,29 @@ public static class Handoff
                     stream.Write(bytes);
                     stream.Flush();
                 }
+
                 return path;
             }
             catch
             {
                 // A file this call created but could not fill is not left behind.
-                try { File.Delete(path); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                try
+                {
+                    File.Delete(path);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+
                 throw;
             }
         }
     }
 
     /// <summary>
-    /// The handoff file's text: front matter (<c>sourceSession</c>, <c>created</c>, <c>reviewed</c>), the five facts
-    /// sections and <c>## Notes</c>, holding <paramref name="notes"/> or, when it is null,
-    /// <c>The model's notes are missing: &lt;reason&gt;</c>.
+    ///     The handoff file's text: front matter (<c>sourceSession</c>, <c>created</c>, <c>reviewed</c>), the five facts
+    ///     sections and <c>## Notes</c>, holding <paramref name="notes" /> or, when it is null,
+    ///     <c>The model's notes are missing: &lt;reason&gt;</c>.
     /// </summary>
     /// <param name="filesChanged">The files-changed fact as it is shown: lines, or one <c>Not available: …</c>/<c>None.</c> line.</param>
     /// <param name="reviewed">False for an automatic handoff nobody has read yet (FR28); <c>/handoff</c> writes true.</param>
@@ -400,10 +406,10 @@ public static class Handoff
 
         if (facts.LatestTest is { } test)
         {
-            string tail = Tail(test.Output);
-            string fence = Fence(tail);
+            var tail = Tail(test.Output);
+            var fence = Fence(tail);
             Section(text, LatestTestHeading, $"{CodeSpan(test.Command)} ({OneLine(test.Outcome)})\n\n" +
-                (tail.Length == 0 ? "No output." : $"{fence}text\n{tail}\n{fence}"));
+                                             (tail.Length == 0 ? "No output." : $"{fence}text\n{tail}\n{fence}"));
         }
         else
         {
@@ -414,154 +420,148 @@ public static class Handoff
         text.Append(NotesHeading).Append("\n\n")
             .Append(notes?.Trim() is { Length: > 0 } written ? written : $"The model's notes are missing: {OneLine(notesMissingReason ?? "the model wrote nothing")}")
             .Append('\n');
+
         return text.ToString();
     }
 
-    private static void Section(StringBuilder text, string heading, string body) =>
+    private static void Section(StringBuilder text, string heading, string body)
+    {
         text.Append(heading).Append("\n\n").Append(body).Append("\n\n");
+    }
 
-    /// <summary>A Markdown code span holding <paramref name="text"/>, whatever backticks it contains.</summary>
+    /// <summary>A Markdown code span holding <paramref name="text" />, whatever backticks it contains.</summary>
     private static string CodeSpan(string text)
     {
-        if (text.Length == 0)
-        {
-            return "(no command)";
-        }
+        if (text.Length == 0) return "(no command)";
         string ticks = new('`', LongestRun(text, '`') + 1);
-        string pad = text.StartsWith('`') || text.EndsWith('`') ? " " : string.Empty;
+        var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : string.Empty;
+
         return ticks + pad + text + pad + ticks;
     }
 
-    /// <summary>A code fence longer than any backtick run in <paramref name="text"/>, at least three backticks.</summary>
-    private static string Fence(string text) => new('`', Math.Max(3, LongestRun(text, '`') + 1));
+    /// <summary>A code fence longer than any backtick run in <paramref name="text" />, at least three backticks.</summary>
+    private static string Fence(string text)
+    {
+        return new string('`', Math.Max(3, LongestRun(text, '`') + 1));
+    }
 
     private static int LongestRun(string text, char c)
     {
         int longest = 0, run = 0;
-        foreach (char ch in text)
+        foreach (var ch in text)
         {
             run = ch == c ? run + 1 : 0;
             longest = Math.Max(longest, run);
         }
+
         return longest;
     }
 
     /// <summary>
-    /// Whether a handoff file's front matter, between its leading <c>---</c> lines, has <c>reviewed: false</c>, the value
-    /// matched ignoring case.
+    ///     Whether a handoff file's front matter, between its leading <c>---</c> lines, has <c>reviewed: false</c>, the value
+    ///     matched ignoring case.
     /// </summary>
     public static bool IsUnreviewed(string fileText)
     {
         ArgumentNullException.ThrowIfNull(fileText);
         var lines = SplitLines(fileText);
-        if (FrontMatter(lines) is not { } range)
-        {
-            return false;
-        }
 
-        for (int i = range.Start; i < range.End; i++)
-        {
+        if (FrontMatter(lines) is not { } range) return false;
+
+        for (var i = range.Start; i < range.End; i++)
             if (ReviewedValue(lines[i]) is { } value)
-            {
                 return string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
-            }
-        }
+
         return false;
     }
 
     /// <summary>
-    /// <paramref name="fileText"/> with its front matter's <c>reviewed:</c> line set to <c>reviewed: true</c>, inserted
-    /// before the closing <c>---</c> when there is none; null when the text has no front matter. Every other line,
-    /// line breaks included, is kept as it is.
+    ///     <paramref name="fileText" /> with its front matter's <c>reviewed:</c> line set to <c>reviewed: true</c>, inserted
+    ///     before the closing <c>---</c> when there is none; null when the text has no front matter. Every other line,
+    ///     line breaks included, is kept as it is.
     /// </summary>
     public static string? MarkReviewed(string fileText)
     {
         ArgumentNullException.ThrowIfNull(fileText);
         var lines = SplitLines(fileText);
-        if (FrontMatter(lines) is not { } range)
-        {
-            return null;
-        }
 
-        string newline = LineBreak(lines[0]);
-        bool found = false;
-        for (int i = range.Start; i < range.End; i++)
-        {
+        if (FrontMatter(lines) is not { } range) return null;
+
+        var newline = LineBreak(lines[0]);
+        var found = false;
+        for (var i = range.Start; i < range.End; i++)
             if (ReviewedValue(lines[i]) is not null)
             {
                 lines[i] = "reviewed: true" + LineBreak(lines[i]);
                 found = true;
             }
-        }
-        if (!found)
-        {
-            lines.Insert(range.End, "reviewed: true" + newline);
-        }
+
+        if (!found) lines.Insert(range.End, "reviewed: true" + newline);
+
         return string.Concat(lines);
     }
 
-    /// <summary>The lines of <paramref name="text"/>, each with its own line break (the last one may have none).</summary>
+    /// <summary>The lines of <paramref name="text" />, each with its own line break (the last one may have none).</summary>
     private static List<string> SplitLines(string text)
     {
         var lines = new List<string>();
-        int start = 0;
+        var start = 0;
         while (start < text.Length)
         {
-            int end = text.IndexOf('\n', start);
+            var end = text.IndexOf('\n', start);
             end = end < 0 ? text.Length : end + 1;
             lines.Add(text[start..end]);
             start = end;
         }
+
         return lines;
     }
 
-    private static string LineBreak(string line) => line.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+    private static string LineBreak(string line)
+    {
+        return line.EndsWith("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+    }
 
-    private static string Content(string line) => line.TrimEnd('\r', '\n');
+    private static string Content(string line)
+    {
+        return line.TrimEnd('\r', '\n');
+    }
 
     /// <summary>
-    /// The front matter's lines, from after the opening <c>---</c> to before the closing one; null when the first line
-    /// is not <c>---</c> or nothing closes it.
+    ///     The front matter's lines, from after the opening <c>---</c> to before the closing one; null when the first line
+    ///     is not <c>---</c> or nothing closes it.
     /// </summary>
     private static (int Start, int End)? FrontMatter(List<string> lines)
     {
-        if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---")
-        {
-            return null;
-        }
-        for (int i = 1; i < lines.Count; i++)
-        {
+        if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---") return null;
+
+        for (var i = 1; i < lines.Count; i++)
             if (Content(lines[i]).TrimEnd() == "---")
-            {
                 return (1, i);
-            }
-        }
+
         return null;
     }
 
     /// <summary>The value of a <c>reviewed:</c> front matter line, trimmed; null for any other line.</summary>
     private static string? ReviewedValue(string line)
     {
-        string content = Content(line).Trim();
+        var content = Content(line).Trim();
+
         return content.StartsWith("reviewed:", StringComparison.Ordinal) ? content["reviewed:".Length..].Trim() : null;
     }
 
     /// <summary>
-    /// The <c>&lt;cn-context kind="handoff"&gt;</c> block carrying a handoff file's text into a fresh session's first
-    /// user message; one trailing newline of the text is dropped, and any opening or closing <c>cn-context</c> sequence
-    /// inside it is escaped with <see cref="HookModels.EscapeContextTags"/>, as for a plan block.
+    ///     The <c>&lt;cn-context kind="handoff"&gt;</c> block carrying a handoff file's text into a fresh session's first
+    ///     user message; one trailing newline of the text is dropped, and any opening or closing <c>cn-context</c> sequence
+    ///     inside it is escaped with <see cref="HookModels.EscapeContextTags" />, as for a plan block.
     /// </summary>
     public static string ContextBlock(string fileText)
     {
         ArgumentNullException.ThrowIfNull(fileText);
         if (fileText.EndsWith("\r\n", StringComparison.Ordinal))
-        {
             fileText = fileText[..^2];
-        }
-        else if (fileText.EndsWith('\n'))
-        {
-            fileText = fileText[..^1];
-        }
+        else if (fileText.EndsWith('\n')) fileText = fileText[..^1];
+
         return HandoffBlockOpen + "\n" + HookModels.EscapeContextTags(fileText) + "\n" + ContextClose;
     }
 }

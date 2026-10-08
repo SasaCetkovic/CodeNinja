@@ -8,15 +8,15 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-/// One part of the model's context and its estimated tokens, as <c>/context</c> lists it.
+///     One part of the model's context and its estimated tokens, as <c>/context</c> lists it.
 /// </summary>
 public sealed record ContextPart(string Label, long Tokens);
 
 /// <summary>
-/// Measures what fills the model's context (FR26) and formats the <c>/context</c> listing. Every part is CodeNinja's
-/// estimate (<see cref="TokenEstimator"/>, one token per four UTF-8 bytes, not the model's tokenizer); the total is the
-/// provider-reported prompt tokens of the last request when there are any. Display-only: nothing here reaches a
-/// request, the transcript, the session file or a diagnostics record.
+///     Measures what fills the model's context (FR26) and formats the <c>/context</c> listing. Every part is CodeNinja's
+///     estimate (<see cref="TokenEstimator" />, one token per four UTF-8 bytes, not the model's tokenizer); the total is the
+///     provider-reported prompt tokens of the last request when there are any. Display-only: nothing here reaches a
+///     request, the transcript, the session file or a diagnostics record.
 /// </summary>
 public static class ContextUsage
 {
@@ -39,13 +39,16 @@ public static class ContextUsage
     };
 
     /// <summary>The <c>/context</c> label of an MCP server's row; the name is shown through <c>DisplayText.Safe</c>.</summary>
-    public static string McpServerLabel(string server) => $"MCP server '{DisplayText.Safe(server)}'";
+    public static string McpServerLabel(string server)
+    {
+        return $"MCP server '{DisplayText.Safe(server)}'";
+    }
 
     /// <summary>
-    /// The parts, in <c>/context</c> order: the system prompt (prompt variant, project-root line and agent-type prompt),
-    /// project instructions, the skill catalog, the repo map, built-in tools (every tool in <paramref name="tools"/> that
-    /// is not an MCP tool), one row per MCP server with a tool in <paramref name="mcpTools"/> (by server name, ordinal)
-    /// and the history. The blank lines that join the system message's parts are not counted.
+    ///     The parts, in <c>/context</c> order: the system prompt (prompt variant, project-root line and agent-type prompt),
+    ///     project instructions, the skill catalog, the repo map, built-in tools (every tool in <paramref name="tools" /> that
+    ///     is not an MCP tool), one row per MCP server with a tool in <paramref name="mcpTools" /> (by server name, ordinal)
+    ///     and the history. The blank lines that join the system message's parts are not counted.
     /// </summary>
     public static IReadOnlyList<ContextPart> MeasureParts(PrefixParts prefix, IEnumerable<AITool> tools,
         IEnumerable<McpToolDescriptor> mcpTools, IEnumerable<ChatMessage> history)
@@ -59,15 +62,12 @@ public static class ContextUsage
         var mcpList = mcpTools.ToList();
         var mcpNames = new HashSet<string>(mcpList.Select(d => d.Name), StringComparer.Ordinal);
         var toolsByName = new Dictionary<string, AITool>(StringComparer.Ordinal);
-        foreach (var tool in toolList)
-        {
-            toolsByName.TryAdd(tool.Name, tool);
-        }
+        foreach (var tool in toolList) toolsByName.TryAdd(tool.Name, tool);
 
         var parts = new List<ContextPart>
         {
             new(SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) +
-                TokenEstimator.Estimate(prefix.TypePrompt)),
+                                   TokenEstimator.Estimate(prefix.TypePrompt)),
             new(InstructionsLabel, TokenEstimator.Estimate(prefix.Instructions)),
             new(CatalogLabel, TokenEstimator.Estimate(prefix.Catalog)),
             new(RepoMapLabel, TokenEstimator.Estimate(prefix.RepoMap)),
@@ -75,25 +75,28 @@ public static class ContextUsage
         };
 
         foreach (var server in mcpList.GroupBy(d => d.Server, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
-        {
             parts.Add(new ContextPart(McpServerLabel(server.Key),
                 server.Sum(d => toolsByName.TryGetValue(d.Name, out var tool) ? EstimateTool(tool) : 0)));
-        }
 
         parts.Add(new ContextPart(HistoryLabel, history.Sum(EstimateMessage)));
+
         return parts;
     }
 
-    /// <summary>The sum of <paramref name="parts"/>: the estimated total.</summary>
-    public static long Total(IEnumerable<ContextPart> parts) => parts.Sum(p => p.Tokens);
+    /// <summary>The sum of <paramref name="parts" />: the estimated total.</summary>
+    public static long Total(IEnumerable<ContextPart> parts)
+    {
+        return parts.Sum(p => p.Tokens);
+    }
 
     /// <summary>
-    /// A tool's estimate: the compact JSON <c>{"name","description","parameters"}</c>, the <c>function</c> object
-    /// <c>ChatCompletionsClient</c> sends. A tool that is not an <see cref="AIFunction"/> is not sent, so it counts 0.
+    ///     A tool's estimate: the compact JSON <c>{"name","description","parameters"}</c>, the <c>function</c> object
+    ///     <c>ChatCompletionsClient</c> sends. A tool that is not an <see cref="AIFunction" /> is not sent, so it counts 0.
     /// </summary>
     public static long EstimateTool(AITool tool)
     {
         ArgumentNullException.ThrowIfNull(tool);
+
         return tool is AIFunction function
             ? TokenEstimator.Estimate(JsonSerializer.Serialize(new
             {
@@ -105,16 +108,15 @@ public static class ContextUsage
     }
 
     /// <summary>
-    /// A history message's estimate: its text, its reasoning text, each tool call's name plus its compact-JSON
-    /// arguments, and each tool result's text. A string result counts as itself, a JSON string as its value and any
-    /// other result as compact JSON, as <c>ChatCompletionsClient</c> sends them.
+    ///     A history message's estimate: its text, its reasoning text, each tool call's name plus its compact-JSON
+    ///     arguments, and each tool result's text. A string result counts as itself, a JSON string as its value and any
+    ///     other result as compact JSON, as <c>ChatCompletionsClient</c> sends them.
     /// </summary>
     public static long EstimateMessage(ChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
         long tokens = 0;
         foreach (var content in message.Contents)
-        {
             tokens += content switch
             {
                 TextContent text => TokenEstimator.Estimate(text.Text),
@@ -123,28 +125,27 @@ public static class ContextUsage
                 FunctionResultContent result => TokenEstimator.Estimate(ResultText(result.Result)),
                 _ => 0
             };
-        }
 
         return tokens;
     }
 
     private static string ArgumentsJson(FunctionCallContent call)
     {
-        if (call.Arguments != null)
-        {
-            return SerializeOrText(call.Arguments);
-        }
+        if (call.Arguments != null) return SerializeOrText(call.Arguments);
 
         return call.RawRepresentation is string raw && !string.IsNullOrWhiteSpace(raw) ? raw : "{}";
     }
 
-    private static string ResultText(object? result) => result switch
+    private static string ResultText(object? result)
     {
-        null => string.Empty,
-        string text => text,
-        JsonElement { ValueKind: JsonValueKind.String } element => element.GetString() ?? string.Empty,
-        _ => SerializeOrText(result)
-    };
+        return result switch
+        {
+            null => string.Empty,
+            string text => text,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString() ?? string.Empty,
+            _ => SerializeOrText(result)
+        };
+    }
 
     // The display never fails on a value the serializer cannot write; it counts the value's text instead.
     private static string SerializeOrText(object value)
@@ -160,10 +161,10 @@ public static class ContextUsage
     }
 
     /// <summary>
-    /// The <c>/context</c> lines: a header naming the profile and its window (or that it has none), one row per part
-    /// (label, <c>~</c> count and, with a window, the share), the total row with its source, and the footer explaining
-    /// <c>~</c>. Counts are invariant <c>N0</c>; shares have one decimal, rounded down like the meter's percent.
-    /// Columns are aligned by display width (<see cref="DisplayWidth"/>), separated by two spaces.
+    ///     The <c>/context</c> lines: a header naming the profile and its window (or that it has none), one row per part
+    ///     (label, <c>~</c> count and, with a window, the share), the total row with its source, and the footer explaining
+    ///     <c>~</c>. Counts are invariant <c>N0</c>; shares have one decimal, rounded down like the meter's percent.
+    ///     Columns are aligned by display width (<see cref="DisplayWidth" />), separated by two spaces.
     /// </summary>
     public static IReadOnlyList<string> FormatLines(string profileName, IReadOnlyList<ContextPart> parts, ContextFill fill)
     {
@@ -171,7 +172,7 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(parts);
         ArgumentNullException.ThrowIfNull(fill);
 
-        string name = DisplayText.Safe(profileName);
+        var name = DisplayText.Safe(profileName);
         int? window = fill.Window is int w and > 0 ? w : null;
         var lines = new List<string>
         {
@@ -180,37 +181,42 @@ public static class ContextUsage
                 : $"Profile '{name}' has no contextWindow, so shares are not shown."
         };
 
-        var rows = parts.Select(p => (Label: p.Label, Count: "~" + Count(p.Tokens), Share: Share(p.Tokens, window), Note: ""))
+        var rows = parts.Select(p => (p.Label, Count: "~" + Count(p.Tokens), Share: Share(p.Tokens, window), Note: ""))
             .Append((Label: TotalLabel, Count: (fill.Estimated ? "~" : "") + Count(fill.Tokens), Share: Share(fill.Tokens, window),
                 Note: fill.Estimated ? EstimateNote : ProviderNote))
             .ToList();
-        int labelWidth = rows.Max(r => DisplayWidth.Of(r.Label));
-        int countWidth = rows.Max(r => DisplayWidth.Of(r.Count));
-        int shareWidth = rows.Max(r => DisplayWidth.Of(r.Share));
+
+        var labelWidth = rows.Max(r => DisplayWidth.Of(r.Label));
+        var countWidth = rows.Max(r => DisplayWidth.Of(r.Count));
+        var shareWidth = rows.Max(r => DisplayWidth.Of(r.Share));
         foreach (var row in rows)
         {
-            string line = row.Label + Padding(row.Label, labelWidth) + "  " + Padding(row.Count, countWidth) + row.Count;
-            if (window is not null)
-            {
-                line += "  " + Padding(row.Share, shareWidth) + row.Share;
-            }
-            if (row.Note.Length > 0)
-            {
-                line += "  " + row.Note;
-            }
+            var line = row.Label + Padding(row.Label, labelWidth) + "  " + Padding(row.Count, countWidth) + row.Count;
+            if (window is not null) line += "  " + Padding(row.Share, shareWidth) + row.Share;
+            if (row.Note.Length > 0) line += "  " + row.Note;
             lines.Add(line);
         }
 
         lines.Add(Footer);
+
         return lines;
     }
 
     // The spaces that bring a cell to the column's width in terminal columns (DisplayWidth), never negative.
-    private static string Padding(string cell, int width) => new(' ', Math.Max(0, width - DisplayWidth.Of(cell)));
+    private static string Padding(string cell, int width)
+    {
+        return new string(' ', Math.Max(0, width - DisplayWidth.Of(cell)));
+    }
 
-    private static string Count(long tokens) => tokens.ToString("N0", CultureInfo.InvariantCulture);
+    private static string Count(long tokens)
+    {
+        return tokens.ToString("N0", CultureInfo.InvariantCulture);
+    }
 
-    private static string Share(long tokens, int? window) => window is int size
-        ? (decimal.Floor(Math.Max(0, tokens) * 1000m / size) / 10).ToString("0.0", CultureInfo.InvariantCulture) + "%"
-        : "";
+    private static string Share(long tokens, int? window)
+    {
+        return window is int size
+            ? (decimal.Floor(Math.Max(0, tokens) * 1000m / size) / 10).ToString("0.0", CultureInfo.InvariantCulture) + "%"
+            : "";
+    }
 }

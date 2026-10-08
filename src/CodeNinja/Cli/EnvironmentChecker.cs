@@ -7,9 +7,9 @@ public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
 public class EnvironmentChecker
 {
-    private readonly IProcessRunner _processRunner;
-    private readonly Func<bool> _isWindows;
     private readonly Func<bool> _isMacOS;
+    private readonly Func<bool> _isWindows;
+    private readonly IProcessRunner _processRunner;
 
     public EnvironmentChecker(
         IProcessRunner? processRunner = null,
@@ -24,30 +24,22 @@ public class EnvironmentChecker
     public CheckResult CheckEnvironment()
     {
         if (_isWindows())
-        {
             return new CheckResult(
                 false,
                 "CodeNinja v1 supports Linux and macOS only. On Windows, please use WSL (Windows Subsystem for Linux).",
                 2);
-        }
 
         var gitCheck = CheckGit();
-        if (!gitCheck.Success)
-        {
-            return gitCheck;
-        }
+
+        if (!gitCheck.Success) return gitCheck;
 
         var bashCheck = CheckBash();
-        if (!bashCheck.Success)
-        {
-            return bashCheck;
-        }
+
+        if (!bashCheck.Success) return bashCheck;
 
         var rgCheck = CheckRipgrep();
-        if (!rgCheck.Success)
-        {
-            return rgCheck;
-        }
+
+        if (!rgCheck.Success) return rgCheck;
 
         return new CheckResult(true, null, 0);
     }
@@ -55,13 +47,12 @@ public class EnvironmentChecker
     public CheckResult CheckGit()
     {
         var result = _processRunner.Run("git", "--version");
+
         if (result.ExitCode != 0)
-        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: git.\n{GetInstallHint("git")}",
                 2);
-        }
 
         return new CheckResult(true, null, 0);
     }
@@ -69,13 +60,12 @@ public class EnvironmentChecker
     public CheckResult CheckBash()
     {
         var result = _processRunner.Run("bash", "--version");
+
         if (result.ExitCode != 0)
-        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: bash.\n{GetInstallHint("bash")}",
                 2);
-        }
 
         return new CheckResult(true, null, 0);
     }
@@ -83,26 +73,25 @@ public class EnvironmentChecker
     public CheckResult CheckRipgrep()
     {
         var result = _processRunner.Run("rg", "--version");
+
         if (result.ExitCode != 0)
-        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}",
                 2);
-        }
 
         var match = Regex.Match(result.StandardOutput, @"^\s*(?:ripgrep\s+)?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?");
-        if (!match.Success || !int.TryParse(match.Groups["major"].Value, out int majorVersion))
-        {
+
+        if (!match.Success || !int.TryParse(match.Groups["major"].Value, out var majorVersion))
             return new CheckResult(
                 false,
                 $"Missing prerequisite: rg version could not be parsed from '{result.StandardOutput.Trim()}'.\n{GetInstallHint("rg")}",
                 2);
-        }
 
         if (majorVersion < 15)
         {
-            string foundVersion = match.Value;
+            var foundVersion = match.Value;
+
             return new CheckResult(
                 false,
                 $"ripgrep version is older than required 15 (found: {foundVersion}).\n{GetUpgradeHint("rg")}",
@@ -115,7 +104,6 @@ public class EnvironmentChecker
     private string GetInstallHint(string tool)
     {
         if (_isMacOS())
-        {
             return tool switch
             {
                 "rg" => "Install hint: brew install ripgrep",
@@ -123,7 +111,6 @@ public class EnvironmentChecker
                 "bash" => "Install hint: brew install bash",
                 _ => $"Install hint: brew install {tool}"
             };
-        }
 
         return tool switch
         {
@@ -137,13 +124,11 @@ public class EnvironmentChecker
     private string GetUpgradeHint(string tool)
     {
         if (_isMacOS())
-        {
             return tool switch
             {
                 "rg" => "Install hint: brew upgrade ripgrep",
                 _ => $"Install hint: brew upgrade {tool}"
             };
-        }
 
         return tool switch
         {
