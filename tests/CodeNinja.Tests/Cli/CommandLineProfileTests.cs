@@ -617,7 +617,33 @@ public sealed class CommandLineProfileTests : IDisposable
         AssertSafeLines(result.Stderr);
     }
 
-    // File text: \u001b, \u0007 and \u202e are JSON escapes for ESC, BEL and RLO.
+    // A protocol outside chat-completions, responses and anthropic is a settings error at startup, before any request,
+    // for a one-shot run and for the profile listing alike; the message names the file, the key and the accepted values.
+    // File text: \u202e is a JSON escape for RLO, which the error labels.
+    [Theory]
+    [InlineData("anthropic-messages", "-p hi --profile sub")]
+    [InlineData("anthropic-messages", "profiles")]
+    [InlineData("anthropic-messages", "--list-profiles")]
+    [InlineData("responses ", "--prompt hi")]
+    [InlineData("chat\\u202e", "--prompt hi")]
+    [InlineData("chat\\u202e", "profiles")]
+    public void Program_UnknownProtocol_ExitsWithCode2AndNamesFileKeyAndAcceptedValues(string protocol, string command)
+    {
+        var result = RunInProject(
+            $$"""{ "defaultProfile": "sub", "profiles": { "sub": { "modelId": "m", "protocol": "{{protocol}}" } } }""",
+            command.Split(' '), out string projectRoot);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains(Path.Combine(projectRoot, ".codeninja", "settings.json"), result.Stderr);
+        Assert.Contains("(key 'profiles.sub.protocol')", result.Stderr);
+        Assert.Contains("is not supported; protocol must be 'chat-completions', 'responses' or 'anthropic'", result.Stderr);
+        Assert.DoesNotContain("no network in test", result.Stderr);
+        Assert.Equal("", result.Stdout);
+        AssertSafeLines(result.Stderr);
+    }
+
+    // File text: \u001b, \u0007 and \u000b are JSON escapes for ESC, BEL and VT. VT is whitespace, so a protocol of
+    // only VT loads as blank and is still printed, labelled.
     private const string EscapedProfileSettings = """
         {
             "profiles": {
@@ -625,10 +651,14 @@ public sealed class CommandLineProfileTests : IDisposable
                     "modelId": "m\u001bid",
                     "apiKey": "${K}\n",
                     "provider": { "endpoint": "https://e.test/\u0007v1" },
-                    "protocol": "chat\u202e",
+                    "protocol": "Chat-Completions",
                     "reasoningEffort": "h\u0007",
                     "promptVariant": "v\u001b",
                     "extras": { "k\u001b": "v\u0007", "n": { "a\u0007": ["b\u001b"] }, "api_key\u0007": "s\u001b" }
+                },
+                "vt-protocol": {
+                    "modelId": "vt-model",
+                    "protocol": "\u000b"
                 }
             }
         }
@@ -649,7 +679,8 @@ public sealed class CommandLineProfileTests : IDisposable
         Assert.Contains("      Provider Endpoint: https://e.test/_v1", block);
         // DW-145: ${K} followed by a line ending is not a pure reference, so it prints [redacted].
         Assert.Contains("      Provider ApiKey: [redacted]", block);
-        Assert.Contains("      Protocol: chat_", block);
+        Assert.Contains("      Protocol: Chat-Completions", block);
+        Assert.Contains("      Protocol: _", ProfileBlock(result.Stdout, "  - vt-protocol:"));
         Assert.Contains("      Reasoning Effort: h_", block);
         Assert.Contains("      Prompt Variant: v_", block);
         string extras = Assert.Single(block, line => line.StartsWith("      Extras: ", StringComparison.Ordinal));

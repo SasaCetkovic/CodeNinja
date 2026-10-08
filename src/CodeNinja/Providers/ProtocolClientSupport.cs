@@ -21,7 +21,7 @@ internal static class ProtocolClientSupport
     public const string OriginKey = "cn.origin";
 
     /// <summary>The protocol of a profile whose <c>protocol</c> is blank.</summary>
-    public const string DefaultProtocol = "chat-completions";
+    public const string DefaultProtocol = Profile.ChatCompletionsProtocol;
 
     /// <summary>The provider name of the ChatGPT subscription endpoint.</summary>
     public const string ChatGptProvider = "chatgpt";

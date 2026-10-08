@@ -1176,7 +1176,6 @@ public static class SettingsLoader
                 switch (field.Name.ToLowerInvariant())
                 {
                     case "modelid":
-                    case "protocol":
                     case "reasoningeffort":
                     case "promptvariant":
                     case "apikey":
@@ -1188,6 +1187,18 @@ public static class SettingsLoader
                         var editFormat = ReadString(filePath, key, field.Value);
 
                         if (editFormat != EditFormats.SearchReplace) throw new SettingsValidationException(filePath, key, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+
+                        break;
+                    case "protocol":
+                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
+                        var protocol = ReadString(filePath, key, field.Value);
+
+                        // Blank means chat-completions (ProtocolClientSupport.ProtocolOf); any other value is one of the
+                        // list as written, apart from case.
+                        if (!string.IsNullOrWhiteSpace(protocol) &&
+                            !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
+                            throw new SettingsValidationException(filePath, key,
+                                $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
 
                         break;
                     case "provider":
@@ -1402,6 +1413,14 @@ public static class SettingsLoader
         {
             throw new SettingsValidationException(filePath, key, "Value contains an unpaired UTF-16 surrogate escape");
         }
+    }
+
+    /// <summary>The accepted values of an error message, quoted: <c>'a'</c>, <c>'a' or 'b'</c>, <c>'a', 'b' or 'c'</c>.</summary>
+    private static string QuotedChoices(IReadOnlyList<string> values)
+    {
+        var quoted = values.Select(value => $"'{value}'").ToArray();
+
+        return quoted.Length == 1 ? quoted[0] : $"{string.Join(", ", quoted[..^1])} or {quoted[^1]}";
     }
 
     /// <summary>

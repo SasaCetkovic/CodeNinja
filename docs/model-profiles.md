@@ -118,9 +118,10 @@ alias, and the default stays `GLM-5.3`: a start with no profile chosen uses this
 usable one, that is when no API key of the other built-in profiles is set.
 
 **This profile is unverified against the live service.** The test environment has no ChatGPT subscription and no
-OpenAI credential, so the profile, the sign-in and the Responses client have run only against recorded exchanges and
-recorded streams. Nothing below is a result. The live run is prepared ([commands](#the-live-run-prepared)) and
-[owed by the operator](#owed-operator).
+OpenAI credential, so the profile, the sign-in and the Responses client's ChatGPT path have run only against recorded
+exchanges and recorded streams; the client has run live only with an API key on Moonshot
+([provider findings](#provider-findings)). Nothing below is a result. The live run is prepared
+([commands](#the-live-run-prepared)) and [owed by the operator](#owed-operator).
 
 ### Fields
 
@@ -373,6 +374,22 @@ No request needed a resend, and every response ended with a tool call (`finish_r
 change for them. The built-in `Kimi K3` endpoint `api.moonshot.cn` was not probed, so it stays unverified for this
 replay. The Zhipu (`GLM-5.3`), DeepSeek (`DeepSeek-V4.1-Flash`) and DashScope (`Qwen3.8`) vendor endpoints also stay
 unverified, because no keys for them exist.
+
+Protocol check on Moonshot (2026-10-08, the built `CodeNinja.dll` of the change that made `protocol` a closed choice).
+Moonshot's `api.moonshot.ai` serves `kimi-k3` on all three protocols, so the three settings profiles of
+[Custom providers](../README.md#custom-providers) ran the same one-shot prompt, `-p "Read a.txt and tell me the word
+in it"`, in a temporary git project with `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `CODENINJA_PROJECT_ROOT`
+pointing into it and no `TYPESAFE_API_KEY`. Each exited 0 and answered with the word after one `Read` call, in two
+requests whose `provider` lines carry token counts (input, cached input and output tokens of the tool-call request,
+then of the answer):
+
+- `chat-completions` (`https://api.moonshot.ai/v1`, `Authorization: Bearer`): 3046, none reported and 88; then 3167,
+  2816 and 38.
+- `responses` (`https://api.moonshot.ai/v1`, `Authorization: Bearer`): 3046, 2816 and 87; then 3166, 2816 and 39.
+- `anthropic` (`https://api.moonshot.ai/anthropic`, `x-api-key`): 3031, 2304 and 90; then 3154, 2816 and 37.
+
+This is the first live run of the Responses client, with an API key on a third-party provider; the ChatGPT
+subscription endpoint stays unverified (see [above](#the-chatgpt-subscription-profile)).
 
 ## Diagnostics used for tuning
 

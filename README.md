@@ -231,12 +231,63 @@ profile unless you define them too. The fields of every built-in profile are in
 [docs/model-profiles.md](docs/model-profiles.md#profiles). Without the usage chunk, the profile's `provider` lines may
 lack token counts.
 
+#### Custom providers
+
+A [settings](#settings) profile runs any model on any provider that speaks one of three protocols, which the profile's
+`protocol` picks. It decides the request format, what is appended to `provider.endpoint` (an endpoint that already
+ends in that path is used as provided) and the endpoint used when the profile names none:
+
+| `protocol` | Request format | Appended to the endpoint | Without `provider.endpoint` |
+|---|---|---|---|
+| `chat-completions` | OpenAI Chat Completions | `/chat/completions` | `https://api.openai.com/v1` |
+| `responses` | [OpenAI Responses](#the-responses-protocol) | `/responses` | `https://api.openai.com/v1` (`https://chatgpt.com/backend-api/codex` with `provider.auth: "chatgpt"`) |
+| `anthropic` | [Anthropic Messages](#the-anthropic-protocol) | `/v1/messages` | `ANTHROPIC_BASE_URL` when it is set, else `https://api.anthropic.com` |
+
+These three are the only values. They match in any case, and nothing is trimmed. A missing, empty or whitespace-only
+`protocol` means `chat-completions`. Any other value, such as `anthropic-messages` or `"responses "` with a trailing
+space, is a settings error that names the file and the key `profiles.<name>.protocol` and lists the three values;
+CodeNinja exits with code 2 before any request is sent, and `codeninja profiles` fails the same way.
+
+Moonshot, for example, serves Kimi K3 on all three, so one key gives three profiles:
+
+```json
+{
+  "profiles": {
+    "kimi-chat": {
+      "modelId": "kimi-k3",
+      "provider": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}" },
+      "protocol": "chat-completions",
+      "promptVariant": "kimi"
+    },
+    "kimi-responses": {
+      "modelId": "kimi-k3",
+      "provider": { "endpoint": "https://api.moonshot.ai/v1", "apiKey": "${MOONSHOT_API_KEY}" },
+      "protocol": "responses",
+      "promptVariant": "kimi"
+    },
+    "kimi-anthropic": {
+      "modelId": "kimi-k3",
+      "provider": { "endpoint": "https://api.moonshot.ai/anthropic", "apiKey": "${MOONSHOT_API_KEY}" },
+      "protocol": "anthropic",
+      "promptVariant": "kimi"
+    }
+  }
+}
+```
+
+They send to `https://api.moonshot.ai/v1/chat/completions`, `https://api.moonshot.ai/v1/responses` and
+`https://api.moonshot.ai/anthropic/v1/messages`, with the key as `Authorization: Bearer` on the first two and as
+`x-api-key` on the third. Each ran a one-shot prompt with a `Read` call live on 2026-10-08 (see
+[provider findings](docs/model-profiles.md#provider-findings)). `api.moonshot.ai` is Moonshot's international
+endpoint; the built-in `Kimi K3` profile uses `api.moonshot.cn`, and a key for one of them may not authenticate on the
+other.
+
 #### The `responses` protocol
 
 A profile whose `protocol` is `responses` (in any case) sends its requests in the Responses request format of
-OpenAI's Codex CLI instead of Chat Completions. `anthropic` selects [Anthropic's Messages API](#the-anthropic-protocol).
-Every other `protocol` value, including one CodeNinja doesn't know, runs on Chat Completions. Adding `"auth": "chatgpt"` under `provider` signs each request with the
-[ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
+OpenAI's Codex CLI instead of Chat Completions. `anthropic` selects [Anthropic's Messages API](#the-anthropic-protocol);
+[Custom providers](#custom-providers) lists the accepted values. Adding `"auth": "chatgpt"` under `provider` signs each
+request with the [ChatGPT sign-in](#sign-in-with-chatgpt) instead of an API key:
 
 ```json
 {
@@ -273,10 +324,11 @@ HTTP 401 on a `chatgpt` profile ends the turn with `; run codeninja login chatgp
 missing, or can no longer be refreshed, while the session runs. A sign-in that is missing when the session starts
 stops it earlier (see [Sign in with ChatGPT](#sign-in-with-chatgpt)).
 
-This protocol is tested against recorded streams only and is not yet verified against the live service. The values
-most likely to need a change there are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`.
-Each can be replaced through `extras`: a header as `"header:originator"` or `"header:User-Agent"`, a body field under
-its own name.
+With an API key, this protocol ran live on Moonshot's `api.moonshot.ai` on 2026-10-08, a one-shot prompt with a tool
+call ([Custom providers](#custom-providers)). The ChatGPT subscription endpoint (`auth: "chatgpt"`) is tested against
+recorded streams only and is not yet verified against the live service. The values most likely to need a change there
+are `originator`, `User-Agent`, `parallel_tool_calls` and `reasoning.summary`. Each can be replaced through `extras`:
+a header as `"header:originator"` or `"header:User-Agent"`, a body field under its own name.
 
 #### The `anthropic` protocol
 
