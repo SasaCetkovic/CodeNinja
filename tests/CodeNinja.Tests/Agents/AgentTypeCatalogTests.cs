@@ -290,4 +290,232 @@ public sealed class AgentTypeCatalogTests : IDisposable
         AgentTypeCatalog.Default.WarnUnknownReferences([], [], warnings.Add);
         Assert.Equal(2, warnings.Count);
     }
+
+    // agents.runners: a type's own entry, else "*", else its own runner, else a CodeNinja child.
+    private static Settings Runners(params (string Name, string Runner)[] entries) =>
+        new(Agents: new AgentsSettings(entries.ToDictionary(e => e.Name, e => e.Runner)));
+
+    private static string? BothRunners(string name) => "/bin/" + name;
+
+    [Fact]
+    public void WithoutAgentsRunners_TheCatalogTextIsUnchanged()
+    {
+        const string expected = "Available agent types\n" +
+            "- \"agy\": \"Delegate the task to Antigravity (agy -p) with its own tools and models; read-only unless the session is in edit mode.\" (runner agy: model and effort are agy's own values, not profile names)\n" +
+            "- \"claude\": \"Delegate the task to Claude Code (claude -p) with its own tools and models; read-only unless the session is in edit mode.\" (runner claude: model and effort are claude's own values, not profile names)\n" +
+            "- \"reviewer\": \"Independently review a change for correctness, risks and missing verification.\"";
+        foreach (var settings in new Settings?[] { null, new(), new(Agents: new()), new(Agents: new(new())) })
+        {
+            var catalog = Discover(settings: settings, resolveExecutable: BothRunners);
+            Assert.Equal(expected, catalog.Text);
+            Assert.Null(catalog.DefaultRunner);
+        }
+
+        Assert.Equal("Available agent types\n- \"reviewer\": \"Independently review a change for correctness, risks and missing verification.\"",
+            AgentTypeCatalog.Default.Text);
+        Assert.Null(AgentTypeCatalog.Default.DefaultRunner);
+    }
+
+    [Fact]
+    public void AllIntoClaude_KeepsBuiltInClaude_HidesBuiltInAgy_MovesTheReviewer_AndNotesUnnamedCalls()
+    {
+        Write(Native, "explore", Agent("explore"));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, Runners(("*", "claude")), BothRunners);
+
+        Assert.Equal(["claude", "explore", "reviewer"], catalog.Entries.Select(e => e.Name));
+        Assert.Equal(("claude", "claude", "claude"),
+            (catalog.Find("claude")!.Runner, catalog.Find("explore")!.Runner, catalog.Find("reviewer")!.Runner));
+        Assert.Equal("ask", catalog.Find("reviewer")!.Mode);
+        Assert.Equal("claude", catalog.DefaultRunner);
+        Assert.Contains("\n- \"reviewer\": \"Independently review a change for correctness, risks and missing verification.\" " +
+            "(runner claude: model and effort are claude's own values, not profile names)", catalog.Text);
+        Assert.EndsWith("\nCalls without subagent_type run in claude: model and effort are claude's own values, not profile names",
+            catalog.Text);
+        Assert.DoesNotContain("agy", catalog.Text);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void ReviewIntoAgy_RestIntoClaude()
+    {
+        var catalog = Discover(settings: Runners(("reviewer", "agy"), ("*", "claude")), resolveExecutable: BothRunners);
+
+        Assert.Equal(["claude", "reviewer"], catalog.Entries.Select(e => e.Name));
+        Assert.Equal("agy", catalog.Find("reviewer")!.Runner);
+        Assert.Equal("claude", catalog.DefaultRunner);
+    }
+
+    [Fact]
+    public void UserAllIntoClaude_AndProjectReviewerIntoAgy_MergeIntoOneTypeList()
+    {
+        string xdg = Path.Combine(_root, "xdg");
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
+        Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
+        File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), """{ "agents": { "runners": { "*": "claude" } } }""");
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """{ "agents": { "runners": { "reviewer": "agy" } } }""");
+
+        var catalog = Discover(settings: SettingsLoader.Load(Project, null, xdg, Home), resolveExecutable: BothRunners);
+
+        Assert.Contains("\n- \"reviewer\": \"Independently review a change for correctness, risks and missing verification.\" " +
+            "(runner agy: model and effort are agy's own values, not profile names)", catalog.Text);
+        Assert.Contains("\nCalls without subagent_type run in claude:", catalog.Text);
+    }
+
+    [Fact]
+    public void ANativeTypeForcedIntoACli_DropsItsModelAndEffort_WithAWarning()
+    {
+        string path = Write(Native, "fast", Agent("fast", "model: child\neffort: high\nmode: ask\n"));
+        var warnings = new List<string>();
+        var settings = Runners(("fast", "claude")) with { Profiles = new() { ["child"] = new() } };
+
+        var fast = Discover(warnings, settings).Find("fast")!;
+
+        Assert.Equal(("claude", "ask"), (fast.Runner, fast.Mode));
+        Assert.Null(fast.Model);
+        Assert.Null(fast.Effort);
+        Assert.Equal($"warning: agent type 'fast' at {Path.GetFullPath(path)}: agents.runners runs it in claude, so its model and effort are ignored",
+            Assert.Single(warnings));
+    }
+
+    [Theory]
+    [InlineData("effort: low\n", "its effort is ignored")]
+    [InlineData("model: sonnet\ntools: [Read]\nskills: [x]\n", "its model, tools and skills are ignored")]
+    [InlineData("tools: [Read]\n", "its tools are ignored")]
+    public void ANativeTypeForcedIntoACli_NamesEveryIgnoredField(string fields, string ignored)
+    {
+        Write(Native, "typed", Agent("typed", fields));
+        var warnings = new List<string>();
+
+        var typed = Discover(warnings, Runners(("*", "agy"))).Find("typed")!;
+
+        Assert.Equal("agy", typed.Runner);
+        Assert.EndsWith($": agents.runners runs it in agy, so {ignored}", Assert.Single(warnings));
+        var unknown = new List<string>();
+        Discover(settings: Runners(("*", "agy"))).WarnUnknownReferences([], [], unknown.Add);
+        Assert.Empty(unknown);
+    }
+
+    [Fact]
+    public void ARunnerTypeForcedNative_RunsAsAChildOnTheParentProfile_AndTheBuiltInRunnersAreNotOffered()
+    {
+        string path = Write(Native, "look", Agent("look", "runner: agy\nmodel: gemini-3.8-flash-low\ntools: [Nope]\n"));
+        Write(Native, "plain", Agent("plain", "runner: claude\n"));
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, Runners(("*", "codeninja")), BothRunners);
+
+        Assert.Equal(["look", "plain", "reviewer"], catalog.Entries.Select(e => e.Name));
+        Assert.All(catalog.Entries, e => Assert.Null(e.Runner));
+        Assert.Null(catalog.Find("look")!.Model);
+        Assert.Equal(["Nope"], catalog.Find("look")!.Tools);
+        Assert.Null(catalog.DefaultRunner);
+        Assert.DoesNotContain("runner", catalog.Text);
+        Assert.DoesNotContain("Calls without", catalog.Text);
+        Assert.Equal($"warning: agent type 'look' at {Path.GetFullPath(path)}: agents.runners runs it in codeninja, so its model is ignored",
+            Assert.Single(warnings));
+
+        // Its tools now apply, so they are checked like any CodeNinja child's.
+        catalog.WarnUnknownReferences(["Read"], [], warnings.Add);
+        Assert.Contains("unknown tool 'Nope'", warnings[^1]);
+    }
+
+    [Fact]
+    public void ARunnerTypeForcedIntoTheOtherCli_DropsItsModelAndNamesItsLists()
+    {
+        Write(Native, "fast", Agent("fast", "runner: claude\nmodel: haiku\ntools: [Read]\n"));
+        var warnings = new List<string>();
+
+        var fast = Discover(warnings, Runners(("fast", "agy"))).Find("fast")!;
+
+        Assert.Equal("agy", fast.Runner);
+        Assert.Null(fast.Model);
+        Assert.EndsWith(": agents.runners runs it in agy, so its model and tools are ignored", Assert.Single(warnings));
+    }
+
+    [Fact]
+    public void ATypesOwnEntryBeatsTheStar_AndAnEntryForItsOwnRuntimeChangesNothing()
+    {
+        Write(Native, "explore", Agent("explore", "model: child\n"));
+        Write(Native, "fast", Agent("fast", "runner: claude\nmodel: haiku\n"));
+        var warnings = new List<string>();
+        var settings = Runners(("*", "agy"), ("explore", "codeninja"), ("fast", "claude"), ("claude", "claude"))
+            with { Profiles = new() { ["child"] = new() } };
+
+        var catalog = Discover(warnings, settings, BothRunners);
+
+        Assert.Equal(["agy", "claude", "explore", "fast", "reviewer"], catalog.Entries.Select(e => e.Name));
+        Assert.Null(catalog.Find("explore")!.Runner);
+        Assert.Equal("child", catalog.Find("explore")!.Model);
+        Assert.Equal(("claude", "haiku"), (catalog.Find("fast")!.Runner, catalog.Find("fast")!.Model));
+        Assert.Equal("claude", catalog.Find("claude")!.Runner);
+        Assert.Equal("agy", catalog.Find("reviewer")!.Runner);
+        Assert.Equal("agy", catalog.DefaultRunner);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void UnknownNames_WarnAndLeaveTheCatalogUnchanged()
+    {
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, Runners(("nope", "agy"), ("Reviewer", "claude"), ("agy", "claude")),
+            name => name == "claude" ? "/bin/claude" : null);
+
+        Assert.Equal(Discover(resolveExecutable: name => name == "claude" ? "/bin/claude" : null).Text, catalog.Text);
+        Assert.Null(catalog.DefaultRunner);
+        Assert.Equal(["warning: agents.runners names agent type 'Reviewer', which was not found",
+            "warning: agents.runners names agent type 'agy', which was not found",
+            "warning: agents.runners names agent type 'nope', which was not found"], warnings);
+    }
+
+    [Fact]
+    public void AForcedBuiltInRunnerType_IsFoundButNotOffered()
+    {
+        var warnings = new List<string>();
+
+        var catalog = Discover(warnings, Runners(("claude", "agy")), BothRunners);
+
+        Assert.Equal(["agy", "reviewer"], catalog.Entries.Select(e => e.Name));
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("context: fork\n", "which refuses its fork context")]
+    [InlineData("writeScope: []\n", "which refuses its writeScope in edit mode")]
+    [InlineData("context: fork\nwriteScope: [src/**]\n", "which refuses its fork context and its writeScope in edit mode")]
+    public void ATypeForcedIntoACli_WarnsAboutTheForkContextOrWriteScopeTheCliRefuses(string fields, string refusal)
+    {
+        string path = Write(Native, "typed", Agent("typed", fields));
+        var warnings = new List<string>();
+
+        Assert.Equal("claude", Discover(warnings, Runners(("*", "claude"))).Find("typed")!.Runner);
+
+        Assert.Equal($"warning: agent type 'typed' at {Path.GetFullPath(path)}: agents.runners runs it in claude, {refusal}",
+            Assert.Single(warnings));
+        warnings.Clear();
+        Discover(warnings, Runners(("*", "codeninja")));
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void DiscoveredClaudeAndReviewerTypes_AreForcedLikeAnyDiscoveredType_AndNeverDropped()
+    {
+        Write(Native, "claude", Agent("claude"));
+        Write(Native, "reviewer", Agent("reviewer"));
+
+        var native = Discover(settings: Runners(("*", "codeninja")), resolveExecutable: BothRunners);
+
+        Assert.Equal(["claude", "reviewer"], native.Entries.Select(e => e.Name));
+        Assert.All(native.Entries, e => Assert.Null(e.Runner));
+        Assert.All(native.Entries, e => Assert.Equal($"description of {e.Name}", e.Description));
+
+        var agy = Discover(settings: Runners(("*", "agy")), resolveExecutable: BothRunners);
+
+        Assert.Equal(["agy", "claude", "reviewer"], agy.Entries.Select(e => e.Name));
+        Assert.All(agy.Entries, e => Assert.Equal("agy", e.Runner));
+        Assert.Equal("description of claude", agy.Find("claude")!.Description);
+        Assert.Equal("description of reviewer", agy.Find("reviewer")!.Description);
+    }
 }

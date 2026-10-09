@@ -656,9 +656,9 @@ precedence:
 When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
 `--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers)) writes it, folder included, with the built-in defaults
 spelled out, so you have a file to open that shows which settings exist and what they default to. It holds every default
-except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists, the `jev.<point>.threshold` defaults and
-`tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep reaching
-you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
+except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists, `agents.runners`, the `jev.<point>.threshold`
+defaults and `tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep
+reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
 values it was written with: after an upgrade that changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
 `warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
 `codeninja prompt`, `login`, `logout`, `--help` and `--version` load no settings and write nothing.
@@ -716,8 +716,9 @@ quotes from the session file and to the exception text after that error's `unrea
 
 The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
 below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
-sets one wins, with three exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
-joined, so no layer can remove a pattern. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
+sets one wins, with four exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
+joined, so no layer can remove a pattern. The `agents.runners` entries merge by name, so a higher layer's entry replaces
+only the lower entry of the same name. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
 so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
 `.claude` files contribute only hook lists.
 
@@ -746,6 +747,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `claude.hooks` | `true` | Read hooks from the three `.claude` settings files. |
 | `claude.skills` | `true` | Discover skills in project and user `.claude/skills` (see [Skills](#skills)). |
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
+| `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
 [docs/mcp.md](docs/mcp.md), and the `profiles.<name>` fields in [docs/model-profiles.md](docs/model-profiles.md).
@@ -781,8 +783,8 @@ a `note:` line names the file whose value applies.
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, hook
-lists and `jev.apiKey` are left to the files, MCP servers to [`/mcp`](#adding-and-removing-mcp-servers), and `.claude`
-files are never written.
+lists, `agents.runners` and `jev.apiKey` are left to the files, MCP servers to
+[`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
 
 ### Adding and removing MCP servers
 
@@ -1544,7 +1546,9 @@ An agent type can hand its task to another coding agent's CLI instead of a CodeN
 or Antigravity (`agy -p`). The CLI works with its own tools, models, settings and sign-in. When `claude` or `agy` is
 an executable on `PATH`, a built-in type of that name is offered to the model; a discovered type with the same name
 replaces it. Any type can use a runner with `runner: claude` or `runner: agy` in its frontmatter; other values make
-the definition invalid (`runner must be claude or agy`).
+the definition invalid (`runner must be claude or agy`). The `agents.runners` setting moves types, and calls without
+`subagent_type`, onto a runner without editing their files (see
+[Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner)).
 
 ```markdown
 ---
@@ -1585,6 +1589,43 @@ for other children; a blocking hook continues the same CLI session (`--resume` f
 `agy`) with the hook's reason as the prompt, followed by its additional context as plain text, up to
 `hooks.maxStopContinuations` times. In the `Agent` tool's list of types, a runner type notes that its `model` and
 `effort` are the CLI's own values.
+
+#### Forcing sub-agents onto a runner
+
+The `agents.runners` setting puts every sub-agent, or only some agent types, onto a runner of your choice. A key is an
+agent type name, matched exactly and case-sensitively like `subagent_type`, or `*`. A value is `claude`, `agy` or
+`codeninja` (a CodeNinja child), matched exactly; any other value is a settings error
+(`Expected 'claude', 'agy' or 'codeninja' for key 'agents.runners.<name>'`). For example, to run reviews in
+Antigravity and every other sub-agent in Claude Code:
+
+```json
+{ "agents": { "runners": { "*": "claude", "reviewer": "agy" } } }
+```
+
+A type runs on its own name's entry, else the `*` entry, else its own `runner`, else as a CodeNinja child. The setting
+beats the frontmatter, so `"*": "claude"` really sends every type to `claude -p`; a type keeps another runtime only
+through its own entry, such as `"explore": "codeninja"`. A call without `subagent_type` runs on the `*` entry, else as a
+CodeNinja child. Entries from the settings files merge by name, a higher layer's entry winning. A project file may set
+them, as its agent files can already set `runner`. The key has no `/config` support and no command-line flag.
+
+When the setting moves a type to another runtime, the type's `model` and `effort` are dropped, because they name values
+of its own runtime: profiles for a CodeNinja child, the CLI's own names for a runner. A call's `model` and `effort` still
+apply, with the meaning of the runtime the call runs on. A type moved to a CLI also has its `tools` and `skills`
+ignored, as every runner type does; a type moved to a CodeNinja child keeps them, and they apply. When the type sets
+any of these ignored fields, an `agent-warning` diagnostic in the session log names the type and the fields, for
+example `warning: agent type 'fast' at <path>: agents.runners runs it in claude, so its model and effort are ignored`.
+A type with `context: fork` or a `writeScope` that the setting moves onto a CLI gets another such warning,
+`... agents.runners runs it in <runner>, which refuses its fork context and its writeScope in edit mode` (or one of the
+two), because the CLI refuses every call in fork context and every edit-mode call with a write scope. An entry whose name matches no agent type writes
+`warning: agents.runners names agent type '<name>', which was not found` the same way.
+
+The built-in `claude` and `agy` types are offered only when their binary is on `PATH` and they still run in their own
+CLI, so `"*": "claude"` hides the built-in `agy` type, and `"*": "codeninja"` hides both and turns off every external
+runner. When `*` names `claude` or `agy`, the `Agent` tool's list of types says that calls without `subagent_type` run
+in that CLI and that their `model` and `effort` are that CLI's own values. A child forced onto a CLI follows every rule
+of a runner child above: the mode mapping, the `fork` and `writeScope` refusals, `error: <runner> is not installed or not on PATH`
+when the binary is missing, the status lines, the jsonl events, the transcript and `SubagentStop`, whose `agent_type`
+is `""` for a call without `subagent_type`.
 
 ## Running the tests
 

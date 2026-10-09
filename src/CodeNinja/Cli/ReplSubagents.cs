@@ -103,8 +103,13 @@ public partial class Repl
             callEffort = effortElement.GetString();
         }
 
-        if (type?.Runner is not null)
-            return await RunExternalChildAsync(type, arguments, description, prompt, context, callEffort, cancellationToken)
+        // agents.runners "*" also sends a call without a type to a CLI, as an unnamed type with no defaults.
+        var runnerType = type ?? (_agentCatalog.DefaultRunner is { } defaultRunner
+            ? new AgentTypeDefinition("", "", "", Runner: defaultRunner)
+            : null);
+
+        if (runnerType?.Runner is not null)
+            return await RunExternalChildAsync(runnerType, arguments, description, prompt, context, callEffort, cancellationToken)
                 .ConfigureAwait(false);
 
         var parent = Session;

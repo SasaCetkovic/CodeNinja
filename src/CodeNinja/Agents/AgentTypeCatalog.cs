@@ -12,7 +12,8 @@ namespace CodeNinja.Agents;
 /// <param name="Runner">
 ///     An external CLI (<see cref="ExternalRunner.Claude" /> or <see cref="ExternalRunner.Agy" />) that
 ///     runs this type instead of a child session; its <see cref="Model" /> and <see cref="Effort" /> are passed to the CLI
-///     verbatim, and <see cref="Tools" /> and <see cref="Skills" /> are ignored.
+///     verbatim, and <see cref="Tools" /> and <see cref="Skills" /> are ignored. It is the effective runner, after
+///     <c>agents.runners</c>.
 /// </param>
 public sealed record AgentTypeDefinition(
     string Name,
@@ -53,17 +54,27 @@ public sealed class AgentTypeCatalog
             string.Empty, Runner: ExternalRunner.Agy)
     ];
 
-    private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries)
+    private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries, string? defaultRunner = null)
     {
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
+        DefaultRunner = defaultRunner;
         Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
             $"- {JsonSerializer.Serialize(e.Name, Json)}: {JsonSerializer.Serialize(e.Description, Json)}" +
             (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
+
+        if (defaultRunner is not null)
+            Text += $"\nCalls without subagent_type run in {defaultRunner}: model and effort are {defaultRunner}'s own values, not profile names";
     }
 
     public static AgentTypeCatalog Default { get; } = new([Reviewer]);
     public IReadOnlyList<AgentTypeDefinition> Entries { get; }
     public string Text { get; }
+
+    /// <summary>
+    ///     The external CLI that runs a call without <c>subagent_type</c>, from the <c>agents.runners</c> entry <c>*</c>;
+    ///     null runs a CodeNinja child.
+    /// </summary>
+    public string? DefaultRunner { get; }
 
     public AgentTypeDefinition? Find(string name)
     {
@@ -109,6 +120,11 @@ public sealed class AgentTypeCatalog
     ///     Finds a runner's binary; the built-in <c>claude</c> and <c>agy</c> types are added
     ///     only for a binary it finds. Defaults to <see cref="ExternalRunner.DefaultResolver" />.
     /// </param>
+    /// <remarks>
+    ///     <c>agents.runners</c> in <paramref name="settings" /> forces types onto a runtime (see <see cref="AgentsSettings" />).
+    ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>, and a built-in <c>claude</c> or
+    ///     <c>agy</c> type whose runtime would change is not offered.
+    /// </remarks>
     public static AgentTypeCatalog Discover(string projectRoot, Settings? settings = null,
         string? userHomeOverride = null, Action<string>? warning = null, Func<string, string?>? resolveExecutable = null)
     {
@@ -119,19 +135,61 @@ public sealed class AgentTypeCatalog
         if (claude) roots.Add(Path.Combine(projectRoot, ".claude", "agents"));
         roots.Add(Path.Combine(home, ".agents", "agents"));
         if (claude) roots.Add(Path.Combine(home, ".claude", "agents"));
+
+        // Names match ordinally whatever comparer the settings' map was built with.
+        var runners = settings?.Agents?.Runners is { Count: > 0 } map
+            ? new Dictionary<string, string>(map, StringComparer.Ordinal)
+            : null;
+
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
-        foreach (var root in roots) Visit(root, entries, settings, warning);
+        foreach (var root in roots) Visit(root, entries, settings, runners, warning);
         entries.TryAdd(Reviewer.Name, Reviewer);
         resolveExecutable ??= ExternalRunner.DefaultResolver;
         foreach (var runnerType in RunnerTypes)
             if (resolveExecutable(runnerType.Runner!) is not null)
                 entries.TryAdd(runnerType.Name, runnerType);
 
-        return new AgentTypeCatalog(entries.Values);
+        return runners is null ? new AgentTypeCatalog(entries.Values) : ForceBuiltIns(entries, runners, warning);
+    }
+
+    /// <summary>
+    ///     Applies <c>agents.runners</c> to the built-in types, since discovered types were forced as they were read: the
+    ///     built-in reviewer runs on its forced runtime, and a built-in <c>claude</c> or <c>agy</c> type whose runtime would
+    ///     change is dropped. A name that matches no type is reported; a name that matches a dropped built-in type counts as
+    ///     found and is not reported.
+    /// </summary>
+    private static AgentTypeCatalog ForceBuiltIns(Dictionary<string, AgentTypeDefinition> entries,
+        Dictionary<string, string> runners, Action<string>? warning)
+    {
+        foreach (var name in runners.Keys.Where(n => n != AgentsSettings.AllTypes && !entries.ContainsKey(n)).Order(StringComparer.Ordinal))
+            warning?.Invoke($"warning: agents.runners names agent type '{name}', which was not found".ReplaceLineEndings(" "));
+
+        if (ReferenceEquals(entries[Reviewer.Name], Reviewer))
+            entries[Reviewer.Name] = Reviewer with { Runner = EffectiveRunner(runners, Reviewer.Name, null) };
+
+        foreach (var runnerType in RunnerTypes)
+            if (entries.TryGetValue(runnerType.Name, out var entry) && ReferenceEquals(entry, runnerType) &&
+                EffectiveRunner(runners, runnerType.Name, runnerType.Runner) != runnerType.Runner)
+                entries.Remove(runnerType.Name);
+
+        return new AgentTypeCatalog(entries.Values, EffectiveRunner(runners, AgentsSettings.AllTypes, null));
+    }
+
+    /// <summary>
+    ///     The runner a type named <paramref name="name" /> runs on: its own <c>agents.runners</c> entry, else the
+    ///     <c>*</c> entry, else <paramref name="own" />, its own <c>runner</c>. Null is a CodeNinja child.
+    /// </summary>
+    private static string? EffectiveRunner(Dictionary<string, string>? runners, string name, string? own)
+    {
+        if (runners is null ||
+            (!runners.TryGetValue(name, out var forced) && !runners.TryGetValue(AgentsSettings.AllTypes, out forced)))
+            return own;
+
+        return forced == AgentsSettings.CodeNinjaRunner ? null : forced;
     }
 
     private static void Visit(string root, Dictionary<string, AgentTypeDefinition> entries,
-        Settings? settings, Action<string>? warning)
+        Settings? settings, Dictionary<string, string>? runners, Action<string>? warning)
     {
         string[] paths;
         try
@@ -160,11 +218,11 @@ public sealed class AgentTypeCatalog
                 var attributes = File.GetAttributes(path);
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
-                    if ((attributes & FileAttributes.ReparsePoint) == 0) Visit(path, entries, settings, warning);
+                    if ((attributes & FileAttributes.ReparsePoint) == 0) Visit(path, entries, settings, runners, warning);
                 }
                 else if (Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase))
                 {
-                    var definition = Read(path, settings, warning);
+                    var definition = Read(path, settings, runners, warning);
                     entries.TryAdd(definition.Name, definition);
                 }
             }
@@ -174,7 +232,8 @@ public sealed class AgentTypeCatalog
             }
     }
 
-    private static AgentTypeDefinition Read(string path, Settings? settings, Action<string>? warning)
+    private static AgentTypeDefinition Read(string path, Settings? settings, Dictionary<string, string>? runners,
+        Action<string>? warning)
     {
         // Avoid opening empty files and special files such as named pipes.
         if (new FileInfo(path).Length == 0) throw new FormatException("empty agent definition");
@@ -246,7 +305,40 @@ public sealed class AgentTypeCatalog
         var tools = List("tools", true);
         var skills = List("skills");
         var model = Optional("model");
-        if (runner is not null)
+        var writeScope = List("writeScope");
+        var effort = Optional("effort");
+        var effective = EffectiveRunner(runners, name, runner);
+        if (effective != runner)
+        {
+            // The model and effort name values of the type's own runtime, so they mean nothing to the forced one.
+            // A CLI also ignores the tools and skills that a CodeNinja child would apply.
+            var ignored = new[]
+            {
+                model is null ? null : "model",
+                effort is null ? null : "effort",
+                effective is null || tools is null ? null : "tools",
+                effective is null || skills is null ? null : "skills"
+            }.OfType<string>().ToArray();
+            if (ignored.Length > 0)
+                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in " +
+                                $"{effective ?? AgentsSettings.CodeNinjaRunner}, so its " +
+                                (ignored.Length == 1 ? ignored[0] : $"{string.Join(", ", ignored[..^1])} and {ignored[^1]}") +
+                                (ignored is ["model"] or ["effort"] ? " is ignored" : " are ignored"));
+
+            // The CLI refuses these on every call (fork) or every edit-mode call (writeScope), so say so now.
+            var refused = new[]
+            {
+                effective is null || context != "fork" ? null : "its fork context",
+                effective is null || writeScope is null ? null : "its writeScope in edit mode"
+            }.OfType<string>().ToArray();
+            if (refused.Length > 0)
+                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, " +
+                                $"which refuses {string.Join(" and ", refused)}");
+
+            model = null;
+            effort = null;
+        }
+        else if (runner is not null)
         {
             if (tools is not null || skills is not null)
                 warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {runner} runner");
@@ -261,7 +353,7 @@ public sealed class AgentTypeCatalog
         }
 
         return new AgentTypeDefinition(name, description, source[match.Length..], Path.GetFullPath(path), tools, model,
-            mode, permissionMode, List("writeScope"), context, skills, Optional("effort"), runner);
+            mode, permissionMode, writeScope, context, skills, effort, effective);
     }
 
     private static void Warn(Action<string>? warning, string path, string reason)

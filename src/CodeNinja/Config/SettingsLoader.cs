@@ -672,6 +672,11 @@ public static class SettingsLoader
                     ValidateHandoffObject(filePath, property.Value);
 
                     break;
+                case "agents":
+                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
+                    ValidateAgentsObject(filePath, property.Value);
+
+                    break;
                 default:
                     throw new SettingsValidationException(filePath, propName, $"Unknown key '{propName}'");
             }
@@ -836,6 +841,36 @@ public static class SettingsLoader
                     if (property.Value.ValueKind != JsonValueKind.Array ||
                         property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
                         throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
+
+                    break;
+                default:
+                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+            }
+        }
+    }
+
+    /// <summary>
+    ///     <c>agents.runners</c>: an object whose values are each one of <see cref="AgentsSettings.RunnerValues" />, matched
+    ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
+    ///     discovered later.
+    /// </summary>
+    private static void ValidateAgentsObject(string filePath, JsonElement element)
+    {
+        foreach (var property in Properties(filePath, "agents", element))
+        {
+            var key = $"agents.{property.Name}";
+            switch (property.Name.ToLowerInvariant())
+            {
+                case "runners":
+                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
+                    foreach (var entry in Properties(filePath, key, property.Value))
+                    {
+                        var entryKey = $"{key}.{entry.Name}";
+                        if (entry.Value.ValueKind != JsonValueKind.String ||
+                            !AgentsSettings.RunnerValues.Contains(ReadString(filePath, entryKey, entry.Value)))
+                            throw new SettingsValidationException(filePath, entryKey,
+                                $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
+                    }
 
                     break;
                 default:
@@ -1496,6 +1531,9 @@ public static class SettingsLoader
         // 12. Handoff: object merge (testCommands is a list, so a higher layer's replaces the lower one)
         var handoff = MergeHandoff(lower.Handoff, higher.Handoff);
 
+        // 13. Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning
+        var agents = MergeAgents(lower.Agents, higher.Agents);
+
         return new Settings(
             defaultProfile,
             profiles,
@@ -1508,7 +1546,8 @@ public static class SettingsLoader
             search,
             claude,
             context,
-            handoff
+            handoff,
+            agents
         );
     }
 
@@ -1643,6 +1682,18 @@ public static class SettingsLoader
         if (higher == null) return lower;
 
         return new HandoffSettings(higher.TestCommands ?? lower.TestCommands);
+    }
+
+    private static AgentsSettings? MergeAgents(AgentsSettings? lower, AgentsSettings? higher)
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+        if (lower.Runners == null || higher.Runners == null) return new AgentsSettings(higher.Runners ?? lower.Runners);
+
+        var runners = new Dictionary<string, string>(lower.Runners, StringComparer.Ordinal);
+        foreach (var (name, runner) in higher.Runners) runners[name] = runner;
+
+        return new AgentsSettings(runners);
     }
 
     private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)
