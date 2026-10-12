@@ -235,7 +235,7 @@ public class BuiltInProfilesTests
                 Protocol: "anthropic",
                 Sampling: null,
                 ReasoningEffort: "high",
-                PromptVariant: "openai",
+                PromptVariant: "claude",
                 EditFormat: "searchReplace",
                 Extras: null,
                 ApiKey: null,
@@ -268,7 +268,7 @@ public class BuiltInProfilesTests
                             "provider": { "apiKey": "${ANTHROPIC_API_KEY}" },
                             "protocol": "anthropic",
                             "reasoningEffort": "high",
-                            "promptVariant": "openai",
+                            "promptVariant": "claude",
                             "editFormat": "searchReplace",
                             "contextWindow": 1000000,
                             "loopLimit": 3

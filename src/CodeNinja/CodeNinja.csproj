@@ -27,7 +27,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Prompts\*.md" />
+    <EmbeddedResource Include="Prompts\*.md" Exclude="Prompts\claude-variant.md" />
+    <!-- A claude.md source file is a CLAUDE.md on a case-insensitive file system, which Claude Code loads as repo instructions. -->
+    <EmbeddedResource Include="Prompts\claude-variant.md" LogicalName="CodeNinja.Prompts.claude.md" />
     <EmbeddedResource Include="CodeIntel/Queries/**/tags.scm"
                       LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
     <None Update="CodeIntel/Queries/**/LICENSE;CodeIntel/Queries/**/provenance.json"

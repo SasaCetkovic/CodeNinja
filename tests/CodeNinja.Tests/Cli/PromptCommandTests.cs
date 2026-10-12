@@ -18,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 [Collection("SequentialCli")]
 public sealed class PromptCommandTests : IDisposable
 {
-    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "openai", "qwen"];
+    private static readonly string[] Shipped = ["claude", "deepseek", "default", "glm", "kimi", "openai", "qwen"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-prompt-cmd-").FullName;
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -146,7 +146,7 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_FirstStart_SeedsTheShippedPrompts_AndSendsTheShippedGlmText()
+    public void OneShot_FirstStart_SeedsTheShippedPrompts_AndSendsTheShippedDefaultText()
     {
         Assert.False(Directory.Exists(UserPrompts));
         var systemMessages = new List<string>();
@@ -162,7 +162,7 @@ public sealed class PromptCommandTests : IDisposable
         var manifest = JsonSerializer.Deserialize<Dictionary<string, string>>(
             File.ReadAllText(Path.Combine(UserPrompts, PromptLibrary.ManifestFileName)))!;
         Assert.Equal(Shipped.ToDictionary(n => n, n => PromptLibrary.Hash(ShippedBytes(n))), manifest);
-        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n", Assert.Single(systemMessages));
+        Assert.StartsWith(PromptVariants.GetVariant("default").Trim() + "\n\n", Assert.Single(systemMessages));
         Assert.DoesNotContain("warning:", result.Stderr);
     }
 
@@ -179,24 +179,24 @@ public sealed class PromptCommandTests : IDisposable
         var warning = Assert.Single(result.Stderr.Split('\n'), line => line.StartsWith("warning:", StringComparison.Ordinal));
         Assert.StartsWith($"warning: cannot write prompt folder '{UserPrompts}': ", warning);
         Assert.EndsWith("; using the built-in prompts", warning);
-        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n", Assert.Single(systemMessages));
+        Assert.StartsWith(PromptVariants.GetVariant("default").Trim() + "\n\n", Assert.Single(systemMessages));
     }
 
     [Fact]
     public void OneShot_EditedUserCopy_ProjectOverride_AndNewVariant_ReachTheSystemMessage()
     {
         Assert.Equal(0, Run("prompt", "list").ExitCode);
-        File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "\nEDITED USER GLM\n");
+        File.WriteAllText(Path.Combine(UserPrompts, "default.md"), "\nEDITED USER DEFAULT\n");
         var edited = new List<string>();
         Assert.Equal(0, RunSession(edited, ["-p", "hi"]).ExitCode);
-        Assert.StartsWith("EDITED USER GLM\n\n", Assert.Single(edited));
+        Assert.StartsWith("EDITED USER DEFAULT\n\n", Assert.Single(edited));
 
         Directory.CreateDirectory(ProjectPrompts);
-        File.WriteAllText(Path.Combine(ProjectPrompts, "glm.md"), "PROJECT GLM");
+        File.WriteAllText(Path.Combine(ProjectPrompts, "default.md"), "PROJECT DEFAULT");
         var overridden = new List<string>();
         Assert.Equal(0, RunSession(overridden, ["-p", "hi"]).ExitCode);
-        Assert.StartsWith("PROJECT GLM\n\n", Assert.Single(overridden));
-        Assert.Equal("project", Source(Run("prompt", "list").Stdout, "glm"));
+        Assert.StartsWith("PROJECT DEFAULT\n\n", Assert.Single(overridden));
+        Assert.Equal("project", Source(Run("prompt", "list").Stdout, "default"));
 
         File.WriteAllText(Path.Combine(UserPrompts, "gpt.md"), "GPT PROMPT");
         WriteSettings(promptVariant: "gpt");
@@ -210,8 +210,8 @@ public sealed class PromptCommandTests : IDisposable
     {
         var first = new List<string>();
         Assert.Equal(0, RunSession(first, ["-p", "hi"]).ExitCode);
-        Assert.StartsWith(PromptVariants.GetVariant("glm").Trim() + "\n\n", Assert.Single(first));
-        File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "EDITED BEFORE RESUME\n");
+        Assert.StartsWith(PromptVariants.GetVariant("default").Trim() + "\n\n", Assert.Single(first));
+        File.WriteAllText(Path.Combine(UserPrompts, "default.md"), "EDITED BEFORE RESUME\n");
 
         var resumed = new List<string>();
         var result = RunSession(resumed, ["--resume", "-p", "again"]);
@@ -237,7 +237,7 @@ public sealed class PromptCommandTests : IDisposable
             Assert.Equal(2, result.ExitCode);
             var line = Assert.Single(result.Stderr.Split('\n'), l => l.Contains("Unknown prompt variant", StringComparison.Ordinal));
             Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {ProjectPrompts} or {UserPrompts}, and no shipped " +
-                "prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)", line);
+                "prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)", line);
             Assert.DoesNotContain("Unhandled exception", result.Stderr);
             Assert.DoesNotContain("   at ", result.Stderr);
         }
@@ -267,7 +267,7 @@ public sealed class PromptCommandTests : IDisposable
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Unknown prompt variant 'x_]0;t__': no x_]0;t__.md in {ProjectPrompts} or {UserPrompts}, and no shipped " +
-            "prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)\n", result.Stderr);
+            "prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)\n", result.Stderr);
         Assert.DoesNotContain('\u001b', result.Stderr);
         Assert.DoesNotContain('\u202e', result.Stderr);
         Assert.Empty(systemMessages);
@@ -284,7 +284,9 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
             "NAME      SOURCE    USER COPY\n" +
+            "claude    built-in  missing\n" +
             "deepseek  built-in  missing\n" +
+            "default   built-in  missing\n" +
             "glm       built-in  missing\n" +
             "kimi      built-in  missing\n" +
             "openai    built-in  missing\n" +
@@ -407,6 +409,7 @@ public sealed class PromptCommandTests : IDisposable
             Assert.StartsWith("warning: " + denied, resetLines[1]);
 
             // A session does not start on the user copy or the built-in text: exit 2, and no request is sent.
+            WriteSettings(promptVariant: "glm");
             var systemMessages = new List<string>();
             var oneShot = RunSession(systemMessages, ["-p", "hi"]);
             Assert.Equal(2, oneShot.ExitCode);
@@ -441,7 +444,7 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(1, reset.ExitCode);
         string[] lines = reset.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
         Assert.Equal(2, lines.Length);
-        // Seeding wrote the four missing copies, and reset wrote this one; neither could record it.
+        // Seeding wrote the six missing copies, and reset wrote this one; neither could record it.
         Assert.StartsWith($"warning: cannot write prompt manifest '{manifest}': ", lines[0]);
         Assert.EndsWith("; the prompt files were written and are recorded at the next start", lines[0]);
         Assert.StartsWith($"cannot write prompt manifest '{manifest}': ", lines[1]);
@@ -468,7 +471,9 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(0, before.ExitCode);
         Assert.Equal(
             "NAME      SOURCE  USER COPY\n" +
+            "claude    user    unedited\n" +
             "deepseek  user    unedited\n" +
+            "default   user    unedited\n" +
             "glm       user    unedited\n" +
             "kimi      user    unedited\n" +
             "openai    user    unedited\n" +
@@ -515,7 +520,9 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(0, list.ExitCode);
         Assert.Equal(
             "NAME      SOURCE   USER COPY\n" +
+            "claude    user     unedited\n" +
             "deepseek  user     unedited\n" +
+            "default   user     unedited\n" +
             "glm       user     unedited\n" +
             "gpt       user     added\n" +
             "kimi      user     edited, shipped default changed since the edit\n" +
@@ -647,7 +654,7 @@ public sealed class PromptCommandTests : IDisposable
         var result = Run("prompt", "reset", "gpt");
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Equal("'gpt' is not a shipped prompt; shipped: deepseek, glm, kimi, openai, qwen\n", result.Stderr);
+        Assert.Equal("'gpt' is not a shipped prompt; shipped: claude, deepseek, default, glm, kimi, openai, qwen\n", result.Stderr);
     }
 
     [Fact]

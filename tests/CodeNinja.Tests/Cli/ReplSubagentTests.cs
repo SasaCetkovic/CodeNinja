@@ -1571,7 +1571,7 @@ public sealed class ReplSubagentTests : IDisposable
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
-        Assert.StartsWith("error: Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)",
+        Assert.StartsWith("error: Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)",
             Result(parent.Requests[1]));
         Assert.Empty(ChildFiles(repl));
     }

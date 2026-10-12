@@ -16,7 +16,7 @@ namespace CodeNinja.Config;
 ///     It also ships four Claude profiles (<see cref="ClaudeOpus55" />, <see cref="ClaudeFable51" />,
 ///     <see cref="ClaudeSonnet55" />, <see cref="ClaudeHaiku55" />) on the Anthropic Messages protocol with
 ///     <c>${ANTHROPIC_API_KEY}</c> and no endpoint, so they reach the default Anthropic provider
-///     (<c>ANTHROPIC_BASE_URL</c>, else <c>https://api.anthropic.com</c>), with the <c>openai</c> prompt variant and no
+///     (<c>ANTHROPIC_BASE_URL</c>, else <c>https://api.anthropic.com</c>), with the <c>claude</c> prompt variant and no
 ///     sampling: the Claude 5 models reject a non-default <c>temperature</c>, <c>top_p</c> or <c>top_k</c>.
 ///     Every built-in profile sets <c>loopLimit</c> 3 (NFR22), here only, never in other code; the Fireworks profiles inherit
 ///     it from their vendor profile.
@@ -225,7 +225,7 @@ public static class BuiltInProfiles
 
     /// <summary>
     ///     A Claude profile: the Anthropic Messages protocol with <see cref="AnthropicApiKey" /> and no endpoint, no sampling
-    ///     and no extras (the models reject non-default sampling), <c>reasoningEffort</c> high and the <c>openai</c> prompt.
+    ///     and no extras (the models reject non-default sampling), <c>reasoningEffort</c> high and the <c>claude</c> prompt.
     /// </summary>
     private static Profile Claude(string modelId)
     {
@@ -234,7 +234,7 @@ public static class BuiltInProfiles
             new ProviderSettings(ApiKey: AnthropicApiKey),
             Profile.AnthropicProtocol,
             ReasoningEffort: "high",
-            PromptVariant: "openai",
+            PromptVariant: "claude",
             EditFormat: EditFormats.SearchReplace,
 
             // Anthropic GET /v1/models: max_input_tokens.

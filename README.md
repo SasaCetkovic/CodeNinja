@@ -158,7 +158,7 @@ what is unverified.
 `Claude Opus 5.5`, `Claude Fable 5.1`, `Claude Sonnet 5.5` and `Claude Haiku 5.5` run the models `claude-opus-5-5`,
 `claude-fable-5-1`, `claude-sonnet-5-5` and `claude-haiku-5-5`, and each model id is also an alias of its profile
 (`--profile claude-haiku-5-5`). They speak [the `anthropic` protocol](#the-anthropic-protocol) with the key in
-`ANTHROPIC_API_KEY`, use the `openai` [prompt](#prompts), `reasoningEffort: "high"`, a `contextWindow` of `1000000`
+`ANTHROPIC_API_KEY`, use the `claude` [prompt](#prompts), `reasoningEffort: "high"`, a `contextWindow` of `1000000`
 and `loopLimit: 3`, and send no sampling: the Claude 5 models reject a `temperature`, `top_p` or `top_k` other than
 their default. They name no endpoint, so they use the default Anthropic provider: `ANTHROPIC_BASE_URL` when it is set
 (for a gateway or proxy that speaks the Messages API; give the base URL without `/v1`), else
@@ -344,7 +344,7 @@ another Claude model or a gateway that speaks the same API:
       "provider": { "endpoint": "https://gateway.example.com", "apiKey": "${MY_GATEWAY_KEY}" },
       "protocol": "anthropic",
       "reasoningEffort": "medium",
-      "promptVariant": "openai"
+      "promptVariant": "claude"
     }
   }
 }
@@ -368,13 +368,24 @@ error, a 429, a 500-504 or a 529 (overloaded) is retried only until the response
 
 ### Prompts
 
-A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships five, `deepseek`,
-`glm` (the default when `promptVariant` is missing or blank), `kimi`, `openai` and `qwen`, and reads each one as a
-`<name>.md` file. `openai` is the prompt of the `chatgpt/gpt-6.1-sol` profile and of the
-[Claude profiles](#the-claude-profiles) (no Claude-specific prompt ships): the same tool and language rules as the
-others, plus one for OpenAI models, to edit files only with `Edit` and `Write`, delete them only with `Delete`
-and run commands only with `Bash` (`PowerShell` in a PowerShell session; see below), because CodeNinja has no patch
-tool, no other shell tool and no plan-update tool. The first of these that exists wins:
+A profile's `promptVariant` names the system prompt that starts every request. CodeNinja ships seven, `claude`,
+`deepseek`, `default` (used when `promptVariant` is missing or blank), `glm`, `kimi`, `openai` and `qwen`. All
+seven have the same tool rules, the same `Response style` rule (`Be terse: don't restate the request, the context or
+tool results; say only what you did, found or need.`) and the rule to respond, and write code comments, in the user's
+language, English by default. Each adds a line or two of its own:
+
+- `default`, for a model without a prompt of its own: the `openai` rule below, tool calls only in the tool-call field
+  (never as XML or other text), and reasoning and answers kept in the user's language.
+- `claude`, the prompt of the [Claude profiles](#the-claude-profiles): the `openai` rule below, CodeNinja is not Claude
+  Code (it has no built-in to-do, notebook or web tools, sub-agents start only through `Agent`, and argument names are
+  the ones in each tool's schema), and no summary, notes or documentation files unless the task asks for them.
+- `openai`, the prompt of the `chatgpt/gpt-6.1-sol` profile: edit files only with `Edit` and `Write`, delete them only
+  with `Delete` and run commands only with `Bash` (`PowerShell` in a PowerShell session; see below), because CodeNinja
+  has no patch tool, no other shell tool and no plan-update tool.
+- `glm`, `deepseek`, `kimi` and `qwen`: one rule each for their model
+  ([tuning decisions](docs/model-profiles.md#tuning-decisions)).
+
+CodeNinja reads each prompt as a `<name>.md` file, and the first of these that exists wins:
 
 1. the project copy, `.codeninja/prompts/<name>.md` under the project root;
 2. the user copy, `$XDG_CONFIG_HOME/codeninja/prompts/<name>.md` (`~/.config/codeninja/prompts/` when
@@ -406,11 +417,12 @@ shell the model has. The files are not changed, and `prompt show` prints them as
 When a session starts, and before every `codeninja prompt` command, CodeNinja writes each missing user copy from the
 built-in text. Help, `--version` and profile listing write nothing. CodeNinja records the SHA-256 of what it wrote in
 `.written.json` in the same folder, so it can tell an unedited copy from an edited one. When a release changes a
-built-in prompt, a user copy that still matches what CodeNinja wrote is updated, and an edited copy is kept. Files
-for names that aren't built in are never touched. If the folder or a file can't be written, CodeNinja prints one
-`warning:` line naming the path and the reason and carries on; without a user copy, it uses the built-in text. Every
-write goes to a temporary file that is put in place in one step, and writes through a symbolic link, so a prompt
-folder linked from your dotfiles keeps working.
+built-in prompt, a user copy that still matches what CodeNinja wrote is updated, and an edited copy is kept. A copy
+CodeNinja didn't write, such as a `claude.md` or `default.md` made before a release built in that name, is kept as it
+is too, and counts as edited unless it matches the built-in text. Files for names that aren't built in are never
+touched. If the folder or a file can't be written, CodeNinja prints one `warning:` line naming the path and the reason
+and carries on; without a user copy, it uses the built-in text. Every write goes to a temporary file that is put in
+place in one step, and writes through a symbolic link, so a prompt folder linked from your dotfiles keeps working.
 
 Several CodeNinja processes can start at once. Whenever one has something to write in the user folder (at a start,
 `prompt reset`, or `prompt edit` creating a missing copy), it first takes a lock on `.written.json.lock` in that
@@ -443,7 +455,7 @@ To add a variant for another model, create `<name>.md` in the user or project fo
 stops CodeNinja before the session starts, with exit code 2:
 
 ```text
-Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)
+Unknown prompt variant 'gpt': no gpt.md in /repo/.codeninja/prompts or /home/me/.config/codeninja/prompts, and no shipped prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)
 ```
 
 The prompt is read when a session starts or is resumed, at a `/profile` switch, and when a fresh sub-agent starts.

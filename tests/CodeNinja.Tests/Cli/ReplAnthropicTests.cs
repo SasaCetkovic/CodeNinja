@@ -34,7 +34,7 @@ public sealed class ReplAnthropicTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private static Profile Claude(string model) => new(ModelId: model, Provider: new ProviderSettings(Endpoint, ApiKey),
-        Protocol: "anthropic", ReasoningEffort: "high", PromptVariant: "openai");
+        Protocol: "anthropic", ReasoningEffort: "high", PromptVariant: "claude");
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "claude",
@@ -93,7 +93,7 @@ public sealed class ReplAnthropicTests : IDisposable
             Assert.Equal("""{"type":"adaptive","display":"summarized"}""", body.GetProperty("thinking").GetRawText());
             Assert.Equal("""{"effort":"high"}""", body.GetProperty("output_config").GetRawText());
             Assert.False(body.TryGetProperty("tool_choice", out _));
-            Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim() + "\n\n", body.GetProperty("system").GetString());
+            Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("claude").Trim() + "\n\n", body.GetProperty("system").GetString());
             Assert.Contains(body.GetProperty("tools").EnumerateArray(), t =>
                 t.GetProperty("name").GetString() == "Read" && t.GetProperty("input_schema").GetProperty("type").GetString() == "object");
             // The system prompt travels as system, never as a message.
@@ -278,7 +278,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     [InlineData(BuiltInProfiles.ClaudeFable51, "claude-fable-5-1")]
     [InlineData(BuiltInProfiles.ClaudeSonnet55, "claude-sonnet-5-5")]
     [InlineData(BuiltInProfiles.ClaudeHaiku55, "claude-haiku-5-5")]
-    public async Task BuiltInClaudeProfile_BaseUrlUnset_PostsToApiAnthropicCom_WithItsModelEffortAndTheOpenAiPrompt(string name, string model)
+    public async Task BuiltInClaudeProfile_BaseUrlUnset_PostsToApiAnthropicCom_WithItsModelEffortAndTheClaudePrompt(string name, string model)
     {
         var (request, repl) = await RunBuiltInAsync(name);
         using (repl)
@@ -293,7 +293,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
             Assert.False(body.TryGetProperty("temperature", out _));
             Assert.False(body.TryGetProperty("top_p", out _));
             Assert.False(body.TryGetProperty("top_k", out _));
-            Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim() + "\n\n", body.GetProperty("system").GetString());
+            Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("claude").Trim() + "\n\n", body.GetProperty("system").GetString());
 
             string origin = $"anthropic|{model}|anthropic";
             Assert.Equal(origin, repl.Session.Transcript[^1].AdditionalProperties!["cn.origin"]?.ToString());

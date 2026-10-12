@@ -92,7 +92,7 @@ internal static class PromptCommand
         return name?.Trim().ToLowerInvariant() ?? string.Empty;
     }
 
-    // The valid-name check keeps a blank argument invalid; PromptVariants.IsShipped alone would read it as glm.
+    // The valid-name check keeps a blank argument invalid; PromptVariants.IsShipped alone would read it as default.
     private static bool IsShipped(string name)
     {
         return PromptVariants.IsValidName(name) && PromptVariants.IsShipped(name);

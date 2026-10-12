@@ -13,7 +13,7 @@ namespace CodeNinja.Tests.Prompts;
 /// </summary>
 public sealed class PromptLibraryTests : IDisposable
 {
-    private static readonly string[] Shipped = ["deepseek", "glm", "kimi", "openai", "qwen"];
+    private static readonly string[] Shipped = ["claude", "deepseek", "default", "glm", "kimi", "openai", "qwen"];
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-prompts-").FullName;
     private string UserDir => Path.Combine(_root, "config", "codeninja", "prompts");
@@ -91,7 +91,7 @@ public sealed class PromptLibraryTests : IDisposable
     }
 
     [Fact]
-    public void ShippedNames_AreTheFiveEmbeddedVariants_InOrdinalOrder()
+    public void ShippedNames_AreTheSevenEmbeddedVariants_InOrdinalOrder()
     {
         Assert.Equal(Shipped, PromptVariants.ShippedNames);
         Assert.All(Shipped, name => Assert.True(PromptVariants.IsShipped(name)));
@@ -175,6 +175,26 @@ public sealed class PromptLibraryTests : IDisposable
         Assert.Equal(PromptLibrary.Hash(ShippedBytes("glm")), Manifest()["glm"]);
         Assert.Equal(UserCopyState.Edited, Library().List().Entries.Single(e => e.Name == "glm").UserCopy);
         Assert.Equal("MY OWN GLM PROMPT", Library().Resolve("glm").Text.Trim());
+    }
+
+    [Fact]
+    public void Seed_UserFileNamedLikeAPromptShippedLater_IsKept_AndListedAsEdited()
+    {
+        // A folder seeded by a release that shipped neither claude nor default, where the user added both.
+        Directory.CreateDirectory(UserDir);
+        File.WriteAllText(User("claude"), "MY CLAUDE PROMPT\n");
+        File.WriteAllText(User("default"), "MY DEFAULT PROMPT\n");
+        WriteManifest(new Dictionary<string, string> { ["glm"] = Hash("OLD SHIPPED TEXT\n") });
+
+        Assert.Empty(Library().Seed());
+
+        var listing = Library().List();
+        foreach (var (name, text) in new[] { ("claude", "MY CLAUDE PROMPT\n"), ("default", "MY DEFAULT PROMPT\n") })
+        {
+            Assert.Equal(text, File.ReadAllText(User(name)));
+            Assert.False(Manifest().ContainsKey(name));
+            Assert.Equal(UserCopyState.Edited, listing.Entries.Single(e => e.Name == name).UserCopy);
+        }
     }
 
     [Fact]
@@ -370,10 +390,13 @@ public sealed class PromptLibraryTests : IDisposable
         var project = library.Resolve("glm");
         Assert.Equal((PromptSource.Project, Project("glm"), "PROJECT GLM\n"), (project.Source, project.Path, project.Text));
 
-        // Names are trimmed and lowercased; null or blank means glm.
+        // Names are trimmed and lowercased; null or blank means default.
         Assert.Equal(Project("glm"), library.Resolve("  GLM ").Path);
-        Assert.Equal(Project("glm"), library.Resolve(null).Path);
-        Assert.Equal(Project("glm"), library.Resolve(" ").Path);
+        var unnamed = library.Resolve(null);
+        Assert.Equal((PromptSource.BuiltIn, PromptVariants.GetVariant("default")), (unnamed.Source, unnamed.Text));
+        File.WriteAllText(Project("default"), "PROJECT DEFAULT\n");
+        Assert.Equal(Project("default"), library.Resolve(null).Path);
+        Assert.Equal(Project("default"), library.Resolve(" ").Path);
 
         // A new variant from the user folder; the built-in library knows no folder.
         File.WriteAllText(User("gpt"), "GPT PROMPT");
@@ -422,11 +445,11 @@ public sealed class PromptLibraryTests : IDisposable
     public void UnknownName_MessageListsOnlyTheKnownFolders()
     {
         Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {ProjectDir} or {UserDir}, and no shipped prompt of that name " +
-            "(shipped: deepseek, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => Library().Resolve("nosuch")).Message);
+            "(shipped: claude, deepseek, default, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => Library().Resolve("nosuch")).Message);
         Assert.Equal($"Unknown prompt variant 'nosuch': no nosuch.md in {UserDir}, and no shipped prompt of that name " +
-            "(shipped: deepseek, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => new PromptLibrary(UserDir, null).Resolve(" NoSuch")).Message);
+            "(shipped: claude, deepseek, default, glm, kimi, openai, qwen)", Assert.Throws<UnknownPromptException>(() => new PromptLibrary(UserDir, null).Resolve(" NoSuch")).Message);
         var builtIn = Assert.Throws<UnknownPromptException>(() => PromptVariants.GetVariant("nosuch"));
-        Assert.Equal("Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: deepseek, glm, kimi, openai, qwen)", builtIn.Message);
+        Assert.Equal("Unknown prompt variant 'nosuch': no shipped prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)", builtIn.Message);
         Assert.Equal("nosuch", builtIn.Name);
         Assert.IsAssignableFrom<PromptException>(builtIn);
     }
@@ -476,7 +499,9 @@ public sealed class PromptLibraryTests : IDisposable
         Assert.Empty(listing.Warnings);
         Assert.Equal(
             [
+                new PromptListEntry("claude", PromptSource.User, UserCopyState.Unedited),
                 new PromptListEntry("deepseek", PromptSource.BuiltIn, UserCopyState.Missing),
+                new PromptListEntry("default", PromptSource.User, UserCopyState.Unedited),
                 new PromptListEntry("glm", PromptSource.Project, UserCopyState.Unedited),
                 new PromptListEntry("gpt", PromptSource.User, UserCopyState.Added),
                 new PromptListEntry("kimi", PromptSource.User, UserCopyState.Edited),

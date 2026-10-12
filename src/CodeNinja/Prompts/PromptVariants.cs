@@ -5,15 +5,16 @@ using System.Text.RegularExpressions;
 namespace CodeNinja.Prompts;
 
 /// <summary>
-///     The shipped tier of the prompt variants (glm, deepseek, kimi, qwen, openai): the embedded <c>CodeNinja.Prompts.&lt;name&gt;.md</c>
-///     resources, and nothing else. Each variant is short, states strict tool-use rules, and includes an explicit
-///     response-language directive. <see cref="PromptLibrary" /> layers the user and project copies over this tier.
+///     The shipped tier of the prompt variants (claude, deepseek, default, glm, kimi, openai, qwen): the embedded
+///     <c>CodeNinja.Prompts.&lt;name&gt;.md</c> resources, and nothing else. Each variant is short, states strict tool-use
+///     rules and the same terse response-style rule, and includes an explicit response-language directive.
+///     <see cref="PromptLibrary" /> layers the user and project copies over this tier.
 ///     Also owns the prompt-name rule every tier shares.
 /// </summary>
 public static class PromptVariants
 {
     /// <summary>The variant a null or blank <c>promptVariant</c> means.</summary>
-    public const string DefaultName = "glm";
+    public const string DefaultName = "default";
 
     private const string ResourcePrefix = "CodeNinja.Prompts.";
     private const string ResourceSuffix = ".md";

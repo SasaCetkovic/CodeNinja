@@ -258,7 +258,30 @@ public class PromptAssemblerTests
     private static readonly HashSet<string> KnownToolNames =
         ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Delete", "Skill", "Agent"];
 
-    public static TheoryData<string> Variants => new() { "glm", "deepseek", "kimi", "qwen", "openai" };
+    private static readonly string[] VariantNames = ["glm", "deepseek", "kimi", "qwen", "openai", "claude", "default"];
+
+    public static TheoryData<string> Variants => new(VariantNames);
+
+    public static TheoryData<string> ShippedNames => new(PromptVariants.ShippedNames);
+
+    private const string TerseRule = "- Be terse: don't restate the request, the context or tool results; say only what you did, found or need.";
+
+    [Fact]
+    public void Variants_CoverEveryShippedName()
+    {
+        Assert.Equal(PromptVariants.ShippedNames, VariantNames.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [MemberData(nameof(ShippedNames))]
+    public void ShippedPromptVariants_CarryTheTerseRule_UnderResponseStyle_BetweenTheToolRulesAndTheLanguage(string variant)
+    {
+        string text = PromptVariants.GetVariant(variant).ReplaceLineEndings("\n");
+
+        Assert.Contains("\n\nResponse style:\n\n" + TerseRule + "\n\nResponse language:\n", text);
+        Assert.Single(text.Split(TerseRule).Skip(1));
+        Assert.True(text.IndexOf("Strict tool rules:", StringComparison.Ordinal) < text.IndexOf("Response style:", StringComparison.Ordinal));
+    }
 
     [Theory]
     [MemberData(nameof(Variants))]
@@ -404,6 +427,12 @@ public class PromptAssemblerTests
     [InlineData("qwen", "No XML or `<tool_call>` text in answers")]
     [InlineData("deepseek", "Be brief between tool calls")]
     [InlineData("openai", "Edit files only with `Edit` and `Write`, delete them only with `Delete`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
+    [InlineData("claude", "This harness is not Claude Code: it has no built-in to-do, notebook or web tools, sub-agents start only through `Agent`, and argument names are the ones in each tool's schema.")]
+    [InlineData("claude", "Create no summary, notes or documentation files unless the task asks for them.")]
+    [InlineData("claude", "Edit files only with `Edit` and `Write`, delete them only with `Delete`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
+    [InlineData("default", "Edit files only with `Edit` and `Write`, delete them only with `Delete`, and run commands only with `Bash`: this harness has no patch tool, no other shell tool and no plan-update tool.")]
+    [InlineData("default", "Tool calls go in the tool-call field, never as XML or other text in your reasoning or answer.")]
+    [InlineData("default", "Keep reasoning and answers in that language; never switch languages on your own.")]
     public void ShippedPromptVariants_CarryTheirModelSpecificRule(string variant, string rule)
     {
         Assert.Contains(rule, PromptVariants.GetVariant(variant));

@@ -47,10 +47,22 @@ Model-level tuning, shared by both profiles of a model:
 | DeepSeek-V4.1-Flash | temperature 1.0 | `high` | `deepseek` | `searchReplace` (`Edit`) |
 | Kimi K3 | temperature 1.0, top_p 0.95 | `high` | `kimi` | `searchReplace` (`Edit`) |
 | Qwen3.8 | temperature 1.0, top_p 0.95, top_k 20 | `high` | `qwen` | `searchReplace` (`Edit`) |
-| Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high` | `openai` | `searchReplace` (`Edit`) |
+| Claude Opus 5.5, Claude Fable 5.1, Claude Sonnet 5.5, Claude Haiku 5.5 (one profile each) | none | `high` | `claude` | `searchReplace` (`Edit`) |
 
 Every model also sets `loopLimit: 3`, like the ChatGPT profile: the fourth identical tool call in a row within a turn
 is not run (README, [Model profiles](../README.md#model-profiles)).
+
+A settings profile without a `promptVariant`, or with a blank one, uses the `default` variant
+(`src/CodeNinja/Prompts/default.md`), written for a model that has no prompt of its own. It has the shared rules plus
+three guards taken from the per-model lines that fit any model: the `openai` editing rule (see
+[below](#the-openai-prompt-variant)), tool calls only in the tool-call field and never as XML or other text, and
+reasoning and answers kept in the user's language, never switching on its own. Every shipped variant, `default`
+included, has the same `Response style` block between its `Strict tool rules` and its `Response language` block, with
+one rule: `- Be terse: don't restate the request, the context or tool results; say only what you did, found or need.`
+A sub-agent's type prompt follows the variant in the same system message, so the rule covers it too. Live check,
+2026-10-12: a settings profile on Fireworks' `accounts/fireworks/models/kimi-k3` without `promptVariant` ran
+`-p "Read a.txt and tell me the word in it"` in a temporary project: exit 0, one `Read` call and the word, and the
+session header's `variant` hash is that of the `default` text.
 
 Provider-level settings:
 
@@ -166,9 +178,9 @@ with a ChatGPT sign-in.
 
 ### The `openai` prompt variant
 
-`src/CodeNinja/Prompts/openai.md` has the same `Strict tool rules` and `Response language` blocks as the other four
-variants, without their model-specific lines, plus one rule for OpenAI models: edit files only with `Edit` and
-`Write`, delete them only with `Delete` and run commands only with `Bash` (`PowerShell` in a PowerShell session; see
+`src/CodeNinja/Prompts/openai.md` has the same `Strict tool rules`, `Response style` and `Response language` blocks as
+the other variants, without their model-specific lines, plus one rule for OpenAI models: edit files only with `Edit`
+and `Write`, delete them only with `Delete` and run commands only with `Bash` (`PowerShell` in a PowerShell session; see
 [Shell tool](#shell-tool)), because this harness has no patch tool, no other shell tool and no plan-update tool. OpenAI's coding models are trained on Codex's own tools, so the rule names CodeNinja's instead. It is served like the other variants
 (`codeninja prompt list|show|edit|reset`, user and project overrides). The rule is a guess made before any run: no
 live output has shown that the model reaches for a tool CodeNinja doesn't have.
@@ -274,7 +286,7 @@ sign-in.
 | `protocol` | `anthropic` |
 | `sampling` | none: no `temperature`, `top_p` or `top_k` is sent |
 | `reasoningEffort` | `high` (sent as `output_config.effort`) |
-| `promptVariant` | `openai` |
+| `promptVariant` | `claude` |
 | `editFormat` | `searchReplace` (`Edit`) |
 | `extras` | none |
 | `contextWindow` | `1000000` |
@@ -289,9 +301,16 @@ Claude models reject adaptive thinking: a settings profile for one sets `"extras
 "budget_tokens": 8000 } }`, which replaces the client's `thinking` field. `max_tokens` is `32000`, room for thinking
 plus the answer within every model's output limit; `extras.max_tokens` changes it.
 
-No Claude-specific prompt ships (NFR14): the profiles use the `openai` variant, which has the shared tool and language
-rules without GLM's language line. Its OpenAI-specific rule (edit only with `Edit` and `Write`, run commands only with
-`Bash`) names CodeNinja's own tools, so it holds for Claude too.
+The profiles use the `claude` variant: NFR14's "no prompt tuning for closed models" is lifted for Claude, as FR32
+lifted it for OpenAI models. Its source file is `src/CodeNinja/Prompts/claude-variant.md`, embedded as the `claude`
+prompt, because a `claude.md` is a `CLAUDE.md` on a case-insensitive file system and Claude Code would load it as repo
+instructions. The variant has the shared tool, response-style and language rules, the `openai` editing rule (edit only
+with `Edit` and `Write`, delete only with `Delete`, run commands only with `Bash`; Claude Code has no delete tool, so
+Claude otherwise deletes with `rm` through `Bash`) and two lines of its own in its `Strict tool rules`. Claude models
+know Claude Code's tools, so one line says that this harness is not Claude Code: it has no built-in to-do, notebook or
+web tools, sub-agents start only through `Agent`, and argument names are the ones in each tool's schema. The other is
+to create no summary, notes or documentation files unless the task asks for them. Both lines name no tool CodeNinja
+lacks, and both come from Claude's known habits rather than from a failure seen in a run.
 
 ### Live checks
 
@@ -302,6 +321,7 @@ Run on 2026-10-08 with `ANTHROPIC_API_KEY`, in a temporary git project with `HOM
 - `claude-haiku-5-5`, a prompt that makes the model think before it calls `Read`: exit 0; the second request carried the first one's signed `thinking` block back and was accepted. A `--resume` of that session with a new prompt (the earlier turn's thinking left out) also exited 0.
 - `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-fable-5-1`, one-line prompt each: exit 0, no HTTP 400.
 - `Claude Sonnet 5.5` with `ANTHROPIC_BASE_URL` pointing at a local stub: the stub received `POST /gw/v1/messages` with `x-api-key` and `anthropic-version`, and the run answered from it.
+- 2026-10-12, with the `claude` variant: `claude-haiku-5-5`, `-p "Read a.txt and tell me the word in it"`: exit 0, one `Read` call and the word; the session header's `variant` hash is that of the `claude` text.
 
 The first run found one provider quirk: the API rejects `oneOf`, `allOf` and `anyOf` at the top level of a tool's
 `input_schema` (HTTP 400; `Symbols` has a top-level `oneOf`). The client leaves those three keys out of the top level
@@ -489,8 +509,12 @@ profile.
   - DeepSeek: Remain brief between tool calls.
   - Kimi: Place tool calls in the tool-call field, never inside reasoning or text.
   - Qwen: Emit no XML or `<tool_call>` syntax in answers.
+  - OpenAI (`openai`, also the ChatGPT profile's): Edit only with `Edit` and `Write`, delete only with `Delete`, run commands only with `Bash`.
+  - Claude (`claude`): The OpenAI editing rule, this harness is not Claude Code (no built-in to-do, notebook or web tools; sub-agents only through `Agent`; argument names from each tool's schema), and no summary, notes or documentation files the task doesn't ask for.
+  - Any other model (`default`): The OpenAI editing rule, tool calls only in the tool-call field, and no language switching.
+- Response style: Every variant has one `Response style` rule, to be terse and not restate the request, the context or tool results. It was added to all seven at once, from how models answered in use, not from a measured run.
 - Path handling rule: The variants previously instructed the model to determine the project root via `Glob`/`Grep` or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and DeepSeek's from 3 to 1, while GLM and Qwen still guessed (3 and 2 failures).
-  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (now 14 lines each). Tools still require absolute paths. The run results above predate this change.
+  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (14 lines each at the time). Tools still require absolute paths. The run results above predate this change.
 - Extras: The Fireworks profiles omit `preserve_thinking` (which caused HTTP 400) and retain every other vendor extra. No other quirk flags were needed.
 
 ## Edit format
@@ -506,8 +530,8 @@ The shipped prompt variants name the shell tool as `` `Bash` ``. The shell tool 
 field: `tools.shell` (`bash`, or `powershell` for the `PowerShell` tool; see
 [Shell tool](../README.md#shell-tool) in the README) applies to every profile. In a session whose shell tool is
 `PowerShell`, each `` `Bash` `` (in backticks) in the variant text is sent as `` `PowerShell` ``, project and user
-copies included, so rules such as "prefer `Search`, `Grep`, `Glob` and `Symbols` over `Bash`" and the `openai`
-variant's "run commands only with `Bash`" name the tool the model has. A copy's other wording is sent as it is. The
+copies included, so rules such as "prefer `Search`, `Grep`, `Glob` and `Symbols` over `Bash`" and the `openai`,
+`claude` and `default` variants' "run commands only with `Bash`" name the tool the model has. A copy's other wording is sent as it is. The
 runs above all used `Bash`.
 
 ## Reproducing
