@@ -29,7 +29,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         return path;
     }
 
-    private Repl Create(Handler handler, string script, StringWriter output, StringWriter errors, bool defer = false,
+    private async Task<Repl> CreateAsync(Handler handler, string script, StringWriter output, StringWriter errors, bool defer = false,
         IHookProcessExecutor? executor = null, HookSettings? hooks = null, ConsoleTerminal? terminal = null)
     {
         Directory.CreateDirectory(Project);
@@ -37,7 +37,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         {
             ["test"] = new(ModelId: "test", Provider: new("https://example.com/v1", "key"))
         }, Hooks: hooks);
-        return new Repl(Project, settings, settings.Profiles!["test"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["test"],
             terminal ?? new ConsoleTerminal(new StringReader(script), output, errors),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, HookExecutor = executor, RepoMap = RepoMapSnapshot.Empty, DeferRepoMap = defer,
@@ -85,7 +85,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "/review-guide check Foo\n/exit\n", output, errors);
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/exit\n", output, errors);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -115,7 +115,7 @@ public sealed class ReplSkillCommandTests : IDisposable
     {
         WriteSkill("review-guide");
         var handler = new Handler();
-        using var repl = Create(handler, "/review-guide check Foo\n/Review-Guide   \n/exit\n", new StringWriter(), new StringWriter());
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/Review-Guide   \n/exit\n", new StringWriter(), new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -131,7 +131,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         WriteSkill("help");
         var handler = new Handler();
         var output = new StringWriter();
-        using var repl = Create(handler, "/help\n/exit\n", output, new StringWriter());
+        await using var repl = await CreateAsync(handler, "/help\n/exit\n", output, new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -146,7 +146,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         WriteSkill("review-guide");
         var handler = new Handler();
         var output = new StringWriter();
-        using var repl = Create(handler, "/zzz\n/exit\n", output, new StringWriter());
+        await using var repl = await CreateAsync(handler, "/zzz\n/exit\n", output, new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -161,7 +161,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors,
+        await using var repl = await CreateAsync(handler, "", output, errors,
             terminal: PasteTerminal("/review-guide\nfocus on the parser\nline two", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -184,7 +184,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/review-guide\tcheck Foo", output, errors));
+        await using var repl = await CreateAsync(handler, "", output, errors, terminal: PasteTerminal("/review-guide\tcheck Foo", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -201,7 +201,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/help\nx", output, errors));
+        await using var repl = await CreateAsync(handler, "", output, errors, terminal: PasteTerminal("/help\nx", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -216,7 +216,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/edit\nfoo", output, errors));
+        await using var repl = await CreateAsync(handler, "", output, errors, terminal: PasteTerminal("/edit\nfoo", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -232,7 +232,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/zzz\nx", output, errors));
+        await using var repl = await CreateAsync(handler, "", output, errors, terminal: PasteTerminal("/zzz\nx", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -249,7 +249,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "/zz\u001b\u202e\n/exit\n", output, errors);
+        await using var repl = await CreateAsync(handler, "/zz\u001b\u202e\n/exit\n", output, errors);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -266,7 +266,7 @@ public sealed class ReplSkillCommandTests : IDisposable
     {
         var handler = new Handler();
         var output = new StringWriter();
-        using var repl = Create(handler, "/ZZ\n/exit\n", output, new StringWriter());
+        await using var repl = await CreateAsync(handler, "/ZZ\n/exit\n", output, new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -280,7 +280,7 @@ public sealed class ReplSkillCommandTests : IDisposable
     {
         var handler = new Handler();
         var output = new StringWriter();
-        using var repl = Create(handler, "/HELP\n/exit\n", output, new StringWriter());
+        await using var repl = await CreateAsync(handler, "/HELP\n/exit\n", output, new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -294,7 +294,7 @@ public sealed class ReplSkillCommandTests : IDisposable
     {
         var handler = new Handler();
         var output = new StringWriter();
-        using var repl = Create(handler, "/Zz\u001b\u202e\n/exit\n", output, new StringWriter());
+        await using var repl = await CreateAsync(handler, "/Zz\u001b\u202e\n/exit\n", output, new StringWriter());
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -312,7 +312,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var handler = new Handler();
         var output = new StringWriter();
         var errors = new StringWriter();
-        using var repl = Create(handler, "", output, errors, terminal: PasteTerminal("/zz\u202e\nx", output, errors));
+        await using var repl = await CreateAsync(handler, "", output, errors, terminal: PasteTerminal("/zz\u202e\nx", output, errors));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -332,7 +332,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         string path = WriteSkill("review-guide");
         var handler = new Handler();
         var errors = new StringWriter();
-        using var repl = Create(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), errors);
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), errors);
         File.Delete(path);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -351,7 +351,7 @@ public sealed class ReplSkillCommandTests : IDisposable
             PreToolUse: [new(".*", [new(Command: "pre")])],
             PostToolUse: [new(".*", [new(Command: "post")])]);
         var handler = new Handler();
-        using var repl = Create(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), new StringWriter(),
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), new StringWriter(),
             executor: executor, hooks: hooks);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -365,14 +365,14 @@ public sealed class ReplSkillCommandTests : IDisposable
     {
         WriteSkill("review-guide");
         string id;
-        using (var repl = Create(new Handler(), "/review-guide check Foo\n/exit\n", new StringWriter(), new StringWriter()))
+        await using (var repl = await CreateAsync(new Handler(), "/review-guide check Foo\n/exit\n", new StringWriter(), new StringWriter()))
         {
             Assert.Equal(0, await repl.RunAsync());
             id = repl.Session.SessionId;
         }
 
         var handler = new Handler();
-        using var resumed = Create(handler, "/review-guide again\n/exit\n", new StringWriter(), new StringWriter(), defer: true);
+        await using var resumed = await CreateAsync(handler, "/review-guide again\n/exit\n", new StringWriter(), new StringWriter(), defer: true);
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.Equal(["review-guide"], SkillActivation.LoadedIdentities(resumed.Session.Transcript));
 
@@ -387,7 +387,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var executor = new PromptExecutor(_ => "{}");
         var hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "prompt")])]);
         var handler = new Handler();
-        using var repl = Create(handler, "/review-guide check Foo\n/review-guide\n/exit\n", new StringWriter(), new StringWriter(),
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/review-guide\n/exit\n", new StringWriter(), new StringWriter(),
             executor: executor, hooks: hooks);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -404,7 +404,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         var hooks = new HookSettings(UserPromptSubmit: [new("*", [new(Command: "prompt")])]);
         var handler = new Handler();
         var errors = new StringWriter();
-        using var repl = Create(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), errors,
+        await using var repl = await CreateAsync(handler, "/review-guide check Foo\n/exit\n", new StringWriter(), errors,
             executor: executor, hooks: hooks);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -427,7 +427,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         File.WriteAllText(Path.Combine(Sessions, older + ".jsonl"), "{}\n");
         File.SetLastWriteTimeUtc(Path.Combine(Sessions, older + ".jsonl"), DateTime.UtcNow.AddHours(-1));
         var terminal = new ConsoleTerminal(new StringReader("/review-guide check Foo\n/exit\n"), new StringWriter(), new StringWriter());
-        using var repl = Create(new Handler(), "", new StringWriter(), new StringWriter(), terminal: terminal);
+        await using var repl = await CreateAsync(new Handler(), "", new StringWriter(), new StringWriter(), terminal: terminal);
 
         var suggestions = Assert.IsType<ReplSuggestions>(terminal.Suggestions);
         suggestions.BeginPrompt();

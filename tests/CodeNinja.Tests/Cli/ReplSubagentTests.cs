@@ -44,7 +44,7 @@ public sealed class ReplSubagentTests : IDisposable
         // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl Create(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
+    private async Task<Repl> CreateAsync(Handler parent, Handler[] children, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         IHookProcessExecutor? executor = null, bool defer = false, bool interactive = false, ITerminal? terminalOverride = null,
         IChildRouter? router = null, string profileName = "parent", PromptLibrary? prompts = null,
         JsonLinesOutput? jsonLines = null, Func<string, string?>? resolveExecutable = null)
@@ -56,7 +56,7 @@ public sealed class ReplSubagentTests : IDisposable
         ITerminal terminal = terminalOverride ?? (interactive
             ? new ConsoleTerminal(new StringReader("task\n/exit\n"), _stdout, _stderr) { ReasoningVisible = true }
             : new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true });
-        return new Repl(Project, settings, settings.Profiles![profileName], terminal,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles![profileName], terminal,
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
@@ -153,7 +153,7 @@ public sealed class ReplSubagentTests : IDisposable
         var router = new Router(new(profileSource <= 2 ? "CHILD" : null, effortSource <= 2 ? "route-effort" : null));
         var parent = new Handler(Agent(options));
         var child = new Handler(Text("selected final"));
-        using var repl = Create(parent, [child], settings: settings, router: router);
+        await using var repl = await CreateAsync(parent, [child], settings: settings, router: router);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string profileName = profileSource is 0 or 3 ? "parent" : "child";
         // Route effort applies only when the routed profile runs; otherwise the resolved profile's default is used.
@@ -196,7 +196,7 @@ public sealed class ReplSubagentTests : IDisposable
         settings.Profiles!["parent"] = settings.Profiles["parent"] with { ReasoningEffort = "parent-default" };
         var parent = new Handler(Agent(new { description = "route", prompt = "task" }));
         var child = new Handler(Text("fallback final"));
-        using var repl = Create(parent, [child], settings: settings, router: router);
+        await using var repl = await CreateAsync(parent, [child], settings: settings, router: router);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var request = Assert.Single(child.Requests);
         Assert.Equal("parent-model", request.GetProperty("model").GetString());
@@ -247,7 +247,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Batch(
             ("Agent", new { description = "call", prompt = "task", model = "child" }, "spawn-call"),
             ("Agent", new { description = "type", prompt = "task", subagent_type = "fixed" }, "spawn-type")));
-        using var repl = Create(parent, [new Handler(Text("call final")), new Handler(Text("type final"))], router: router);
+        await using var repl = await CreateAsync(parent, [new Handler(Text("call final")), new Handler(Text("type final"))], router: router);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Empty(router.Requests);
         Assert.Equal(3, _clients.Count);
@@ -261,7 +261,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task ProductionFallbackLogsNullEffortAndDoesNotSerializeIt()
     {
         var parent = new Handler(Agent()); var child = new Handler(Text("done"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.False(child.Requests[0].TryGetProperty("reasoning_effort", out _));
         var entry = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")), l => l.GetProperty("kind").GetString() == "agent-resolution");
@@ -295,7 +295,7 @@ public sealed class ReplSubagentTests : IDisposable
         if (explicitModel) options["model"] = "child";
         if (effort is not null) options["effort"] = effort;
         var parent = new Handler(Agent(options)); var child = new Handler(Text("selected answer"));
-        using var repl = Create(parent, [child], settings: settings);
+        await using var repl = await CreateAsync(parent, [child], settings: settings);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var request = Assert.Single(child.Requests);
         Assert.Equal(explicitModel ? "child-model" : "parent-model", request.GetProperty("model").GetString());
@@ -335,7 +335,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         using var cancel = new CancellationTokenSource();
         var router = new SuspendedRouter();
-        using var repl = Create(new Handler(Agent()), [], router: router);
+        await using var repl = await CreateAsync(new Handler(Agent()), [], router: router);
         var run = repl.RunOneShotAsync("go", cancel.Token);
         await router.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(run.IsCompleted);
@@ -362,7 +362,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task InvalidExplicitEffortDoesNotAllocateAChild(string json)
     {
         var parent = new Handler(Agent(new { description = "invalid", prompt = "task", effort = JsonDocument.Parse(json).RootElement.Clone() }));
-        using var repl = Create(parent, []);
+        await using var repl = await CreateAsync(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("error:", Result(parent.Requests[^1]));
         Assert.Single(_clients);
@@ -375,7 +375,7 @@ public sealed class ReplSubagentTests : IDisposable
         var settings = Settings();
         settings.Profiles!["child"] = settings.Profiles["child"] with { ApiKey = "${CODENINJA_TEST_ABSENT_6_5_KEY}" };
         var parent = new Handler(Agent(new { description = "invalid", prompt = "task", model = "child", effort = "custom" }));
-        using var repl = Create(parent, [], settings: settings);
+        await using var repl = await CreateAsync(parent, [], settings: settings);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("CODENINJA_TEST_ABSENT_6_5_KEY", Result(parent.Requests[^1]));
         Assert.Single(_clients);
@@ -398,7 +398,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(file, "file text");
         var parent = new Handler(Agent(explicitFresh ? new { description = "inspect", prompt = "independent task", context = "fresh" } : null), Text("root answer"));
         var child = new Handler(Call("Read", new { file_path = file }, "child-read", "CHILD INTERMEDIATE", "CHILD REASONING"), Text("CHILD FINAL"));
-        using var repl = Create(parent, [child], interactive: interactive);
+        await using var repl = await CreateAsync(parent, [child], interactive: interactive);
         repl.Session.CommitUserMessage(new(ChatRole.User, "PARENT PRIVATE PROMPT"));
         repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, "PARENT PRIVATE ANSWER"));
         Assert.Equal(0, interactive ? await repl.RunAsync() : await repl.RunOneShotAsync("task"));
@@ -458,7 +458,7 @@ public sealed class ReplSubagentTests : IDisposable
             childRootHash = loaded.Header.Prefix.ProjectRoot;
             Assert.DoesNotContain("PARENT PRIVATE", string.Concat(loaded.Units.SelectMany(u => u.Messages).Select(m => m.Text)));
         }
-        repl.Dispose();
+        await repl.DisposeAsync();
         var parentLines = Lines(repl.SessionFilePath);
         Assert.Equal(childRootHash, parentLines[0].GetProperty("prefix").GetProperty("projectRoot").GetString());
         var spawned = Assert.Single(parentLines, line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned");
@@ -475,7 +475,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Glob", new { pattern = "*" }, id: "unanswered", content: "INTERMEDIATE LAST"));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]))
             with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
-        using var repl = Create(parent, [child], settings: settings, executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(parent.Requests[^1]);
         Assert.Equal("error: child reached the tool iteration limit without a final answer", result);
@@ -501,7 +501,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(path, "FROZEN INSTRUCTIONS");
         var parent = new Handler(Agent());
         var child = new Handler(Text("done"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         // Exclusive sharing reliably makes File.ReadAllText fail on all supported platforms.
         using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         Assert.Throws<IOException>(() => File.ReadAllText(path));
@@ -532,7 +532,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Call("Glob", new { pattern = "*" }), Text("child final"));
         using var oneShot = new OneShotTerminal(_stdout, new ThrowingStatusWriter(marker));
         ITerminal terminal = rewritable ? new RewritableTerminal(oneShot) : oneShot;
-        using var repl = Create(parent, [child], terminalOverride: terminal);
+        await using var repl = await CreateAsync(parent, [child], terminalOverride: terminal);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
         Assert.Contains("status write failed", Result(parent.Requests[^1]));
@@ -563,7 +563,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Glob", new { pattern = "c*" }, "c3"), Text("child final"));
         using var oneShot = new OneShotTerminal(_stdout, _stderr);
         var terminal = new RewritableTerminal(oneShot);
-        using var repl = Create(parent, [child], terminalOverride: terminal);
+        await using var repl = await CreateAsync(parent, [child], terminalOverride: terminal);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -586,7 +586,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(new { description = "ask agy", prompt = "p", subagent_type = "agy" }), Text("root answer"));
         using var oneShot = new OneShotTerminal(_stdout, _stderr);
         var terminal = new RewritableTerminal(oneShot);
-        using var repl = Create(parent, [], terminalOverride: terminal, resolveExecutable: FakeRunner("agy", AgyAnswer));
+        await using var repl = await CreateAsync(parent, [], terminalOverride: terminal, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -601,7 +601,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(), Text("root answer"));
         var child = new Handler(Text("child final"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -615,7 +615,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(), Text("root answer"));
         var child = new Handler(Call("Glob", new { pattern = "a*" }, "c1"), Call("Glob", new { pattern = "b*" }, "c2"),
             Text("child final"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -646,7 +646,7 @@ public sealed class ReplSubagentTests : IDisposable
         var first = new Handler(Text("first child result")) { OnRequestAsync = Rendezvous };
         var second = new Handler(Text("second child result")) { OnRequestAsync = Rendezvous };
         var parent = new Handler(spawnBatch);
-        using var repl = Create(parent, [first, second]);
+        await using var repl = await CreateAsync(parent, [first, second]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(2, arrived);
         var results = Messages(parent.Requests[^1], "tool").ToDictionary(
@@ -672,7 +672,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.True(first.Disposed);
         Assert.True(second.Disposed);
         Assert.False(parent.Disposed);
-        repl.Dispose();
+        await repl.DisposeAsync();
         var events = Lines(repl.SessionFilePath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned").ToArray();
         Assert.Equal(2, events.Length);
         Assert.Equal(2, events.Select(e => e.GetProperty("childId").GetString()).Distinct().Count());
@@ -760,7 +760,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Agent", new { description = "b", prompt = "task-b", context = "fork", writeScope = new[] { "docs/**" } }, "spawn-b")));
         var hooks = new HookSettings(PreToolUse: [new("Bash|Write|Edit", [new(Command: "pre")])],
             PostToolUse: [new("Bash|Write|Edit", [new(Command: "post")])]);
-        using var repl = Create(parent, [first, second], AgentMode.Edit, Settings(hooks: hooks), executor);
+        await using var repl = await CreateAsync(parent, [first, second], AgentMode.Edit, Settings(hooks: hooks), executor);
         parentId = repl.Session.SessionId;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         int exitCode = await repl.RunOneShotAsync("go", deadline.Token);
@@ -829,7 +829,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(new { description = "scope", prompt = "task", context,
             writeScope = new[] { restrictiveParent ? "**" : "docs/**" } }));
         var child = new Handler(Batch((tool, Args(allowed), "allowed"), (tool, Args(denied), "denied")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         if (restrictiveParent)
             typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
                 new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
@@ -860,7 +860,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(new { description = "intersection", prompt = "task", writeScope = new[] { "**/shared/**" } }));
         var child = new Handler(Batch((tool, Args(intersection), "intersection"),
             (tool, Args(parentOnly), "parent-only"), (tool, Args(childOnly), "child-only")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -905,7 +905,7 @@ public sealed class ReplSubagentTests : IDisposable
         var hooks = new HookSettings(PreToolUse: [new("Write|Edit", [new(Command: "rewrite")])]);
         var parent = new Handler(Agent(new { description = "hook scope", prompt = "task", writeScope = new[] { "**/shared/**" } }));
         var child = new Handler(Call(tool, Args(allowed)), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
         typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["docs/**"]) { Mode = AgentMode.Edit });
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -931,7 +931,7 @@ public sealed class ReplSubagentTests : IDisposable
             : new { file_path = path, old_string = "original", new_string = "mutated" };
         var parent = new Handler(Agent(new { description = "test", prompt = "task", writeScope = Array.Empty<string>() }));
         var child = new Handler(Call(tool, args), Text("done"));
-        using var repl = Create(parent, [child], mode);
+        await using var repl = await CreateAsync(parent, [child], mode);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(child.Requests[^1]);
         Assert.True(result.StartsWith("error:") || result.StartsWith("tool call blocked:"));
@@ -946,7 +946,7 @@ public sealed class ReplSubagentTests : IDisposable
         string folder = Directory.CreateDirectory(Path.Combine(Project, ".agents", "skills", "large")).FullName;
         File.WriteAllText(Path.Combine(folder, "SKILL.md"), "---\nname: large\ndescription: Large test skill\n---\n" + body);
         var child = new Handler(Call("Skill", new { name = "large" }), Text("done"));
-        using var repl = Create(new Handler(Agent()), [child], settings: Settings(max: 30));
+        await using var repl = await CreateAsync(new Handler(Agent()), [child], settings: Settings(max: 30));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string activated = Result(child.Requests[^1]);
         Assert.StartsWith("Skill activated:", activated);
@@ -966,7 +966,7 @@ public sealed class ReplSubagentTests : IDisposable
         var settings = Settings(hooks: hooks) with { Mcp = new(new() { ["server"] = fixture.Settings }, ConnectTimeout: 3) };
         var child = new Handler(Call("mcp__server__echo", new { value = "child" }), Text("child done"));
         var parent = new Handler(Agent(), Call("mcp__server__echo", new { value = "parent" }), Text("root done"));
-        using var repl = Create(parent, [child], settings: settings, executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("echo:child", Result(child.Requests[^1]));
         Assert.Contains("echo:parent", Result(parent.Requests[^1]));
@@ -991,7 +991,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.All(rootHooks, c => Assert.False(c.Payload.TryGetProperty("agent_id", out _)));
         Assert.True(child.Disposed);
         Assert.False(parent.Disposed);
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.False(fixture.Running);
     }
 
@@ -1008,7 +1008,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Equal(0, git.ExitCode);
         File.WriteAllText(Path.Combine(Project, "untracked.txt"), "status marker");
         var child = new Handler(Text("done"));
-        using var repl = Create(new Handler(Agent()), [child]);
+        await using var repl = await CreateAsync(new Handler(Agent()), [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string task = Assert.Single(Messages(child.Requests[0], "user")).GetProperty("content").GetString()!;
         Assert.Contains("?? untracked.txt", task);
@@ -1029,7 +1029,7 @@ public sealed class ReplSubagentTests : IDisposable
         for (int i = 0; i < 300; i++)
             File.WriteAllText(Path.Combine(Project, $"untracked-{i:D3}-{new string('x', 80)}.txt"), "");
         var child = new Handler(Text("done"));
-        using var repl = Create(new Handler(Agent()), [child]);
+        await using var repl = await CreateAsync(new Handler(Agent()), [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string task = Assert.Single(Messages(child.Requests[0], "user")).GetProperty("content").GetString()!;
         int start = task.IndexOf("<cn-context kind=\"git\">", StringComparison.Ordinal);
@@ -1054,7 +1054,7 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Equal(0, git.ExitCode);
         }
         var child = new Handler(Text("done"));
-        using var repl = Create(new Handler(Agent()), [child]);
+        await using var repl = await CreateAsync(new Handler(Agent()), [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string task = Assert.Single(Messages(child.Requests[0], "user")).GetProperty("content").GetString()!;
         int open = task.IndexOf("<cn-context kind=\"git\">", StringComparison.Ordinal);
@@ -1081,7 +1081,7 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Equal(0, git.ExitCode);
         }
         var child = new Handler(Text("done"));
-        using var repl = Create(new Handler(Agent()), [child]);
+        await using var repl = await CreateAsync(new Handler(Agent()), [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string task = Assert.Single(Messages(child.Requests[0], "user")).GetProperty("content").GetString()!;
         const string opener = "<cn-context kind=\"git\">";
@@ -1102,7 +1102,7 @@ public sealed class ReplSubagentTests : IDisposable
         var args = new Dictionary<string, object?> { ["description"] = "test", ["prompt"] = "task" };
         args[field] = field == "writeScope" ? new[] { "src/**", "  " } : "   ";
         var parent = new Handler(Agent(args));
-        using var repl = Create(parent, []);
+        await using var repl = await CreateAsync(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error: Agent", Result(parent.Requests[^1]));
         Assert.Contains("nonempty", Result(parent.Requests[^1]));
@@ -1115,7 +1115,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "CHILD" }));
         var child = new Handler(Text("answer"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("child-model", _clients[1].Profile.ModelId);
         var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, repl.Session.SessionId + ".1.jsonl"));
@@ -1132,7 +1132,7 @@ public sealed class ReplSubagentTests : IDisposable
         settings.Profiles![profileName] = settings.Profiles["parent"];
         var parent = new Handler(Agent(new { description = "test", prompt = "task" }));
         var child = new Handler(Text("answer"));
-        using var repl = Create(parent, [child], settings: settings, router: NoOpChildRouter.Instance,
+        await using var repl = await CreateAsync(parent, [child], settings: settings, router: NoOpChildRouter.Instance,
             profileName: profileName);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string stderr = _stderr.ToString();
@@ -1150,7 +1150,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         string id;
         string path;
-        using (var first = Create(new Handler(Text("first answer")), []))
+        await using (var first = await CreateAsync(new Handler(Text("first answer")), []))
         {
             Assert.Equal(0, await first.RunOneShotAsync("first"));
             id = first.Session.SessionId;
@@ -1164,7 +1164,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(path, string.Join("\n", lines) + "\n");
         var parentHandler = new Handler(Agent());
         var childHandler = new Handler(Call("Glob", new { pattern = "*" }), Text("child final"));
-        using var resumed = Create(new Handler(), [parentHandler, childHandler], defer: true);
+        await using var resumed = await CreateAsync(new Handler(), [parentHandler, childHandler], defer: true);
         Assert.True(await resumed.ResumeAsync(id, null), _stderr.ToString());
         Assert.Equal(0, await resumed.RunOneShotAsync("next"));
         string[] errLines = _stderr.ToString().Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
@@ -1189,7 +1189,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "a\u001bb\u0007c\u202ed\u0085e\u2028f", prompt = "task" }));
         var child = new Handler(Text("answer"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string stderr = _stderr.ToString();
         Assert.Contains("started: a_b_c_d e f (profile 'parent')", stderr);
@@ -1205,7 +1205,7 @@ public sealed class ReplSubagentTests : IDisposable
         var args = new Dictionary<string, object?> { ["description"] = "test", ["prompt"] = "task" };
         args[option == "type" ? "subagent_type" : "model"] = "unknown";
         var parent = new Handler(Agent(args));
-        using var repl = Create(parent, []);
+        await using var repl = await CreateAsync(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("error:", Result(parent.Requests[^1]));
         Assert.Single(_clients);
@@ -1216,7 +1216,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task FreeTextContextFailsSchemaValidationNamingAllowedValues()
     {
         var parent = new Handler(Agent(new { description = "test", prompt = "task", context = "repository root, do not modify files" }));
-        using var repl = Create(parent, []);
+        await using var repl = await CreateAsync(parent, []);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("error: invalid arguments for Agent: /context: Value should match one of [\"fresh\",\"fork\"]",
             Result(parent.Requests[^1]));
@@ -1236,7 +1236,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Agent", new { description = "fork", prompt = "fork task", context = "fork" }, "spawn", "SPAWNING INTERMEDIATE", "SPAWNING REASONING"), Text("root answer"));
         var child = new Handler(Call("Skill", new { name = "test" }, "child-skill"),
             Call("Read", new { file_path = file }, "parent-read"), Text("fork final"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         var inheritedUser = new ChatMessage(ChatRole.User, "EARLIER USER")
         {
             MessageId = "earlier-user-id", AuthorName = "earlier-author", CreatedAt = DateTimeOffset.Parse("2026-10-01T12:34:56Z"),
@@ -1324,7 +1324,7 @@ public sealed class ReplSubagentTests : IDisposable
         };
         var parent = new Handler(Agent(new { description = "fork", prompt = "task", context = "fork", model = "CHILD" }));
         var child = new Handler(Text("done"));
-        using var repl = Create(parent, [child], settings: settings);
+        await using var repl = await CreateAsync(parent, [child], settings: settings);
         var reasoning = new TextReasoningContent("READABLE PARENT REASONING") { ProtectedData = "OPAQUE PARENT REASONING" };
         var assistant = new ChatMessage(ChatRole.Assistant, [reasoning, new TextContent("ORDINARY PARENT TEXT"),
             new FunctionCallContent("committed", "Glob", new Dictionary<string, object?> { ["pattern"] = "*" })])
@@ -1380,7 +1380,7 @@ public sealed class ReplSubagentTests : IDisposable
         var first = new Handler(Text("FIRST FINAL")) { OnRequestAsync = Rendezvous };
         var second = new Handler(Text("SECOND FINAL")) { OnRequestAsync = Rendezvous };
         var parent = new Handler(batch);
-        using var repl = Create(parent, [first, second]);
+        await using var repl = await CreateAsync(parent, [first, second]);
         repl.Session.CommitUserMessage(new(ChatRole.User, "COMMITTED HISTORY"));
         repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, "COMMITTED ANSWER"));
         Assert.Equal(0, await repl.RunOneShotAsync("CURRENT USER"));
@@ -1426,7 +1426,7 @@ public sealed class ReplSubagentTests : IDisposable
         string[] scope = emptyScope ? [] : [relative];
         var parent = new Handler(Agent(new { description = "scope", prompt = "task", context = "fork", writeScope = scope }));
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("done"));
-        using var repl = Create(parent, [child], mode);
+        await using var repl = await CreateAsync(parent, [child], mode);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string task = Messages(child.Requests[0], "user")[^1].GetProperty("content").GetString()!;
         var expected = new List<IReadOnlyList<string>> { scope, ModeGate.DefaultEditScope };
@@ -1447,7 +1447,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         using var cancel = new CancellationTokenSource();
         var parent = new Handler(Agent(new { description = "fork", prompt = "task", context = "fork" }));
-        using var repl = Create(parent, []);
+        await using var repl = await CreateAsync(parent, []);
         repl.Session.CommitUserMessage(new(ChatRole.User, "FIRST INHERITED UNIT"));
         repl.Session.CommitAssistantExchange(new(ChatRole.Assistant, "SECOND INHERITED UNIT"));
         bool cancelledAfterAllocation = false;
@@ -1492,7 +1492,7 @@ public sealed class ReplSubagentTests : IDisposable
             OnRequestAsync = (_, token) => firstActivated.Task.WaitAsync(TimeSpan.FromSeconds(5), token)
         };
         var parent = new Handler(batch, Call("Skill", new { name = "child-only" }, "activate-parent"), Text("root answer"));
-        using var repl = Create(parent, [first, second]);
+        await using var repl = await CreateAsync(parent, [first, second]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("Skill activated: \"child-only\"", Result(first.Requests[1]));
         Assert.StartsWith("Skill activated: \"child-only\"", Result(parent.Requests[2]));
@@ -1517,7 +1517,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "scope", prompt = "task", context = "fork", writeScope = new[] { "**" } }));
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         // Root CLI currently has no write-scope option. Install the gate through a test-only reflection seam.
         typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["src/allowed.cs"]) { Mode = AgentMode.Edit });
@@ -1533,7 +1533,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "child" }));
         var child = new Handler(Text("answer"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("parent-model", repl.CurrentProfile.ModelId);
         Assert.Equal("parent", repl.CurrentProfileName);
@@ -1551,7 +1551,7 @@ public sealed class ReplSubagentTests : IDisposable
         var prompts = new PromptLibrary(userPrompts, Path.Combine(Project, ".codeninja", "prompts"));
         var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "child" }));
         var child = new Handler(Text("answer"));
-        using var repl = Create(parent, [child], prompts: prompts);
+        await using var repl = await CreateAsync(parent, [child], prompts: prompts);
         // The child's prefix is built when it is spawned, so an edit made after startup reaches it.
         File.WriteAllText(Path.Combine(userPrompts, "qwen.md"), "\nEDITED QWEN AT SPAWN\n");
 
@@ -1567,7 +1567,7 @@ public sealed class ReplSubagentTests : IDisposable
         var settings = Settings();
         settings.Profiles!["child"] = settings.Profiles["child"] with { PromptVariant = "nosuch" };
         var parent = new Handler(Agent(new { description = "test", prompt = "task", model = "child" }), Text("parent done"));
-        using var repl = Create(parent, [], settings: settings);
+        await using var repl = await CreateAsync(parent, [], settings: settings);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -1581,7 +1581,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent());
         var child = new Handler(Agent(), Text("depth tested"));
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.StartsWith("tool call blocked:", Result(child.Requests[^1]));
         Assert.Contains("depth one", Result(child.Requests[^1]));
@@ -1601,7 +1601,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "test", prompt = "task", writeScope = new[] { ".agents/plans/allowed.md", "src/allowed.cs" } }));
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, relative), content = "written" }), Text("write tested"));
-        using var repl = Create(parent, [child], mode);
+        await using var repl = await CreateAsync(parent, [child], mode);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(allowed, File.Exists(Path.Combine(Project, relative)));
         Assert.Equal(!allowed, Result(child.Requests[^1]).StartsWith("error:") || Result(child.Requests[^1]).StartsWith("tool call blocked:"));
@@ -1623,7 +1623,7 @@ public sealed class ReplSubagentTests : IDisposable
             ? new { description = "test", prompt = "task", context, model = "child" }
             : (object)new { description = "test", prompt = "task", context }));
         var child = new Handler(Call("PowerShell", new { command = "Remove-Item map.py" }), Text("child done"));
-        using var repl = Create(parent, [child], settings: settings);
+        await using var repl = await CreateAsync(parent, [child], settings: settings);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -1649,7 +1649,7 @@ public sealed class ReplSubagentTests : IDisposable
         string answer = new('z', 1000);
         var parent = new Handler(Agent());
         var child = new Handler(Call("Glob", new { pattern = "*" }, content: "INTERMEDIATE", reasoning: "REASONING"), Text(answer));
-        using var repl = Create(parent, [child], settings: Settings(max: 30));
+        await using var repl = await CreateAsync(parent, [child], settings: Settings(max: 30));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(parent.Requests[^1]);
         Assert.StartsWith(answer[..30] + "\n[output truncated:", result);
@@ -1668,7 +1668,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent());
         var child = new Handler(Call("Glob", new { pattern = "*" }, content: "PARTIAL ANSWER", reasoning: "PRIVATE REASONING"))
         { OnRequest = (count, _) => { if (count == 2) throw new IOException("scripted child failure"); } };
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("error: child failed: scripted child failure", Result(parent.Requests[^1]));
         Assert.DoesNotContain("PARTIAL ANSWER", _stdout.ToString() + _stderr.ToString());
@@ -1685,7 +1685,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent());
         var child = new Handler(Text("MUST NOT LEAK"))
         { OnRequest = (_, token) => { observed = token; cancel.Cancel(); token.ThrowIfCancellationRequested(); } };
-        using var repl = Create(parent, [child]);
+        await using var repl = await CreateAsync(parent, [child]);
         Assert.Equal(1, await repl.RunOneShotAsync("go", cancel.Token));
         Assert.True(observed.IsCancellationRequested);
         Assert.DoesNotContain("MUST NOT LEAK", _stdout.ToString() + _stderr.ToString());
@@ -1727,7 +1727,7 @@ public sealed class ReplSubagentTests : IDisposable
         });
         var hooks = new HookSettings(PreToolUse: [new("Write", [new(Command: "pre")])]);
         using var terminal = new OneShotTerminal(_stdout, _stderr);
-        using var repl = Create(parent, [first, second, waiting], AgentMode.Edit, Settings(hooks: hooks), executor,
+        await using var repl = await CreateAsync(parent, [first, second, waiting], AgentMode.Edit, Settings(hooks: hooks), executor,
             terminalOverride: terminal);
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var cleanup = new CancellationTokenSource();
@@ -1789,7 +1789,7 @@ public sealed class ReplSubagentTests : IDisposable
         }
         Assert.DoesNotContain("MUST NOT LEAK", _stdout.ToString() + _stderr.ToString());
         Assert.Empty(_stdout.ToString());
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.True(parent.Disposed);
         var (parentStore, saved) = SessionStore.Open(repl.SessionFilePath);
         using (parentStore)
@@ -1805,7 +1805,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         string id;
         string firstPath;
-        using (var first = Create(new Handler(Agent()), [new Handler(Text("first child"))]))
+        await using (var first = await CreateAsync(new Handler(Agent()), [new Handler(Text("first child"))]))
         {
             Assert.Equal(0, await first.RunOneShotAsync("first"));
             id = first.Session.SessionId;
@@ -1814,14 +1814,14 @@ public sealed class ReplSubagentTests : IDisposable
         byte[] firstBytes = File.ReadAllBytes(firstPath);
         string highPath = Path.Combine(Sessions, id + ".7.jsonl");
         File.WriteAllText(highPath, "existing bytes");
-        using var resumed = Create(new Handler(), [new Handler(Agent()), new Handler(Text("next child"))], defer: true);
+        await using var resumed = await CreateAsync(new Handler(), [new Handler(Agent()), new Handler(Text("next child"))], defer: true);
         // Resume creates its own replacement parent provider in addition to the placeholder provider.
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.Equal(0, await resumed.RunOneShotAsync("next"));
         Assert.Equal(firstBytes, File.ReadAllBytes(firstPath));
         Assert.Equal("existing bytes", File.ReadAllText(highPath));
         Assert.True(File.Exists(Path.Combine(Sessions, id + ".8.jsonl")));
-        resumed.Dispose();
+        await resumed.DisposeAsync();
         Assert.Equal(2, Lines(resumed.SessionFilePath).Count(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned"));
     }
 
@@ -1829,7 +1829,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task ResumedParallelAllocationIgnoresMalformedSuffixesAndPreservesPriorMetadata()
     {
         string id;
-        using (var initial = Create(new Handler(Agent()), [new Handler(Text("old child"))]))
+        await using (var initial = await CreateAsync(new Handler(Agent()), [new Handler(Text("old child"))]))
         {
             Assert.Equal(0, await initial.RunOneShotAsync("initial"));
             id = initial.Session.SessionId;
@@ -1859,7 +1859,7 @@ public sealed class ReplSubagentTests : IDisposable
         };
         var parent = new Handler(Batch(new[] { "a", "b", "c" }.Select(name =>
             ("Agent", (object)new { description = name, prompt = "task-" + name }, "spawn-" + name)).ToArray()));
-        using var resumed = Create(new Handler(), [parent, Child("a"), Child("b"), Child("c")], defer: true);
+        await using var resumed = await CreateAsync(new Handler(), [parent, Child("a"), Child("b"), Child("c")], defer: true);
         Assert.True(await resumed.ResumeAsync(id, null));
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         Assert.Equal(0, await resumed.RunOneShotAsync("next", deadline.Token));
@@ -1890,7 +1890,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task CachedCounterAdvancesAfterDeletedReservationsAndRetriesExternalCollision()
     {
         var parent = new Handler(Agent(), Text("first root"), Agent(), Text("second root"), Agent(), Text("third root"));
-        using var repl = Create(parent, [new Handler(Text("one")), new Handler(Text("two")), new Handler(Text("three"))]);
+        await using var repl = await CreateAsync(parent, [new Handler(Text("one")), new Handler(Text("two")), new Handler(Text("three"))]);
         Assert.Equal(0, await repl.RunOneShotAsync("first"));
         string id = repl.Session.SessionId;
         File.Delete(Path.Combine(Sessions, id + ".1.jsonl"));
@@ -1910,7 +1910,7 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task ChangingParentAndReturningByResumeReinitializesCounterFromDisk()
     {
         string otherId;
-        using (var other = Create(new Handler(Text("other root")), []))
+        await using (var other = await CreateAsync(new Handler(Text("other root")), []))
         {
             Assert.Equal(0, await other.RunOneShotAsync("other"));
             otherId = other.Session.SessionId;
@@ -1918,7 +1918,7 @@ public sealed class ReplSubagentTests : IDisposable
         var firstParent = new Handler(Agent());
         var otherParent = new Handler(Agent());
         var returnedParent = new Handler(Agent());
-        using var repl = Create(firstParent, [new Handler(Text("first child")), otherParent,
+        await using var repl = await CreateAsync(firstParent, [new Handler(Text("first child")), otherParent,
             new Handler(Text("other child")), returnedParent, new Handler(Text("returned child"))]);
         Assert.Equal(0, await repl.RunOneShotAsync("first"));
         string firstId = repl.Session.SessionId;
@@ -1938,14 +1938,14 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task DeletedChildIdIsNotReusedAfterSwitchingParentsAndResuming()
     {
         string otherId;
-        using (var other = Create(new Handler(Text("other root")), []))
+        await using (var other = await CreateAsync(new Handler(Text("other root")), []))
         {
             Assert.Equal(0, await other.RunOneShotAsync("other"));
             otherId = other.Session.SessionId;
         }
         var firstParent = new Handler(Agent());
         var returnedParent = new Handler(Agent());
-        using var repl = Create(firstParent, [new Handler(Text("deleted child")), new Handler(Text("other root")),
+        await using var repl = await CreateAsync(firstParent, [new Handler(Text("deleted child")), new Handler(Text("other root")),
             returnedParent, new Handler(Text("returned child"))]);
         Assert.Equal(0, await repl.RunOneShotAsync("first"));
         string firstId = repl.Session.SessionId;
@@ -1958,7 +1958,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.False(File.Exists(deletedPath));
         var (store, loaded) = SessionStore.Open(Path.Combine(Sessions, firstId + ".2.jsonl"));
         using (store) Assert.Equal("returned child", loaded.Units[^1].Messages[0].Text);
-        repl.Dispose();
+        await repl.DisposeAsync();
         var childIds = Lines(repl.SessionFilePath).Where(line => line.TryGetProperty("kind", out var kind) && kind.GetString() == "childSpawned")
             .Select(line => line.GetProperty("childId").GetString()).ToArray();
         Assert.Equal(new[] { firstId + ".1", firstId + ".2" }, childIds);
@@ -1992,7 +1992,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Grep", new { pattern = "content", path = Project }, "grep"),
             ("Skill", new { name = "two" }, "omitted-skill"),
             ("Skill", new { name = "one" }, "permitted-skill")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE HISTORY"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("child-model", _clients[1].Profile.ModelId);
@@ -2032,7 +2032,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         var parent = new Handler(Agent(new { description = "review", prompt = "task", subagent_type = "reviewer" }));
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, "target"), content = "blocked" }), Text("review done"));
-        using var repl = Create(parent, [child], parentMode);
+        await using var repl = await CreateAsync(parent, [child], parentMode);
         repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE PARENT HISTORY"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.DoesNotContain("PRIVATE PARENT", child.Requests[0].GetRawText());
@@ -2050,7 +2050,7 @@ public sealed class ReplSubagentTests : IDisposable
         WriteAgentType("reviewer", "mode: edit\ncontext: fresh\n");
         var parent = new Handler(Agent(new { description = "review", prompt = "task", subagent_type = "reviewer" }));
         var child = new Handler(Call("Write", new { file_path = Path.Combine(Project, "target"), content = "custom" }), Text("done"));
-        using var repl = Create(parent, [child], mode);
+        await using var repl = await CreateAsync(parent, [child], mode);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Contains("CUSTOM TYPE BODY", Prefix(child.Requests[0]));
         Assert.Equal(writes, File.Exists(Path.Combine(Project, "target")));
@@ -2073,7 +2073,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Skill", new { name = "one" }, "skill"),
             ("Write", new { file_path = Path.Combine(Project, "allowed.txt"), content = "write" }, "write"),
             ("Glob", new { pattern = "*" }, "unlisted")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         repl.Session.CommitUserMessage(new(ChatRole.User, "INHERITED HISTORY"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(overrideDefaults ? "parent-model" : "child-model", _clients[1].Profile.ModelId);
@@ -2096,7 +2096,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Batch(
             ("Write", new { file_path = Path.Combine(Project, "parent-only.txt"), content = "allowed" }, "allowed"),
             ("Write", new { file_path = Path.Combine(Project, "elsewhere.txt"), content = "denied" }, "denied")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: ["parent-only.txt"]) { Mode = AgentMode.Edit });
         repl.Session.CommitUserMessage(new(ChatRole.User, "PRIVATE PARENT"));
@@ -2117,7 +2117,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Batch(
             ("Write", new { file_path = Path.Combine(Project, ".agents", "plans", "plan.md"), content = "plan" }, "plan"),
             ("Write", new { file_path = Path.Combine(Project, "outside.txt"), content = "blocked" }, "outside")), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("parent-model", child.Requests[0].GetProperty("model").GetString());
         Assert.DoesNotContain("unknown model profile", _stderr.ToString());
@@ -2138,7 +2138,7 @@ public sealed class ReplSubagentTests : IDisposable
         object args = tool == "Skill" ? new { name = "one" } : tool == "Write"
             ? new { file_path = Path.Combine(Project, "target"), content = "blocked" } : new { file_path = Path.Combine(Project, "target") };
         var child = new Handler(Call(tool, args), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string result = Result(child.Requests[1]);
         Assert.True(result.StartsWith("error:") || result.StartsWith("tool call blocked:"), result);
@@ -2154,7 +2154,7 @@ public sealed class ReplSubagentTests : IDisposable
         WriteAgentType("valid", "tools: [Read, Skill]\nskills: [one]\n");
         var parent = new Handler(Agent(new { description = "broken", prompt = "task", subagent_type = "broken" }));
         var child = new Handler(Text("child done"));
-        using var repl = Create(parent, [child], AgentMode.Edit);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         // DW-187: reference warnings are in the session log only.
         string stderr = _stderr.ToString();
@@ -2175,13 +2175,13 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task UnknownTypeReferencesAreLoggedOnResumeOfADeferredRepl()
     {
         string id;
-        using (var first = Create(new Handler(Text("first")), []))
+        await using (var first = await CreateAsync(new Handler(Text("first")), []))
         {
             Assert.Equal(0, await first.RunOneShotAsync("first"));
             id = first.Session.SessionId;
         }
         WriteAgentType("broken", "tools: [Nope, Nope]\nskills: [missing]\n");
-        using var resumed = Create(new Handler(), [new Handler()], defer: true);
+        await using var resumed = await CreateAsync(new Handler(), [new Handler()], defer: true);
         Assert.Empty(AgentWarnings(id));
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.DoesNotContain("unknown tool", _stderr.ToString());
@@ -2194,12 +2194,12 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
-    public void McpToolNamesCountAsKnownTypeTools()
+    public async Task McpToolNamesCountAsKnownTypeTools()
     {
         using var fixture = new StdioMcpFixture(annotations: new() { ["echo"] = true });
         var settings = Settings() with { Mcp = new(new() { ["server"] = fixture.Settings }, ConnectTimeout: 3) };
         WriteAgentType("mcp", "tools: [mcp__server__echo]\n");
-        using var repl = Create(new Handler(), [], settings: settings);
+        await using var repl = await CreateAsync(new Handler(), [], settings: settings);
         Assert.Contains("mcp__server__echo", repl.Tools.Select(t => t.Name));
         Assert.DoesNotContain("unknown tool", _stderr.ToString());
     }
@@ -2216,7 +2216,7 @@ public sealed class ReplSubagentTests : IDisposable
         var executor = new CallbackExecutor((_, _, _) => { hooks++; return Task.CompletedTask; }, rewrite);
         var parent = new Handler(Agent(new { description = "write", prompt = "task", subagent_type = "writer" }));
         var child = new Handler(Call("Write", new { file_path = allowed, content = "changed" }), Text("done"));
-        using var repl = Create(parent, [child], AgentMode.Edit,
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit,
             Settings(hooks: new(PreToolUse: [new("Write", [new(Command: "rewrite")])])), executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(1, hooks); Assert.Contains("outside the write scope", Result(child.Requests[1]));
@@ -2229,7 +2229,7 @@ public sealed class ReplSubagentTests : IDisposable
         WriteAgentType("special", body: "ORIGINAL BODY", description: "Original metadata");
         var saved = new Handler(Text("saved"));
         string id;
-        using (var previous = Create(saved, []))
+        await using (var previous = await CreateAsync(saved, []))
         {
             await previous.RunOneShotAsync("save"); id = previous.Session.SessionId;
         }
@@ -2237,7 +2237,7 @@ public sealed class ReplSubagentTests : IDisposable
         var oldChild = new Handler(Text("old"));
         var resumedParent = new Handler(Agent(new { description = "new", prompt = "task", subagent_type = "special" }));
         var newChild = new Handler(Text("new"));
-        using var repl = Create(parent, [oldChild, resumedParent, newChild]);
+        await using var repl = await CreateAsync(parent, [oldChild, resumedParent, newChild]);
         string originalTools = PrefixHashes.Compute(repl.Tools, "", "").Tools;
         WriteAgentType("special", "tools: [Nope]\nskills: [missing]\n", body: "UPDATED BODY", description: "Updated metadata");
         Assert.False(await repl.ResumeAsync(id, "missing-profile"));
@@ -2275,11 +2275,11 @@ public sealed class ReplSubagentTests : IDisposable
     public async Task ResumeDiscoveryWarningsAreDeferredToTheCommitPoint()
     {
         string id;
-        using (var previous = Create(new Handler(Text("saved")), []))
+        await using (var previous = await CreateAsync(new Handler(Text("saved")), []))
         {
             await previous.RunOneShotAsync("save"); id = previous.Session.SessionId;
         }
-        using var repl = Create(new Handler(Text("outgoing")), [new Handler()]);
+        await using var repl = await CreateAsync(new Handler(Text("outgoing")), [new Handler()]);
         Assert.Equal(0, await repl.RunOneShotAsync("outgoing"));
         string outgoingId = repl.Session.SessionId;
         WriteAgentType("ghostly", "model: ghost\ntools: [Nope]\n");
@@ -2391,7 +2391,7 @@ public sealed class ReplSubagentTests : IDisposable
         if (named) options["subagent_type"] = "special";
         var parent = new Handler(Agent(options));
         var child = new Handler(Enumerable.Range(0, limit + 1).Select(i => Text("CHILD FINAL " + i)).ToArray());
-        using var repl = Create(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
+        await using var repl = await CreateAsync(parent, [child], AgentMode.Edit, Settings(hooks: hooks), executor);
         repl.Session.CommitUserMessage(new(ChatRole.User, "COMMITTED HISTORY"));
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(limit + 1, child.Requests.Count);
@@ -2444,7 +2444,7 @@ public sealed class ReplSubagentTests : IDisposable
         int stops = 0;
         var executor = new StopExecutor((_, _, _) => HookOutput(++stops == 1 ? "{\"decision\":\"block\"}" : "{}"));
         var parent = new Handler(Agent()); var child = new Handler(Text("first"), Text("last"));
-        using var repl = Create(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(2, stops);
         Assert.EndsWith("SubagentStop hook continuation", Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString());
@@ -2480,7 +2480,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         var parent = new Handler(Agent(new { description = "ask agy", prompt = "explain the map", subagent_type = "agy" }));
-        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2509,7 +2509,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", "fast.md"),
             "---\nname: fast\ndescription: quick claude\nrunner: claude\nmodel: haiku\nwriteScope: []\n---\nBe brief.\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "fast", effort = "low", model = "sonnet" }));
-        using var repl = Create(parent, [], mode: AgentMode.Ask, resolveExecutable: FakeRunner("claude",
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Ask, resolveExecutable: FakeRunner("claude",
             """echo '{"type":"result","subtype":"success","is_error":false,"result":"claude answer","session_id":"s1"}'"""));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2537,7 +2537,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", "scoped.md"),
             "---\nname: scoped\ndescription: x\nrunner: agy\nwriteScope: [src/**]\n---\n");
         var parent = new Handler(Call("Agent", JsonDocument.Parse(arguments).RootElement, "spawn"));
-        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2553,7 +2553,7 @@ public sealed class ReplSubagentTests : IDisposable
         Directory.CreateDirectory(Path.Combine(Project, ".agents", "agents"));
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", "look.md"), "---\nname: look\ndescription: x\nrunner: agy\nmode: ask\n---\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "look" }));
-        using var repl = Create(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2568,7 +2568,7 @@ public sealed class ReplSubagentTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "agy" }), Text("root answer"));
         var jsonLines = new JsonLinesOutput(_stdout);
-        using var repl = Create(parent, [], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
+        await using var repl = await CreateAsync(parent, [], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
             jsonLines: jsonLines, resolveExecutable: FakeRunner("agy", AgyAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2590,7 +2590,7 @@ public sealed class ReplSubagentTests : IDisposable
         var executor = new StopExecutor((_, _, _) => HookOutput("{\"decision\":\"block\",\"reason\":\"again\"}"));
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 1));
-        using var repl = Create(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
+        await using var repl = await CreateAsync(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
             """echo '{"type":"result","subtype":"success","is_error":false,"result":"answer","session_id":"s1"}'"""));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2609,7 +2609,7 @@ public sealed class ReplSubagentTests : IDisposable
         var executor = new StopExecutor((_, _, _) => HookOutput("{\"decision\":\"block\",\"reason\":\"again\"}"));
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]));
-        using var repl = Create(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
+        await using var repl = await CreateAsync(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
             """echo '{"type":"result","subtype":"success","is_error":false,"result":"first answer"}'"""));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2629,7 +2629,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "agy" }));
-        using var repl = Create(parent, [], resolveExecutable: FakeRunner("agy", "echo 'not signed in' >&2; exit 2"));
+        await using var repl = await CreateAsync(parent, [], resolveExecutable: FakeRunner("agy", "echo 'not signed in' >&2; exit 2"));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2648,7 +2648,7 @@ public sealed class ReplSubagentTests : IDisposable
             return HookOutput(++stops == 1 ? "{\"decision\":\"block\",\"reason\":\"add tests\"}" : "{}");
         });
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
-        using var repl = Create(parent, [], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])),
+        await using var repl = await CreateAsync(parent, [], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])),
             executor: executor, resolveExecutable: FakeRunner("claude", """
                 if [ "$RESUMED" = 1 ]; then T=second; else T=first; fi
                 echo "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"$T\",\"session_id\":\"s1\"}"
@@ -2689,7 +2689,7 @@ public sealed class ReplSubagentTests : IDisposable
         var executor = new StopExecutor((_, _, _) => HookOutput());
         var parent = new Handler(Agent(new { description = "ask claude", prompt = "explain the map", model = "sonnet", effort = "low" }));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])) with { Agents = Runners(("*", "claude")) };
-        using var repl = Create(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunners());
+        await using var repl = await CreateAsync(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunners());
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2720,7 +2720,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Agent", new { description = "explore", prompt = "explore it", subagent_type = "explore" }, "spawn2"),
             Call("Agent", new { description = "plain", prompt = "do it" }, "spawn3"));
         var settings = Settings() with { Agents = Runners(("reviewer", "agy"), ("*", "claude")) };
-        using var repl = Create(parent, [], mode: AgentMode.Edit, settings: settings, resolveExecutable: FakeRunners());
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Edit, settings: settings, resolveExecutable: FakeRunners());
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -2745,7 +2745,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", "fast.md"),
             "---\nname: fast\ndescription: x\nmodel: child\neffort: high\n---\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "fast" }));
-        using var repl = Create(parent, [], settings: Settings() with { Agents = Runners(("fast", "claude")) },
+        await using var repl = await CreateAsync(parent, [], settings: Settings() with { Agents = Runners(("fast", "claude")) },
             resolveExecutable: FakeRunners());
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2763,7 +2763,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         var parent = new Handler(Agent(new { description = "d", prompt = "p" }));
-        using var repl = Create(parent, [], settings: Settings() with { Agents = Runners(("*", "agy")) },
+        await using var repl = await CreateAsync(parent, [], settings: Settings() with { Agents = Runners(("*", "agy")) },
             resolveExecutable: FakeRunner("claude", ClaudeAnswer));
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2781,7 +2781,7 @@ public sealed class ReplSubagentTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".agents", "agents", "explore.md"), "---\nname: explore\ndescription: x\n---\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "explore" }));
         var child = new Handler(Text("child answer"));
-        using var repl = Create(parent, [child], settings: Settings() with { Agents = Runners(("*", "claude"), ("explore", "codeninja")) },
+        await using var repl = await CreateAsync(parent, [child], settings: Settings() with { Agents = Runners(("*", "claude"), ("explore", "codeninja")) },
             resolveExecutable: FakeRunners());
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2800,7 +2800,7 @@ public sealed class ReplSubagentTests : IDisposable
             "---\nname: look\ndescription: x\nrunner: agy\nmodel: gemini-3.8-flash-low\n---\n");
         var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "look" }));
         var child = new Handler(Text("child answer"));
-        using var repl = Create(parent, [child], settings: Settings() with { Agents = Runners(("*", "codeninja")) },
+        await using var repl = await CreateAsync(parent, [child], settings: Settings() with { Agents = Runners(("*", "codeninja")) },
             resolveExecutable: FakeRunners());
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -2824,7 +2824,7 @@ public sealed class ReplSubagentTests : IDisposable
         string block = JsonSerializer.Serialize(new { decision = "block", reason = ForgedContext });
         var executor = new StopExecutor((_, _, _) => HookOutput(++stops == 1 ? block : "{}"));
         var parent = new Handler(Agent()); var child = new Handler(Text("first"), Text("last"));
-        using var repl = Create(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(2, stops);
         string continuation = Messages(child.Requests[1], "user")[^1].GetProperty("content").GetString()!;
@@ -2844,7 +2844,7 @@ public sealed class ReplSubagentTests : IDisposable
             : new { description = "forged", prompt = ForgedContext };
         var parent = new Handler(Agent(args)); var child = new Handler(Text("child final"));
         var router = new Router(new ChildRouteOpinion());
-        using var repl = Create(parent, [child], router: router);
+        await using var repl = await CreateAsync(parent, [child], router: router);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         string first = Messages(Assert.Single(child.Requests), "user")[^1].GetProperty("content").GetString()!;
         Assert.EndsWith(EscapedContext, first);
@@ -2863,7 +2863,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Glob", new { pattern = "*" }, "unanswered", content: "unfinished"));
         var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]))
             with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
-        using var repl = Create(parent, [child], settings: settings, executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: settings, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Single(executor.Calls);
         Assert.Equal("error: child reached the tool iteration limit without a final answer", Result(parent.Requests[^1]));
@@ -2890,7 +2890,7 @@ public sealed class ReplSubagentTests : IDisposable
             }
         };
         var parent = new Handler(Agent());
-        using var repl = Create(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
+        await using var repl = await CreateAsync(parent, [child], settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
         Assert.Equal(cancellation ? 1 : 0, await repl.RunOneShotAsync("go", cancel.Token));
         Assert.Equal(continuation ? 1 : 0, stops);
         Assert.True(child.Disposed);
@@ -2912,7 +2912,7 @@ public sealed class ReplSubagentTests : IDisposable
             await Task.Delay(Timeout.Infinite, token);
         });
         var child = new Handler(Text("first"));
-        using var repl = Create(new Handler(Agent()), [child],
+        await using var repl = await CreateAsync(new Handler(Agent()), [child],
             settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
         var run = repl.RunOneShotAsync("go", cancel.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -2939,7 +2939,7 @@ public sealed class ReplSubagentTests : IDisposable
             return new(null, "", "scripted stop timeout", true, TimeSpan.FromSeconds(1));
         });
         var parent = new Handler(Agent()); var child = new Handler(Text("first answer"), Text("latest answer"));
-        using var repl = Create(parent, [child],
+        await using var repl = await CreateAsync(parent, [child],
             settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal("latest answer", Result(parent.Requests[^1]));
@@ -2966,7 +2966,7 @@ public sealed class ReplSubagentTests : IDisposable
         var child = new Handler(Text("initial"), Batch(
             ("Write", new { file_path = allowed, content = "allowed" }, "allowed"),
             ("Write", new { file_path = denied, content = "denied" }, "denied")), Text("latest"));
-        using var repl = Create(parent, [child], mode,
+        await using var repl = await CreateAsync(parent, [child], mode,
             Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])])), executor);
         typeof(Repl).GetField("<Gate>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(repl,
             new ModeGate(Project, editScope: [relative]) { Mode = mode });
@@ -3016,7 +3016,7 @@ public sealed class ReplSubagentTests : IDisposable
             ("Agent", new { description = "b", prompt = "task-b", subagent_type = "long", model = "parent", effort = "effort-b", context = fork ? "fork" : "fresh" }, "spawn-b")));
         var first = new Handler(Text("initial"), Text("after one continuation"), Text("after two continuations")) { OnRequestAsync = Rendezvous };
         var second = new Handler(Text("initial"), Text("after one continuation"), Text("after two continuations")) { OnRequestAsync = Rendezvous };
-        using var repl = Create(parent, [first, second],
+        await using var repl = await CreateAsync(parent, [first, second],
             settings: Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])], MaxStopContinuations: 2)), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Equal(2, arrivals); Assert.Equal(2, counts.Count);
@@ -3075,7 +3075,7 @@ public sealed class ReplSubagentTests : IDisposable
             PostToolUse: [new("*", [new(Command: "post")])], SubagentStop: [new("*", [new(Command: "child-stop")])]);
         var options = new Dictionary<string, object?> { ["description"] = "inspect", ["prompt"] = "task" };
         if (named) options["subagent_type"] = "special";
-        using var repl = Create(new Handler(Agent(options)), [new Handler(Call("Glob", new { pattern = "*" }), Text("done"))],
+        await using var repl = await CreateAsync(new Handler(Agent(options)), [new Handler(Call("Glob", new { pattern = "*" }), Text("done"))],
             settings: Settings(hooks: hooks), executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         Assert.Single(executor.Calls, c => c.Command == "submit");
@@ -3116,7 +3116,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Agent(), Text("root answer"));
         var child = new Handler(Call("Read", new { file_path = file }, "child-read", "CHILD INTERMEDIATE", "CHILD REASONING"), Text("CHILD FINAL"));
         var jsonLines = new JsonLinesOutput(_stdout);
-        using var repl = Create(parent, [child], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
+        await using var repl = await CreateAsync(parent, [child], terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
             jsonLines: jsonLines);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -3164,7 +3164,7 @@ public sealed class ReplSubagentTests : IDisposable
             Call("Glob", new { pattern = "*" }, id: "unanswered", content: "INTERMEDIATE LAST"));
         var settings = Settings() with { Tools = new(MaxIterations: 1), Providers = new(MaxRepairs: 0) };
         var jsonLines = new JsonLinesOutput(_stdout);
-        using var repl = Create(parent, [child], settings: settings,
+        await using var repl = await CreateAsync(parent, [child], settings: settings,
             terminalOverride: new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines), jsonLines: jsonLines);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
@@ -3202,7 +3202,7 @@ public sealed class ReplSubagentTests : IDisposable
         var parent = new Handler(Call("Read", new { file_path = file }, "root-read", "ROOT INTERMEDIATE"), Text("root answer"));
         var jsonLines = new JsonLinesOutput(_stdout);
         using var inner = new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines);
-        using var repl = Create(parent, [], terminalOverride: new DelegatingTerminal(inner), jsonLines: jsonLines);
+        await using var repl = await CreateAsync(parent, [], terminalOverride: new DelegatingTerminal(inner), jsonLines: jsonLines);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -3219,14 +3219,14 @@ public sealed class ReplSubagentTests : IDisposable
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void OneShotTerminal_WhoseStreamIsNotTheReplsStream_Throws(bool terminalHasStream, bool replHasStream)
+    public async Task OneShotTerminal_WhoseStreamIsNotTheReplsStream_Throws(bool terminalHasStream, bool replHasStream)
     {
         var terminalStream = terminalHasStream ? new JsonLinesOutput(_stdout) : null;
         var replStream = replHasStream ? new JsonLinesOutput(_stdout) : null;
         using var terminal = new OneShotTerminal(_stdout, _stderr, jsonLines: terminalStream);
 
-        var ex = Assert.Throws<ArgumentException>(() =>
-            Create(new Handler(Text("unused")), [], terminalOverride: terminal, jsonLines: replStream));
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+            CreateAsync(new Handler(Text("unused")), [], terminalOverride: terminal, jsonLines: replStream));
 
         Assert.Equal("jsonLines", ex.ParamName);
     }

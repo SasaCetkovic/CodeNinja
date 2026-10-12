@@ -38,8 +38,8 @@ public sealed class McpCommandTests : IDisposable
     }
 
     /// <summary>Runs <c>codeninja &lt;args&gt;</c>; a model request fails the test.</summary>
-    private ProgramHarness.Result Run(params string[] args) =>
-        ProgramHarness.Run(args, clientFactory: _ => throw new InvalidOperationException("no model client may be created"),
+    private async Task<ProgramHarness.Result> RunAsync(params string[] args) =>
+        await ProgramHarness.RunAsync(args, clientFactory: _ => throw new InvalidOperationException("no model client may be created"),
             userRoot: UserRoot, stateHome: Path.Combine(_root, "state"));
 
     private static void Write(string path, string text)
@@ -61,9 +61,9 @@ public sealed class McpCommandTests : IDisposable
     });
 
     [Fact]
-    public void AddHttp_SeedsTheMissingUserFileFirst_ThenAddsTheServer()
+    public async Task AddHttp_SeedsTheMissingUserFileFirst_ThenAddsTheServer()
     {
-        var result = Run("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp");
+        var result = await RunAsync("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"Added MCP server btt to {UserPath}. Applies from the next start.\n", result.Stdout);
@@ -79,15 +79,15 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void AnAddedServer_StartsWithTheNextSession()
+    public async Task AnAddedServer_StartsWithTheNextSession()
     {
         Write(ProjectPath, """{ "defaultProfile": "mock", "profiles": { "mock": { "modelId": "mock-model", "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" } } } }""");
 
-        var added = Run("mcp", "add", "marker", "--", "/bin/sh", "-c", $"touch '{Marker}'");
+        var added = await RunAsync("mcp", "add", "marker", "--", "/bin/sh", "-c", $"touch '{Marker}'");
         Assert.Equal(0, added.ExitCode);
         Assert.False(File.Exists(Marker));
 
-        var session = ProgramHarness.Run([], ["hi"], _ => new AnsweringClient(), userRoot: UserRoot,
+        var session = await ProgramHarness.RunAsync([], ["hi"], _ => new AnsweringClient(), userRoot: UserRoot,
             stateHome: Path.Combine(_root, "state"));
 
         Assert.Equal(0, session.ExitCode);
@@ -96,9 +96,9 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void AddStdio_WritesCommandArgsAndEnv_AfterTheDoubleDash()
+    public async Task AddStdio_WritesCommandArgsAndEnv_AfterTheDoubleDash()
     {
-        var result = Run("mcp", "add", "fs", "--env", "T=${TOK}", "--", "npx", "-y", "@scope/pkg", "/tmp");
+        var result = await RunAsync("mcp", "add", "fs", "--env", "T=${TOK}", "--", "npx", "-y", "@scope/pkg", "/tmp");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"Added MCP server fs to {UserPath}. Applies from the next start.\n", result.Stdout);
@@ -110,21 +110,21 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void AddWithProjectOrLocal_WritesThatFile_AndAUrlWithAVariableIsKept()
+    public async Task AddWithProjectOrLocal_WritesThatFile_AndAUrlWithAVariableIsKept()
     {
-        Assert.Equal(0, Run("mcp", "add", "a", "--url", "${BASE}/mcp", "--project").ExitCode);
-        Assert.Equal(0, Run("mcp", "add", "b", "--local", "--url", "https://h/mcp").ExitCode);
+        Assert.Equal(0, (await RunAsync("mcp", "add", "a", "--url", "${BASE}/mcp", "--project")).ExitCode);
+        Assert.Equal(0, (await RunAsync("mcp", "add", "b", "--local", "--url", "https://h/mcp")).ExitCode);
 
         Assert.Equal("${BASE}/mcp", SettingsLoader.LoadAndValidateSettingsFile(ProjectPath).Mcp!.Servers!["a"].Url);
         Assert.Equal("https://h/mcp", SettingsLoader.LoadAndValidateSettingsFile(LocalPath).Mcp!.Servers!["b"].Url);
     }
 
     [Fact]
-    public void Remove_DropsTheServerAndTheEmptyServersObject()
+    public async Task Remove_DropsTheServerAndTheEmptyServersObject()
     {
-        Assert.Equal(0, Run("mcp", "add", "btt", "--url", "http://h/mcp").ExitCode);
+        Assert.Equal(0, (await RunAsync("mcp", "add", "btt", "--url", "http://h/mcp")).ExitCode);
 
-        var result = Run("mcp", "remove", "BTT");
+        var result = await RunAsync("mcp", "remove", "BTT");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"Removed MCP server BTT from {UserPath}. Applies from the next start.\n", result.Stdout);
@@ -134,12 +134,12 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void Remove_NotInTheTarget_Exits1_NamingEachOtherFileThatDefinesIt()
+    public async Task Remove_NotInTheTarget_Exits1_NamingEachOtherFileThatDefinesIt()
     {
         Write(ProjectPath, """{ "mcp": { "servers": { "btt": { "url": "http://h" } } } }""");
         Write(McpJsonPath, """{ "mcpServers": { "BTT": { "command": "x" } } }""");
 
-        var result = Run("mcp", "remove", "btt");
+        var result = await RunAsync("mcp", "remove", "btt");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.Stdout);
@@ -148,10 +148,10 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_WithoutServers_SaysSo_AndBareMcpIsList()
+    public async Task List_WithoutServers_SaysSo_AndBareMcpIsList()
     {
-        var bare = Run("mcp");
-        var list = Run("mcp", "list");
+        var bare = await RunAsync("mcp");
+        var list = await RunAsync("mcp", "list");
 
         Assert.Equal((0, "No MCP servers configured.\n"), (bare.ExitCode, bare.Stdout));
         Assert.Equal((0, "No MCP servers configured.\n"), (list.ExitCode, list.Stdout));
@@ -160,14 +160,14 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_ShowsOneRowPerEffectiveServer_SortedByName_WithItsSource()
+    public async Task List_ShowsOneRowPerEffectiveServer_SortedByName_WithItsSource()
     {
         Write(UserPath, """{ "mcp": { "servers": { "zeta": { "url": "https://user/mcp", "headers": { "Authorization": "Bearer user-secret" } }, "shared": { "url": "http://user" } } } }""");
         Write(ProjectPath, """{ "mcp": { "servers": { "Shared": { "command": "node", "args": ["server.js", "a b", "it's"], "env": { "K": "env-secret" } } } } }""");
         Write(LocalPath, """{ "mcp": { "servers": { "local1": { "type": "http", "url": "http://127.0.0.1:1/mcp" } } } }""");
         Write(McpJsonPath, """{ "mcpServers": { "native": { "command": "python3", "args": ["s.py"] } } }""");
 
-        var result = Run("mcp", "list");
+        var result = await RunAsync("mcp", "list");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
@@ -181,11 +181,11 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_AnInvalidFile_Exits1_WithTheLoaderMessage()
+    public async Task List_AnInvalidFile_Exits1_WithTheLoaderMessage()
     {
         Write(LocalPath, """{ "mcp": { "servers": { "a": { "bogus": 1 } } } }""");
 
-        var result = Run("mcp");
+        var result = await RunAsync("mcp");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal(string.Empty, result.Stdout);
@@ -194,12 +194,12 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void ANameMcpJsonSkips_AddNotesTheSkip_AndListWarnsWithoutARow()
+    public async Task ANameMcpJsonSkips_AddNotesTheSkip_AndListWarnsWithoutARow()
     {
         Write(McpJsonPath, """{ "mcpServers": { "sk": { "command": "x", "otherTool": true } } }""");
 
-        var add = Run("mcp", "add", "sk", "--url", "http://s/mcp");
-        var list = Run("mcp", "list");
+        var add = await RunAsync("mcp", "add", "sk", "--url", "http://s/mcp");
+        var list = await RunAsync("mcp", "list");
 
         Assert.Equal(0, add.ExitCode);
         Assert.Equal($"note: {McpJsonPath} skips its own sk for an unknown key, so no sk is configured.\n", add.Stderr);
@@ -209,12 +209,12 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void Remove_WhileAnotherFileStillDefinesTheName_NotesThatFile()
+    public async Task Remove_WhileAnotherFileStillDefinesTheName_NotesThatFile()
     {
-        Assert.Equal(0, Run("mcp", "add", "both", "--url", "http://u/mcp").ExitCode);
-        Assert.Equal(0, Run("mcp", "add", "both", "--url", "http://p/mcp", "--project").ExitCode);
+        Assert.Equal(0, (await RunAsync("mcp", "add", "both", "--url", "http://u/mcp")).ExitCode);
+        Assert.Equal(0, (await RunAsync("mcp", "add", "both", "--url", "http://p/mcp", "--project")).ExitCode);
 
-        var result = Run("mcp", "remove", "both", "--project");
+        var result = await RunAsync("mcp", "remove", "both", "--project");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal($"Removed MCP server both from {ProjectPath}. Applies from the next start.\n", result.Stdout);
@@ -222,10 +222,10 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void AStrayWordBeforeTheDoubleDash_IsNotEchoed()
+    public async Task AStrayWordBeforeTheDoubleDash_IsNotEchoed()
     {
         // An unquoted header value: the shell splits "X-Key: tok123secret" into two words.
-        var result = Run("mcp", "add", "a", "--url", "http://x", "--header", "X-Key:", "tok123secret");
+        var result = await RunAsync("mcp", "add", "a", "--url", "http://x", "--header", "X-Key:", "tok123secret");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal("unexpected argument before --; put the command and its arguments after --\n", result.Stderr);
@@ -233,7 +233,7 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void ListAndRemove_LabelControlAndFormatCharacters()
+    public async Task ListAndRemove_LabelControlAndFormatCharacters()
     {
         // File text: \u001b, \u0007 and \u202e are JSON escapes for ESC, BEL and RLO.
         Write(ProjectPath, """
@@ -247,8 +247,8 @@ public sealed class McpCommandTests : IDisposable
             }
             """);
 
-        var list = Run("mcp", "list");
-        var remove = Run("mcp", "remove", "r\u001bx\u202e", "--project");
+        var list = await RunAsync("mcp", "list");
+        var remove = await RunAsync("mcp", "remove", "r\u001bx\u202e", "--project");
 
         Assert.Equal(0, list.ExitCode);
         Assert.Equal(["h_       http   http://e.test/_v1  (project)", "x_]0;t_  stdio  c_ a_b  (project)"],
@@ -262,12 +262,12 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void Add_ANameTheTargetHasInAnotherCase_Exits1_AndChangesNothing()
+    public async Task Add_ANameTheTargetHasInAnotherCase_Exits1_AndChangesNothing()
     {
         const string original = """{ "mcp": { "servers": { "BTT": { "url": "http://old" } } } }""";
         Write(UserPath, original);
 
-        var result = Run("mcp", "add", "btt", "--url", "http://new");
+        var result = await RunAsync("mcp", "add", "btt", "--url", "http://new");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal($"cannot add btt: already defined in {UserPath}; remove it first\n", result.Stderr);
@@ -275,14 +275,14 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void AddOrRemove_ShadowedByAHigherLayerOrMcpJson_SavesAndNotes()
+    public async Task AddOrRemove_ShadowedByAHigherLayerOrMcpJson_SavesAndNotes()
     {
         Write(LocalPath, """{ "mcp": { "servers": { "btt": { "url": "http://local" } } } }""");
         Write(McpJsonPath, """{ "mcpServers": { "fs": { "command": "x" } } }""");
 
-        var add = Run("mcp", "add", "btt", "--url", "http://user", "--project");
-        var addNative = Run("mcp", "add", "fs", "--", "y");
-        var remove = Run("mcp", "remove", "btt", "--project");
+        var add = await RunAsync("mcp", "add", "btt", "--url", "http://user", "--project");
+        var addNative = await RunAsync("mcp", "add", "fs", "--", "y");
+        var remove = await RunAsync("mcp", "remove", "btt", "--project");
 
         Assert.Equal((0, $"note: {LocalPath} also defines btt, and its definition applies.\n"), (add.ExitCode, add.Stderr));
         Assert.Equal((0, $"note: {McpJsonPath} also defines fs, and its definition applies.\n"),
@@ -319,9 +319,9 @@ public sealed class McpCommandTests : IDisposable
 
     [Theory]
     [MemberData(nameof(BadArguments))]
-    public void BadArguments_Exit2_WithOneLineNamingTheProblem_AndWriteNothing(string[] args, string problem)
+    public async Task BadArguments_Exit2_WithOneLineNamingTheProblem_AndWriteNothing(string[] args, string problem)
     {
-        var result = Run(args);
+        var result = await RunAsync(args);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(string.Empty, result.Stdout);
@@ -336,9 +336,9 @@ public sealed class McpCommandTests : IDisposable
     [InlineData("mcp", "remove", "a", "b")]
     [InlineData("mcp", "list", "--project")]
     [InlineData("mcp", "add", "a", "--url")]
-    public void ParseErrors_Exit2_AndWriteNothing(params string[] args)
+    public async Task ParseErrors_Exit2_AndWriteNothing(params string[] args)
     {
-        var result = Run(args);
+        var result = await RunAsync(args);
 
         Assert.Equal(2, result.ExitCode);
         Assert.NotEqual(string.Empty, result.Stderr);
@@ -346,12 +346,12 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void HeaderAndEnvValues_AreNeverPrinted()
+    public async Task HeaderAndEnvValues_AreNeverPrinted()
     {
-        var http = Run("mcp", "add", "remote", "--url", "https://h/mcp", "--header", "Authorization: Bearer top-secret");
-        var stdio = Run("mcp", "add", "local", "--env", "TOKEN=top-secret", "--", "server");
-        var list = Run("mcp", "list");
-        var again = Run("mcp", "add", "remote", "--url", "https://h/mcp", "--header", "Authorization: Bearer top-secret");
+        var http = await RunAsync("mcp", "add", "remote", "--url", "https://h/mcp", "--header", "Authorization: Bearer top-secret");
+        var stdio = await RunAsync("mcp", "add", "local", "--env", "TOKEN=top-secret", "--", "server");
+        var list = await RunAsync("mcp", "list");
+        var again = await RunAsync("mcp", "add", "remote", "--url", "https://h/mcp", "--header", "Authorization: Bearer top-secret");
 
         Assert.All(new[] { http, stdio, list, again }, result =>
             Assert.DoesNotContain("top-secret", result.Stdout + result.Stderr));
@@ -360,7 +360,7 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void Subcommands_StartNoSessionServerOrModelRequest_AndNeedNoTools()
+    public async Task Subcommands_StartNoSessionServerOrModelRequest_AndNeedNoTools()
     {
         Write(ProjectPath, $$"""{ "mcp": { "servers": { "marker": {{MarkerServerJson()}} } } }""");
         string? originalPath = Environment.GetEnvironmentVariable("PATH");
@@ -369,9 +369,9 @@ public sealed class McpCommandTests : IDisposable
             // No git, bash or rg on the PATH: the project root falls back to CODENINJA_PROJECT_ROOT.
             Environment.SetEnvironmentVariable("PATH", Path.Combine(_root, "empty-bin"));
 
-            Assert.Equal(0, Run("mcp").ExitCode);
-            Assert.Equal(0, Run("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp").ExitCode);
-            Assert.Equal(0, Run("mcp", "remove", "btt").ExitCode);
+            Assert.Equal(0, (await RunAsync("mcp")).ExitCode);
+            Assert.Equal(0, (await RunAsync("mcp", "add", "btt", "--url", "http://127.0.0.1:64832/mcp")).ExitCode);
+            Assert.Equal(0, (await RunAsync("mcp", "remove", "btt")).ExitCode);
         }
         finally
         {
@@ -383,9 +383,9 @@ public sealed class McpCommandTests : IDisposable
     }
 
     [Fact]
-    public void Help_DescribesTheSubcommands()
+    public async Task Help_DescribesTheSubcommands()
     {
-        var result = Run("mcp", "--help");
+        var result = await RunAsync("mcp", "--help");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("add <name>", result.Stdout);

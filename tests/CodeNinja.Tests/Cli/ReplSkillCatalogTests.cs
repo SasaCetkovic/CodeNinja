@@ -39,12 +39,12 @@ public sealed class ReplSkillCatalogTests : IDisposable
             ["second"] = new(ModelId: "second", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
         }, Claude: new(Skills: claude));
 
-    private Repl Create(Handler handler, string input = "", StringWriter? errors = null, bool defer = false,
+    private async Task<Repl> CreateAsync(Handler handler, string input = "", StringWriter? errors = null, bool defer = false,
         Settings? settings = null, RepoMapSnapshot? map = null, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null)
     {
         Directory.CreateDirectory(Project);
         settings ??= Settings();
-        return new Repl(Project, settings, settings.Profiles!["first"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = factory ?? (profile => new ChatCompletionsClient(new HttpClient(handler), profile)),
             SessionFolder = Sessions, ProfileName = "first", InitialMode = AgentMode.Edit,
@@ -99,7 +99,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         string source = Path.Combine(Project, "source.py");
         File.WriteAllText(source, "def Target(): pass\n");
         var map = await new RepoMapBuilder().BuildAsync(Project, [source], 1024);
-        using var repl = Create(handler, errors: errors, map: map);
+        await using var repl = await CreateAsync(handler, errors: errors, map: map);
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         string prefix = Prefix(Assert.Single(handler.Bodies));
         Assert.EndsWith("PROJECT INSTRUCTIONS\n\n" + expected + "\n\n" + map.Text, prefix);
@@ -108,7 +108,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         foreach (string privateText in new[] { "PRIVATE SKILL BODY", "PRIVATE RESOURCE", "LOWER PRIORITY", _root })
             Assert.DoesNotContain(privateText, withoutRoot);
         Assert.Empty(errors.ToString());
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Equal(PrefixHashes.Hash(expected), Assert.Single(RecordedPrefixes(repl.SessionFilePath)).GetProperty("catalog").GetString());
     }
 
@@ -123,7 +123,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Write(UserClaude, "user-claude", "hidden description");
         var errors = new StringWriter();
         var handler = new Handler();
-        using var repl = Create(handler, errors: errors, settings: Settings(claude: false));
+        await using var repl = await CreateAsync(handler, errors: errors, settings: Settings(claude: false));
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         string prefix = Prefix(Assert.Single(handler.Bodies));
         Assert.Contains("healthy: \"usable metadata\"", prefix);
@@ -146,7 +146,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Write(Native, "healthy", "usable metadata");
         var errors = new StringWriter();
         var handler = new Handler();
-        using var repl = Create(handler, errors: errors);
+        await using var repl = await CreateAsync(handler, errors: errors);
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         Assert.DoesNotContain("cannot discover", errors.ToString());
         var logged = Lines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
@@ -171,7 +171,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
             string invalid = Write(Native, "invalid", "description");
             File.WriteAllText(invalid, "invalid new metadata");
         }};
-        using var repl = Create(handler, "first\nsecond\n/profile second\nthird\n/exit\n", errors);
+        await using var repl = await CreateAsync(handler, "first\nsecond\n/profile second\nthird\n/exit\n", errors);
         Assert.Equal(0, await repl.RunAsync());
         Assert.Equal(3, handler.Bodies.Count);
         Assert.All(handler.Bodies, body => Assert.EndsWith(catalog, Prefix(body)));
@@ -179,7 +179,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Assert.NotEqual(Prefix(handler.Bodies[0]), Prefix(handler.Bodies[2]));
         Assert.Contains("updated project instructions", Prefix(handler.Bodies[2]));
         Assert.DoesNotContain("invalid", errors.ToString());
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.All(RecordedPrefixes(repl.SessionFilePath), prefix =>
             Assert.Equal(PrefixHashes.Hash(catalog), prefix.GetProperty("catalog").GetString()));
         Assert.Equal(2, RecordedPrefixes(repl.SessionFilePath).Count());
@@ -192,7 +192,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         string id;
         string path;
         string originalHash;
-        using (var first = Create(new Handler()))
+        await using (var first = await CreateAsync(new Handler()))
         {
             await first.RunOneShotAsync("save");
             id = first.Session.SessionId;
@@ -204,7 +204,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         string fresh = SkillCatalog.Discover(Project, userHomeOverride: Home).Text;
         var handler = new Handler();
         var errors = new StringWriter();
-        using (var resumed = Create(handler, errors: errors, defer: true))
+        await using (var resumed = await CreateAsync(handler, errors: errors, defer: true))
         {
             Assert.True(await resumed.ResumeAsync(id, null));
             Assert.Equal(0, await resumed.RunOneShotAsync("next"));
@@ -218,7 +218,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Assert.Equal(PrefixHashes.Hash(fresh), hash);
         Assert.NotEqual(originalHash, hash);
         var quiet = new StringWriter();
-        using (var unchanged = Create(new Handler(), errors: quiet, defer: true))
+        await using (var unchanged = await CreateAsync(new Handler(), errors: quiet, defer: true))
             Assert.True(await unchanged.ResumeAsync(id, null));
         Assert.DoesNotContain("prefix changed", quiet.ToString());
         Assert.Equal(2, RecordedPrefixes(path).Count());
@@ -230,7 +230,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         Write(Native, "skill", "target description");
         string id;
         string path;
-        using (var first = Create(new Handler()))
+        await using (var first = await CreateAsync(new Handler()))
         {
             await first.RunOneShotAsync("save");
             id = first.Session.SessionId;
@@ -240,7 +240,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         string currentCatalog = SkillCatalog.Discover(Project, userHomeOverride: Home).Text;
         int clients = 0;
         var handler = new Handler();
-        using var current = Create(handler, factory: profile =>
+        await using var current = await CreateAsync(handler, factory: profile =>
         {
             if (++clients == 2) throw new IOException("provider failure");
             return new ChatCompletionsClient(new HttpClient(handler), profile);
@@ -257,7 +257,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
     public async Task ResumeSkillDiscoveryWarningsAreDeferredToTheCommitPoint()
     {
         string id;
-        using (var previous = Create(new Handler()))
+        await using (var previous = await CreateAsync(new Handler()))
         {
             await previous.RunOneShotAsync("save");
             id = previous.Session.SessionId;
@@ -265,7 +265,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
         int clients = 0;
         var handler = new Handler();
         var errors = new StringWriter();
-        using var repl = Create(handler, errors: errors, factory: profile =>
+        await using var repl = await CreateAsync(handler, errors: errors, factory: profile =>
         {
             if (++clients == 2) throw new IOException("replacement provider failed");
             return new ChatCompletionsClient(new HttpClient(handler), profile);

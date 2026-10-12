@@ -87,7 +87,7 @@ public sealed class ReplSkillHintTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "SKILL.md"), $"---\nname: {name}\ndescription: {description}\n---\nBODY");
     }
 
-    private Repl Create(Handler handler, Settings? settings = null, IJevClient? jev = null, string input = "",
+    private async Task<Repl> CreateAsync(Handler handler, Settings? settings = null, IJevClient? jev = null, string input = "",
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null, bool oneShot = true)
     {
         Directory.CreateDirectory(Project);
@@ -95,7 +95,7 @@ public sealed class ReplSkillHintTests : IDisposable
         ITerminal terminal = oneShot
             ? new OneShotTerminal(new StringWriter(), new StringWriter())
             : new ConsoleTerminal(new StringReader(input), new StringWriter(), new StringWriter());
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, ProfileName = "p", InitialMode = mode, HookExecutor = hooks,
             UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev });
@@ -145,7 +145,7 @@ public sealed class ReplSkillHintTests : IDisposable
         // (a) confident fit
         var confident = Jev(0.9, 0.85);
         var handlerA = new Handler(Text("ok"));
-        using var replA = Create(handlerA, jev: confident);
+        await using var replA = await CreateAsync(handlerA, jev: confident);
         Assert.Equal(0, await replA.RunOneShotAsync(Prompt));
 
         var (state, questions) = Assert.Single(confident.Requests);
@@ -166,7 +166,7 @@ public sealed class ReplSkillHintTests : IDisposable
         // (b) low confidence: no hint anywhere; the system message and tools are byte-identical to (a)'s.
         var unsure = Jev(0.5, 0.9);
         var handlerB = new Handler(Text("ok"));
-        using var replB = Create(handlerB, jev: unsure);
+        await using var replB = await CreateAsync(handlerB, jev: unsure);
         Assert.Equal(0, await replB.RunOneShotAsync(Prompt));
 
         Assert.Single(unsure.Requests);
@@ -187,7 +187,7 @@ public sealed class ReplSkillHintTests : IDisposable
         WriteSkill("pdf", "Merge, split and fill PDF files.");
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var handler = new Handler(Text("ok"));
-        using var repl = Create(handler, Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)));
+        await using var repl = await CreateAsync(handler, Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)));
 
         Assert.Equal(0, await repl.RunOneShotAsync(Prompt));
 
@@ -204,7 +204,7 @@ public sealed class ReplSkillHintTests : IDisposable
         WriteSkill("pdf", "Merge, split and fill PDF files.");
         var client = Jev(0.9, 0.9);
         var handler = new Handler(Text("ok"));
-        using var repl = Create(handler, Settings(new JevSettings()), client);
+        await using var repl = await CreateAsync(handler, Settings(new JevSettings()), client);
 
         Assert.Equal(0, await repl.RunOneShotAsync(Prompt));
 
@@ -221,7 +221,7 @@ public sealed class ReplSkillHintTests : IDisposable
     {
         var client = Jev(0.9, 0.9);
         var handler = new Handler(Text("ok"));
-        using var repl = Create(handler, jev: client);
+        await using var repl = await CreateAsync(handler, jev: client);
 
         Assert.Equal(0, await repl.RunOneShotAsync(Prompt));
 
@@ -237,7 +237,7 @@ public sealed class ReplSkillHintTests : IDisposable
         var client = Jev(0.9, 0.9);
         var handler = new Handler(Text("ok"));
         var hooks = new HookSettings(UserPromptSubmit: [new(Matcher: "*", Hooks: [new(Command: "gate")])]);
-        using var repl = Create(handler, Settings(hooks: hooks), client, hooks: new HookExecutor(_ => HookOut(2, "Blocked")));
+        await using var repl = await CreateAsync(handler, Settings(hooks: hooks), client, hooks: new HookExecutor(_ => HookOut(2, "Blocked")));
 
         Assert.Equal(1, await repl.RunOneShotAsync(Prompt));
 
@@ -252,7 +252,7 @@ public sealed class ReplSkillHintTests : IDisposable
         WriteSkill("pdf", "Merge, split and fill PDF files.");
         var client = Jev(0.9, 0.9);
         var handler = new Handler(Text("ok"));
-        using var repl = Create(handler, jev: client, input: "  " + Prompt + "  \n", oneShot: false);
+        await using var repl = await CreateAsync(handler, jev: client, input: "  " + Prompt + "  \n", oneShot: false);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -271,7 +271,7 @@ public sealed class ReplSkillHintTests : IDisposable
             ToolCall("w", "Write", new { file_path = plan, content = "# Plan" }),
             Text("planned"),
             Text("implemented"));
-        using var repl = Create(handler, jev: client, input: "make a plan\ny\n", mode: AgentMode.Plan, oneShot: false);
+        await using var repl = await CreateAsync(handler, jev: client, input: "make a plan\ny\n", mode: AgentMode.Plan, oneShot: false);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -303,7 +303,7 @@ public sealed class ReplSkillHintTests : IDisposable
         var handler = new Handler(
             ToolCall("w", "Write", new { file_path = plan, content = "# Plan" }),
             Text("planned"));
-        using var repl = Create(handler, jev: client, input: "make a plan\ny\n", mode: AgentMode.Plan, oneShot: false);
+        await using var repl = await CreateAsync(handler, jev: client, input: "make a plan\ny\n", mode: AgentMode.Plan, oneShot: false);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => repl.RunAsync(cts.Token));
 
@@ -320,7 +320,7 @@ public sealed class ReplSkillHintTests : IDisposable
         var handler = new Handler(Text("first"), Text("second"));
         int stops = 0;
         var hooks = new HookSettings(Stop: [new(Matcher: "*", Hooks: [new(Command: "stop")])]);
-        using var repl = Create(handler, Settings(hooks: hooks), client,
+        await using var repl = await CreateAsync(handler, Settings(hooks: hooks), client,
             hooks: new HookExecutor(_ => ++stops == 1 ? HookOut(2, "Keep going") : HookOut(0)));
 
         Assert.Equal(0, await repl.RunOneShotAsync(Prompt));

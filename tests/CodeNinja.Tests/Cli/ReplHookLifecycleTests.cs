@@ -110,7 +110,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 5)
     );
 
-    private Repl CreateRepl(
+    private async Task<Repl> CreateReplAsync(
         ScriptedHandler handler,
         string input,
         StringWriter stdout,
@@ -120,7 +120,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         MockHookExecutor? hookExecutor = null)
     {
         settings ??= CreateSettingsWithHooks(new HookSettings());
-        return new Repl(
+        return await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -178,7 +178,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("answer 2")]
         );
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "prompt 1\nprompt 2\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "prompt 1\nprompt 2\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -235,7 +235,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var handler = new ScriptedHandler([Content("hello answer")]);
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "hello\n", stdout, stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", stdout, stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -260,7 +260,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // 1. Run initial session without hooks
         var initialHandler = new ScriptedHandler([Content("first turn answer")]);
         string sessionId;
-        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        await using (var initialRepl = await CreateReplAsync(initialHandler, "turn 1\n", new StringWriter()))
         {
             await initialRepl.RunAsync();
             sessionId = initialRepl.Session.SessionId;
@@ -283,7 +283,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("resumed turn 2 answer")],
             [Content("resumed turn 3 answer")]
         );
-        using var resumedRepl = CreateRepl(
+        await using var resumedRepl = await CreateReplAsync(
             resumedHandler,
             "turn 2\nturn 3\n",
             new StringWriter(),
@@ -291,7 +291,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             hookExecutor: mockExecutor
         );
 
-        bool resumed = resumedRepl.Resume(sessionId, null);
+        bool resumed = await resumedRepl.ResumeAsync(sessionId, null);
         Assert.True(resumed);
 
         // Verify hook was executed with source: resume
@@ -338,7 +338,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("hi answer")]);
-        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -383,7 +383,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // Model only called once (for allowed)
         var handler = new ScriptedHandler([Content("allowed answer")]);
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "forbidden\nallowed\n", new StringWriter(), stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "forbidden\nallowed\n", new StringWriter(), stderr, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -418,7 +418,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var stdout = new StringWriter();
         var terminal = new OneShotTerminal(stdout, stderr);
         var settings = CreateSettingsWithHooks(hookSettings);
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -453,7 +453,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("hello ok")],
             [Content("deploy ok")]
         );
-        using var repl = CreateRepl(handler, "hello world\ndeploy to prod\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello world\ndeploy to prod\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -509,7 +509,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("turn 1 answer")],
             [Content("turn 2 answer (linter fixed)")]
         );
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -545,7 +545,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("turn 1 answer")], [Content("turn 2 answer")]);
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("stop-hook")), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("stop-hook")), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -580,7 +580,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("turn 1 answer")], [Content("turn 2 answer")]);
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         Assert.Equal(0, await repl.RunAsync());
         Assert.Equal(2, stopCallCount);
@@ -626,7 +626,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new OneShotTerminal(stdout, stderr);
         var settings = CreateSettingsWithHooks(hookSettings);
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -700,7 +700,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // User enters plan prompt, then accepts handoff offer with 'y'
         var input = "create plan\ny\n";
         var stdout = new StringWriter();
-        using var repl = CreateRepl(
+        await using var repl = await CreateReplAsync(
             handler,
             input,
             stdout,
@@ -740,7 +740,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var mockExecutor = new MockHookExecutor();
         var handler = new ScriptedHandler([Content("answer")]);
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "prompt 1\n", stdout, mode: mode, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "prompt 1\n", stdout, mode: mode, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -776,7 +776,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new OneShotTerminal(stdout, stderr);
         var settings = CreateSettingsWithHooks(hookSettings);
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -830,7 +830,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("turn 2 answer")]
         );
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "first\nsecond\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "first\nsecond\n", stdout, settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -886,7 +886,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new OneShotTerminal(stdout, stderr);
         var settings = CreateSettingsWithHooks(hookSettings);
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -938,7 +938,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("turn 1 answer")],
             [Content("turn 2 answer")]
         );
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -971,7 +971,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("turn 1 answer")],
             [Content("turn 2 answer")]
         );
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), mode: AgentMode.Edit, settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), mode: AgentMode.Edit, settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
         handler.OnRequest = n => { if (n == 1) repl.RequestMode(AgentMode.Ask); };
 
         int exitCode = await repl.RunAsync();
@@ -1010,7 +1010,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("turn 3 answer")],
             [Content("turn 4 answer")]
         );
-        using var repl = CreateRepl(handler, "start work\nnext prompt\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\nnext prompt\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1046,7 +1046,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var handler = new ScriptedHandler(
             [Content("turn 1 answer")]
         );
-        using var repl = CreateRepl(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "start work\n", new StringWriter(), settings: CreateSettingsWithHooks(StopHookSettings("linter-hook")), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1083,7 +1083,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var stdout = new StringWriter();
         var terminal = new OneShotTerminal(stdout, new StringWriter());
         var settings = CreateSettingsWithHooks(StopHookSettings("stop-hook"));
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -1146,7 +1146,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // User enters plan prompt, then accepts handoff offer with 'y'
         var input = "create plan\ny\n";
         var stdout = new StringWriter();
-        using var repl = CreateRepl(
+        await using var repl = await CreateReplAsync(
             handler,
             input,
             stdout,
@@ -1185,7 +1185,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         var handler = new ScriptedHandler([Content("ok")]);
         string multilinePrompt = "status\nmultiline";
-        using var repl = CreateRepl(handler, string.Empty, new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, string.Empty, new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunOneShotAsync(multilinePrompt);
         Assert.Equal(0, exitCode);
@@ -1211,7 +1211,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("answer despite hook error")]);
-        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1252,7 +1252,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("answer")]);
-        using var repl = CreateRepl(handler, "run\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "run\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1293,7 +1293,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
 
         var stderr = new StringWriter();
         var stdout = new StringWriter();
-        using var repl = CreateRepl(
+        await using var repl = await CreateReplAsync(
             handler,
             "create plan\ny\n",
             stdout,
@@ -1352,7 +1352,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         );
 
         var stderr = new StringWriter();
-        var repl = CreateRepl(
+        var repl = await CreateReplAsync(
             handler,
             "create plan\ny\nnext question\n",
             new StringWriter(),
@@ -1369,7 +1369,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         }
         finally
         {
-            repl.Dispose(); // releases the session file so its events can be read
+            await repl.DisposeAsync(); // releases the session file so its events can be read
         }
         Assert.Equal(0, exitCode);
 
@@ -1417,7 +1417,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("plan written")]
         );
 
-        using var repl = CreateRepl(
+        await using var repl = await CreateReplAsync(
             handler,
             "create plan\ny\n",
             new StringWriter(),
@@ -1443,7 +1443,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("hi answer")]);
-        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1473,7 +1473,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("hi answer")]);
-        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(HandoffGatekeeperSettings()), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1505,7 +1505,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("implemented")]
         );
 
-        var repl = CreateRepl(
+        var repl = await CreateReplAsync(
             handler,
             "create plan\ny\n",
             new StringWriter(),
@@ -1521,7 +1521,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         }
         finally
         {
-            repl.Dispose(); // releases the session file so its events can be read
+            await repl.DisposeAsync(); // releases the session file so its events can be read
         }
         Assert.Equal(0, exitCode);
 
@@ -1546,7 +1546,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         };
 
         var handler = new ScriptedHandler([Content("done")]);
-        using var repl = CreateRepl(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
+        await using var repl = await CreateReplAsync(handler, "hello\n", new StringWriter(), settings: CreateSettingsWithHooks(hookSettings), hookExecutor: mockExecutor);
 
         int exitCode = await repl.RunAsync();
         Assert.Equal(0, exitCode);
@@ -1561,7 +1561,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // 1. Run initial session without hooks
         var initialHandler = new ScriptedHandler([Content("first turn answer")]);
         string sessionId;
-        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        await using (var initialRepl = await CreateReplAsync(initialHandler, "turn 1\n", new StringWriter()))
         {
             await initialRepl.RunAsync();
             sessionId = initialRepl.Session.SessionId;
@@ -1577,7 +1577,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         var mockExecutor = new MockHookExecutor();
 
         var resumedHandler = new ScriptedHandler([Content("resumed turn 2 answer")]);
-        using var resumedRepl = CreateRepl(
+        await using var resumedRepl = await CreateReplAsync(
             resumedHandler,
             "turn 2\n",
             new StringWriter(),
@@ -1585,7 +1585,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             hookExecutor: mockExecutor
         );
 
-        bool resumed = resumedRepl.Resume(sessionId, null);
+        bool resumed = await resumedRepl.ResumeAsync(sessionId, null);
         Assert.True(resumed);
 
         // Verify hook was NOT executed because source is "resume" and matcher is "startup"
@@ -1598,7 +1598,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // 1. Run initial session
         var initialHandler = new ScriptedHandler([Content("first turn answer")]);
         string sessionId;
-        using (var initialRepl = CreateRepl(initialHandler, "turn 1\n", new StringWriter()))
+        await using (var initialRepl = await CreateReplAsync(initialHandler, "turn 1\n", new StringWriter()))
         {
             await initialRepl.RunAsync();
             sessionId = initialRepl.Session.SessionId;
@@ -1622,7 +1622,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             }
         };
 
-        using var resumedRepl = CreateRepl(
+        await using var resumedRepl = await CreateReplAsync(
             new ScriptedHandler(),
             "",
             new StringWriter(),
@@ -1630,8 +1630,8 @@ public sealed class ReplHookLifecycleTests : IDisposable
             hookExecutor: mockExecutor
         );
 
-        Assert.ThrowsAny<OperationCanceledException>(() =>
-            resumedRepl.Resume(sessionId, null, cancellationToken: cts.Token)
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            resumedRepl.ResumeAsync(sessionId, null, cancellationToken: cts.Token)
         );
     }
 
@@ -1641,7 +1641,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         // 1. Create a prior session to resume later
         var priorHandler = new ScriptedHandler([Content("prior answer")]);
         string priorSessionId;
-        using (var priorRepl = CreateRepl(priorHandler, "prior turn\n", new StringWriter()))
+        await using (var priorRepl = await CreateReplAsync(priorHandler, "prior turn\n", new StringWriter()))
         {
             await priorRepl.RunAsync();
             priorSessionId = priorRepl.Session.SessionId;
@@ -1668,7 +1668,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             [Content("first answer")],
             [Content("resumed answer")]
         );
-        using var repl = CreateRepl(
+        await using var repl = await CreateReplAsync(
             handler,
             $"turn 1\n/resume {priorSessionId}\nturn 2\n",
             new StringWriter(),

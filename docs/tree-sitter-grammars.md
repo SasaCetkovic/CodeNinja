@@ -60,6 +60,8 @@ x64/arm64. The explicit runners are `ubuntu-24.04`, `ubuntu-24.04-arm`,
 [GitHub hosted runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 The workflow matrix verifies all four target platforms on GitHub Actions;
 local native execution tests only the host platform.
+CodeNinja also starts on native Windows, but the Windows RIDs are not part of the
+verified tree-sitter contract yet.
 Each matrix job packs the tool and inspects all four target RIDs for the core and
 seven native grammar libraries, managed assemblies, six embedded queries, and
 license/provenance notices. The verifier resolves exact manifest resource names

@@ -108,12 +108,12 @@ public sealed class ReplConfigTests : IDisposable
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(Handler handler, string input, bool backgroundLoad = false,
+    private async Task<Repl> CreateReplAsync(Handler handler, string input, bool backgroundLoad = false,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null, Settings? settings = null,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null)
     {
         settings ??= CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["p"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = mode, HookExecutor = hooks, RepoMapFactory = repoMapFactory, UserHomeOverride = Home,
@@ -123,7 +123,7 @@ public sealed class ReplConfigTests : IDisposable
     private async Task<Handler> Run(string input, params long[] promptTokens)
     {
         var handler = new Handler(null, promptTokens);
-        using var repl = CreateRepl(handler, input);
+        await using var repl = await CreateReplAsync(handler, input);
         Assert.Equal(0, await repl.RunAsync());
         return handler;
     }
@@ -185,7 +185,7 @@ public sealed class ReplConfigTests : IDisposable
         File.WriteAllText(UserPath, """{ "context": { "warnPercent": 50 } }""");
         var settings = CreateSettings() with { Context = new ContextSettings(WarnPercent: 50) };
         var handler = new Handler(null, 54_000);
-        using var repl = CreateRepl(handler, "/config context.warnPercent --unset\nhi\n/exit\n", settings: settings);
+        await using var repl = await CreateReplAsync(handler, "/config context.warnPercent --unset\nhi\n/exit\n", settings: settings);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -213,7 +213,7 @@ public sealed class ReplConfigTests : IDisposable
         var stopHook = new Hooks(_ => new HookProcessOutput(0, "{\"decision\":\"block\",\"reason\":\"more\"}", "", false,
             TimeSpan.FromMilliseconds(1)));
         var handler = new Handler();
-        using var repl = CreateRepl(handler, "/config hooks.maxStopContinuations 1\nwork\n/exit\n", settings: settings,
+        await using var repl = await CreateReplAsync(handler, "/config hooks.maxStopContinuations 1\nwork\n/exit\n", settings: settings,
             hooks: stopHook);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -233,7 +233,7 @@ public sealed class ReplConfigTests : IDisposable
             [Content("done")],
             [Content("### Decisions\n- None.\n\n### Dead ends\n- None.\n\n### Next steps\n- None.")]
         ]);
-        using var repl = CreateRepl(handler,
+        await using var repl = await CreateReplAsync(handler,
             "/config handoff.testCommands [\"make check\"]\nRun checks\n/handoff\nn\n/exit\n", mode: AgentMode.Edit);
 
         Assert.Equal(0, await repl.RunAsync());
@@ -324,7 +324,7 @@ public sealed class ReplConfigTests : IDisposable
     {
         var held = new TaskCompletionSource<RepoMapSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new Handler();
-        using var repl = CreateRepl(handler, $"{command} context.warnPercent 70\n{command}\n/exit\n", backgroundLoad: true,
+        await using var repl = await CreateReplAsync(handler, $"{command} context.warnPercent 70\n{command}\n/exit\n", backgroundLoad: true,
             repoMapFactory: (_, _, ct) => held.Task.WaitAsync(ct));
 
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));

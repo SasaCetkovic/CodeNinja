@@ -36,12 +36,13 @@ internal static class PromptCommand
         var prompt = new Command("prompt", "List, show, edit and reset the system-prompt files");
 
         var list = new Command("list", "List the prompts, where each one comes from and the state of its user copy");
-        list.SetAction(_ => Run((library, stdout, stderr) => List(library, stdout, stderr)));
+        list.SetAction((_, cancellationToken) => RunAsync((library, stdout, stderr) => List(library, stdout, stderr), cancellationToken));
         prompt.Add(list);
 
         var showName = NameArgument();
         var show = new Command("show", "Print the effective text of a prompt for this project") { showName };
-        show.SetAction(parseResult => Run((library, _, stderr) => Show(library, parseResult.GetValue(showName), openStandardOutput, stderr)));
+        show.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
+            Show(library, parseResult.GetValue(showName), openStandardOutput, stderr), cancellationToken));
         prompt.Add(show);
 
         var editName = NameArgument();
@@ -56,14 +57,15 @@ internal static class PromptCommand
             projectOption
         };
 
-        edit.SetAction(parseResult => Run((library, _, stderr) =>
-            Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr)));
+        edit.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
+            Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr), cancellationToken));
 
         prompt.Add(edit);
 
         var resetName = NameArgument();
         var reset = new Command("reset", "Restore the shipped text of a prompt in its user copy") { resetName };
-        reset.SetAction(parseResult => Run((library, _, stderr) => Reset(library, parseResult.GetValue(resetName), stderr)));
+        reset.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
+            Reset(library, parseResult.GetValue(resetName), stderr), cancellationToken));
         prompt.Add(reset);
 
         return prompt;
@@ -74,11 +76,13 @@ internal static class PromptCommand
         return new Argument<string>("name") { Description = "The prompt name, such as glm" };
     }
 
-    private static int Run(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand)
+    /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the console.</summary>
+    private static async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand,
+        CancellationToken cancellationToken)
     {
         var stdout = Console.Out;
         var stderr = Console.Error;
-        var projectRoot = new ProjectRootResolver().ResolveProjectRoot();
+        var projectRoot = await new ProjectRootResolver().ResolveProjectRootAsync(null, cancellationToken);
 
         return subcommand(Open(projectRoot, stderr), stdout, stderr);
     }

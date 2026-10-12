@@ -1,5 +1,6 @@
 using System.Collections;
 using System.CommandLine;
+using System.CommandLine.Parsing;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -12,7 +13,8 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     What the root command was invoked with: the resolved project root and settings, the explicit
 ///     <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>, the explicit
-///     <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given).
+///     <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given). The action's cancellation
+///     token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -24,7 +26,6 @@ public sealed record CliRequest(
     string? Prompt = null,
     AgentMode? Mode = null,
     BufferedHookDiagnostics? DiagnosticsBuffer = null,
-    CancellationToken CancellationToken = default,
     OutputFormat OutputFormat = OutputFormat.Text);
 
 public static partial class CommandLineBuilder
@@ -34,8 +35,11 @@ public static partial class CommandLineBuilder
     private static readonly string[] SecretKeyFragments =
         ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
 
-    /// <param name="onExecute">Runs the session and returns the process exit code.</param>
-    /// <param name="cancellationToken">Cancellation token for CLI execution.</param>
+    /// <summary>
+    ///     The <c>codeninja</c> command tree. Every action is asynchronous and uses only the token its invocation hands it
+    ///     (<see cref="ParseAndInvokeAsync" /> passes the application's shutdown token).
+    /// </summary>
+    /// <param name="onExecute">Runs the session with the action's token and returns the process exit code.</param>
     /// <param name="openStandardOutput">
     ///     Opens the raw standard output <c>prompt show</c> writes to; defaults to
     ///     <see cref="Console.OpenStandardOutput()" />.
@@ -44,7 +48,7 @@ public static partial class CommandLineBuilder
     ///     Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
     ///     the real one.
     /// </param>
-    public static RootCommand BuildRootCommand(Func<CliRequest, int> onExecute, CancellationToken cancellationToken = default,
+    public static RootCommand BuildRootCommand(Func<CliRequest, CancellationToken, Task<int>> onExecute,
         Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
@@ -96,27 +100,27 @@ public static partial class CommandLineBuilder
         var profilesCommand = new Command("profiles", "List and manage model profiles");
         var listSubCommand = new Command("list", "List available model profiles");
 
-        void ExecuteListProfiles()
+        async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
         {
             var resolver = new ProjectRootResolver();
-            var projectRoot = resolver.ResolveProjectRoot();
+            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
             UserSettingsFile.Seed(Console.Error);
             var settings = SettingsLoader.Load(projectRoot);
             PrintProfiles(settings);
         }
 
-        int ListProfiles()
+        Task<int> ListProfilesAsync(CancellationToken cancellationToken)
         {
-            return CommandFailures.Run(() =>
+            return CommandFailures.RunAsync(async () =>
             {
-                ExecuteListProfiles();
+                await ExecuteListProfilesAsync(cancellationToken);
 
                 return 0;
             }, ex => SettingsFailure(ex, false), Console.Error.WriteLine);
         }
 
-        profilesCommand.SetAction(_ => ListProfiles());
-        listSubCommand.SetAction(_ => ListProfiles());
+        profilesCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
+        listSubCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
 
         profilesCommand.Add(listSubCommand);
         rootCommand.Add(profilesCommand);
@@ -128,24 +132,23 @@ public static partial class CommandLineBuilder
         rootCommand.Add(McpCommand.Create());
 
         // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
-        var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()),
-            cancellationToken);
+        var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()));
 
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
-        rootCommand.SetAction(parseResult => CommandFailures.Run(() =>
+        rootCommand.SetAction((parseResult, cancellationToken) => CommandFailures.RunAsync(async () =>
         {
             var listProfiles = parseResult.GetValue(listProfilesOption);
             if (listProfiles)
             {
-                ExecuteListProfiles();
+                await ExecuteListProfilesAsync(cancellationToken);
 
                 return 0;
             }
 
             var resolver = new ProjectRootResolver();
-            var projectRoot = resolver.ResolveProjectRoot();
+            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
 
             var profileName = parseResult.GetValue(profileOption);
             Settings? cliOverrides = null;
@@ -208,7 +211,7 @@ public static partial class CommandLineBuilder
                 }
             }
 
-            return onExecute(new CliRequest(
+            return await onExecute(new CliRequest(
                 projectRoot,
                 settings,
                 resolvedProfile,
@@ -218,8 +221,7 @@ public static partial class CommandLineBuilder
                 prompt,
                 mode,
                 diagnosticsBuffer,
-                cancellationToken,
-                outputFormat));
+                outputFormat), cancellationToken);
         }, ex => SettingsFailure(ex, true), Console.Error.WriteLine));
 
         return rootCommand;
@@ -243,20 +245,50 @@ public static partial class CommandLineBuilder
     }
 
     /// <summary>
-    ///     Parses the command-line arguments and invokes the appropriate action.
+    ///     Parses the command-line arguments and invokes the appropriate action with <paramref name="cancellationToken" />.
     ///     If there are parse errors (e.g. unrecognized options), writes them to stderr and returns exit code 2.
     /// </summary>
-    public static int ParseAndInvoke(RootCommand rootCommand, string[] args)
+    /// <remarks>
+    ///     System.CommandLine's process-termination handler (SIGINT and SIGTERM cancel the action token, and the invocation
+    ///     is abandoned 2 s later) runs only for <c>login</c> and <c>logout</c>, whose Ctrl+C relies on it. Everywhere else
+    ///     it is off (<see cref="InvocationConfiguration.ProcessTerminationTimeout" /> null): a session handles Ctrl+C
+    ///     itself (the first cancels the turn, a second exits 1), and SIGTERM and SIGHUP still end the process by the
+    ///     signal.
+    /// </remarks>
+    public static Task<int> ParseAndInvokeAsync(RootCommand rootCommand, string[] args, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(rootCommand);
         var parseResult = rootCommand.Parse(args);
         if (parseResult.Errors.Count > 0)
         {
             foreach (var error in parseResult.Errors) Console.Error.WriteLine(error.Message);
 
-            return 2;
+            return Task.FromResult(2);
         }
 
-        return parseResult.Invoke();
+        return parseResult.InvokeAsync(InvocationConfigurationFor(parseResult), cancellationToken);
+    }
+
+    /// <summary>
+    ///     The invocation configuration of <paramref name="parseResult" />: System.CommandLine's default (its
+    ///     process-termination handler on, with the default timeout) for <c>login</c>, <c>logout</c> and their subcommands;
+    ///     for every other command the same with <see cref="InvocationConfiguration.ProcessTerminationTimeout" /> null.
+    /// </summary>
+    internal static InvocationConfiguration InvocationConfigurationFor(ParseResult parseResult)
+    {
+        return UsesTerminationHandler(parseResult)
+            ? new InvocationConfiguration()
+            : new InvocationConfiguration { ProcessTerminationTimeout = null };
+    }
+
+    /// <summary>Whether the invoked command is <c>login</c> or <c>logout</c>, or one of their subcommands.</summary>
+    private static bool UsesTerminationHandler(ParseResult parseResult)
+    {
+        for (var result = parseResult.CommandResult; result.Parent is CommandResult parent; result = parent)
+            if (parent.Command is RootCommand)
+                return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName;
+
+        return false;
     }
 
     public static void PrintProfiles(Settings settings)

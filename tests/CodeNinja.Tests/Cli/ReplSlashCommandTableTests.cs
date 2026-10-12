@@ -112,7 +112,7 @@ public sealed class ReplSlashCommandTableTests : IDisposable
         var project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
         using var stdout = new StringWriter();
         var terminal = new ConsoleTerminal(new StringReader(input), stdout, new StringWriter());
-        using var repl = new Repl(project, settings, settings.Profiles!["t"], terminal, new ReplOptions
+        await using var repl = await Repl.CreateAsync(project, settings, settings.Profiles!["t"], terminal, new ReplOptions
         {
             ClientFactory = _ => new ScriptedChatClient(),
             SessionFolder = Path.Combine(_root, "sessions"),

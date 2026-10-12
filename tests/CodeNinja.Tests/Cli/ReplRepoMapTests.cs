@@ -70,19 +70,6 @@ public sealed class ReplRepoMapTests : IDisposable
             ["second"] = new(ModelId: "second", Provider: new("https://example.com/v1", "key"), PromptVariant: "deepseek")
         }, Search: new(RespectIgnore: respectIgnore), CodeIntel: new(budget));
 
-    private Repl Create(Handler handler, string input = "", Settings? settings = null, StringWriter? errors = null,
-        bool defer = false, RepoMapSnapshot? snapshot = null,
-        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
-        Func<Profile, Microsoft.Extensions.AI.IChatClient>? clientFactory = null)
-    {
-        settings ??= Settings();
-        return new Repl(_project, settings, settings.Profiles!["first"],
-            new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
-            new ReplOptions { ClientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            SessionFolder = _sessions, ProfileName = "first", InitialMode = AgentMode.Edit,
-            RepoMap = snapshot, DeferRepoMap = defer, RepoMapFactory = factory });
-    }
-
     private async Task<Repl> CreateAsync(Handler handler, string input = "", Settings? settings = null, StringWriter? errors = null,
         bool defer = false, RepoMapSnapshot? snapshot = null,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
@@ -134,14 +121,14 @@ public sealed class ReplRepoMapTests : IDisposable
         Write("source" + extension, source);
         Write("AGENTS.md", "Project instruction");
         var handler = new Handler();
-        using var repl = Create(handler);
+        await using var repl = await CreateAsync(handler);
         Assert.Equal(0, await repl.RunOneShotAsync("describe the repository"));
         var prefix = Prefix(Assert.Single(handler.Bodies));
         Assert.Contains("Project instruction", prefix);
         Assert.Contains($"{kind} {name}\n", repl.Session.RepoMap.Text);
         Assert.EndsWith("\n\n" + repl.Session.RepoMap.Text, prefix);
         Assert.InRange(repl.Session.RepoMap.EstimatedTokens, 1, 4096);
-        repl.Dispose();
+        await repl.DisposeAsync();
         var header = Lines(repl.SessionFilePath)[0];
         Assert.Equal(PrefixHashes.Hash(repl.Session.RepoMap.Text), header.GetProperty("prefix").GetProperty("repoMap").GetString());
     }
@@ -162,7 +149,7 @@ public sealed class ReplRepoMapTests : IDisposable
         Write("allowed.js", "function AllowedJs() {}\n");
         Write("blocked/allowed.py", "def AllowedPy(): pass\n");
         var handler = new Handler();
-        using var repl = Create(handler, settings: Settings(respectIgnore));
+        await using var repl = await CreateAsync(handler, settings: Settings(respectIgnore));
         Assert.Equal(["Hidden", "AllowedJs", "AllowedPy"], repl.Session.RepoMap.Entries.Select(e => e.Definition.Name));
         await repl.RunOneShotAsync("describe");
         var prefix = Prefix(Assert.Single(handler.Bodies));
@@ -190,7 +177,7 @@ public sealed class ReplRepoMapTests : IDisposable
             return Repl.BuildRepoMapAsync(root, budget, token);
         }
         var handler = new Handler(write, Text(), Text(), Text());
-        using var repl = Create(handler, "change it\nmore\n/profile second\nagain\n/exit\n", factory: Build);
+        await using var repl = await CreateAsync(handler, "change it\nmore\n/profile second\nagain\n/exit\n", factory: Build);
         var snapshot = repl.Session.RepoMap;
         Assert.Equal(0, await repl.RunAsync());
         Assert.Equal("def Changed(): pass\n", File.ReadAllText(path));
@@ -204,7 +191,7 @@ public sealed class ReplRepoMapTests : IDisposable
             new CodeNinja.Session.Session(_project, repl.CurrentProfile, repoMap: snapshot))));
         Assert.All(children, child => Assert.Same(snapshot, child.RepoMap));
         var childHandler = new Handler();
-        using var childRepl = Create(childHandler, snapshot: snapshot,
+        await using var childRepl = await CreateAsync(childHandler, snapshot: snapshot,
             factory: (_, _, _) => throw new InvalidOperationException("A child must not build a map"));
         await childRepl.RunOneShotAsync("child request");
         Assert.Same(snapshot, childRepl.Session.RepoMap);
@@ -218,7 +205,7 @@ public sealed class ReplRepoMapTests : IDisposable
         string id;
         string path;
         string original;
-        using (var first = Create(new Handler()))
+        await using (var first = await CreateAsync(new Handler()))
         {
             await first.RunOneShotAsync("first");
             id = first.Session.SessionId;
@@ -235,7 +222,7 @@ public sealed class ReplRepoMapTests : IDisposable
         var errors = new StringWriter();
         var handler = new Handler();
         string fresh;
-        using (var resumed = Create(handler, errors: errors, defer: true, factory: Build))
+        await using (var resumed = await CreateAsync(handler, errors: errors, defer: true, factory: Build))
         {
             Assert.Equal(0, count);
             Assert.True(await resumed.ResumeAsync(id, null));
@@ -251,12 +238,12 @@ public sealed class ReplRepoMapTests : IDisposable
             && line.GetProperty("kind").GetString() == "prefix");
         Assert.Equal(PrefixHashes.Hash(fresh), prefixEvent.GetProperty("prefix").GetProperty("repoMap").GetString());
         var quiet = new StringWriter();
-        using var again = Create(new Handler(), errors: quiet, defer: true, factory: Build);
+        await using var again = await CreateAsync(new Handler(), errors: quiet, defer: true, factory: Build);
         Assert.True(await again.ResumeAsync(id, null));
         Assert.Equal(2, count);
         Assert.Equal(fresh, again.Session.RepoMap.Text);
         Assert.DoesNotContain("prefix changed", quiet.ToString());
-        again.Dispose();
+        await again.DisposeAsync();
         Assert.Single(Lines(path), line => line.GetProperty("t").GetString() == "event" && line.GetProperty("kind").GetString() == "prefix");
     }
 
@@ -268,7 +255,7 @@ public sealed class ReplRepoMapTests : IDisposable
         Write("source.py", "def Original(): pass\n");
         string id;
         string path;
-        using (var persisted = Create(new Handler()))
+        await using (var persisted = await CreateAsync(new Handler()))
         {
             await persisted.RunOneShotAsync("save");
             id = persisted.Session.SessionId;
@@ -284,7 +271,7 @@ public sealed class ReplRepoMapTests : IDisposable
         var clients = 0;
         var handler = new Handler();
         var errors = new StringWriter();
-        using var current = Create(handler, errors: errors, factory: Build, clientFactory: profile =>
+        await using var current = await CreateAsync(handler, errors: errors, factory: Build, clientFactory: profile =>
         {
             if (++clients == 2 && fault == "provider") throw new IOException("provider failure");
             return new ChatCompletionsClient(new HttpClient(handler), profile);
@@ -319,7 +306,7 @@ public sealed class ReplRepoMapTests : IDisposable
     {
         Write("source.py", "def Target(): pass\n");
         var handler = new Handler();
-        using var repl = Create(handler, settings: Settings(budget: budget));
+        await using var repl = await CreateAsync(handler, settings: Settings(budget: budget));
         await repl.RunOneShotAsync("describe");
         Assert.Same(RepoMapSnapshot.Empty, repl.Session.RepoMap);
         Assert.DoesNotContain("Repository map", Prefix(Assert.Single(handler.Bodies)));
@@ -333,7 +320,7 @@ public sealed class ReplRepoMapTests : IDisposable
     {
         var source = Write("source.py", "def Original(): pass\n");
         string id;
-        using (var persisted = Create(new Handler()))
+        await using (var persisted = await CreateAsync(new Handler()))
         {
             await persisted.RunOneShotAsync("save");
             id = persisted.Session.SessionId;
@@ -352,7 +339,7 @@ public sealed class ReplRepoMapTests : IDisposable
         }
         var errors = new StringWriter();
         var handler = new Handler();
-        using var resumed = Create(handler, errors: errors, defer: true, factory: Build);
+        await using var resumed = await CreateAsync(handler, errors: errors, defer: true, factory: Build);
         using (var exclusive = fault == "read" ? new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
             Assert.True(await resumed.ResumeAsync(id, null));
         Assert.Equal(id, resumed.Session.SessionId);
@@ -382,7 +369,7 @@ public sealed class ReplRepoMapTests : IDisposable
         var errors = new StringWriter();
         var handler = new Handler();
         var calls = 0;
-        using var repl = Create(handler, errors: errors, factory: (_, _, _) =>
+        await using var repl = await CreateAsync(handler, errors: errors, factory: (_, _, _) =>
         {
             ++calls;
             throw new InvalidOperationException("grammar exploded");
@@ -424,16 +411,16 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public void CancellationDuringStartupMapBuildPropagates()
+    public async Task CancellationDuringStartupMapBuildPropagates()
     {
         Write("source.py", "def Target(): pass\n");
         var errors = new StringWriter();
-        Assert.ThrowsAny<OperationCanceledException>(() => Create(new Handler(), errors: errors,
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateAsync(new Handler(), errors: errors,
             factory: (_, _, _) => throw new OperationCanceledException()));
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
         var settings = Settings();
-        Assert.ThrowsAny<OperationCanceledException>(() => new Repl(_project, settings, settings.Profiles!["first"],
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Repl.CreateAsync(_project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(new Handler()), p),
             SessionFolder = _sessions, ProfileName = "first" }, cancellationToken: cancelled.Token));
@@ -455,7 +442,7 @@ public sealed class ReplRepoMapTests : IDisposable
         {
             File.SetUnixFileMode(locked, UnixFileMode.None);
             var handler = new Handler();
-            using var repl = Create(handler, errors: errors);
+            await using var repl = await CreateAsync(handler, errors: errors);
             Assert.Contains("Healthy", repl.Session.RepoMap.Text);
             Assert.DoesNotContain("Locked", repl.Session.RepoMap.Text);
             await repl.RunOneShotAsync("describe");
@@ -529,13 +516,13 @@ public sealed class ReplRepoMapTests : IDisposable
             () => RepoMapHelper.WriteRepoMapFailure(new DiagnosticsLog(_sessions, "test-session"), null!));
     }
 
-    private ProgramHarness.Result RunProgram(string[] args, IReadOnlyList<string>? typedLines = null, CancellationToken cancellationToken = default)
+    private async Task<ProgramHarness.Result> RunProgramAsync(string[] args, IReadOnlyList<string>? typedLines = null, CancellationToken cancellationToken = default)
     {
         var originalRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         try
         {
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _project);
-            return ProgramHarness.Run(args, typedLines, cancellationToken: cancellationToken);
+            return await ProgramHarness.RunAsync(args, typedLines, cancellationToken: cancellationToken);
         }
         finally
         {
@@ -544,13 +531,13 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public void ProgramStartup_CancelledToken_OneShot_ExitsCode1Cleanly()
+    public async Task ProgramStartup_CancelledToken_OneShot_ExitsCode1Cleanly()
     {
         Write("source.py", "def Target(): pass\n");
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
 
-        var result = RunProgram(["--prompt", "hello"], cancellationToken: cancelled.Token);
+        var result = await RunProgramAsync(["--prompt", "hello"], cancellationToken: cancelled.Token);
 
         Assert.Equal(1, result.ExitCode);
         Assert.DoesNotContain("Unhandled exception", result.Stderr);
@@ -558,13 +545,13 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public void ProgramStartup_CancelledToken_Interactive_ExitsCode1Cleanly()
+    public async Task ProgramStartup_CancelledToken_Interactive_ExitsCode1Cleanly()
     {
         Write("source.py", "def Target(): pass\n");
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
 
-        var result = RunProgram([], typedLines: ["/exit"], cancellationToken: cancelled.Token);
+        var result = await RunProgramAsync([], typedLines: ["/exit"], cancellationToken: cancelled.Token);
 
         Assert.Equal(1, result.ExitCode);
         Assert.DoesNotContain("Unhandled exception", result.Stderr);
@@ -572,7 +559,7 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public void ProgramStartup_CancellationTokenOverride_ExitsCode1Cleanly()
+    public async Task ProgramStartup_CancellationTokenOverride_ExitsCode1Cleanly()
     {
         Write("source.py", "def Target(): pass\n");
         using var cancelled = new CancellationTokenSource();
@@ -581,7 +568,7 @@ public sealed class ReplRepoMapTests : IDisposable
         try
         {
             Program.CancellationTokenOverride = () => cancelled.Token;
-            var result = RunProgram(["--prompt", "hello"]);
+            var result = await RunProgramAsync(["--prompt", "hello"]);
 
             Assert.Equal(1, result.ExitCode);
             Assert.DoesNotContain("Unhandled exception", result.Stderr);
@@ -594,7 +581,7 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public void ProgramStartup_CancellationTriggeredDuringRepoMapConstruction_AbortsCleanly()
+    public async Task ProgramStartup_CancellationTriggeredDuringRepoMapConstruction_AbortsCleanly()
     {
         Write("source.py", "def Target(): pass\n");
         CancellationTokenSource? registeredCts = null;
@@ -628,7 +615,7 @@ public sealed class ReplRepoMapTests : IDisposable
             Program.TerminalFactoryOverride = () => terminal;
 
             // Token is NOT pre-cancelled before Program.Run entry
-            int exitCode = Program.Main([]);
+            int exitCode = await Program.Main([]);
 
             Assert.Equal(1, exitCode);
             Assert.NotNull(registeredCts);

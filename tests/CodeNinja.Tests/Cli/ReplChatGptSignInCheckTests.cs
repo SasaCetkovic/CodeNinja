@@ -103,11 +103,11 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     /// A REPL whose every provider client is a Chat Completions client over <paramref name="handler"/>, whatever the
     /// profile: the handler sees the model each request names.
     /// </summary>
-    private Repl Create(Handler handler, ChatGptSignIn signIn, ITerminal? terminal = null, Settings? settings = null,
+    private async Task<Repl> CreateAsync(Handler handler, ChatGptSignIn signIn, ITerminal? terminal = null, Settings? settings = null,
         string profile = "parent", IJevClient? jev = null)
     {
         settings ??= Settings();
-        return new Repl(Project, settings, settings.Profiles![profile],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles![profile],
             terminal ?? new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (p, ids) => new ChatCompletionsClient(new HttpClient(handler, disposeHandler: false), p,
                 sessionCallIds: ids, disposeHttpClient: true),
@@ -130,7 +130,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     public async Task Child_OnTheChatGptProfile_WithoutAUsableSignIn_IsAnErrorResult_AndNoChildStarts(Seed seed, string expected)
     {
         var handler = new Handler(Spawn(ChatGpt), Text("parent done"));
-        using var repl = Create(handler, SignIn(seed));
+        await using var repl = await CreateAsync(handler, SignIn(seed));
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -145,7 +145,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         Assert.Equal(0, _oauthNetwork.Count);
         // The session file is locked while the REPL is open.
         string path = repl.SessionFilePath;
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.DoesNotContain("childSpawned", File.ReadAllText(path));
     }
 
@@ -156,7 +156,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     public async Task Child_OnTheChatGptProfile_WithASignInToTry_Starts(Seed seed)
     {
         var handler = new Handler(Spawn(ChatGpt), Text("child done"), Text("parent done"));
-        using var repl = Create(handler, SignIn(seed));
+        await using var repl = await CreateAsync(handler, SignIn(seed));
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -172,7 +172,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     {
         var signIn = SignIn(Seed.Own);
         var handler = new Handler(Spawn(model: null), Text("parent done"));
-        using var repl = Create(handler, signIn, profile: ChatGpt);
+        await using var repl = await CreateAsync(handler, signIn, profile: ChatGpt);
         File.Delete(AuthFile);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
@@ -200,7 +200,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
         var jev = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
         var handler = new Handler(Spawn(model: null), Text("child done"), Text("parent done"));
-        using var repl = Create(handler, SignIn(seed), settings: Settings(new JevSettings(ApiKey: "", Enabled: true)), jev: jev);
+        await using var repl = await CreateAsync(handler, SignIn(seed), settings: Settings(new JevSettings(ApiKey: "", Enabled: true)), jev: jev);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -227,7 +227,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         var handler = new Handler(Text("first"), Text("second"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = Create(handler, SignIn(Seed.None),
+        await using var repl = await CreateAsync(handler, SignIn(Seed.None),
             new ConsoleTerminal(new StringReader($"hi\n/profile {ChatGpt}\nagain\n/exit\n"), stdout, stderr));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -237,7 +237,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         Assert.DoesNotContain("Switched to profile", stdout.ToString());
         Assert.Equal(["parent-model", "parent-model"], handler.Requests.Select(r => r.GetProperty("model").GetString()));
         string path = repl.SessionFilePath;
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.DoesNotContain(ChatGpt, File.ReadAllText(path));
     }
 
@@ -249,7 +249,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         var handler = new Handler(Text("first"), Text("second"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = Create(handler, SignIn(seed),
+        await using var repl = await CreateAsync(handler, SignIn(seed),
             new ConsoleTerminal(new StringReader($"hi\n/profile {ChatGpt}\nagain\n/exit\n"), stdout, stderr));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -266,7 +266,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     public async Task Resume_OfASessionOnTheChatGptProfile_WithoutASignIn_IsRefused_AndWorksOnceSignedIn()
     {
         string id;
-        using (var recorded = Create(new Handler(Text("first")), SignIn(Seed.Own), profile: ChatGpt))
+        await using (var recorded = await CreateAsync(new Handler(Text("first")), SignIn(Seed.Own), profile: ChatGpt))
         {
             Assert.Equal(0, await recorded.RunOneShotAsync("hi"));
             id = recorded.Session.SessionId;
@@ -275,19 +275,19 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
 
         var handler = new Handler(Text("resumed"));
         var stderr = new StringWriter();
-        using var repl = Create(handler, SignIn(Seed.None), new OneShotTerminal(new StringWriter(), stderr));
+        await using var repl = await CreateAsync(handler, SignIn(Seed.None), new OneShotTerminal(new StringWriter(), stderr));
         string ownSession = repl.Session.SessionId;
 
-        Assert.False(repl.Resume(id, null));
+        Assert.False(await repl.ResumeAsync(id, null));
         Assert.Contains($"Cannot use profile '{ChatGpt}': {NotSignedIn}\n", stderr.ToString());
         Assert.Equal(ownSession, repl.Session.SessionId);
 
         // Naming the profile on a session recorded elsewhere is refused the same way.
-        Assert.False(repl.Resume(id, ChatGpt));
+        Assert.False(await repl.ResumeAsync(id, ChatGpt));
 
         // The REPL's one sign-in reads the files again, so a sign-in made meanwhile is found.
         _secrets.WriteOwn(AuthFile, FakeClock.Start.AddDays(-1));
-        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
         Assert.Equal(id, repl.Session.SessionId);
         Assert.Equal(0, _oauthNetwork.Count);
     }

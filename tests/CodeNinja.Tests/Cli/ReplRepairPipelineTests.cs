@@ -62,8 +62,8 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 5),
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
-        new(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
+    private Task<Repl> CreateReplAsync(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
+        Repl.CreateAsync(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, InitialMode = mode });
 
@@ -74,7 +74,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
             [Content("partial"), FooCall("call_a")],
             [Content("done")]);
         var stdout = new StringWriter();
-        var repl = CreateRepl(handler, CreateSettings(), stdout);
+        var repl = await CreateReplAsync(handler, CreateSettings(), stdout);
 
         await repl.RunAsync();
 
@@ -116,7 +116,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
             [Reasoning(discardedReasoning), FooCall("call_a")],
             [Reasoning(reasoningText), ToolCall("call_b", "Foo", new { path = "README.md" })],
             [Content("ok")]);
-        var repl = CreateRepl(handler, CreateSettings(maxRepairs: 1), new StringWriter());
+        var repl = await CreateReplAsync(handler, CreateSettings(maxRepairs: 1), new StringWriter());
 
         await repl.RunAsync();
 
@@ -180,7 +180,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
     public async Task ToolsParameter_ListsOnlyBuiltInTools()
     {
         var handler = new ScriptedHandler([Content("ok")]);
-        var repl = CreateRepl(handler, CreateSettings(), new StringWriter());
+        var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter());
 
         await repl.RunAsync();
 
@@ -222,7 +222,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
                 [ToolCall("call_e", "Edit", new { file_path = file, old_string = "world", new_string = "there" })],
                 [Content("done")]);
             Directory.CreateDirectory(dir);
-            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), dir, AgentMode.Edit);
+            var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter(), dir, AgentMode.Edit);
 
             await repl.RunAsync();
 
@@ -257,7 +257,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
                 [ToolCall("call_e", "Edit", new { file_path = b, old_string = "old", new_string = "new" })],
                 [ToolCall("call_b", "Bash", new { command = "grep -q new a.txt && grep -q new b.txt && echo PASS" })],
                 [Content("all checks pass")]);
-            var repl = CreateRepl(handler, CreateSettings(), new StringWriter(), root, AgentMode.Edit);
+            var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter(), root, AgentMode.Edit);
 
             await repl.RunAsync();
 

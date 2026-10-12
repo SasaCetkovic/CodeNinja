@@ -75,11 +75,11 @@ public sealed class StartProfileCliTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
     }
 
-    private ProgramHarness.Result Run(string[] args, IReadOnlyList<string>? typedLines = null) =>
-        ProgramHarness.Run(args, typedLines, profile => new CapturingClient(profile, _requests), userRoot: UserRoot);
+    private async Task<ProgramHarness.Result> RunAsync(string[] args, IReadOnlyList<string>? typedLines = null) =>
+        await ProgramHarness.RunAsync(args, typedLines, profile => new CapturingClient(profile, _requests), userRoot: UserRoot);
 
-    private ProgramHarness.Result Run(bool interactive) =>
-        interactive ? Run([], ["hi"]) : Run(["-p", "Reply with OK"]);
+    private Task<ProgramHarness.Result> RunAsync(bool interactive) =>
+        interactive ? RunAsync([], ["hi"]) : RunAsync(["-p", "Reply with OK"]);
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
 
@@ -149,12 +149,12 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NoProfileChosen_ZhipuKeySet_UsesGlm53_WithoutANote(bool interactive)
+    public async Task NoProfileChosen_ZhipuKeySet_UsesGlm53_WithoutANote(bool interactive)
     {
         Environment.SetEnvironmentVariable("ZHIPU_API_KEY", "fixture-zhipu-key");
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
 
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("note:", result.Stderr);
@@ -166,11 +166,11 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NoProfileChosen_OnlyFireworksKeySet_FallsBackToFireworksGlm53_WithANote(bool interactive)
+    public async Task NoProfileChosen_OnlyFireworksKeySet_FallsBackToFireworksGlm53_WithANote(bool interactive)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
 
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "fireworks/glm-5.3"), result);
@@ -183,7 +183,7 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FallbackProfile_WithABrokenSkillAndAgent_KeepsTheNoteAndTheWarningsOffTheTerminal(bool interactive)
+    public async Task FallbackProfile_WithABrokenSkillAndAgent_KeepsTheNoteAndTheWarningsOffTheTerminal(bool interactive)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
         string broken = Path.Combine(Project, ".agents", "skills", "broken", "SKILL.md");
@@ -193,7 +193,7 @@ public sealed class StartProfileCliTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(brokenAgent)!);
         File.WriteAllText(brokenAgent, "no frontmatter here");
 
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("cannot discover", result.Stderr);
@@ -213,12 +213,12 @@ public sealed class StartProfileCliTests : IDisposable
     [InlineData("DEEPSEEK_API_KEY", "DeepSeek-V4.1-Flash", "deepseek-flash")]
     [InlineData("MOONSHOT_API_KEY", "Kimi K3", "kimi-k3")]
     [InlineData("DASHSCOPE_API_KEY", "Qwen3.8", "qwen3.8")]
-    public void NoProfileChosen_FallsBackToTheFirstUsableCandidateInOrder(string variable, string profile, string model)
+    public async Task NoProfileChosen_FallsBackToTheFirstUsableCandidateInOrder(string variable, string profile, string model)
     {
         Environment.SetEnvironmentVariable(variable, "fixture-key");
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
 
-        var result = Run(interactive: false);
+        var result = await RunAsync(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", profile), result);
@@ -229,11 +229,11 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NoProfileChosen_NoKeys_ButAChatGptSignIn_FallsBackToTheChatGptProfile(bool interactive)
+    public async Task NoProfileChosen_NoKeys_ButAChatGptSignIn_FallsBackToTheChatGptProfile(bool interactive)
     {
         new SeededSecrets().WriteOwn(AuthFile, DateTimeOffset.UtcNow.AddHours(2));
 
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), result);
@@ -246,13 +246,13 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NoProfileChosen_CorruptOwnFile_WithAUsableCodexSignIn_FallsBackToTheChatGptProfile_AndWarnsOnce(bool interactive)
+    public async Task NoProfileChosen_CorruptOwnFile_WithAUsableCodexSignIn_FallsBackToTheChatGptProfile_AndWarnsOnce(bool interactive)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(AuthFile)!);
         File.WriteAllText(AuthFile, "{ not json");
         new SeededSecrets().WriteCodex(CodexHome, DateTimeOffset.UtcNow.AddHours(2));
 
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("ZHIPU_API_KEY is not set for 'GLM-5.3'", "chatgpt/gpt-6.1-sol"), result);
@@ -265,9 +265,9 @@ public sealed class StartProfileCliTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void NoProfileChosen_NothingUsable_Exits2_WithOneLine_BeforeAnyMcpServerOrRequest(bool interactive)
+    public async Task NoProfileChosen_NothingUsable_Exits2_WithOneLine_BeforeAnyMcpServerOrRequest(bool interactive)
     {
-        var result = Run(interactive);
+        var result = await RunAsync(interactive);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal(NoneUsable, Assert.Single(Lines(result.Stderr), l => l.Contains("usable", StringComparison.Ordinal)));
@@ -283,7 +283,7 @@ public sealed class StartProfileCliTests : IDisposable
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public void ChosenGlm53_ZhipuKeyUnset_KeepsTheUnsetVariableError(bool viaSettings, bool interactive)
+    public async Task ChosenGlm53_ZhipuKeyUnset_KeepsTheUnsetVariableError(bool viaSettings, bool interactive)
     {
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
         string[] args = interactive ? [] : ["-p", "hi"];
@@ -296,7 +296,7 @@ public sealed class StartProfileCliTests : IDisposable
             args = ["--profile", "GLM-5.3", .. args];
         }
 
-        var result = Run(args, interactive ? ["hi"] : null);
+        var result = await RunAsync(args, interactive ? ["hi"] : null);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("Environment variable 'ZHIPU_API_KEY' referenced in profile 'GLM-5.3' is not set.", Lines(result.Stderr));
@@ -307,7 +307,7 @@ public sealed class StartProfileCliTests : IDisposable
     }
 
     [Fact]
-    public void NoProfileChosen_Glm53ReplacedWithALiteralKey_UsesIt_WithoutANote()
+    public async Task NoProfileChosen_Glm53ReplacedWithALiteralKey_UsesIt_WithoutANote()
     {
         WriteSettings(new()
         {
@@ -317,7 +317,7 @@ public sealed class StartProfileCliTests : IDisposable
             }
         });
 
-        var result = Run(interactive: false);
+        var result = await RunAsync(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("note:", result.Stderr);
@@ -328,7 +328,7 @@ public sealed class StartProfileCliTests : IDisposable
 
     // A replaced candidate is judged by its replacement: here GLM-5.3 needs a variable of the settings file's own.
     [Fact]
-    public void NoProfileChosen_Glm53ReplacedWithAnotherVariable_NamesThatVariable()
+    public async Task NoProfileChosen_Glm53ReplacedWithAnotherVariable_NamesThatVariable()
     {
         WriteSettings(new()
         {
@@ -340,7 +340,7 @@ public sealed class StartProfileCliTests : IDisposable
         Environment.SetEnvironmentVariable("CN_START_FIXTURE_UNSET", null);
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
 
-        var result = Run(interactive: false);
+        var result = await RunAsync(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("CN_START_FIXTURE_UNSET is not set for 'GLM-5.3'", "fireworks/glm-5.3"), result);
@@ -348,7 +348,7 @@ public sealed class StartProfileCliTests : IDisposable
 
     // A replaced GLM-5.3 that needs the ChatGPT sign-in, with none to try, gives the sign-in form of the note's reason.
     [Fact]
-    public void NoProfileChosen_Glm53ReplacedWithAChatGptProfile_WithoutASignIn_SaysSoInTheNote()
+    public async Task NoProfileChosen_Glm53ReplacedWithAChatGptProfile_WithoutASignIn_SaysSoInTheNote()
     {
         WriteSettings(new()
         {
@@ -359,7 +359,7 @@ public sealed class StartProfileCliTests : IDisposable
         });
         Environment.SetEnvironmentVariable("FIREWORKS_API_KEY", "fixture-fireworks-key");
 
-        var result = Run(interactive: false);
+        var result = await RunAsync(interactive: false);
 
         Assert.Equal(0, result.ExitCode);
         AssertNoteInLogOnly(Note("there is no usable ChatGPT sign-in for 'GLM-5.3'", "fireworks/glm-5.3"), result);

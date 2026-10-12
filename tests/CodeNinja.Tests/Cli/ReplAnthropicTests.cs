@@ -46,10 +46,10 @@ public sealed class ReplAnthropicTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 6),
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(ResponsesHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null)
+    private async Task<Repl> CreateReplAsync(ResponsesHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null)
     {
         var settings = CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["claude"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["claude"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "claude",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
@@ -73,7 +73,7 @@ public sealed class ReplAnthropicTests : IDisposable
         var handler = ResponsesHandler.Streams(Stream("tool-loop-1"), Stream("tool-loop-2"), Stream("answer"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "read a.txt\nand now?\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(handler, "read a.txt\nand now?\n/exit\n", stdout, stderr);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -160,7 +160,7 @@ public sealed class ReplAnthropicTests : IDisposable
         var handler = ResponsesHandler.Streams(Stream("tool-loop-1"), Stream("tool-loop-2"), Stream("answer"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "read a.txt\n/profile claude-other\nand now?\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(handler, "read a.txt\n/profile claude-other\nand now?\n/exit\n", stdout, stderr);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -174,7 +174,7 @@ public sealed class ReplAnthropicTests : IDisposable
         Assert.Equal(Origin("claude-other"), repl.Session.Transcript[^1].AdditionalProperties!["cn.origin"]?.ToString());
 
         string path = repl.SessionFilePath;
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Contains("EqQBCkYIBxgCKkB-fixture-signature-loop-1", File.ReadAllText(path));
     }
 
@@ -184,7 +184,7 @@ public sealed class ReplAnthropicTests : IDisposable
         var handler = new ResponsesHandler(() => ResponsesHandler.Status(400,
             """{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 1000123 tokens > 1000000 maximum"}}"""));
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "go\n/exit\n", stderr: stderr);
+        await using var repl = await CreateReplAsync(handler, "go\n/exit\n", stderr: stderr);
 
         await repl.RunAsync();
 
@@ -261,7 +261,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
             Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase) { [name] = BuiltInProfiles.GetBuiltInProfiles()[name] },
             Jev: new JevSettings(ApiKey: ""));
         var stderr = new StringWriter();
-        var repl = new Repl(Project, settings, BuiltIn(name),
+        var repl = await Repl.CreateAsync(Project, settings, BuiltIn(name),
             new ConsoleTerminal(new StringReader("go\n/exit\n"), new StringWriter(), stderr),
             new ReplOptions { SessionFolder = Path.Combine(_root, "sessions"), ProfileName = name,
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
@@ -281,7 +281,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     public async Task BuiltInClaudeProfile_BaseUrlUnset_PostsToApiAnthropicCom_WithItsModelEffortAndTheClaudePrompt(string name, string model)
     {
         var (request, repl) = await RunBuiltInAsync(name);
-        using (repl)
+        await using (repl)
         {
             Assert.Equal("https://api.anthropic.com/v1/messages", request.Uri.AbsoluteUri);
             Assert.Equal(Key, request.Headers["x-api-key"]);
@@ -310,7 +310,7 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
         Environment.SetEnvironmentVariable("ANTHROPIC_BASE_URL", baseUrl);
 
         var (request, repl) = await RunBuiltInAsync(BuiltInProfiles.ClaudeHaiku55);
-        using (repl)
+        await using (repl)
         {
             Assert.Equal(expected, request.Uri.AbsoluteUri);
             Assert.Equal(Key, request.Headers["x-api-key"]);
@@ -376,14 +376,14 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     }
 
     [Fact]
-    public void ChosenClaudeProfile_KeyUnset_ExitsTwoWithTheUnsetVariableError_AndSendsNothing()
+    public async Task ChosenClaudeProfile_KeyUnset_ExitsTwoWithTheUnsetVariableError_AndSendsNothing()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
         Environment.SetEnvironmentVariable("ANTHROPIC_API_KEY", null);
         var handler = ResponsesHandler.Streams(AnthropicFixtures.TextStream("OK"));
         var clients = 0;
 
-        var result = ProgramHarness.Run(["-p", "Reply with OK", "--profile", "claude-haiku-5-5"], clientFactory: profile =>
+        var result = await ProgramHarness.RunAsync(["-p", "Reply with OK", "--profile", "claude-haiku-5-5"], clientFactory: profile =>
         {
             clients++;
             return Repl.CreateDefaultClient(profile, new HashSet<string>(StringComparer.Ordinal), handler);
@@ -396,13 +396,13 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
     }
 
     [Fact]
-    public void NoProfileChosen_OnlyTheAnthropicKeySet_FallsBackToClaudeOpus_WithANote_AndRunsOnTheAnthropicClient()
+    public async Task NoProfileChosen_OnlyTheAnthropicKeySet_FallsBackToClaudeOpus_WithANote_AndRunsOnTheAnthropicClient()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
         var handler = ResponsesHandler.Streams(AnthropicFixtures.TextStream("OK"));
         var clients = new List<IChatClient>();
 
-        var result = ProgramHarness.Run(["-p", "Reply with OK"], clientFactory: profile =>
+        var result = await ProgramHarness.RunAsync(["-p", "Reply with OK"], clientFactory: profile =>
         {
             var client = Repl.CreateDefaultClient(profile, new HashSet<string>(StringComparer.Ordinal), handler);
             clients.Add(client);

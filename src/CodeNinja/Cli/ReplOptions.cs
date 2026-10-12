@@ -12,7 +12,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The optional parts of a <see cref="Repl" />, for <see cref="Repl.CreateAsync" /> and the synchronous constructor.
+///     The optional parts of a <see cref="Repl" />, for <see cref="Repl.CreateAsync" />.
 ///     Every property defaults to what an omitted argument used to mean.
 /// </summary>
 public sealed record ReplOptions
@@ -59,8 +59,9 @@ public sealed record ReplOptions
     /// <summary>
     ///     For the interactive new-session start: the map, the catalogs and the <c>/diff</c> baseline are built on a
     ///     background task started right after construction, and adopted before the first turn or anything else that reads
-    ///     them. None of the map, the catalogs or the baseline is built synchronously (MCP connection, tools, provider client
-    ///     and hook runner still are), and the load's warnings are logged, never printed.
+    ///     them, under the REPL's session-lifetime token. None of the map, the catalogs or the baseline is built before the
+    ///     REPL exists (MCP connection, tools, provider client and hook runner still are), and the load's warnings are logged,
+    ///     never printed.
     /// </summary>
     public bool BackgroundLoad { get; init; }
 
@@ -79,7 +80,10 @@ public sealed record ReplOptions
     /// <summary>Optional child router for subagent profile/effort routing.</summary>
     public IChildRouter? ChildRouter { get; init; }
 
-    /// <summary>Optional pre-connected MCP connections (DW-65); the REPL connects and owns its own when null.</summary>
+    /// <summary>
+    ///     Optional pre-connected MCP connections (DW-65), which the caller keeps owning; <see cref="Repl.CreateAsync" />
+    ///     connects, and the REPL then owns, its own when null.
+    /// </summary>
     public McpConnections? McpConnections { get; init; }
 
     /// <summary>

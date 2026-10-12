@@ -74,13 +74,13 @@ public sealed class ReplResponsesTests : IDisposable
     /// <summary>The seeded access token: the second secret <see cref="SeededSecrets.WriteOwn"/> records.</summary>
     private string AccessToken => _secrets.Own[1];
 
-    private Repl CreateRepl(ResponsesHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null,
+    private async Task<Repl> CreateReplAsync(ResponsesHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null,
         string profile = "sub", Settings? settings = null, ChatGptSignIn? signIn = null, IJevClient? jev = null,
         IHookProcessExecutor? hooks = null)
     {
         settings ??= CreateSettings();
         signIn ??= SignIn();
-        return new Repl(Project, settings, settings.Profiles![profile],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles![profile],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = profile, HookExecutor = hooks,
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),
@@ -121,7 +121,7 @@ public sealed class ReplResponsesTests : IDisposable
     private async Task<string> RecordToolLoopSessionAsync()
     {
         var handler = ResponsesHandler.Streams(ToolLoop());
-        using var repl = CreateRepl(handler, "read both files\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "read both files\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
         Assert.Equal(3, handler.Requests.Count);
         return repl.Session.SessionId;
@@ -135,7 +135,7 @@ public sealed class ReplResponsesTests : IDisposable
         var handler = ResponsesHandler.Streams(ToolLoop());
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "read both files\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(handler, "read both files\n/exit\n", stdout, stderr);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -279,7 +279,7 @@ public sealed class ReplResponsesTests : IDisposable
             lock (order) order.Add("tool");
         });
         var settings = CreateSettings(hooks: new HookSettings(PreToolUse: [new(Matcher: "Read", Hooks: [new(Command: "gate")])]));
-        using var repl = CreateRepl(handler, "read both files\n/exit\n", stdout, settings: settings, hooks: hooks);
+        await using var repl = await CreateReplAsync(handler, "read both files\n/exit\n", stdout, settings: settings, hooks: hooks);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -302,9 +302,9 @@ public sealed class ReplResponsesTests : IDisposable
         string id = await RecordToolLoopSessionAsync();
         var handler = ResponsesHandler.Streams(Stream("resumed-turn"));
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "and now?\n/exit\n", stderr: stderr);
+        await using var repl = await CreateReplAsync(handler, "and now?\n/exit\n", stderr: stderr);
 
-        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
         Assert.Equal(0, await repl.RunAsync());
 
         var request = Assert.Single(handler.Requests);
@@ -329,16 +329,16 @@ public sealed class ReplResponsesTests : IDisposable
         string id = await RecordToolLoopSessionAsync();
         var handler = ResponsesHandler.Streams(profile == "other-protocol" ? ChatCompletionsAnswer("ok") : Stream("answer"));
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "and now?\n/exit\n", stderr: stderr);
+        await using var repl = await CreateReplAsync(handler, "and now?\n/exit\n", stderr: stderr);
 
-        Assert.True(repl.Resume(id, profile), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, profile), stderr.ToString());
         Assert.Equal(0, await repl.RunAsync());
 
         AssertNoReasoningSent(Assert.Single(handler.Requests), profile);
 
         // AD-3: only the in-memory history is stripped; the session file keeps what the first profile stored.
         string path = repl.SessionFilePath;
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Contains("gAAAAAB-fixture-encrypted-reasoning-loop-1", File.ReadAllText(path));
     }
 
@@ -356,7 +356,7 @@ public sealed class ReplResponsesTests : IDisposable
         ]);
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, $"read both files\n/profile {profile}\nand now?\n/profile sub\nand again?\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(handler, $"read both files\n/profile {profile}\nand now?\n/profile sub\nand again?\n/exit\n", stdout, stderr);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -402,7 +402,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         var handler = ResponsesHandler.Streams(Stream("malformed-call"), Stream("malformed-call-repair"), Stream("answer"));
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "read a.txt\n/exit\n", stdout);
+        await using var repl = await CreateReplAsync(handler, "read a.txt\n/exit\n", stdout);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -430,7 +430,7 @@ public sealed class ReplResponsesTests : IDisposable
     public async Task MalformedCall_WithNoRepairsLeft_IsAnsweredAsAnInvalidToolCall()
     {
         var handler = ResponsesHandler.Streams(Stream("malformed-call"), Stream("answer"));
-        using var repl = CreateRepl(handler, "read a.txt\n/exit\n", settings: CreateSettings(maxRepairs: 0));
+        await using var repl = await CreateReplAsync(handler, "read a.txt\n/exit\n", settings: CreateSettings(maxRepairs: 0));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -446,7 +446,7 @@ public sealed class ReplResponsesTests : IDisposable
     public async Task ReusedCallId_IsReplacedByANewId_AndItsOutputUsesTheNewId()
     {
         var handler = ResponsesHandler.Streams(Stream("tool-loop-1"), Stream("answer"), Stream("tool-loop-1"), Stream("answer"));
-        using var repl = CreateRepl(handler, "read a.txt\nread it again\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "read a.txt\nread it again\n/exit\n");
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -471,7 +471,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         var handler = ResponsesHandler.Streams(Stream(fixture));
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "go\n/exit\n", stderr: stderr);
+        await using var repl = await CreateReplAsync(handler, "go\n/exit\n", stderr: stderr);
 
         await repl.RunAsync();
 
@@ -490,7 +490,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         var handler = new ResponsesHandler();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "go\n/exit\n", stderr: stderr, signIn: SignIn(signedIn: false));
+        await using var repl = await CreateReplAsync(handler, "go\n/exit\n", stderr: stderr, signIn: SignIn(signedIn: false));
 
         await repl.RunAsync();
 
@@ -505,7 +505,7 @@ public sealed class ReplResponsesTests : IDisposable
         var handler = new ResponsesHandler(() => ResponsesHandler.Status(401, "{\"detail\":\"token " + AccessToken + " was revoked\"}"));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "go\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(handler, "go\n/exit\n", stdout, stderr);
 
         await repl.RunAsync();
 
@@ -521,7 +521,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         var handler = ResponsesHandler.Streams(Stream("answer"));
         var settings = CreateSettings();
-        using var repl = new Repl(Project, settings, settings.Profiles!["other-provider"],
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["other-provider"],
             new ConsoleTerminal(new StringReader("go\n/exit\n"), new StringWriter(), new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "other-provider",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
@@ -547,7 +547,7 @@ public sealed class ReplResponsesTests : IDisposable
             Jev: new JevSettings(ApiKey: ""));
         var handler = ResponsesHandler.Streams(Stream("answer"));
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "go\n/exit\n", stderr: stderr, profile: name, settings: settings);
+        await using var repl = await CreateReplAsync(handler, "go\n/exit\n", stderr: stderr, profile: name, settings: settings);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -629,7 +629,7 @@ public sealed class ReplResponsesTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         string sessionId;
-        using (var repl = CreateRepl(handler, "read both files\nand again\n/exit\n", stdout, stderr, settings: settings, signIn: signIn,
+        await using (var repl = await CreateReplAsync(handler, "read both files\nand again\n/exit\n", stdout, stderr, settings: settings, signIn: signIn,
                    jev: jev, hooks: new RecordingHooks(() => { }, AskOutput)))
         {
             await repl.RunAsync();
@@ -711,7 +711,7 @@ public sealed class ReplResponsesDefaultSignInTests : IDisposable
             Jev: new JevSettings(ApiKey: ""));
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = new Repl(Path.Combine(_root, "project"), settings, profile,
+        await using var repl = await Repl.CreateAsync(Path.Combine(_root, "project"), settings, profile,
             new ConsoleTerminal(new StringReader("go\n/profile sub2\ngo again\n/exit\n"), stdout, stderr),
             new ReplOptions { SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "sub",
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "xdg") });

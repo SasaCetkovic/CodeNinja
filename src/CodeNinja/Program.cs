@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
@@ -55,46 +54,70 @@ public static class Program
     /// </summary>
     private static bool CanRunInteractive() => TerminalFactoryOverride != null || !Console.IsOutputRedirected;
 
-    public static int Main(string[] args)
+    /// <summary>
+    /// The entry point. It owns the application's shutdown token: a fresh one, or one linked to
+    /// <see cref="CancellationTokenOverride"/> when that is set. System.CommandLine hands every command action a token
+    /// linked to it, and drops that link when the invocation returns; the shutdown token itself is cancelled just before
+    /// <c>Main</c> returns. Work an action starts is cancelled by the action itself: the session action cancels its own
+    /// token before it returns (<see cref="RunAsync"/>).
+    /// </summary>
+    public static async Task<int> Main(string[] args)
     {
-        return Main(args, default);
+        using var shutdown = CancellationTokenOverride?.Invoke() is { } overrideToken
+            ? CancellationTokenSource.CreateLinkedTokenSource(overrideToken)
+            : new CancellationTokenSource();
+
+        return await RunMainAsync(args, shutdown);
     }
 
+    /// <summary>
+    /// Test entry: <see cref="Main(string[])"/> with a caller token the shutdown token is linked to
+    /// (<see cref="CancellationTokenOverride"/> wins when set).
+    /// </summary>
 #pragma warning disable CS0028 // Overload has wrong signature to be an entry point, intentional
-    public static int Main(string[] args, CancellationToken cancellationToken = default)
+    public static async Task<int> Main(string[] args, CancellationToken cancellationToken)
 #pragma warning restore CS0028
     {
-        // Check Windows first: v1 supports Linux and macOS only (NFR1, AD-17)
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            Console.Error.WriteLine("CodeNinja v1 supports Linux and macOS only. On Windows, please use WSL (Windows Subsystem for Linux).");
-            return 2;
-        }
+        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(CancellationTokenOverride?.Invoke() ?? cancellationToken);
 
-        var effectiveToken = CancellationTokenOverride?.Invoke() ?? cancellationToken;
-        var rootCommand = CommandLineBuilder.BuildRootCommand(Run, effectiveToken,
-            () => StandardOutputOverride?.Invoke() ?? Console.OpenStandardOutput(),
-            () => ChatGptLoginOverride?.Invoke() ?? new ChatGptLoginEnvironment());
+        return await RunMainAsync(args, shutdown);
+    }
 
+    /// <summary>
+    /// Parses and invokes the command line with <paramref name="shutdown"/>'s token, then cancels that token. By then the
+    /// invocation has returned and System.CommandLine has dropped its link, so the cancel reaches only what was linked to
+    /// the shutdown token directly.
+    /// </summary>
+    private static async Task<int> RunMainAsync(string[] args, CancellationTokenSource shutdown)
+    {
         try
         {
-            return CommandLineBuilder.ParseAndInvoke(rootCommand, args);
+            var rootCommand = CommandLineBuilder.BuildRootCommand(RunAsync,
+                () => StandardOutputOverride?.Invoke() ?? Console.OpenStandardOutput(),
+                () => ChatGptLoginOverride?.Invoke() ?? new ChatGptLoginEnvironment());
+
+            return await CommandLineBuilder.ParseAndInvokeAsync(rootCommand, args, shutdown.Token);
         }
         catch (Exception ex) when (ExitFor(ex) is { } exit)
         {
-            if (exit.Message is not null) Console.Error.WriteLine(exit.Message);
+            if (exit.Message is not null) await Console.Error.WriteLineAsync(exit.Message);
             return exit.Code;
+        }
+        finally
+        {
+            shutdown.Cancel();
         }
     }
 
     /// <summary>
-    /// The exit of a failure that reaches <see cref="Main(string[], CancellationToken)"/>: a cancellation exits 1; a
+    /// The exit of a failure that reaches <see cref="Main(string[], CancellationToken)"/> or the session action: a
+    /// cancellation, and Ctrl+C on an empty line (<see cref="SessionInterruptedException"/>), exit 1 with no message; a
     /// settings error, an unset <c>${VAR}</c> or an unknown profile prints its message and exits 2. The same failure
     /// wrapped one level deep counts too. Anything else is null and propagates.
     /// </summary>
     private static (int Code, string? Message)? ExitFor(Exception ex) => ex switch
     {
-        OperationCanceledException => (1, null),
+        OperationCanceledException or SessionInterruptedException => (1, null),
         SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException => (2, ex.Message),
         { InnerException: OperationCanceledException } => (1, null),
         { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } =>
@@ -163,17 +186,23 @@ public static class Program
         public ChatGptSignIn Get() => _signIn ??= ChatGptSignIn.CreateDefault(line => Write(DisplayText.Safe(line)));
     }
 
-    private static int Run(CliRequest request) => RunAsync(request).GetAwaiter().GetResult();
-
-    private static async Task<int> RunAsync(CliRequest request)
+    /// <summary>
+    /// The session action: one-shot, interactive or resumed. Everything runs under one session token, linked to the
+    /// action's token (the shutdown token as System.CommandLine hands it on), and that token is cancelled in a
+    /// <c>finally</c> before the action returns: the prerequisite probes and anything else still holding it see the
+    /// cancellation. Each path builds the REPL with a startup token linked to the session token, which a Ctrl+C during
+    /// startup cancels and which the REPL's lifetime token is linked to, and disposes the REPL through <c>await using</c>
+    /// on every way out; that disposal cancels the REPL's lifetime token first.
+    /// </summary>
+    private static async Task<int> RunAsync(CliRequest request, CancellationToken actionToken)
     {
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(actionToken);
+        var cancellationToken = session.Token;
         try
         {
-            var cancellationToken = CancellationTokenOverride?.Invoke() ?? request.CancellationToken;
-
             // Only session commands need the runtime tools; help, version and profile listing never reach here.
             var envChecker = EnvironmentCheckerFactoryOverride?.Invoke() ?? new EnvironmentChecker();
-            var checkResult = envChecker.CheckEnvironment();
+            var checkResult = await envChecker.CheckEnvironmentAsync(cancellationToken);
             if (!checkResult.Success)
             {
                 await Console.Error.WriteLineAsync(checkResult.ErrorMessage);
@@ -231,21 +260,20 @@ public static class Program
                                         ?? new Profile();
                     var jsonLines = jsonl ? new JsonLinesOutput(Console.Out) : null;
                     using var terminal = new OneShotTerminal(jsonLines: jsonLines);
+                    using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     Repl repl;
-                    using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
                         repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
-
-                        if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
-                        {
-                            await repl.DisposeAsync();
-                            return 2;
-                        }
                     }
 
                     await using (repl)
                     {
+                        using (terminal.RegisterTurnCancellation(startupCts))
+                        {
+                            if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token)) return 2;
+                        }
+
                         return await repl.RunOneShotAsync(prompt, cancellationToken);
                     }
                 }
@@ -259,8 +287,8 @@ public static class Program
                     var jsonLines = jsonl ? new JsonLinesOutput(Console.Out) : null;
                     using var terminal = new OneShotTerminal(jsonLines: jsonLines);
                     signInSession.Write = terminal.WriteError;
+                    using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     Repl repl;
-                    using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
                         repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
@@ -290,8 +318,8 @@ public static class Program
                 var terminal = CreateInteractiveTerminal();
                 using var terminalScope = terminal as IDisposable;
                 signInSession.Write = terminal.WriteError;
+                using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 Repl repl;
-                using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
                     // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
@@ -311,22 +339,21 @@ public static class Program
                                  ?? new Profile();
             var resumeTerminal = CreateInteractiveTerminal();
             using var resumeTerminalScope = resumeTerminal as IDisposable;
+            using var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             Repl resumeRepl;
-            using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
                 resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts }, cancellationToken: resumeCts.Token);
-
-                // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
-                {
-                    await resumeRepl.DisposeAsync();
-                    return 2;
-                }
             }
 
             await using (resumeRepl)
             {
+                using (resumeTerminal.RegisterTurnCancellation(resumeCts))
+                {
+                    // An explicit --mode wins; otherwise the latest recorded mode is restored.
+                    if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token)) return 2;
+                }
+
                 if (!CanRunInteractive())
                 {
                     return 0;
@@ -335,9 +362,14 @@ public static class Program
                 return await resumeRepl.RunAsync(cancellationToken);
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException or SessionInterruptedException)
         {
-            return 1;
+            // A cancellation, or Ctrl+C on an empty line once `await using` has disposed the REPL: exit 1, no message.
+            return ExitFor(ex)!.Value.Code;
+        }
+        finally
+        {
+            session.Cancel();
         }
     }
 }

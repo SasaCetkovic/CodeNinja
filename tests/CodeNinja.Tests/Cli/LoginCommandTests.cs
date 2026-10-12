@@ -95,17 +95,17 @@ public sealed class LoginCommandTests : IDisposable
         return handler;
     }
 
-    private ProgramHarness.Result Run(params string[] args) => Run(CancellationToken.None, args);
+    private Task<ProgramHarness.Result> RunAsync(params string[] args) => RunAsync(CancellationToken.None, args);
 
     /// <summary>
     /// Runs Main and checks what every run must hold: no secret leaked (AC), the Codex file's bytes, last-write time and
     /// mode unchanged (AC), and, for every <c>login chatgpt</c> that got past the parser, the warning as stderr line 1.
     /// </summary>
-    private ProgramHarness.Result Run(CancellationToken cancellationToken, params string[] args)
+    private async Task<ProgramHarness.Result> RunAsync(CancellationToken cancellationToken, params string[] args)
     {
         var codexBefore = File.Exists(CodexAuthPath) ? FileSnapshot.Of(CodexAuthPath) : null;
 
-        var result = ProgramHarness.Run(args, userRoot: UserRoot, cancellationToken: cancellationToken);
+        var result = await ProgramHarness.RunAsync(args, userRoot: UserRoot, cancellationToken: cancellationToken);
 
         AssertNoSecretLeaked(result);
         if (codexBefore is not null) codexBefore.AssertUnchanged(CodexAuthPath);
@@ -167,12 +167,12 @@ public sealed class LoginCommandTests : IDisposable
     // ---- Browser sign-in ---------------------------------------------------------------------------------------
 
     [Fact]
-    public void BrowserSignIn_CarriesEveryConstant_HashesTheVerifier_AndSaves0600()
+    public async Task BrowserSignIn_CarriesEveryConstant_HashesTheVerifier_AndSaves0600()
     {
         var handler = Use("browser-signin.json");
         _browser.OnLaunch = url => _browser.DeliverAsync(url, $"code={handler.CallbackCode}");
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -214,7 +214,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void StateMismatch_Gets400_AndTheListenerKeepsWaiting()
+    public async Task StateMismatch_Gets400_AndTheListenerKeepsWaiting()
     {
         var handler = Use("browser-signin.json");
         _browser.OnLaunch = async url =>
@@ -223,7 +223,7 @@ public sealed class LoginCommandTests : IDisposable
             await _browser.DeliverAsync(url, $"code={handler.CallbackCode}");
         };
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal((400, "State mismatch"), _browser.Responses[0]);
@@ -233,12 +233,12 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void Denied_PrintsOneLine_AndExits1()
+    public async Task Denied_PrintsOneLine_AndExits1()
     {
         var handler = Use("browser-signin.json");
         _browser.OnLaunch = url => _browser.DeliverAsync(url, "error=access_denied&error_description=The+user+said+no");
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(1, result.ExitCode);
         string[] lines = Lines(result.Stderr);
@@ -250,12 +250,12 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void BrowserTimeout_PrintsOneLine_AndExits1()
+    public async Task BrowserTimeout_PrintsOneLine_AndExits1()
     {
         Use("browser-signin.json");
         _environment = _environment with { BrowserTimeout = TimeSpan.FromMilliseconds(300) };
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("ChatGPT sign-in timed out: no browser sign-in arrived within 1 second; nothing was saved",
@@ -264,7 +264,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void CtrlC_PrintsOneLine_AndExits1()
+    public async Task CtrlC_PrintsOneLine_AndExits1()
     {
         Use("browser-signin.json");
         using var cts = new CancellationTokenSource();
@@ -274,7 +274,7 @@ public sealed class LoginCommandTests : IDisposable
             return Task.CompletedTask;
         };
 
-        var result = Run(cts.Token, "login", "chatgpt");
+        var result = await RunAsync(cts.Token, "login", "chatgpt");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("ChatGPT sign-in cancelled; nothing was saved", Lines(result.Stderr)[^1]);
@@ -282,8 +282,8 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     /// <summary>
-    /// A real Ctrl+C reaches the action only through System.CommandLine's own token, never the builder's, so this builds
-    /// the root command without a builder token and cancels the token handed to the invocation.
+    /// A real Ctrl+C reaches the action only through the invocation's token (System.CommandLine's termination handler
+    /// cancels it), so this cancels the token handed to the invocation.
     /// </summary>
     [Fact]
     public async Task CtrlC_CancelsTheActionToken_WithoutTheBuildersToken()
@@ -296,7 +296,7 @@ public sealed class LoginCommandTests : IDisposable
             cts.Cancel();
             return Task.CompletedTask;
         };
-        var root = CommandLineBuilder.BuildRootCommand(_ => throw new InvalidOperationException("no session runs"),
+        var root = CommandLineBuilder.BuildRootCommand((_, _) => throw new InvalidOperationException("no session runs"),
             chatGptLogin: () => _environment);
 
         var originalError = Console.Error;
@@ -327,7 +327,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void CtrlC_DuringTheDeviceFlow_Exits1()
+    public async Task CtrlC_DuringTheDeviceFlow_Exits1()
     {
         Use("device-timeout.json");
         using var cts = new CancellationTokenSource();
@@ -340,19 +340,19 @@ public sealed class LoginCommandTests : IDisposable
             }
         };
 
-        var result = Run(cts.Token, "login", "chatgpt", "--device");
+        var result = await RunAsync(cts.Token, "login", "chatgpt", "--device");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("ChatGPT sign-in cancelled; nothing was saved", Lines(result.Stderr)[^1]);
     }
 
     [Fact]
-    public void ExchangeHttpFailure_QuotesOnlyTheStatus_AndExits1()
+    public async Task ExchangeHttpFailure_QuotesOnlyTheStatus_AndExits1()
     {
         var handler = Use("token-exchange-failure.json");
         _browser.OnLaunch = url => _browser.DeliverAsync(url, $"code={handler.CallbackCode}");
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(1, result.ExitCode);
         handler.AssertComplete();
@@ -362,13 +362,13 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void SaveFailure_PrintsOneLine_Exits1_AndLeavesNoTempFile()
+    public async Task SaveFailure_PrintsOneLine_Exits1_AndLeavesNoTempFile()
     {
         var handler = Use("browser-signin.json");
         _browser.OnLaunch = url => _browser.DeliverAsync(url, $"code={handler.CallbackCode}");
         Directory.CreateDirectory(Path.Combine(AuthPath, "occupied")); // A folder where the file belongs.
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(1, result.ExitCode);
         Assert.StartsWith($"ChatGPT sign-in failed: cannot write {AuthPath}: ", Lines(result.Stderr)[^1], StringComparison.Ordinal);
@@ -378,11 +378,11 @@ public sealed class LoginCommandTests : IDisposable
     // ---- Device sign-in and the fallbacks ----------------------------------------------------------------------
 
     [Fact]
-    public void DeviceSignIn_ShowsTheCode_PollsPast403And404_AndExchangesWithTheDeviceRedirect()
+    public async Task DeviceSignIn_ShowsTheCode_PollsPast403And404_AndExchangesWithTheDeviceRedirect()
     {
         var handler = Use("device-signin.json");
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -400,11 +400,11 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void NoBrowser_FallsBackToTheDeviceFlow_WithOneLine()
+    public async Task NoBrowser_FallsBackToTheDeviceFlow_WithOneLine()
     {
         var handler = Use("device-signin.json", browserAvailable: false);
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -416,12 +416,12 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void BrowserLaunchFailure_FallsBackToTheDeviceFlow_WithOneLine()
+    public async Task BrowserLaunchFailure_FallsBackToTheDeviceFlow_WithOneLine()
     {
         var handler = Use("device-signin.json");
         _browser.LaunchFailure = "xdg-open exited with code 3";
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -434,7 +434,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void PortsBusy_FallsBackToTheDeviceFlow_WithOneLine()
+    public async Task PortsBusy_FallsBackToTheDeviceFlow_WithOneLine()
     {
         var handler = Use("device-signin.json");
         using var first = new TcpListener(IPAddress.Loopback, _ports[0]);
@@ -442,7 +442,7 @@ public sealed class LoginCommandTests : IDisposable
         first.Start();
         second.Start();
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -456,11 +456,11 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void DeviceTimeout_OnTheFakeClock_PrintsOneLine_AndSavesNothing()
+    public async Task DeviceTimeout_OnTheFakeClock_PrintsOneLine_AndSavesNothing()
     {
         var handler = Use("device-timeout.json");
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(1, result.ExitCode);
         handler.AssertComplete();
@@ -472,9 +472,9 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void NetworkFailure_PrintsOneLine_AndExits1()
+    public async Task NetworkFailure_PrintsOneLine_AndExits1()
     {
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(1, result.ExitCode);
         string[] lines = Lines(result.Stderr);
@@ -485,14 +485,14 @@ public sealed class LoginCommandTests : IDisposable
     // ---- Existing sign-ins -------------------------------------------------------------------------------------
 
     [Fact]
-    public void CodexReuse_NeedsNoHttpOrBrowser_AndLeavesTheCodexFileUntouched()
+    public async Task CodexReuse_NeedsNoHttpOrBrowser_AndLeavesTheCodexFileUntouched()
     {
         _seeded.WriteCodex(CodexHome, FakeClock.Start.AddHours(2));
         var before = FileSnapshot.Of(CodexAuthPath);
         var handler = new UnreachableHandler();
         _environment = LoginEnvironment(handler);
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal([Warning, $"Reusing the Codex CLI sign-in at {CodexAuthPath} as codex@example.com, expires " +
@@ -506,13 +506,13 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void CodexExpired_PrintsOneLine_ThenSignsInAgain()
+    public async Task CodexExpired_PrintsOneLine_ThenSignsInAgain()
     {
         _seeded.WriteCodex(CodexHome, FakeClock.Start.AddDays(-1));
         var before = FileSnapshot.Of(CodexAuthPath);
         var handler = Use("device-signin.json");
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -525,13 +525,13 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void CodexKeyring_PrintsOneLine_ThenSignsInAgain()
+    public async Task CodexKeyring_PrintsOneLine_ThenSignsInAgain()
     {
         Directory.CreateDirectory(CodexHome);
         File.WriteAllText(Path.Combine(CodexHome, "config.toml"), "cli_auth_credentials_store = \"keyring\"\n");
         var handler = Use("device-signin.json");
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -542,13 +542,13 @@ public sealed class LoginCommandTests : IDisposable
     [Theory]
     [InlineData("{ \"tokens\": \"raw-contents-sentinel\"", "it is not valid JSON")]
     [InlineData("{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"raw-contents-sentinel\"}", "it is not a ChatGPT sign-in")]
-    public void CodexUnusable_PrintsOneLineNamingThePathAndReason_ThenSignsInAgain(string content, string reason)
+    public async Task CodexUnusable_PrintsOneLineNamingThePathAndReason_ThenSignsInAgain(string content, string reason)
     {
         SeededSecrets.WriteCodexFile(CodexHome, content);
         var before = FileSnapshot.Of(CodexAuthPath);
         var handler = Use("device-signin.json");
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -559,7 +559,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void OwnSignIn_Usable_ReportsIt_WithoutNetwork()
+    public async Task OwnSignIn_Usable_ReportsIt_WithoutNetwork()
     {
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddHours(1));
         _seeded.WriteCodex(CodexHome, FakeClock.Start.AddHours(2));
@@ -568,7 +568,7 @@ public sealed class LoginCommandTests : IDisposable
         var handler = new UnreachableHandler();
         _environment = LoginEnvironment(handler);
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal([Warning, "Already signed in with ChatGPT as ninja@example.com (plus plan), expires 2026-10-04T13:00:00Z; " +
@@ -580,12 +580,12 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void OwnSignIn_NearExpiry_IsRefreshed_WithNoBrowserAndNoDeviceCode()
+    public async Task OwnSignIn_NearExpiry_IsRefreshed_WithNoBrowserAndNoDeviceCode()
     {
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddMinutes(2));
         var handler = Use("refresh.json");
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         handler.AssertComplete();
@@ -598,7 +598,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void OwnSignIn_Revoked_PrintsOneLine_ThenSignsInAgain()
+    public async Task OwnSignIn_Revoked_PrintsOneLine_ThenSignsInAgain()
     {
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddMinutes(2));
         var revoked = RecordedExchangeHandler.Load("refresh-revoked.json");
@@ -606,7 +606,7 @@ public sealed class LoginCommandTests : IDisposable
         _handlers.AddRange([revoked, device]);
         _environment = LoginEnvironment(new ChainedHandler(revoked, device));
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         revoked.AssertComplete();
@@ -618,7 +618,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void OwnSignIn_Revoked_WithAUsableCodexSignIn_SignsInAgain_InsteadOfReusingCodex()
+    public async Task OwnSignIn_Revoked_WithAUsableCodexSignIn_SignsInAgain_InsteadOfReusingCodex()
     {
         // The dead own file would keep winning over the Codex sign-in, so reusing Codex would only loop back here.
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddMinutes(2));
@@ -628,7 +628,7 @@ public sealed class LoginCommandTests : IDisposable
         _handlers.AddRange([revoked, device]);
         _environment = LoginEnvironment(new ChainedHandler(revoked, device));
 
-        var result = Run("login", "chatgpt", "--device");
+        var result = await RunAsync("login", "chatgpt", "--device");
 
         Assert.Equal(0, result.ExitCode);
         revoked.AssertComplete();
@@ -645,13 +645,13 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void CorruptOwnFile_WarnsOnce_ThenFallsThrough()
+    public async Task CorruptOwnFile_WarnsOnce_ThenFallsThrough()
     {
         Directory.CreateDirectory(StateFolder);
         File.WriteAllText(AuthPath, "{ not json");
         _seeded.WriteCodex(CodexHome, FakeClock.Start.AddHours(2));
 
-        var result = Run("login", "chatgpt");
+        var result = await RunAsync("login", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         string[] lines = Lines(result.Stderr);
@@ -712,14 +712,14 @@ public sealed class LoginCommandTests : IDisposable
 
     [Theory]
     [MemberData(nameof(StatusStates))]
-    public void Status_PrintsOneStdoutLine_WithNoNetworkAndNoRefresh(string state)
+    public async Task Status_PrintsOneStdoutLine_WithNoNetworkAndNoRefresh(string state)
     {
         string expected = Seed(state);
         var handler = new UnreachableHandler();
         _environment = LoginEnvironment(handler);
         var before = SnapshotAll();
 
-        var result = Run("login", "status");
+        var result = await RunAsync("login", "status");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal([expected], Lines(result.Stdout));
@@ -731,12 +731,12 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void Status_WithACorruptOwnFile_WarnsOnStderr()
+    public async Task Status_WithACorruptOwnFile_WarnsOnStderr()
     {
         Directory.CreateDirectory(StateFolder);
         File.WriteAllText(AuthPath, "[]");
 
-        var result = Run("login", "status");
+        var result = await RunAsync("login", "status");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["ChatGPT: not signed in; run codeninja login chatgpt"], Lines(result.Stdout));
@@ -747,7 +747,7 @@ public sealed class LoginCommandTests : IDisposable
 
     [Theory]
     [MemberData(nameof(StatusStates))]
-    public void Logout_RemovesOnlyCodeNinjasFile(string state)
+    public async Task Logout_RemovesOnlyCodeNinjasFile(string state)
     {
         Seed(state);
         bool hadOwn = File.Exists(AuthPath);
@@ -757,7 +757,7 @@ public sealed class LoginCommandTests : IDisposable
         var handler = new UnreachableHandler();
         _environment = LoginEnvironment(handler);
 
-        var result = Run("logout", "chatgpt");
+        var result = await RunAsync("logout", "chatgpt");
 
         Assert.Equal(0, result.ExitCode);
         var expected = new List<string>
@@ -790,7 +790,7 @@ public sealed class LoginCommandTests : IDisposable
             await held.DisposeAsync();
         });
 
-        var result = Run("logout", "chatgpt");
+        var result = await RunAsync("logout", "chatgpt");
         await release;
 
         Assert.Equal(0, result.ExitCode);
@@ -800,7 +800,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void Logout_WhileARefreshHoldsTheLockThroughTheWait_DeletesNothing_AndExits1()
+    public async Task Logout_WhileARefreshHoldsTheLockThroughTheWait_DeletesNothing_AndExits1()
     {
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddHours(1));
         var before = FileSnapshot.Of(AuthPath);
@@ -809,7 +809,7 @@ public sealed class LoginCommandTests : IDisposable
         ProgramHarness.Result result;
         using (new FileStream(AuthPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            result = Run("logout", "chatgpt");
+            result = await RunAsync("logout", "chatgpt");
         }
 
         Assert.Equal(1, result.ExitCode);
@@ -820,7 +820,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void Logout_WhenTheFileCannotBeDeleted_Exits1()
+    public async Task Logout_WhenTheFileCannotBeDeleted_Exits1()
     {
         _seeded.WriteOwn(AuthPath, FakeClock.Start.AddHours(1));
         File.SetUnixFileMode(StateFolder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -828,7 +828,7 @@ public sealed class LoginCommandTests : IDisposable
         {
             if (CanWrite(StateFolder)) return; // Running as root: permissions do not apply.
 
-            var result = Run("logout", "chatgpt");
+            var result = await RunAsync("logout", "chatgpt");
 
             Assert.Equal(1, result.ExitCode);
             Assert.StartsWith($"Cannot sign out of ChatGPT: cannot delete {AuthPath}: ", Lines(result.Stderr).Single(),
@@ -851,9 +851,9 @@ public sealed class LoginCommandTests : IDisposable
     [InlineData("login status --device")]
     [InlineData("login chatgpt extra")]
     [InlineData("logout chatgpt --device")]
-    public void UsageErrors_Exit2(string args)
+    public async Task UsageErrors_Exit2(string args)
     {
-        var result = Run(args.Split(' '));
+        var result = await RunAsync(args.Split(' '));
 
         Assert.Equal(2, result.ExitCode);
         Assert.DoesNotContain("warning: Signing in", result.Stderr, StringComparison.Ordinal);
@@ -861,7 +861,7 @@ public sealed class LoginCommandTests : IDisposable
     }
 
     [Fact]
-    public void TheDevelopersCodexHome_IsNeverRead()
+    public async Task TheDevelopersCodexHome_IsNeverRead()
     {
         string dev = Path.Combine(_root, "developer codex");
         new SeededSecrets().WriteCodex(dev, FakeClock.Start.AddHours(2));
@@ -869,7 +869,7 @@ public sealed class LoginCommandTests : IDisposable
         System.Environment.SetEnvironmentVariable("CODEX_HOME", dev);
         try
         {
-            var result = Run("login", "status");
+            var result = await RunAsync("login", "status");
 
             Assert.Equal(["ChatGPT: not signed in; run codeninja login chatgpt"], Lines(result.Stdout));
             Assert.Equal(dev, System.Environment.GetEnvironmentVariable("CODEX_HOME"));

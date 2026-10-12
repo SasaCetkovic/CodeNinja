@@ -65,7 +65,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         }
         """);
 
-    private static (int ExitCode, string Stdout, string Stderr) Run(string[] args, CancellationToken cancellationToken = default)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(string[] args, CancellationToken cancellationToken = default)
     {
         var originalOut = Console.Out;
         var originalErr = Console.Error;
@@ -77,7 +77,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Program.IsInputRedirectedOverride = () => false;
         try
         {
-            int exitCode = Program.Main(args, cancellationToken);
+            int exitCode = await Program.Main(args, cancellationToken);
             return (exitCode, stdout.ToString(), stderr.ToString());
         }
         finally
@@ -139,11 +139,11 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         new("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath });
 
     [Fact]
-    public void HappyPathWithATool_StreamsEveryEventInOrder_Exit0()
+    public async Task HappyPathWithATool_StreamsEveryEventInOrder_Exit0()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, ReadCall(), "The first line is 'first line'."));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "read notes", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -180,12 +180,12 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void TextMode_WithoutFlagOrWithText_IsByteIdentical()
+    public async Task TextMode_WithoutFlagOrWithText_IsByteIdentical()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, ReadCall(), "done"));
 
-        var noFlag = Run(["-p", "read notes"]);
-        var text = Run(["-p", "read notes", "--output-format", "text"]);
+        var noFlag = await RunAsync(["-p", "read notes"]);
+        var text = await RunAsync(["-p", "read notes", "--output-format", "text"]);
 
         Assert.Equal(0, noFlag.ExitCode);
         Assert.Equal(0, text.ExitCode);
@@ -195,12 +195,12 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void JsonlRun_StderrMatchesTextMode()
+    public async Task JsonlRun_StderrMatchesTextMode()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, ReadCall(), "done"));
 
-        var text = Run(["-p", "read notes"]);
-        var jsonl = Run(["-p", "read notes", "--output-format", "jsonl"]);
+        var text = await RunAsync(["-p", "read notes"]);
+        var jsonl = await RunAsync(["-p", "read notes", "--output-format", "jsonl"]);
 
         Assert.Equal(text.ExitCode, jsonl.ExitCode);
         Assert.Equal(text.Stderr, jsonl.Stderr);
@@ -216,11 +216,11 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void ProviderFailure_EndsWithError_AfterAFailedUsage_Exit1()
+    public async Task ProviderFailure_EndsWithError_AfterAFailedUsage_Exit1()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => Throw("Provider connection lost"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", "jsonl"]);
 
         Assert.Equal(1, exitCode);
         Assert.Contains("Error: Provider connection lost", stderr);
@@ -244,12 +244,12 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void CancelledTurn_LastLineIsCancelledError_Exit1()
+    public async Task CancelledTurn_LastLineIsCancelledError_Exit1()
     {
         using var cts = new CancellationTokenSource();
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, ct) => CancelDuringTurn(cts, ct));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", "jsonl"], cts.Token);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", "jsonl"], cts.Token);
 
         Assert.Equal(1, exitCode);
         Assert.Contains("Turn cancelled.", stderr);
@@ -261,7 +261,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void CancelledDuringAHook_ExceptionEscapingTheRun_StillEndsWithCancelledError_Exit1()
+    public async Task CancelledDuringAHook_ExceptionEscapingTheRun_StillEndsWithCancelledError_Exit1()
     {
         string marker = Path.Combine(_root, "hook-started");
         WriteSettings($$"""
@@ -282,7 +282,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
             cts.Cancel();
         });
 
-        var (exitCode, stdout, _) = Run(["-p", "x", "--output-format", "jsonl"], cts.Token);
+        var (exitCode, stdout, _) = await RunAsync(["-p", "x", "--output-format", "jsonl"], cts.Token);
 
         Assert.Equal(1, exitCode);
         var events = Events(stdout);
@@ -292,7 +292,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void PromptHookBlock_WritesStartThenError_ReasonAlsoOnStderr_Exit1()
+    public async Task PromptHookBlock_WritesStartThenError_ReasonAlsoOnStderr_Exit1()
     {
         WriteSettings("""
         ,
@@ -302,7 +302,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         """);
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => throw new InvalidOperationException("not called"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", "jsonl"]);
 
         Assert.Equal(1, exitCode);
         Assert.Contains("No prompts today", stderr);
@@ -313,7 +313,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void BlockingStopHook_ContinuationAppearsAsAnotherTurn_ResultIsItsAnswer_Exit0()
+    public async Task BlockingStopHook_ContinuationAppearsAsAnotherTurn_ResultIsItsAnswer_Exit0()
     {
         string marker = Path.Combine(_root, "stop-blocked");
         WriteSettings($$"""
@@ -328,7 +328,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
                 ? Answer("It has one line.")
                 : CallThenAnswer(m, ReadCall(), "The first line is 'first line'."));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "read notes", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         Assert.True(File.Exists(marker));
@@ -345,13 +345,13 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void GateBlock_InAskMode_WritesToolCallAndBlockedResult_Exit0()
+    public async Task GateBlock_InAskMode_WritesToolCallAndBlockedResult_Exit0()
     {
         string file = Path.Combine(_projectRoot, "out.txt");
         var write = new FunctionCallContent("call_w", "Write", new Dictionary<string, object?> { ["file_path"] = file, ["content"] = "hi\n" });
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, write, "finished"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "write it", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "write it", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         Assert.False(File.Exists(file));
@@ -378,7 +378,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void StoppedRepeat_WritesToolCallAndStoppedRepeatedResult_Exit0()
+    public async Task StoppedRepeat_WritesToolCallAndStoppedRepeatedResult_Exit0()
     {
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
         {
@@ -395,7 +395,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => RepeatThenAnswer(m,
             n => new FunctionCallContent($"call_{n}", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath }), 2, "done"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "read notes", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -414,7 +414,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void RoundLimit_CallCutOff_WritesToolCallAndNotExecutedResult_StderrMatchesTextMode_Exit0()
+    public async Task RoundLimit_CallCutOff_WritesToolCallAndNotExecutedResult_StderrMatchesTextMode_Exit0()
     {
         // The last allowed request goes out without tools, so the call it gets back is committed as InvalidToolCall;
         // no repairs keeps that response to one request.
@@ -422,8 +422,8 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => RepeatThenAnswer(m,
             n => new FunctionCallContent($"call_{n}", "Read", new Dictionary<string, object?> { ["file_path"] = NotesPath }), 2, "done"));
 
-        var text = Run(["-p", "read notes"]);
-        var (exitCode, stdout, stderr) = Run(["-p", "read notes", "--output-format", "jsonl"]);
+        var text = await RunAsync(["-p", "read notes"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "read notes", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal(text.ExitCode, exitCode);
@@ -443,9 +443,9 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void NoPrompt_Exits2_StdoutEmpty_OneStderrLineNamingPromptAndStdin()
+    public async Task NoPrompt_Exits2_StdoutEmpty_OneStderrLineNamingPromptAndStdin()
     {
-        var (exitCode, stdout, stderr) = Run(["--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["--output-format", "jsonl"]);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -457,9 +457,9 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Theory]
     [InlineData("xml")]
     [InlineData("")]
-    public void UnknownFormat_Exits2_StdoutEmpty(string format)
+    public async Task UnknownFormat_Exits2_StdoutEmpty(string format)
     {
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", format]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", format]);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -467,15 +467,15 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public void Resume_WithJsonl_StartsWithTheResumedSessionInAsk_EndsWithResult()
+    public async Task Resume_WithJsonl_StartsWithTheResumedSessionInAsk_EndsWithResult()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, ReadCall(), "first"));
-        var first = Run(["-p", "read notes", "--mode", "edit"]);
+        var first = await RunAsync(["-p", "read notes", "--mode", "edit"]);
         Assert.True(first.ExitCode == 0, first.Stderr);
         string id = Path.GetFileNameWithoutExtension(SessionStore.FindLatest(SessionPaths.GetSessionFolder(_projectRoot, _stateHome), null)!);
 
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => Answer("resumed answer"));
-        var (exitCode, stdout, stderr) = Run(["--resume", id, "-p", "again", "--output-format", "jsonl"]);
+        var (exitCode, stdout, stderr) = await RunAsync(["--resume", id, "-p", "again", "--output-format", "jsonl"]);
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -495,11 +495,11 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Theory]
     [InlineData("JSONL")]
     [InlineData("Jsonl")]
-    public void FormatValue_IsCaseInsensitive_Jsonl(string format)
+    public async Task FormatValue_IsCaseInsensitive_Jsonl(string format)
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => Answer("done"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", format]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", format]);
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -510,29 +510,29 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     [Theory]
     [InlineData("Text")]
     [InlineData("TEXT")]
-    public void FormatValue_IsCaseInsensitive_Text(string format)
+    public async Task FormatValue_IsCaseInsensitive_Text(string format)
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => Answer("done"));
 
-        var (exitCode, stdout, stderr) = Run(["-p", "x", "--output-format", format]);
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "x", "--output-format", format]);
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("done\n", stdout);
     }
 
     [Fact]
-    public void PreStartFailure_UnknownResumeId_Exits2_StdoutEmpty()
+    public async Task PreStartFailure_UnknownResumeId_Exits2_StdoutEmpty()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((_, _) => throw new InvalidOperationException("not called"));
 
-        var (exitCode, stdout, _) = Run(["--resume", "no-such-session", "-p", "x", "--output-format", "jsonl"]);
+        var (exitCode, stdout, _) = await RunAsync(["--resume", "no-such-session", "-p", "x", "--output-format", "jsonl"]);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
     }
 
     [Fact]
-    public void PromptFromStdin_CountsAsOneShot()
+    public async Task PromptFromStdin_CountsAsOneShot()
     {
         Program.ClientFactoryOverride = _ => new ScriptedClient((m, _) => CallThenAnswer(m, ReadCall(), "piped"));
         var originalIn = Console.In;
@@ -549,7 +549,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
             int exitCode;
             try
             {
-                exitCode = Program.Main(["--output-format", "jsonl"]);
+                exitCode = await Program.Main(["--output-format", "jsonl"]);
             }
             finally
             {

@@ -145,7 +145,24 @@ public sealed class LineEditorTests : IDisposable
         public SuggestionList? Suggest(string line, int cursor) => suggest(line, cursor);
     }
 
-    private ReplSuggestions Suggestions(params string[] skills)
+    /// <summary>
+    /// The REPL's suggestions whose prompt start also waits for the background file listing, so the keys that follow see
+    /// the files as a user typing after the listing would.
+    /// </summary>
+    private sealed class ListedSuggestions(ReplSuggestions inner) : ISuggestionSource
+    {
+        public void BeginPrompt()
+        {
+            inner.BeginPrompt();
+            Assert.True(SpinWait.SpinUntil(() => inner.FileListing.IsCompleted, TimeSpan.FromSeconds(10)), "the file listing never finished");
+        }
+
+        public SuggestionList? Suggest(string line, int cursor) => inner.Suggest(line, cursor);
+    }
+
+    private ISuggestionSource Suggestions(params string[] skills) => new ListedSuggestions(ReplSuggestionsFor(skills));
+
+    private ReplSuggestions ReplSuggestionsFor(string[] skills)
     {
         string project = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
         foreach (string skill in skills)

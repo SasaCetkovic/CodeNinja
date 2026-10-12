@@ -67,8 +67,8 @@ public sealed class ProgramInteractiveTests : IDisposable
 
     private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
 
-    private ProgramHarness.Result Run(string[] args, params string[] typedLines) =>
-        ProgramHarness.Run(args, typedLines, _ => _client, stateHome: _stateHome);
+    private async Task<ProgramHarness.Result> RunAsync(string[] args, params string[] typedLines) =>
+        await ProgramHarness.RunAsync(args, typedLines, _ => _client, stateHome: _stateHome);
 
     private string SeedSession(string mode)
     {
@@ -99,9 +99,9 @@ public sealed class ProgramInteractiveTests : IDisposable
         Records(path).Where(IsModeEvent).Select(e => e.GetProperty("mode").GetString()!).ToList();
 
     [Fact]
-    public void Fresh_DefaultMode_IsAsk()
+    public async Task Fresh_DefaultMode_IsAsk()
     {
-        var result = Run([], "hi");
+        var result = await RunAsync([], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains("\nask> ", result.Stdout);
@@ -113,9 +113,9 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void PlainReader_TakesEachLineAsTypedAndWritesNoPasteMode()
+    public async Task PlainReader_TakesEachLineAsTypedAndWritesNoPasteMode()
     {
-        var result = Run([], "\u001b[200~first", "second\u001b[201~");
+        var result = await RunAsync([], "\u001b[200~first", "second\u001b[201~");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal(2, _client.RequestsReceived.Count);
@@ -124,9 +124,9 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Fresh_ModePlan_IsPlan()
+    public async Task Fresh_ModePlan_IsPlan()
     {
-        var result = Run(["--mode", "plan"], "hi");
+        var result = await RunAsync(["--mode", "plan"], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains("\nplan> ", result.Stdout);
@@ -138,11 +138,11 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Resume_WithModeOverride_SendsOverrideAndRecordsIt()
+    public async Task Resume_WithModeOverride_SendsOverrideAndRecordsIt()
     {
         string id = SeedSession("ask");
 
-        var result = Run(["--resume", id, "--mode", "edit"], "hi");
+        var result = await RunAsync(["--resume", id, "--mode", "edit"], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains($"Resumed session {id} (", result.Stdout);
@@ -152,11 +152,11 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Resume_WithoutMode_RestoresRecordedModeWithoutNewEvent()
+    public async Task Resume_WithoutMode_RestoresRecordedModeWithoutNewEvent()
     {
         string id = SeedSession("plan");
 
-        var result = Run(["--resume", id], "hi");
+        var result = await RunAsync(["--resume", id], "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains($"Resumed session {id} (", result.Stdout);
@@ -175,13 +175,13 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void TypedResume_RestoresRecordedMode_IgnoringLaunchMode()
+    public async Task TypedResume_RestoresRecordedMode_IgnoringLaunchMode()
     {
         string olderId = SeedSession("plan");
         string olderPath = SessionStore.PathFor(SessionFolder, olderId);
         int linesBefore = File.ReadAllLines(olderPath).Length;
 
-        var result = Run(["--mode", "edit"], "/resume", "hi");
+        var result = await RunAsync(["--mode", "edit"], "/resume", "hi");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains($"Resumed session {olderId} (", result.Stdout);
@@ -199,14 +199,14 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void TypedResume_UnknownId_ReportsErrorAndStaysOnCurrentSession()
+    public async Task TypedResume_UnknownId_ReportsErrorAndStaysOnCurrentSession()
     {
         string olderId = SeedSession("plan");
         string olderPath = SessionStore.PathFor(SessionFolder, olderId);
         int linesBefore = File.ReadAllLines(olderPath).Length;
         string unknownId = Guid.CreateVersion7().ToString();
 
-        var result = Run([], $"/resume {unknownId}", "hi");
+        var result = await RunAsync([], $"/resume {unknownId}", "hi");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains($"session not found: {unknownId}", result.Stderr);
@@ -220,9 +220,9 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Eof_Immediately_PrintsBannerAndExitsZero()
+    public async Task Eof_Immediately_PrintsBannerAndExitsZero()
     {
-        var result = Run([]);
+        var result = await RunAsync([]);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.DoesNotContain("CodeNinja initialized for repository", result.Stdout);
@@ -231,7 +231,7 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void NoTerminalOverride_RedirectedStdout_SkipsRepl()
+    public async Task NoTerminalOverride_RedirectedStdout_SkipsRepl()
     {
         // Production behavior: without a terminal override, redirected stdout means no REPL.
         if (!Console.IsOutputRedirected)
@@ -239,14 +239,14 @@ public sealed class ProgramInteractiveTests : IDisposable
             return;
         }
 
-        var result = ProgramHarness.Run([]);
+        var result = await ProgramHarness.RunAsync([]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.DoesNotContain("CodeNinja interactive session started", result.Stdout);
     }
 
     [Fact]
-    public void NoTerminalOverride_RedirectedStdout_Resume_SkipsRepl()
+    public async Task NoTerminalOverride_RedirectedStdout_Resume_SkipsRepl()
     {
         // Production behavior: without a terminal override, --resume validates and binds, then skips the REPL.
         if (!Console.IsOutputRedirected)
@@ -256,7 +256,7 @@ public sealed class ProgramInteractiveTests : IDisposable
 
         string id = SeedSession("ask");
 
-        var result = ProgramHarness.Run(["--resume", id], stateHome: _stateHome);
+        var result = await ProgramHarness.RunAsync(["--resume", id], stateHome: _stateHome);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains($"Resumed session {id}", result.Stdout);
@@ -264,7 +264,7 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Harness_RestoresStatics_WhenRunThrows()
+    public async Task Harness_RestoresStatics_WhenRunThrows()
     {
         var originalIn = Console.In;
         var originalOut = Console.Out;
@@ -287,8 +287,8 @@ public sealed class ProgramInteractiveTests : IDisposable
             // The model factory throws while Main builds the REPL; the CLI's handler may surface it as an exit code
             // rather than let it propagate, so accept either outcome.
             ProgramHarness.Result? result = null;
-            var ex = Record.Exception(() =>
-                result = ProgramHarness.Run([], ["hi"], _ => throw new InvalidOperationException("model unavailable"),
+            var ex = await Record.ExceptionAsync(async () =>
+                result = await ProgramHarness.RunAsync([], ["hi"], _ => throw new InvalidOperationException("model unavailable"),
                     repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty)));
             Assert.True(ex != null || result!.ExitCode != 0, "the failing run was expected to fail");
 
@@ -367,7 +367,7 @@ public sealed class ProgramInteractiveTests : IDisposable
     }
 
     [Fact]
-    public void Fresh_ShowsPromptWhileRepositoryMapIsStillBuilding()
+    public async Task Fresh_ShowsPromptWhileRepositoryMapIsStillBuilding()
     {
         var factory = new HeldMapFactory();
         bool buildCalled = false;
@@ -380,7 +380,7 @@ public sealed class ProgramInteractiveTests : IDisposable
             return TextStream("ok");
         };
 
-        var result = ProgramHarness.Run([], clientFactory: _ => _client, stateHome: _stateHome,
+        var result = await ProgramHarness.RunAsync([], clientFactory: _ => _client, stateHome: _stateHome,
             repoMapFactory: factory.Build,
             terminalInput: stdout => new ScriptedInput(
                 () =>

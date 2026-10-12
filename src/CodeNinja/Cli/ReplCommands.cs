@@ -88,7 +88,7 @@ public partial class Repl
             "  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]",
             "  /mcp remove <name> [--project|--local]",
             "                        Add or remove an MCP server in a settings file; applies from the next start"
-        ], true, static (repl, input, _) => RunSync(() => repl.McpServersCommand(input.Input)), Arguments: SlashArguments.McpSubcommands),
+        ], true, static (repl, input, ct) => repl.McpServersCommandAsync(input.Input, ct), Arguments: SlashArguments.McpSubcommands),
         new("/handoff", "Write a handoff and offer a fresh session",
         [
             "  /handoff              Write a handoff file and offer to continue in a fresh session",

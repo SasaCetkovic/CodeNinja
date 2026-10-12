@@ -136,13 +136,22 @@ public sealed class ConsoleTerminalLineEditorTests
     }
 
     [Fact]
-    public void CtrlCOnAnEmptyLineExitsWithCodeOne()
+    public void CtrlCOnAnEmptyLineEndsTheSession_ByThrowing_WithoutExitingTheProcess()
     {
+        // The first Ctrl+C clears the typed line; the second, on the now empty line, ends the session. The REPL unwinds
+        // through its disposal on that exception, and Program maps it to exit code 1.
         var exits = new List<int>();
         using var terminal = Terminal(new Keys("typed", CtrlC, CtrlC), new StringWriter(), exits);
         terminal.Write("> ");
-        Assert.Null(terminal.ReadLine());
-        Assert.Equal([1], exits);
+        Assert.Throws<SessionInterruptedException>(() => terminal.ReadLine());
+        Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void TheSessionInterruptIsNoCancellation()
+    {
+        // Turn and handoff code catches OperationCanceledException; the interrupt must pass through it.
+        Assert.False(typeof(OperationCanceledException).IsAssignableFrom(typeof(SessionInterruptedException)));
     }
 
     [Fact]
@@ -233,15 +242,15 @@ public sealed class ConsoleTerminalLineEditorTests
     }
 
     [Fact]
-    public void CtrlCOnAnEmptyLineSwitchesPasteModeOffBeforeExiting()
+    public void CtrlCOnAnEmptyLineSwitchesPasteModeOffBeforeEndingTheSession()
     {
         var output = new StringWriter();
         var exits = new List<string>();
         using var terminal = PasteTerminal(new Keys(CtrlC), output, exits);
         terminal.Write("> ");
-        Assert.Null(terminal.ReadLine());
-        string atExit = Assert.Single(exits);
-        Assert.EndsWith("\r\n" + PasteOff, atExit);
+        Assert.Throws<SessionInterruptedException>(() => terminal.ReadLine());
+        Assert.EndsWith("\r\n" + PasteOff, output.ToString());
+        Assert.Empty(exits);
     }
 
     [Fact]

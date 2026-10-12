@@ -34,6 +34,10 @@ public static class WriteTool
         return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
+    /// <summary>
+    ///     Writes the file. A cancellation before the write leaves everything as it was, missing parent folders included;
+    ///     once the write starts it is never cut short by cancellation.
+    /// </summary>
     public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
@@ -43,11 +47,14 @@ public static class WriteTool
         var content = ToolArgs.GetString(args, "content") ?? string.Empty;
         var existed = File.Exists(filePath);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var parent = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
-        // Not cancellable: a cancel mid-write could leave the file truncated.
-        await File.WriteAllTextAsync(filePath, content, Utf8NoBom, CancellationToken.None);
+        // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
+        // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and
+        // a Ctrl+C still release the call while a slow write finishes.
+        await Task.Run(() => File.WriteAllText(filePath, content, Utf8NoBom), cancellationToken);
 
         return existed
             ? $"The file {filePath} has been updated successfully."

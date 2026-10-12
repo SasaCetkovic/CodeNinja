@@ -278,6 +278,29 @@ public sealed class SyntaxFeedbackTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("Write")]
+    [InlineData("Edit")]
+    public async Task ACancellationDuringTheSyntaxCheckCancelsTheCall_WithoutASyntaxWarning(string toolName)
+    {
+        var path = Path.Combine(_folder, "source.js");
+        await File.WriteAllTextAsync(path, "const x = 1;");
+        using var cts = new CancellationTokenSource();
+        // The turn is cancelled while the completed mutation is being checked.
+        var checker = new RecordingChecker(_ =>
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        });
+
+        var result = Assert.IsType<string>(await Invoker(checker).InvokeAsync(Context(Tool(toolName),
+            Args(toolName, path, "const x = 1;", "const y = 2;")), cts.Token));
+
+        Assert.Equal("error: cancelled", result);
+        Assert.DoesNotContain("Syntax-check warning", result);
+        Assert.Equal([path], checker.CheckedPaths);
+    }
+
     [Fact]
     public async Task SequencerOwnsTheCallUntilDiskCheckAndFeedbackAreComplete()
     {
@@ -373,10 +396,10 @@ public sealed class SyntaxFeedbackTests : IDisposable
             SupportChecks++;
             return _inner.SupportsPath(filePath);
         }
-        public Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath)
+        public Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath, CancellationToken cancellationToken = default)
         {
             CheckedPaths.Add(filePath);
-            return check != null ? check(filePath) : _inner.CheckAsync(filePath);
+            return check != null ? check(filePath) : _inner.CheckAsync(filePath, cancellationToken);
         }
     }
 

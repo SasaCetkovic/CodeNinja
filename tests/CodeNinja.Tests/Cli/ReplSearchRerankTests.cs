@@ -60,7 +60,7 @@ public sealed class ReplSearchRerankTests : IDisposable
             },
             Jev: new JevSettings(ApiKey: "${" + unset + "}", Enabled: true));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
             SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });
@@ -102,7 +102,7 @@ public sealed class ReplSearchRerankTests : IDisposable
             },
             Jev: new JevSettings());
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
             SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
@@ -128,7 +128,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
         File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
         var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
-        using var repl = CreateChildRepl(ChildSettings(), child);
+        await using var repl = await CreateChildReplAsync(ChildSettings(), child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
 
@@ -160,7 +160,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         File.WriteAllText(Path.Combine(Project, "ignored.txt"), "rerankTarget ignored\n");
         File.WriteAllText(Path.Combine(Project, "kept.txt"), "rerankTarget kept\n");
         var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
-        using var repl = CreateChildRepl(ChildSettings(new SearchSettings(RespectIgnore: true)), child);
+        await using var repl = await CreateChildReplAsync(ChildSettings(new SearchSettings(RespectIgnore: true)), child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
 
@@ -210,7 +210,7 @@ public sealed class ReplSearchRerankTests : IDisposable
             },
             Jev: new JevSettings(ApiKey: "", Enabled: true));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
             SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
@@ -236,7 +236,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         var client = RerankClient();
         var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
         var settings = ChildSettings(new SearchSettings(SensitiveFiles: ["*.secret"])) with { Jev = new JevSettings(ApiKey: "", Enabled: true) };
-        using var repl = CreateChildRepl(settings, child, client);
+        await using var repl = await CreateChildReplAsync(settings, child, client);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
 
@@ -259,11 +259,11 @@ public sealed class ReplSearchRerankTests : IDisposable
         Jev: new JevSettings(ApiKey: "${CN_JEV_UNSET_" + Guid.NewGuid().ToString("N") + "}", Enabled: true));
 
     /// <summary>A Repl whose parent spawns one <c>Agent</c>; the child's rounds come from <paramref name="child"/>.</summary>
-    private Repl CreateChildRepl(Settings settings, Handler child, IJevClient? jev = null)
+    private async Task<Repl> CreateChildReplAsync(Settings settings, Handler child, IJevClient? jev = null)
     {
         var parent = new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done"));
         var queue = new Queue<Handler>([parent, child]);
-        return new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)

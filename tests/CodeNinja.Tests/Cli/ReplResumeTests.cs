@@ -105,11 +105,11 @@ public sealed class ReplResumeTests : IDisposable
     private static readonly ConsoleKeyInfo Enter = new('\r', ConsoleKey.Enter, false, false, false);
     private static readonly ConsoleKeyInfo Esc = new('\u001b', ConsoleKey.Escape, false, false, false);
 
-    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null, Settings? settings = null, string profile = "ds", string? sessionFolder = null,
         PromptLibrary? prompts = null, ConsoleTerminal? terminal = null)
     {
         settings ??= CreateSettings();
-        return new Repl(_projectRoot, settings, settings.Profiles![profile],
+        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles![profile],
             terminal ?? new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
             SessionFolder = sessionFolder ?? _sessionFolder,
@@ -151,12 +151,12 @@ public sealed class ReplResumeTests : IDisposable
     /// in a <see cref="TrackedClient"/> recorded in <paramref name="created"/>. Factory call number
     /// <paramref name="failOnCall"/> (1-based; the constructor's is call 1) throws instead.
     /// </summary>
-    private Repl CreateTrackedRepl(ScriptedHandler handler, string input, List<TrackedClient> created,
+    private async Task<Repl> CreateTrackedReplAsync(ScriptedHandler handler, string input, List<TrackedClient> created,
         StringWriter? stdout = null, StringWriter? stderr = null, int? failOnCall = null)
     {
         var settings = CreateSettings();
         int calls = 0;
-        return new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = _sessionFolder,
             ProfileName = "ds",
@@ -183,13 +183,13 @@ public sealed class ReplResumeTests : IDisposable
     /// <summary>
     /// Runs one prompt with a DeepSeek tool round (reasoning + Read call, then reasoning + answer) and exits.
     /// </summary>
-    private (string Id, string Path, List<string> TranscriptJson) PersistToolSession(ScriptedHandler? handler = null)
+    private async Task<(string Id, string Path, List<string> TranscriptJson)> PersistToolSessionAsync(ScriptedHandler? handler = null)
     {
         handler ??= new ScriptedHandler(
             [Reasoning("I should read a.txt"), ReadCall("call_r1", Path.Combine(_projectRoot, "a.txt"))],
             [Reasoning("Now I know"), Content("It says alpha.")]);
-        using var repl = CreateRepl(handler, "what is in a.txt?\n/exit\n");
-        repl.RunAsync().GetAwaiter().GetResult();
+        await using var repl = await CreateReplAsync(handler, "what is in a.txt?\n/exit\n");
+        await repl.RunAsync();
         return (repl.Session.SessionId, repl.SessionFilePath, repl.Session.Transcript.Select(Json).ToList());
     }
 
@@ -203,7 +203,7 @@ public sealed class ReplResumeTests : IDisposable
             [Reasoning("Now I know"), Content("It says alpha.")]);
         handler.OnRequest = n => { if (n == 2) fileAtSecondRequest = LockedFile.Read(path!); };
 
-        using (var repl = CreateRepl(handler, "what is in a.txt?\n/exit\n"))
+        await using (var repl = await CreateReplAsync(handler, "what is in a.txt?\n/exit\n"))
         {
             path = repl.SessionFilePath;
             Assert.True(Guid.TryParse(repl.Session.SessionId, out var id));
@@ -228,14 +228,14 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task Resume_SameProfile_RestoresTranscriptExactly_AndAppendsToSameFile_ReplayingReasoning()
     {
-        var (id, path, persisted) = PersistToolSession();
+        var (id, path, persisted) = await PersistToolSessionAsync();
         int linesBefore = Lines(path).Count;
 
         var handler = new ScriptedHandler([Content("Still alpha.")]);
         var stderr = new StringWriter();
-        using (var repl = CreateRepl(handler, "and now?\n/exit\n", stderr: stderr))
+        await using (var repl = await CreateReplAsync(handler, "and now?\n/exit\n", stderr: stderr))
         {
-            Assert.True(repl.Resume(id, null));
+            Assert.True(await repl.ResumeAsync(id, null));
             Assert.Equal(id, repl.Session.SessionId);
             Assert.Equal("ds", repl.CurrentProfileName);
             Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
@@ -275,7 +275,7 @@ public sealed class ReplResumeTests : IDisposable
     {
         string id = Guid.CreateVersion7().ToString();
         var parts = PromptAssembler.BuildPrefixParts(_projectRoot, CreateSettings().Profiles!["ds"]);
-        using (var probe = CreateRepl(new ScriptedHandler(), ""))
+        await using (var probe = await CreateReplAsync(new ScriptedHandler(), ""))
         using (var store = SessionStore.Create(_sessionFolder, id,
             () => new SessionHeader(id, _projectRoot, "ds", PrefixHashes.Compute(probe.Tools, parts))))
         {
@@ -294,8 +294,8 @@ public sealed class ReplResumeTests : IDisposable
 
         var handler = new ScriptedHandler([Content("done")]);
         var stderr = new StringWriter();
-        using var repl = CreateRepl(handler, "continue\n/exit\n", stderr: stderr);
-        Assert.True(repl.Resume(null, null), stderr.ToString());
+        await using var repl = await CreateReplAsync(handler, "continue\n/exit\n", stderr: stderr);
+        Assert.True(await repl.ResumeAsync(null, null), stderr.ToString());
         await repl.RunAsync();
 
         using var body = JsonDocument.Parse(Assert.Single(handler.Bodies));
@@ -309,7 +309,7 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task NewSession_OnlyHelpAndExit_LeavesNoSessionFile()
     {
-        using (var repl = CreateRepl(new ScriptedHandler(), "/help\n/exit\n"))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "/help\n/exit\n"))
         {
             await repl.RunAsync();
             Assert.False(File.Exists(repl.SessionFilePath));
@@ -319,32 +319,32 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_NoSessions_FailsWithNoSessionToResume()
+    public async Task Resume_NoSessions_FailsWithNoSessionToResume()
     {
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
-        Assert.False(repl.Resume(null, null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(await repl.ResumeAsync(null, null));
         Assert.Contains("no session to resume", stderr.ToString());
     }
 
     [Fact]
-    public void Resume_UnknownId_FailsWithSessionNotFound()
+    public async Task Resume_UnknownId_FailsWithSessionNotFound()
     {
         string id = Guid.CreateVersion7().ToString();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
-        Assert.False(repl.Resume(id, null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(await repl.ResumeAsync(id, null));
         Assert.Contains($"session not found: {id}", stderr.ToString());
     }
 
     [Fact]
     public async Task Resume_Latest_ExcludesCurrentlyOpenSession()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
 
         var stderr = new StringWriter();
-        using var first = CreateRepl(new ScriptedHandler(), "/resume\n/exit\n", stderr: stderr);
-        Assert.True(first.Resume(null, null));
+        await using var first = await CreateReplAsync(new ScriptedHandler(), "/resume\n/exit\n", stderr: stderr);
+        Assert.True(await first.ResumeAsync(null, null));
         Assert.Equal(id, first.Session.SessionId);
 
         // The only session is the one open here, so there is nothing else to resume.
@@ -354,51 +354,51 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_LockedSession_FailsWithSessionInUse()
+    public async Task Resume_LockedSession_FailsWithSessionInUse()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
 
-        using var holder = CreateRepl(new ScriptedHandler(), "");
-        Assert.True(holder.Resume(id, null));
+        await using var holder = await CreateReplAsync(new ScriptedHandler(), "");
+        Assert.True(await holder.ResumeAsync(id, null));
 
         var stderr = new StringWriter();
-        using var second = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        await using var second = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
         string before = second.Session.SessionId;
-        Assert.False(second.Resume(id, null));
+        Assert.False(await second.ResumeAsync(id, null));
         Assert.Contains("session in use", stderr.ToString());
         Assert.Equal(before, second.Session.SessionId);
     }
 
     [Fact]
-    public void Resume_CorruptMiddle_FailsNamingFileAndLine()
+    public async Task Resume_CorruptMiddle_FailsNamingFileAndLine()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var lines = File.ReadAllLines(path);
         lines[2] = "{broken";
         File.WriteAllLines(path, lines);
 
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
-        Assert.False(repl.Resume(id, null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
+        Assert.False(await repl.ResumeAsync(id, null));
         Assert.Contains(path, stderr.ToString());
         Assert.Contains("line 3", stderr.ToString());
     }
 
     [Fact]
-    public void Resume_TornTail_DropsIncompleteUnit()
+    public async Task Resume_TornTail_DropsIncompleteUnit()
     {
-        var (id, path, persisted) = PersistToolSession();
+        var (id, path, persisted) = await PersistToolSessionAsync();
         File.AppendAllText(path, "{\"t\":\"msg\",\"ts\":\"2026");
 
-        using var repl = CreateRepl(new ScriptedHandler(), "");
-        Assert.True(repl.Resume(id, null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "");
+        Assert.True(await repl.ResumeAsync(id, null));
         Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
     }
 
     [Fact]
-    public void Resume_RecordedProfileMissing_ListsAvailableProfiles_UnlessOverridden()
+    public async Task Resume_RecordedProfileMissing_ListsAvailableProfiles_UnlessOverridden()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
 
         var settings = CreateSettings();
         var withoutDs = settings with
@@ -412,29 +412,29 @@ public sealed class ReplResumeTests : IDisposable
         };
 
         var stderr = new StringWriter();
-        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: withoutDs, profile: "other"))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr, settings: withoutDs, profile: "other"))
         {
-            Assert.False(repl.Resume(id, null));
+            Assert.False(await repl.ResumeAsync(id, null));
             Assert.Contains("'ds' not found", stderr.ToString());
             Assert.Contains("other", stderr.ToString());
             Assert.Contains("third", stderr.ToString());
         }
 
-        using (var repl = CreateRepl(new ScriptedHandler(), "", settings: withoutDs, profile: "other"))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "", settings: withoutDs, profile: "other"))
         {
-            Assert.True(repl.Resume(id, "third"));
+            Assert.True(await repl.ResumeAsync(id, "third"));
             Assert.Equal("third", repl.CurrentProfileName);
         }
     }
 
     [Fact]
-    public void Resume_OtherOriginProfile_StripsReasoningInMemoryOnly_AndRecordsProfileEvent()
+    public async Task Resume_OtherOriginProfile_StripsReasoningInMemoryOnly_AndRecordsProfileEvent()
     {
-        var (id, path, persisted) = PersistToolSession();
+        var (id, path, persisted) = await PersistToolSessionAsync();
 
-        using (var repl = CreateRepl(new ScriptedHandler(), ""))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), ""))
         {
-            Assert.True(repl.Resume(id, "other"));
+            Assert.True(await repl.ResumeAsync(id, "other"));
             Assert.Equal("other", repl.CurrentProfileName);
             Assert.Equal("other-model", repl.CurrentProfile.ModelId);
 
@@ -452,23 +452,23 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Contains(msgs, m => m.Contains("I should read a.txt"));
 
         // Resuming again with the recorded (latest) profile keeps "other".
-        using var again = CreateRepl(new ScriptedHandler(), "");
-        Assert.True(again.Resume(id, null));
+        await using var again = await CreateReplAsync(new ScriptedHandler(), "");
+        Assert.True(await again.ResumeAsync(id, null));
         Assert.Equal("other", again.CurrentProfileName);
     }
 
     [Fact]
     public async Task Resume_ABashSessionWithShellPowerShell_ReportsToolsAndVariant_AndTheNextRequestNamesPowerShell()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
         var handler = new ScriptedHandler([Content("again")]);
         var stderr = new StringWriter();
 
-        using (var repl = CreateRepl(handler, "more\n/exit\n", stderr: stderr, settings: settings))
+        await using (var repl = await CreateReplAsync(handler, "more\n/exit\n", stderr: stderr, settings: settings))
         {
-            Assert.True(repl.Resume(id, null));
+            Assert.True(await repl.ResumeAsync(id, null));
             Assert.Equal(0, await repl.RunAsync());
         }
 
@@ -483,15 +483,15 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_PrefixDrift_AppendsPrefixEvent_ReportsChangedParts_AndLogsCache()
+    public async Task Resume_PrefixDrift_AppendsPrefixEvent_ReportsChangedParts_AndLogsCache()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         File.WriteAllText(Path.Combine(_projectRoot, "AGENTS.md"), "Always answer in haiku.");
 
         var stderr = new StringWriter();
-        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr))
         {
-            Assert.True(repl.Resume(id, null));
+            Assert.True(await repl.ResumeAsync(id, null));
         }
 
         Assert.Contains("prefix changed: instructions (first request won't hit the cache)", stderr.ToString());
@@ -506,15 +506,15 @@ public sealed class ReplResumeTests : IDisposable
 
         // Resuming again with nothing changed reports nothing.
         var stderr2 = new StringWriter();
-        using var again = CreateRepl(new ScriptedHandler(), "", stderr: stderr2);
-        Assert.True(again.Resume(id, null));
+        await using var again = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr2);
+        Assert.True(await again.ResumeAsync(id, null));
         Assert.DoesNotContain("prefix changed", stderr2.ToString());
     }
 
     [Fact]
-    public void Resume_HeaderWithoutProjectRoot_Succeeds_ReportsProjectRoot_AndAppendsPrefixEvent()
+    public async Task Resume_HeaderWithoutProjectRoot_Succeeds_ReportsProjectRoot_AndAppendsPrefixEvent()
     {
-        var (id, path, persisted) = PersistToolSession();
+        var (id, path, persisted) = await PersistToolSessionAsync();
         // A session file written before DW-112: its header's prefix has no projectRoot hash.
         var lines = File.ReadAllLines(path);
         var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
@@ -523,9 +523,9 @@ public sealed class ReplResumeTests : IDisposable
         File.WriteAllText(path, string.Join("\n", lines) + "\n");
 
         var stderr = new StringWriter();
-        using (var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr))
         {
-            Assert.True(repl.Resume(id, null), stderr.ToString());
+            Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
             Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
         }
 
@@ -536,26 +536,26 @@ public sealed class ReplResumeTests : IDisposable
 
         // The appended event is now the recorded prefix, so resuming again reports nothing.
         var stderr2 = new StringWriter();
-        using var again = CreateRepl(new ScriptedHandler(), "", stderr: stderr2);
-        Assert.True(again.Resume(id, null));
+        await using var again = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr2);
+        Assert.True(await again.ResumeAsync(id, null));
         Assert.DoesNotContain("prefix changed", stderr2.ToString());
     }
 
     [Fact]
     public async Task SlashResume_Failure_KeepsCurrentSession_Success_SwitchesToIt()
     {
-        var (id, _, persisted) = PersistToolSession();
+        var (id, _, persisted) = await PersistToolSessionAsync();
         string unknown = Guid.CreateVersion7().ToString();
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), $"/resume {unknown}\n/exit\n", stdout, stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), $"/resume {unknown}\n/exit\n", stdout, stderr);
         string before = repl.Session.SessionId;
         Assert.Equal(0, await repl.RunAsync());
         Assert.Contains($"session not found: {unknown}", stderr.ToString());
         Assert.Equal(before, repl.Session.SessionId);
 
-        using var repl2 = CreateRepl(new ScriptedHandler(), $"/resume {id}\n/exit\n", stdout, stderr);
+        await using var repl2 = await CreateReplAsync(new ScriptedHandler(), $"/resume {id}\n/exit\n", stdout, stderr);
         Assert.Equal(0, await repl2.RunAsync());
         Assert.Equal(id, repl2.Session.SessionId);
         Assert.Equal(persisted, repl2.Session.Transcript.Select(Json));
@@ -566,7 +566,7 @@ public sealed class ReplResumeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("hi")]);
         string path;
-        using (var repl = CreateRepl(handler, "hello\n/profile other\n/exit\n"))
+        await using (var repl = await CreateReplAsync(handler, "hello\n/profile other\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -586,7 +586,7 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr))
+        await using (var repl = await CreateTrackedReplAsync(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr))
         {
             var clientBefore = repl.Client;
 
@@ -643,7 +643,7 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         var profileWrites = new List<string>();
         string path;
-        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout))
+        await using (var repl = await CreateTrackedReplAsync(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout))
         {
             handler.OnRequest = n =>
             {
@@ -684,7 +684,7 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateTrackedRepl(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr, failOnCall: 2))
+        await using (var repl = await CreateTrackedReplAsync(handler, "hello\n/profile other\nmore\n/exit\n", created, stdout, stderr, failOnCall: 2))
         {
             var clientBefore = repl.Client;
             Assert.Equal(0, await repl.RunAsync());
@@ -711,7 +711,7 @@ public sealed class ReplResumeTests : IDisposable
         var handlers = new Queue<ScriptedHandler>([first, second]);
         var settings = CreateSettings();
         var stdout = new StringWriter();
-        using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        await using (var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, new StringWriter()),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handlers.Dequeue()) }))
@@ -729,11 +729,11 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task DefaultFactory_ClientSharesSessionCallIds_AtStartup_AfterProfileSwitch_AndAfterResume()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, stderr),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds" });
 
@@ -743,16 +743,16 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Contains("Switched to profile 'other'", stdout.ToString());
         Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
 
-        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
         Assert.Contains("call_r1", repl.SessionCallIds);
         Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
     }
 
     [Fact]
-    public void Constructor_BothFactories_Throws()
+    public async Task Constructor_BothFactories_Throws()
     {
         var settings = CreateSettings();
-        Assert.Throws<ArgumentException>(() => new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        await Assert.ThrowsAsync<ArgumentException>(() => Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p),
             SessionFolder = _sessionFolder,
@@ -768,7 +768,7 @@ public sealed class ReplResumeTests : IDisposable
             [ReadCall("call_r1", file)], [Content("still alpha")]);
         var clients = new List<ChatCompletionsClient>();
         var settings = CreateSettings();
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("read it\n/profile other\nread again\n/exit\n"), new StringWriter(), new StringWriter()),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
             SessionClientFactory = (p, ids) =>
@@ -798,13 +798,13 @@ public sealed class ReplResumeTests : IDisposable
     [Fact]
     public async Task CallIdReuse_AfterResume_IsSynthesized_SetSeededFromRestoredHistory()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         string file = Path.Combine(_projectRoot, "a.txt");
         var handler = new ScriptedHandler([ReadCall("call_r1", file)], [Content("alpha")]);
         var clients = new List<ChatCompletionsClient>();
         var settings = CreateSettings();
         var stderr = new StringWriter();
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
+        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("read again\n/exit\n"), new StringWriter(), stderr),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
             SessionClientFactory = (p, ids) =>
@@ -815,7 +815,7 @@ public sealed class ReplResumeTests : IDisposable
             } });
 
         var setBefore = repl.SessionCallIds;
-        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
         Assert.NotSame(setBefore, repl.SessionCallIds);
         Assert.Contains("call_r1", repl.SessionCallIds);
         Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
@@ -830,38 +830,38 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_Success_DisposesPreviousProvider_AndReleasesPreviousStore()
+    public async Task Resume_Success_DisposesPreviousProvider_AndReleasesPreviousStore()
     {
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         var created = new List<TrackedClient>();
-        using var repl = CreateTrackedRepl(new ScriptedHandler(), "", created);
+        await using var repl = await CreateTrackedReplAsync(new ScriptedHandler(), "", created);
 
-        Assert.True(repl.Resume(id, null));
+        Assert.True(await repl.ResumeAsync(id, null));
         Assert.Equal(2, created.Count);
         Assert.Equal(1, created[0].DisposeCount);
         Assert.Equal(0, created[1].DisposeCount);
         Assert.Same(created[1], repl.Client.GetService<TrackedClient>());
 
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Equal(1, created[1].DisposeCount);
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Equal(1, created[1].DisposeCount);
     }
 
     [Fact]
-    public void Resume_FactoryThrows_KeepsCurrentSession_DisposesOpenedStore()
+    public async Task Resume_FactoryThrows_KeepsCurrentSession_DisposesOpenedStore()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var created = new List<TrackedClient>();
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateTrackedRepl(new ScriptedHandler(), "", created, stdout, stderr, failOnCall: 2);
+        await using var repl = await CreateTrackedReplAsync(new ScriptedHandler(), "", created, stdout, stderr, failOnCall: 2);
         string sessionBefore = repl.Session.SessionId;
         string fileBefore = repl.SessionFilePath;
         var clientBefore = repl.Client;
         var callIdsBefore = repl.SessionCallIds;
 
-        Assert.False(repl.Resume(id, "other"));
+        Assert.False(await repl.ResumeAsync(id, "other"));
 
         Assert.Contains($"cannot resume session {path}: factory boom", stderr.ToString());
         Assert.DoesNotContain("Resumed session", stdout.ToString());
@@ -881,13 +881,13 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_ProfileMissing_DisposesOpenedStore()
+    public async Task Resume_ProfileMissing_DisposesOpenedStore()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
 
-        Assert.False(repl.Resume(id, "nope"));
+        Assert.False(await repl.ResumeAsync(id, "nope"));
         Assert.Contains("'nope' not found", stderr.ToString());
 
         var (store, _) = SessionStore.Open(path);
@@ -904,7 +904,7 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateRepl(handler, "hello\n/profile bad\nmore\n/exit\n", stdout, stderr, settings))
+        await using (var repl = await CreateReplAsync(handler, "hello\n/profile bad\nmore\n/exit\n", stdout, stderr, settings))
         {
             var clientBefore = repl.Client;
             string sessionBefore = repl.Session.SessionId;
@@ -936,7 +936,7 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateRepl(handler, "hello\n/profile envp\nmore\n/exit\n", stdout, stderr, settings))
+        await using (var repl = await CreateReplAsync(handler, "hello\n/profile envp\nmore\n/exit\n", stdout, stderr, settings))
         {
             var clientBefore = repl.Client;
             string sessionBefore = repl.Session.SessionId;
@@ -961,7 +961,7 @@ public sealed class ReplResumeTests : IDisposable
     public async Task SlashProfile_NoArgument_PrintsUsageAndCurrentProfile()
     {
         var stdout = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "/profile\n/exit\n", stdout);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "/profile\n/exit\n", stdout);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -974,7 +974,7 @@ public sealed class ReplResumeTests : IDisposable
     public async Task SlashProfile_NoArgument_AfterSwitch_PrintsUpdatedProfileAndModel()
     {
         var stdout = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "/profile other\n/profile\n/exit\n", stdout);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "/profile other\n/profile\n/exit\n", stdout);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -983,20 +983,20 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_UnknownPromptVariant_KeepsCurrentSession_ReleasesStore()
+    public async Task Resume_UnknownPromptVariant_KeepsCurrentSession_ReleasesStore()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         settings.Profiles!["bad"] = settings.Profiles["ds"] with { PromptVariant = "nosuch" };
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr, settings);
         string sessionBefore = repl.Session.SessionId;
         string fileBefore = repl.SessionFilePath;
         var clientBefore = repl.Client;
 
-        Assert.False(repl.Resume(id, "bad"));
+        Assert.False(await repl.ResumeAsync(id, "bad"));
 
         Assert.Contains($"cannot resume session {path}: Unknown prompt variant 'nosuch'", stderr.ToString());
         Assert.DoesNotContain("Resumed session", stdout.ToString());
@@ -1012,21 +1012,21 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_UnsetEnvironmentVariable_FailsNamingProfile_ReleasesStore()
+    public async Task Resume_UnsetEnvironmentVariable_FailsNamingProfile_ReleasesStore()
     {
         string unsetVar = "DW17_UNSET_" + Guid.NewGuid().ToString("N");
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         settings.Profiles!["envp"] = settings.Profiles["ds"] with { ApiKey = "${" + unsetVar + "}" };
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr, settings);
         string sessionBefore = repl.Session.SessionId;
         string fileBefore = repl.SessionFilePath;
         var clientBefore = repl.Client;
 
-        Assert.False(repl.Resume(id, "envp"));
+        Assert.False(await repl.ResumeAsync(id, "envp"));
 
         Assert.Contains("Cannot use profile 'envp'", stderr.ToString());
         Assert.Contains(unsetVar, stderr.ToString());
@@ -1044,18 +1044,18 @@ public sealed class ReplResumeTests : IDisposable
 
     // DW-138: the resume error labels the profile name, both in its own text and in the exception message.
     [Fact]
-    public void Resume_UnsetEnvironmentVariable_LabelsProfileName()
+    public async Task Resume_UnsetEnvironmentVariable_LabelsProfileName()
     {
         string unsetVar = "DW138_UNSET_" + Guid.NewGuid().ToString("N");
         const string profileName = "p\u001b\u202e";
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         settings.Profiles![profileName] = settings.Profiles["ds"] with { ApiKey = "${" + unsetVar + "}" };
 
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", new StringWriter(), stderr, settings);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", new StringWriter(), stderr, settings);
 
-        Assert.False(repl.Resume(id, profileName));
+        Assert.False(await repl.ResumeAsync(id, profileName));
 
         string error = stderr.ToString();
         Assert.Contains(
@@ -1067,18 +1067,18 @@ public sealed class ReplResumeTests : IDisposable
 
     // DW-144: the Resumed session line labels the profile name; the REPL keeps the stored name.
     [Fact]
-    public void Resume_EscapedProfileName_LabelsProfileNameInResumedLine()
+    public async Task Resume_EscapedProfileName_LabelsProfileNameInResumedLine()
     {
         const string profileName = "p\u001b\u202e";
-        var (id, _, _) = PersistToolSession();
+        var (id, _, _) = await PersistToolSessionAsync();
         var settings = CreateSettings();
         settings.Profiles![profileName] = settings.Profiles["ds"] with { ModelId = "m\u001bid" };
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr, settings);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr, settings);
 
-        Assert.True(repl.Resume(id, profileName));
+        Assert.True(await repl.ResumeAsync(id, profileName));
 
         string[] outLines = stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Contains($"Resumed session {id} (4 messages, profile 'p__', mode 'ask').", outLines);
@@ -1089,9 +1089,9 @@ public sealed class ReplResumeTests : IDisposable
 
     // DW-147: the Resumed session line labels the header's session id; the session keeps the stored id.
     [Fact]
-    public void Resume_EscapedHeaderSessionId_LabelsSessionIdInResumedLine()
+    public async Task Resume_EscapedHeaderSessionId_LabelsSessionIdInResumedLine()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var lines = File.ReadAllLines(path);
         var header = System.Text.Json.Nodes.JsonNode.Parse(lines[0])!.AsObject();
         header["sessionId"] = id + "\u001b\u202e";
@@ -1100,9 +1100,9 @@ public sealed class ReplResumeTests : IDisposable
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr);
 
-        Assert.True(repl.Resume(id, null), stderr.ToString());
+        Assert.True(await repl.ResumeAsync(id, null), stderr.ToString());
 
         string[] outLines = stdout.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Contains($"Resumed session {id}__ (4 messages, profile 'ds', mode 'ask').", outLines);
@@ -1118,9 +1118,9 @@ public sealed class ReplResumeTests : IDisposable
     [InlineData("type")]
     [InlineData("role")]
     [InlineData("$type")]
-    public void Resume_EscapedCorruptReasonText_IsLabelled(string field)
+    public async Task Resume_EscapedCorruptReasonText_IsLabelled(string field)
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var lines = File.ReadAllLines(path);
         string expected;
         if (field == "schema")
@@ -1156,10 +1156,10 @@ public sealed class ReplResumeTests : IDisposable
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr);
         string sessionBefore = repl.Session.SessionId;
 
-        Assert.False(repl.Resume(id, null));
+        Assert.False(await repl.ResumeAsync(id, null));
 
         string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         if (field == "$type")
@@ -1181,9 +1181,9 @@ public sealed class ReplResumeTests : IDisposable
     [InlineData("")]
     [InlineData(" ")]
     [InlineData("\t")]
-    public void Resume_BlankMessageRole_ReportsCorrupt(string role)
+    public async Task Resume_BlankMessageRole_ReportsCorrupt(string role)
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var lines = File.ReadAllLines(path);
         var message = System.Text.Json.Nodes.JsonNode.Parse(lines[2])!.AsObject();
         Assert.Equal("msg", message["t"]!.GetValue<string>());
@@ -1193,10 +1193,10 @@ public sealed class ReplResumeTests : IDisposable
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr);
         string sessionBefore = repl.Session.SessionId;
 
-        Assert.False(repl.Resume(id, null));
+        Assert.False(await repl.ResumeAsync(id, null));
 
         string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Contains(errLines, l => l.StartsWith($"session file corrupt: {path}: line 3: unreadable message: ", StringComparison.Ordinal));
@@ -1207,9 +1207,9 @@ public sealed class ReplResumeTests : IDisposable
 
     // A malformed data URI makes Microsoft.Extensions.AI throw UriFormatException; resume reports the line as corrupt.
     [Fact]
-    public void Resume_MalformedDataUri_ReportsCorrupt()
+    public async Task Resume_MalformedDataUri_ReportsCorrupt()
     {
-        var (id, path, _) = PersistToolSession();
+        var (id, path, _) = await PersistToolSessionAsync();
         var lines = File.ReadAllLines(path);
         var message = System.Text.Json.Nodes.JsonNode.Parse(lines[2])!.AsObject();
         Assert.Equal("msg", message["t"]!.GetValue<string>());
@@ -1219,10 +1219,10 @@ public sealed class ReplResumeTests : IDisposable
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stdout, stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stdout, stderr);
         string sessionBefore = repl.Session.SessionId;
 
-        Assert.False(repl.Resume(id, null));
+        Assert.False(await repl.ResumeAsync(id, null));
 
         string[] errLines = stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')).ToArray();
         Assert.Contains(errLines, l => l.StartsWith($"session file corrupt: {path}: line 3: unreadable message: ", StringComparison.Ordinal));
@@ -1232,13 +1232,13 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_NonGuidId_FailsWithSessionNotFound()
+    public async Task Resume_NonGuidId_FailsWithSessionNotFound()
     {
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
         string sessionBefore = repl.Session.SessionId;
 
-        Assert.False(repl.Resume("abc", null));
+        Assert.False(await repl.ResumeAsync("abc", null));
 
         Assert.Contains("session not found: abc", stderr.ToString());
         Assert.Equal(sessionBefore, repl.Session.SessionId);
@@ -1247,13 +1247,13 @@ public sealed class ReplResumeTests : IDisposable
     [Theory]
     [InlineData("a\u001b\u202e", "session not found: a__")]
     [InlineData("a\u001b\nb", "session not found: a_ b")]
-    public void Resume_IdWithControlAndFormatCharacters_EchoesASafeId(string id, string expected)
+    public async Task Resume_IdWithControlAndFormatCharacters_EchoesASafeId(string id, string expected)
     {
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler(), "", stderr: stderr);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr);
         string sessionBefore = repl.Session.SessionId;
 
-        Assert.False(repl.Resume(id, null));
+        Assert.False(await repl.ResumeAsync(id, null));
 
         string line = Assert.Single(stderr.ToString().Split('\n').Select(l => l.TrimEnd('\r')), l => l.Length > 0);
         Assert.Equal(expected, line);
@@ -1272,7 +1272,7 @@ public sealed class ReplResumeTests : IDisposable
         var terminal = new ConsoleTerminal(new StringReader(""), stdout, stderr, onExit: _ => { }, width: 80,
             readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"),
             keyAvailable: () => keys.Count > 0);
-        using var repl = CreateRepl(handler, "", terminal: terminal);
+        await using var repl = await CreateReplAsync(handler, "", terminal: terminal);
         string sessionBefore = repl.Session.SessionId;
 
         await repl.RunAsync();
@@ -1291,7 +1291,7 @@ public sealed class ReplResumeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("hi")]);
         string path;
-        using (var repl = CreateRepl(handler, "/profile other\nhello\n/exit\n"))
+        await using (var repl = await CreateReplAsync(handler, "/profile other\nhello\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -1311,7 +1311,7 @@ public sealed class ReplResumeTests : IDisposable
 
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        using var repl = CreateRepl(new ScriptedHandler([Content("hi")]), "hello\n/help\n/exit\n", stdout, stderr, sessionFolder: blocked);
+        await using var repl = await CreateReplAsync(new ScriptedHandler([Content("hi")]), "hello\n/help\n/exit\n", stdout, stderr, sessionFolder: blocked);
 
         Assert.Equal(0, await repl.RunAsync());
         Assert.Contains("Error:", stderr.ToString());
@@ -1319,12 +1319,12 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_UppercaseId_FindsLowercaseNamedSession()
+    public async Task Resume_UppercaseId_FindsLowercaseNamedSession()
     {
-        var (id, _, persisted) = PersistToolSession();
+        var (id, _, persisted) = await PersistToolSessionAsync();
 
-        using var repl = CreateRepl(new ScriptedHandler(), "");
-        Assert.True(repl.Resume(id.ToUpperInvariant(), null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "");
+        Assert.True(await repl.ResumeAsync(id.ToUpperInvariant(), null));
         Assert.Equal(id, repl.Session.SessionId);
         Assert.Equal(persisted, repl.Session.Transcript.Select(Json));
     }
@@ -1344,7 +1344,7 @@ public sealed class ReplResumeTests : IDisposable
         string id;
         string path;
         var eventWrites = new List<string>();
-        using (var repl = CreateRepl(handler, "hello\n/profile variant2\n/exit\n", settings: settings, prompts: prompts))
+        await using (var repl = await CreateReplAsync(handler, "hello\n/profile variant2\n/exit\n", settings: settings, prompts: prompts))
         {
             handler.OnRequest = n =>
             {
@@ -1372,17 +1372,17 @@ public sealed class ReplResumeTests : IDisposable
         Assert.Equal(PrefixHashes.Hash(newVariant), prefixEvent.GetProperty("prefix").GetProperty("variant").GetString());
 
         var stderr = new StringWriter();
-        using (var resumed = CreateRepl(new ScriptedHandler(), "", stderr: stderr, settings: settings, prompts: prompts))
+        await using (var resumed = await CreateReplAsync(new ScriptedHandler(), "", stderr: stderr, settings: settings, prompts: prompts))
         {
-            Assert.True(resumed.Resume(id, null));
+            Assert.True(await resumed.ResumeAsync(id, null));
             Assert.Equal("variant2", resumed.CurrentProfileName);
             Assert.DoesNotContain("prefix changed", stderr.ToString());
         }
 
         // Without the library, the REPL reads no prompt folder, so the added variant is unknown.
         var builtInStderr = new StringWriter();
-        using var builtIn = CreateRepl(new ScriptedHandler(), "", stderr: builtInStderr, settings: settings);
-        Assert.False(builtIn.Resume(id, null));
+        await using var builtIn = await CreateReplAsync(new ScriptedHandler(), "", stderr: builtInStderr, settings: settings);
+        Assert.False(await builtIn.ResumeAsync(id, null));
         Assert.Contains($"Unknown prompt variant '{variantName}'", builtInStderr.ToString());
     }
 
@@ -1398,7 +1398,7 @@ public sealed class ReplResumeTests : IDisposable
 
         var first = new ScriptedHandler([Content("hi")]);
         string id;
-        using (var repl = CreateRepl(first, "hello\n/exit\n", settings: settings, prompts: prompts))
+        await using (var repl = await CreateReplAsync(first, "hello\n/exit\n", settings: settings, prompts: prompts))
         {
             await repl.RunAsync();
             id = repl.Session.SessionId;
@@ -1413,13 +1413,13 @@ public sealed class ReplResumeTests : IDisposable
         var stderr = new StringWriter();
         if (slashResume)
         {
-            using var repl = CreateRepl(handler, $"/resume {id}\nmore\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
+            await using var repl = await CreateReplAsync(handler, $"/resume {id}\nmore\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
             Assert.Equal(0, await repl.RunAsync());
         }
         else
         {
-            using var repl = CreateRepl(handler, "more\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
-            Assert.True(repl.Resume(id, null));
+            await using var repl = await CreateReplAsync(handler, "more\n/exit\n", stderr: stderr, settings: settings, prompts: prompts);
+            Assert.True(await repl.ResumeAsync(id, null));
             Assert.Equal(0, await repl.RunAsync());
         }
 
@@ -1439,7 +1439,7 @@ public sealed class ReplResumeTests : IDisposable
 
         var handler = new ScriptedHandler([Content("one")], [Content("two")], [Content("three")]);
         handler.OnRequest = n => { if (n == 1) File.WriteAllText(glm, "SECOND GLM"); };
-        using var repl = CreateRepl(handler, "one\ntwo\n/profile other\nthree\n/exit\n", settings: settings, prompts: prompts);
+        await using var repl = await CreateReplAsync(handler, "one\ntwo\n/profile other\nthree\n/exit\n", settings: settings, prompts: prompts);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.StartsWith("FIRST GLM\n\n", SystemMessage(handler.Bodies[0]));

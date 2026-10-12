@@ -30,6 +30,46 @@ public sealed class WriteToolTests : IDisposable
     }
 
     [Fact]
+    public async Task Write_CancelledBeforeTheWrite_LeavesTheFileUnchanged()
+    {
+        string file = Path.Combine(_dir, "kept.txt");
+        File.WriteAllText(file, "old");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            WriteTool.ExecuteAsync(Args(("file_path", file), ("content", "new")), cancelled.Token));
+
+        Assert.Equal("old", File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task Write_CancelledWhileWriting_LeavesTheFileUnchangedOrWhole_NeverPartial()
+    {
+        // A cancel racing a large write, at several points: the call either stops before the write (the old text stays)
+        // or the write completes; a cancellable write would leave a truncated file here.
+        string file = Path.Combine(_dir, "large.txt");
+        string content = new('x', 16 * 1024 * 1024);
+        foreach (int delayMs in new[] { 0, 1, 2, 5, 10 })
+        {
+            File.WriteAllText(file, "old");
+            using var cts = new CancellationTokenSource();
+            Task<string> write = Task.Run(() => WriteTool.ExecuteAsync(Args(("file_path", file), ("content", content)), cts.Token));
+            cts.CancelAfter(delayMs);
+            try
+            {
+                await write;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            long length = new FileInfo(file).Length;
+            Assert.True(length == 3 || length == content.Length, $"partial file after a cancel at {delayMs} ms: {length} bytes");
+        }
+    }
+
+    [Fact]
     public async Task Write_ExistingFile_Overwrites()
     {
         string file = Path.Combine(_dir, "existing.txt");

@@ -99,11 +99,11 @@ public sealed class ReplLoopStopTests : IDisposable
         // Hermetic: an empty key keeps the default Jev router offline even when TYPESAFE_API_KEY is set.
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(ScriptedHandler handler, string input, AgentMode mode = AgentMode.Ask, Settings? settings = null,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, AgentMode mode = AgentMode.Ask, Settings? settings = null,
         string profileName = "p")
     {
         settings ??= CreateSettings();
-        return new Repl(Project, settings, settings.Profiles![profileName], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
+        return await Repl.CreateAsync(Project, settings, settings.Profiles![profileName], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = profileName, InitialMode = mode,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
@@ -144,7 +144,7 @@ public sealed class ReplLoopStopTests : IDisposable
     public async Task FourthIdenticalRead_IsStopped_OnTheTerminal_InTheTranscript_AndInTheSessionLog()
     {
         var handler = new ScriptedHandler(ReadCall("c1"), ReadCall("c2"), ReadCall("c3"), ReadCall("c4"), [Content("Done.")]);
-        var repl = CreateRepl(handler, "read it\n/exit\n");
+        var repl = await CreateReplAsync(handler, "read it\n/exit\n");
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -159,7 +159,7 @@ public sealed class ReplLoopStopTests : IDisposable
         // The committed transcript carries the same result.
         var results = repl.Session.Transcript.SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToDictionary(r => r.CallId);
         Assert.Equal(Stopped3, results["c4"].Result?.ToString());
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.Contains(JsonSerializer.Serialize(Stopped3), File.ReadAllText(repl.SessionFilePath));
 
         var loop = Assert.Single(LoopLines(LogPath(repl.Session.SessionId)));
@@ -173,7 +173,7 @@ public sealed class ReplLoopStopTests : IDisposable
     public async Task KeepsRepeating_EveryRepeatIsStopped_AndMaxIterationsStillEndsTheTurn()
     {
         var handler = new ScriptedHandler(Enumerable.Range(1, 20).Select(i => ReadCall("c" + i)).ToArray());
-        using var repl = CreateRepl(handler, "read it\n/exit\n", settings: CreateSettings(maxIterations: 6));
+        await using var repl = await CreateReplAsync(handler, "read it\n/exit\n", settings: CreateSettings(maxIterations: 6));
 
         await repl.RunAsync();
 
@@ -196,7 +196,7 @@ public sealed class ReplLoopStopTests : IDisposable
             [ToolCall("e1", "Edit", new { file_path = FilePath, old_string = "one", new_string = "ONE" })],
             [ToolCall("b4", "Bash", bash)],
             [Content("Done.")]);
-        using var repl = CreateRepl(handler, "test it\n/exit\n", AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, "test it\n/exit\n", AgentMode.Edit);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -211,7 +211,7 @@ public sealed class ReplLoopStopTests : IDisposable
     {
         var handler = new ScriptedHandler(ReadCall("c1"), ReadCall("c2"), ReadCall("c3"), [Content("first")],
             ReadCall("c4"), [Content("second")]);
-        using var repl = CreateRepl(handler, "read it\nread it again\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "read it\nread it again\n/exit\n");
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -225,7 +225,7 @@ public sealed class ReplLoopStopTests : IDisposable
         var handler = new ScriptedHandler(
             ReadCall("c1"), ReadCall("c2"), ReadCall("c3"), [Content("first")],
             ReadCall("c4"), ReadCall("c5"), ReadCall("c6"), ReadCall("c7"), [Content("second")]);
-        using var repl = CreateRepl(handler, "/profile q\nread it\n/profile none\nread it again\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "/profile q\nread it\n/profile none\nread it again\n/exit\n");
 
         Assert.Equal(3, repl.ToolInvoker.LoopLimit);
         Assert.Equal(0, await repl.RunAsync());
@@ -246,13 +246,13 @@ public sealed class ReplLoopStopTests : IDisposable
     public async Task Resume_UsesTheResumedSessionsProfileLimit()
     {
         string sessionId;
-        using (var first = CreateRepl(new ScriptedHandler([Content("hello")]), "hi\n/exit\n", profileName: "q"))
+        await using (var first = await CreateReplAsync(new ScriptedHandler([Content("hello")]), "hi\n/exit\n", profileName: "q"))
         {
             Assert.Equal(0, await first.RunAsync());
             sessionId = first.Session.SessionId;
         }
         var handler = new ScriptedHandler(ReadCall("c1"), ReadCall("c2"), ReadCall("c3"), [Content("Done.")]);
-        using var repl = CreateRepl(handler, $"/resume {sessionId}\nread it\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, $"/resume {sessionId}\nread it\n/exit\n");
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -272,7 +272,7 @@ public sealed class ReplLoopStopTests : IDisposable
             [Content("parent done")]);
         var child = new ScriptedHandler(ReadCall("k1"), ReadCall("k2"), ReadCall("k3"), [Content("child done")]);
         var handlers = new Queue<ScriptedHandler>([parent, child]);
-        using var repl = new Repl(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);

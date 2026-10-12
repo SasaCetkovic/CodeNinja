@@ -5,12 +5,28 @@ CodeNinja is a CLI coding agent built for .NET 10.
 ## Prerequisites
 
 - .NET 10 runtime / SDK
-- Linux or macOS (Windows supported via WSL)
+- Linux, macOS or Windows. On Windows CodeNinja runs natively, and WSL works too.
 - ripgrep (`rg`) >= 15
 - `git`
-- `bash`
-- PowerShell 7.6 or later (`pwsh`), only for sessions whose [shell tool](#shell-tool) is `PowerShell`; CodeNinja does
-  not check for it at startup
+- `bash`, on every OS: hooks always run with `bash -c`. On Windows it comes with Git for Windows; add its `bin` folder
+  (for example `C:\Program Files\Git\bin`) to `PATH`.
+- PowerShell 7.6 or later (`pwsh`), only for sessions whose [shell tool](#shell-tool) is `PowerShell`, the default on
+  Windows; CodeNinja does not check for it at startup
+
+A session (interactive or one-shot) first checks for `git`, `bash` and `rg` >= 15. A missing or older one stops it with
+exit code 2 and one `Missing prerequisite: …` (or `ripgrep version is older than required 15`) line plus an install
+hint for the OS: `winget install Git.Git` and `winget install BurntSushi.ripgrep.MSVC` (`winget upgrade
+BurntSushi.ripgrep.MSVC` for an old `rg`) on Windows, Homebrew on macOS, and the common package managers on Linux.
+
+Native Windows: known limitations.
+
+- `$VISUAL` and `$EDITOR` are run through `/bin/sh`, so Ctrl+G, `/handoff`'s edit and review, and
+  `codeninja prompt edit` fail.
+- The browser opener uses `/bin/sh`, so `codeninja login chatgpt` falls back to the device code.
+- `bash` is found through Windows' search order, so with WSL installed `C:\Windows\System32\bash.exe` may answer the
+  startup check and run hooks inside WSL.
+- The tree-sitter native libraries are verified only for the Linux and macOS RIDs (see
+  [docs/tree-sitter-grammars.md](docs/tree-sitter-grammars.md)).
 
 ## Installation
 
@@ -59,8 +75,15 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
 | Shift+Tab | Rotate the mode ask -> plan -> edit -> ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`, starting from the text typed so far; the saved text is submitted. |
-| Ctrl+D | End the session, on an empty line. |
-| Ctrl+C | Clear the line; on an empty line, exit with code 1. During a turn it cancels the turn, as before. |
+| Ctrl+D | On an empty line at the prompt, end the session with exit code 0; at the plan or handoff offer, decline the offer. |
+| Ctrl+C | Clear the line; on an empty line, at the prompt or at either offer, end the session with exit code 1. During a turn it cancels the turn, as before. |
+
+Ctrl+D at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff offer) both end the
+session cleanly, like `/exit`: work still running in the background, such as the startup repository map build or the
+file listing for `@` suggestions, is cancelled, and the exit waits only until it stops; the session file is released
+and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C sent as a signal while no turn
+is running (with the plain reader, for example) still exits with code 1 at once, and SIGTERM and SIGHUP still end the
+process by the signal.
 
 ← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
 sequence such as 👨‍👩‍👧, counts as one.
@@ -105,8 +128,10 @@ scrolls to keep the highlight visible:
 - a word starting with `@` lists project files whose path contains the text after `@` (ignoring case; a text with `/`
   also matches path segments that start with its pieces, so `@src/Repl` finds `src/CodeNinja/Cli/Repl.cs`), with
   matches at the start of a path segment first, then shorter paths, up to 200 of them; a leading `./` is ignored.
-  Files are listed once per prompt with the repository's ignore files respected, and
-  [sensitive files](#sensitive-files) are left out. When listing fails or takes over 2 seconds, no file is suggested.
+  Files are listed once per prompt, in the background from the moment the prompt appears, with the repository's ignore
+  files respected, and [sensitive files](#sensitive-files) are left out. Typing never waits for the listing: an `@`
+  typed before it is ready shows no files, and a later key shows them once it is. When listing fails or takes over
+  2 seconds (it is then stopped), no file is suggested until the next prompt.
 
 With the list open, ↑ and ↓ move the highlight (wrapping from the last item to the first and back), Tab accepts it,
 and Enter accepts it too, unless the word already equals the highlighted item, in which case Enter submits. Esc hides
@@ -628,7 +653,8 @@ to the user message afterward. When a hook blocks the handoff, or the plan canno
 
 A session has one shell tool, `Bash` or `PowerShell`, and never both. `tools.shell` (`bash` or `powershell`, see
 [Settings](#settings)) picks it at startup, and it stays for the whole run, in every mode, across `/profile` switches
-and for sub-agents. Unset, it is `bash`, and `powershell` on Windows, where CodeNinja does not start yet (use WSL).
+and for sub-agents. Unset, it is `bash`, and `powershell` on Windows. Hooks still run with `bash -c` whatever the
+shell tool is, so `bash` stays a prerequisite on Windows too.
 A resumed session gets the shell tool of the run that resumes it. Calls to the other one in its history stay as they
 are, and the `prefix changed:` notice names `tools`, and `variant` when the prompt names `` `Bash` ``.
 

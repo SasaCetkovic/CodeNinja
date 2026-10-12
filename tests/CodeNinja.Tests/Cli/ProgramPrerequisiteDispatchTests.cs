@@ -11,12 +11,13 @@ public class ProgramPrerequisiteDispatchTests
 {
     private sealed class AllMissingProcessRunner : IProcessRunner
     {
-        public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null) =>
-            new(-1, string.Empty, $"Command not found: {fileName}");
+        public Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new ProcessResult(-1, string.Empty, $"Command not found: {fileName}"));
     }
 
     // Runs Main in a fresh temp project (DW-161: never this checkout's project tier) with git, bash and rg missing.
-    private static ProgramHarness.Result RunWithoutTools(string[] args)
+    private static async Task<ProgramHarness.Result> RunWithoutToolsAsync(string[] args)
     {
         var originalOverride = Program.EnvironmentCheckerFactoryOverride;
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -32,7 +33,7 @@ public class ProgramPrerequisiteDispatchTests
                 processRunner: new AllMissingProcessRunner(),
                 isWindows: () => false,
                 isMacOS: () => false);
-            return ProgramHarness.Run(args);
+            return await ProgramHarness.RunAsync(args);
         }
         finally
         {
@@ -45,9 +46,9 @@ public class ProgramPrerequisiteDispatchTests
     [Theory]
     [InlineData("--help")]
     [InlineData("-h")]
-    public void Help_WithAllToolsMissing_ExitsZeroAndPrintsUsage(string arg)
+    public async Task Help_WithAllToolsMissing_ExitsZeroAndPrintsUsage(string arg)
     {
-        var result = RunWithoutTools(new[] { arg });
+        var result = await RunWithoutToolsAsync(new[] { arg });
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Usage", result.Stdout);
@@ -58,9 +59,9 @@ public class ProgramPrerequisiteDispatchTests
     [InlineData("profiles")]
     [InlineData("profiles list")]
     [InlineData("--list-profiles")]
-    public void ProfileListing_WithAllToolsMissing_ExitsZeroAndListsProfiles(string commandLine)
+    public async Task ProfileListing_WithAllToolsMissing_ExitsZeroAndListsProfiles(string commandLine)
     {
-        var result = RunWithoutTools(commandLine.Split(' '));
+        var result = await RunWithoutToolsAsync(commandLine.Split(' '));
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Available model profiles:", result.Stdout);
@@ -72,9 +73,9 @@ public class ProgramPrerequisiteDispatchTests
     [Theory]
     [InlineData("")]
     [InlineData("-p x")]
-    public void SessionCommand_WithGitMissing_ExitsTwoWithMissingPrerequisite(string commandLine)
+    public async Task SessionCommand_WithGitMissing_ExitsTwoWithMissingPrerequisite(string commandLine)
     {
-        var result = RunWithoutTools(commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        var result = await RunWithoutToolsAsync(commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("Missing prerequisite: git", result.Stderr);

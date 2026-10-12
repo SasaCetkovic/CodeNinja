@@ -65,8 +65,9 @@ public sealed class ContextCliTests : IDisposable
 
     private sealed class AllPresentProcessRunner : IProcessRunner
     {
-        public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null) =>
-            new(0, "ripgrep 15.0.0", string.Empty);
+        public Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new ProcessResult(0, "ripgrep 15.0.0", string.Empty));
     }
 
     /// <summary>A streamed answer whose final update reports <paramref name="promptTokens"/> as the request's input tokens.</summary>
@@ -109,9 +110,9 @@ public sealed class ContextCliTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
     }
 
-    private ProgramHarness.Result Run(params string[] typedLines)
+    private async Task<ProgramHarness.Result> RunAsync(params string[] typedLines)
     {
-        var result = ProgramHarness.Run([], typedLines, _ => _client, stateHome: StateHome);
+        var result = await ProgramHarness.RunAsync([], typedLines, _ => _client, stateHome: StateHome);
         Assert.True(result.ExitCode == 0, result.Stderr);
         return result;
     }
@@ -130,12 +131,12 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void MeterAndContext_ShowTheProviderReportedFill()
+    public async Task MeterAndContext_ShowTheProviderReportedFill()
     {
         WriteSettings(contextWindow: 128_000);
         Report(54_321);
 
-        var result = Run("hi", "/context", "/exit");
+        var result = await RunAsync("hi", "/context", "/exit");
 
         Assert.Contains("context 42% · 54k / 128k", Lines(result.Stderr));
         var stdout = Lines(result.Stdout);
@@ -150,12 +151,12 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void Warning_AppearsAfterTheFirstAndFourthPrompts()
+    public async Task Warning_AppearsAfterTheFirstAndFourthPrompts()
     {
         WriteSettings(contextWindow: 100_000, warnPercent: 40);
         Report(42_000, 45_000, 30_000, 41_000);
 
-        var result = Run("one", "two", "three", "four", "/exit");
+        var result = await RunAsync("one", "two", "three", "four", "/exit");
 
         Assert.Equal(
         [
@@ -169,14 +170,14 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void ProfileSwitchToALargerWindow_RearmsTheWarning()
+    public async Task ProfileSwitchToALargerWindow_RearmsTheWarning()
     {
         // DW-170 (Epic 11 retro F1): 70% warns on 100k; /profile to 200k drops the fill to 35%, which re-arms the
         // warning, so the next turn's 75% warns again.
         WriteSettings(contextWindow: 100_000, warnPercent: 60, second: ("wide", 200_000));
         Report(70_000, 150_000);
 
-        var result = Run("one", "/profile wide", "/context", "two", "/exit");
+        var result = await RunAsync("one", "/profile wide", "/context", "two", "/exit");
 
         Assert.Equal(
         [
@@ -194,12 +195,12 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void ProfileWithoutAWindow_ShowsNoPercentages_AndNoWarning()
+    public async Task ProfileWithoutAWindow_ShowsNoPercentages_AndNoWarning()
     {
         WriteSettings(contextWindow: null, warnPercent: 1);
         Report(54_321);
 
-        var result = Run("hi", "/context", "/exit");
+        var result = await RunAsync("hi", "/context", "/exit");
 
         Assert.Equal(["context 54k"], ContextLines(result.Stderr));
         Assert.Contains("Profile 't' has no contextWindow, so shares are not shown.", Lines(result.Stdout));
@@ -209,12 +210,12 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void ContextOutput_IsDisplayOnly()
+    public async Task ContextOutput_IsDisplayOnly()
     {
         WriteSettings(contextWindow: 128_000, warnPercent: 40);
         Report(54_321, 60_000);
 
-        var result = Run("hi", "/context", "again", "/context", "/exit");
+        var result = await RunAsync("hi", "/context", "again", "/context", "/exit");
 
         Assert.Contains("context 42% · 54k / 128k", Lines(result.Stderr));
         Assert.Contains("warning: the context is 42% full (context.warnPercent is 40); type /handoff to continue in a fresh session", Lines(result.Stderr));
@@ -252,11 +253,11 @@ public sealed class ContextCliTests : IDisposable
     }
 
     [Fact]
-    public void ProfilesCommand_PrintsTheBuiltInWindows()
+    public async Task ProfilesCommand_PrintsTheBuiltInWindows()
     {
         WriteSettings(contextWindow: null);
 
-        var result = ProgramHarness.Run(["profiles"]);
+        var result = await ProgramHarness.RunAsync(["profiles"]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("      Context Window: 1000000", ProfileBlock(result.Stdout, "  - GLM-5.3:"));
@@ -286,11 +287,11 @@ public sealed class ContextCliTests : IDisposable
     [InlineData("""{ "context": { "foo": 1 } }""", "context.foo")]
     [InlineData("""{ "tools": { "shell": "zsh" } }""", "tools.shell")]
     [InlineData("""{ "tools": { "shell": 1 } }""", "tools.shell")]
-    public void BadSettings_AreASettingsErrorWithExitCode2(string json, string key)
+    public async Task BadSettings_AreASettingsErrorWithExitCode2(string json, string key)
     {
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), json);
 
-        var result = ProgramHarness.Run([], ["/exit"], _ => _client);
+        var result = await ProgramHarness.RunAsync([], ["/exit"], _ => _client);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("Error in settings file '", result.Stderr);

@@ -58,12 +58,12 @@ public sealed class ReplSubagentRouteTests : IDisposable
         },
         Jev: jev);
 
-    private Repl Create(Settings settings, Handler parent, Handler child, IChildRouter? router = null,
+    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IChildRouter? router = null,
         IJevClient? jevClient = null)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
-        return new Repl(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
@@ -83,7 +83,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), parent, child);
+        await using var repl = await CreateAsync(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), parent, child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -116,7 +116,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        using var repl = Create(Settings(new JevSettings()), parent, child, jevClient: client);
+        await using var repl = await CreateAsync(Settings(new JevSettings()), parent, child, jevClient: client);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -148,7 +148,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        using var repl = Create(settings, parent, child, router);
+        await using var repl = await CreateAsync(settings, parent, child, router);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -199,7 +199,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
         var parent = new Handler(Spawn(model: "plain"), Text("parent done"));
         var child = new Handler(Text("child done"));
-        using var repl = Create(settings, parent, child, router);
+        await using var repl = await CreateAsync(settings, parent, child, router);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 

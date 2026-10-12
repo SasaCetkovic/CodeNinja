@@ -43,7 +43,7 @@ public static partial class McpCommand
     public static Command Create()
     {
         return Build(
-            () => new SettingsEditor(new ProjectRootResolver().ResolveProjectRoot()),
+            async cancellationToken => new SettingsEditor(await new ProjectRootResolver().ResolveProjectRootAsync(null, cancellationToken)),
             line => Console.Out.WriteLine(line),
             line => Console.Error.WriteLine(line),
             () => UserSettingsFile.Seed(Console.Error));
@@ -53,10 +53,13 @@ public static partial class McpCommand
     ///     Runs <c>/mcp &lt;arguments&gt;</c>: splits <paramref name="arguments" /> into words as a POSIX shell would
     ///     (<see cref="TrySplitWords" />) and parses <c>mcp</c> followed by them with the command of <see cref="Create" />.
     ///     System.CommandLine's own errors and help are captured and forwarded line by line; a usage error also prints
-    ///     <see cref="ReplUsage" />.
+    ///     <see cref="ReplUsage" />. It runs inside a session, so System.CommandLine's process-termination handler stays off
+    ///     and a Ctrl+C keeps the session's meaning.
     /// </summary>
+    /// <param name="editor">Returns the settings editor of the session's project.</param>
     /// <returns>The exit code the CLI would return.</returns>
-    internal static int RunInRepl(string arguments, Func<SettingsEditor> editor, Action<string> stdout, Action<string> stderr)
+    internal static async Task<int> RunInReplAsync(string arguments, Func<CancellationToken, Task<SettingsEditor>> editor,
+        Action<string> stdout, Action<string> stderr, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         if (!TrySplitWords(arguments, out var words, out var problem))
@@ -79,7 +82,8 @@ public static partial class McpCommand
 
         using var output = new StringWriter();
         using var errors = new StringWriter();
-        var code = parseResult.Invoke(new InvocationConfiguration { Output = output, Error = errors });
+        var code = await parseResult.InvokeAsync(
+            new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
         Forward(output, stdout);
         Forward(errors, stderr);
         if (code == UsageError) stdout(ReplUsage);
@@ -96,13 +100,16 @@ public static partial class McpCommand
     }
 
     /// <param name="prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
-    private static Command Build(Func<SettingsEditor> editor, Action<string> stdout, Action<string> stderr, Action? prepare)
+    private static Command Build(Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout,
+        Action<string> stderr, Action? prepare)
     {
         var mcp = new Command("mcp", "List, add and remove the MCP servers in the CodeNinja settings files");
-        mcp.SetAction(_ => Run(prepare, stderr, () => List(editor(), stdout, stderr)));
+        mcp.SetAction((_, cancellationToken) =>
+            RunAsync(prepare, stderr, async () => List(await editor(cancellationToken), stdout, stderr)));
 
         var list = new Command("list", "List the MCP servers the next start configures, and the file of each");
-        list.SetAction(_ => Run(prepare, stderr, () => List(editor(), stdout, stderr)));
+        list.SetAction((_, cancellationToken) =>
+            RunAsync(prepare, stderr, async () => List(await editor(cancellationToken), stdout, stderr)));
         mcp.Add(list);
 
         var addName = new Argument<string>("name") { Description = "The server name: letters, digits, '_' and '-'" };
@@ -131,19 +138,19 @@ public static partial class McpCommand
             addName, command, url, header, env, addProject, addLocal
         };
 
-        add.SetAction(parseResult =>
+        add.SetAction((parseResult, cancellationToken) =>
         {
             if (!TryReadAdd(parseResult, addName, command, url, header, env, addProject, addLocal, out var request,
                     out var problem))
             {
                 stderr(DisplayText.Safe(problem));
 
-                return UsageError;
+                return Task.FromResult(UsageError);
             }
 
-            return Run(prepare, stderr, () =>
+            return RunAsync(prepare, stderr, async () =>
             {
-                var change = editor().AddMcpServer(request.Target, request.Name, request.Definition);
+                var change = (await editor(cancellationToken)).AddMcpServer(request.Target, request.Name, request.Definition);
                 Report($"Added MCP server {change.Name} to {change.Path}.", change, stdout, stderr);
 
                 return 0;
@@ -159,20 +166,20 @@ public static partial class McpCommand
             removeName, removeProject, removeLocal
         };
 
-        remove.SetAction(parseResult =>
+        remove.SetAction((parseResult, cancellationToken) =>
         {
             if (!TryReadTarget(parseResult, removeProject, removeLocal, out var target, out var problem))
             {
                 stderr(DisplayText.Safe(problem));
 
-                return UsageError;
+                return Task.FromResult(UsageError);
             }
 
             var name = parseResult.GetValue(removeName) ?? string.Empty;
 
-            return Run(prepare, stderr, () =>
+            return RunAsync(prepare, stderr, async () =>
             {
-                var change = editor().RemoveMcpServer(target, name);
+                var change = (await editor(cancellationToken)).RemoveMcpServer(target, name);
                 Report($"Removed MCP server {change.Name} from {change.Path}.", change, stdout, stderr);
 
                 return 0;
@@ -192,11 +199,11 @@ public static partial class McpCommand
         );
     }
 
-    private static int Run(Action? prepare, Action<string> stderr, Func<int> action)
+    private static Task<int> RunAsync(Action? prepare, Action<string> stderr, Func<Task<int>> action)
     {
         prepare?.Invoke();
 
-        return CommandFailures.Run(action,
+        return CommandFailures.RunAsync(action,
             ex => ex is SettingsEditException ? (Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 

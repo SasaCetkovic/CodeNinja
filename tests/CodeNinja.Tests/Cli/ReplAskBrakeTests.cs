@@ -97,11 +97,11 @@ public sealed class ReplAskBrakeTests : IDisposable
             doc.RootElement.GetProperty("input").GetRawText());
     }
 
-    private Repl Create(Settings settings, IJevClient? jev, params Handler[] handlers)
+    private async Task<Repl> CreateAsync(Settings settings, IJevClient? jev, params Handler[] handlers)
     {
         Directory.CreateDirectory(Project);
         var queue = new Queue<Handler>(handlers);
-        return new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)
@@ -148,7 +148,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var client = Jev(0.95);
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(), client, handler);
+        await using var repl = await CreateAsync(Settings(), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -174,7 +174,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var client = Jev(0.6);
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(), client, handler);
+        await using var repl = await CreateAsync(Settings(), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -190,7 +190,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var client = Jev(0.01);
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(askDefault: "deny"), client, handler);
+        await using var repl = await CreateAsync(Settings(askDefault: "deny"), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -205,7 +205,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), null, handler);
+        await using var repl = await CreateAsync(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), null, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -221,7 +221,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
         var client = Jev(0.95);
         var handler = new Handler(Deploy(), Text("ok"));
-        using var repl = Create(Settings(new JevSettings(), askDefault: "allow"), client, handler);
+        await using var repl = await CreateAsync(Settings(new JevSettings(), askDefault: "allow"), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
@@ -239,7 +239,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var client = Jev(0.1);
         var handler = new Handler(WriteCreds(), Text("ok"));
-        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
+        await using var repl = await CreateAsync(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("write the creds"));
 
@@ -254,7 +254,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         var client = Jev(0.1);
         string path = Path.Combine(Project, "a.txt");
         var handler = new Handler(ToolCall("write", "Write", new { file_path = path, content = "TOKEN=abc" }), Text("ok"));
-        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
+        await using var repl = await CreateAsync(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("write the file"));
 
@@ -270,7 +270,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         var client = Jev(0.1);
         var parent = new Handler(ToolCall("spawn", "Agent", new { description = "write", prompt = "write the creds" }), Text("parent done"));
         var child = new Handler(WriteCreds("child-write"), Text("child done"));
-        using var repl = Create(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, parent, child);
+        await using var repl = await CreateAsync(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, parent, child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate the write"));
 
@@ -285,7 +285,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         var client = Jev(0.95);
         var parent = new Handler(ToolCall("spawn", "Agent", new { description = "deploy", prompt = "run the deploy" }), Text("parent done"));
         var child = new Handler(Deploy("child-deploy"), Text("child done"));
-        using var repl = Create(Settings(), client, parent, child);
+        await using var repl = await CreateAsync(Settings(), client, parent, child);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate the deploy"));
 

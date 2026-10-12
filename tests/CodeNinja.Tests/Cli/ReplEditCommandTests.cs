@@ -76,8 +76,8 @@ public sealed class ReplEditCommandTests : IDisposable
         return () => queue.Count > 0 ? queue.Dequeue() : throw new InvalidOperationException("stdin closed");
     }
 
-    private ProgramHarness.Result Run(params object[] keys) =>
-        ProgramHarness.Run([], clientFactory: _ => _client, stateHome: StateHome, readKey: Keys(keys));
+    private async Task<ProgramHarness.Result> RunAsync(params object[] keys) =>
+        await ProgramHarness.RunAsync([], clientFactory: _ => _client, stateHome: StateHome, readKey: Keys(keys));
 
     /// <summary>An editor script that records its file and its content, then runs <paramref name="body"/> with the file as <c>$1</c>.</summary>
     private string Editor(string name, string body)
@@ -117,11 +117,11 @@ public sealed class ReplEditCommandTests : IDisposable
     private string UserMessage(int request) => _client.RequestsReceived[request].Last(m => m.Role == ChatRole.User).Text;
 
     [Fact]
-    public void TheSavedTextIsSentAsOnePromptAndTheFileHeldTheTypedText()
+    public async Task TheSavedTextIsSentAsOnePromptAndTheFileHeldTheTypedText()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '\\n  line one\\nline two\\n\\n' > \"$1\""));
 
-        var result = Run("draft", CtrlG);
+        var result = await RunAsync("draft", CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Single(_client.RequestsReceived);
@@ -134,11 +134,11 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void WithNothingTypedTheFileIsEmpty()
+    public async Task WithNothingTypedTheFileIsEmpty()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'from empty' > \"$1\""));
 
-        var result = Run(CtrlG);
+        var result = await RunAsync(CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.EndsWith("from empty", UserMessage(0));
@@ -147,12 +147,12 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void VisualWinsOverEditor()
+    public async Task VisualWinsOverEditor()
     {
         Environment.SetEnvironmentVariable("EDITOR", Editor("editor.sh", "printf 'from editor' > \"$1\""));
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'from visual' > \"$1\""));
 
-        var result = Run(CtrlG);
+        var result = await RunAsync(CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Single(_client.RequestsReceived);
@@ -161,26 +161,26 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void ABlankVisualFallsBackToEditor()
+    public async Task ABlankVisualFallsBackToEditor()
     {
         Environment.SetEnvironmentVariable("VISUAL", "  ");
         Environment.SetEnvironmentVariable("EDITOR", Editor("editor.sh", "printf 'from editor' > \"$1\""));
 
-        var result = Run(CtrlG);
+        var result = await RunAsync(CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.EndsWith("from editor", UserMessage(0));
     }
 
     [Fact]
-    public void AnEmptyFileSendsNothingAndTheTypedTextIsBack()
+    public async Task AnEmptyFileSendsNothingAndTheTypedTextIsBack()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '  \\n\\t\\n' > \"$1\""));
         // The typed text is back after the failed Ctrl+G; Ctrl+C clears it before /exit.
-        var blank = Run("draft", CtrlG, CtrlC);
+        var blank = await RunAsync("draft", CtrlG, CtrlC);
         // An untouched file holds the typed text, so only one with nothing typed is empty.
         Environment.SetEnvironmentVariable("VISUAL", Editor("untouched.sh", "true"));
-        var untouched = Run(CtrlG);
+        var untouched = await RunAsync(CtrlG);
 
         foreach (var result in new[] { blank, untouched })
         {
@@ -195,9 +195,9 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void WithoutAnEditorItSaysHowToSetOne()
+    public async Task WithoutAnEditorItSaysHowToSetOne()
     {
-        var result = Run("draft", CtrlG, "!", Enter);
+        var result = await RunAsync("draft", CtrlG, "!", Enter);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains("\r\u001b[JCtrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)\n\rask> draft\u001b[K",
@@ -208,12 +208,12 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void AFailingEditorSendsNothingAndTheFileIsDeleted()
+    public async Task AFailingEditorSendsNothingAndTheFileIsDeleted()
     {
         string editor = Editor("fail.sh", "printf 'not sent' > \"$1\"; exit 3");
         Environment.SetEnvironmentVariable("VISUAL", editor);
 
-        var result = Run("draft", CtrlG, CtrlC);
+        var result = await RunAsync("draft", CtrlG, CtrlC);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal($"editor '{editor}' exited with code 3\n", result.Stderr);
@@ -223,7 +223,7 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void AnEditorThatCannotStartSendsNothingAndTheFileIsDeleted()
+    public async Task AnEditorThatCannotStartSendsNothingAndTheFileIsDeleted()
     {
         string editor = Editor("never-runs.sh", "printf 'not sent' > \"$1\"");
         Environment.SetEnvironmentVariable("VISUAL", editor);
@@ -234,7 +234,7 @@ public sealed class ReplEditCommandTests : IDisposable
         ProgramHarness.Result result;
         try
         {
-            result = Run(CtrlG);
+            result = await RunAsync(CtrlG);
         }
         finally
         {
@@ -250,11 +250,11 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void TheSavedTextGoesThroughTheSameDispatchAsATypedLine()
+    public async Task TheSavedTextGoesThroughTheSameDispatchAsATypedLine()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '/help\\n' > \"$1\""));
 
-        var result = Run(CtrlG);
+        var result = await RunAsync(CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains("Available commands:", result.Stdout);
@@ -265,11 +265,11 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void SavedTextWhoseCommandWordIsFollowedByALineBreakRunsTheCommand()
+    public async Task SavedTextWhoseCommandWordIsFollowedByALineBreakRunsTheCommand()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '/help\\nx\\n' > \"$1\""));
 
-        var result = Run(CtrlG);
+        var result = await RunAsync(CtrlG);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Contains("Available commands:", result.Stdout);
@@ -278,12 +278,12 @@ public sealed class ReplEditCommandTests : IDisposable
     }
 
     [Fact]
-    public void ThePlainReaderHasNoEditor()
+    public async Task ThePlainReaderHasNoEditor()
     {
         Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'not sent' > \"$1\""));
 
         // Piped input: the \a character is text, and nothing opens an editor.
-        var result = ProgramHarness.Run([], ["dr\aaft"], _ => _client, stateHome: StateHome);
+        var result = await ProgramHarness.RunAsync([], ["dr\aaft"], _ => _client, stateHome: StateHome);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.EndsWith("\ndr\aaft", UserMessage(0));
@@ -305,7 +305,7 @@ public sealed class ReplEditCommandTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, onExit: exits.Add, width: 80,
             readKey: Keys(CtrlG));
-        using var repl = new Repl(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
             SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t" });
 
         var run = Task.Run(() => repl.RunAsync());

@@ -4,7 +4,9 @@ namespace CodeNinja.CodeIntel;
 public interface ISyntaxChecker
 {
     bool SupportsPath(string filePath);
-    Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath);
+
+    /// <summary>The syntax errors of the file at <paramref name="filePath" />; empty for a language it does not know.</summary>
+    Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Reads disk content and selects the grammar through the shared language registry.</summary>
@@ -23,12 +25,12 @@ public sealed class SyntaxChecker : ISyntaxChecker
         return _registry.FindByPath(filePath) != null;
     }
 
-    public async Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath)
+    public async Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath, CancellationToken cancellationToken = default)
     {
         var language = _registry.FindByPath(filePath);
 
         if (language == null) return [];
-        var source = await File.ReadAllTextAsync(filePath);
+        var source = await File.ReadAllTextAsync(filePath, cancellationToken);
 
         return _parser.ParseSyntax(language, source);
     }

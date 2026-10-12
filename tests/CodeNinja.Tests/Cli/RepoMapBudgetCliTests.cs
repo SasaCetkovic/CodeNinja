@@ -79,10 +79,10 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
     }
 
     /// <summary>Runs <c>codeninja -p hi</c> and returns its result and the one system message sent.</summary>
-    private (ProgramHarness.Result Result, string System) RunOneShot()
+    private async Task<(ProgramHarness.Result Result, string System)> RunOneShotAsync()
     {
         var systemMessages = new List<string>();
-        var result = ProgramHarness.Run(["-p", "hi"], clientFactory: _ => new CapturingClient(systemMessages), userRoot: UserRoot);
+        var result = await ProgramHarness.RunAsync(["-p", "hi"], clientFactory: _ => new CapturingClient(systemMessages), userRoot: UserRoot);
         Assert.True(result.ExitCode == 0, $"exit {result.ExitCode}: {result.Stderr}");
         Assert.Equal("ok\n", result.Stdout);
         return (result, Assert.Single(systemMessages));
@@ -107,11 +107,11 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
     private int NamesIn(string map) => _names.Count(name => map.Contains($" function {name}\n", StringComparison.Ordinal));
 
     [Fact]
-    public void ExplicitBudget_TheMapFitsTheTokenEstimate_ButNotTheSameNumberOfBytes()
+    public async Task ExplicitBudget_TheMapFitsTheTokenEstimate_ButNotTheSameNumberOfBytes()
     {
         WriteProjectSettings(30);
 
-        var (_, system) = RunOneShot();
+        var (_, system) = await RunOneShotAsync();
 
         string map = MapSection(system);
         Assert.InRange(TokenEstimator.Estimate(map), 1, 30);
@@ -120,11 +120,11 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
     }
 
     [Fact]
-    public void DefaultBudget_IsFourThousandNinetySixTokens_SoAMapOverThatManyBytesKeepsEveryDefinition()
+    public async Task DefaultBudget_IsFourThousandNinetySixTokens_SoAMapOverThatManyBytesKeepsEveryDefinition()
     {
         WriteProjectSettings(repoMapTokens: null);
 
-        var (_, system) = RunOneShot();
+        var (_, system) = await RunOneShotAsync();
 
         string map = MapSection(system);
         Assert.True(Encoding.UTF8.GetByteCount(map) > 4096, $"map is {Encoding.UTF8.GetByteCount(map)} bytes");
@@ -135,25 +135,25 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
-    public void ZeroOrLess_TurnsTheMapOff(int budget)
+    public async Task ZeroOrLess_TurnsTheMapOff(int budget)
     {
         WriteProjectSettings(budget);
 
-        var (_, system) = RunOneShot();
+        var (_, system) = await RunOneShotAsync();
 
         Assert.DoesNotContain("Repository map", system);
         Assert.DoesNotContain("cn_def_", system);
     }
 
     [Fact]
-    public void OldSettingsFile_LoadsUnchanged_AndItsValueIsNowTokens()
+    public async Task OldSettingsFile_LoadsUnchanged_AndItsValueIsNowTokens()
     {
         WriteProjectSettings(repoMapTokens: null);
         string userSettings = Path.Combine(UserRoot, "config", "codeninja", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(userSettings)!);
         File.WriteAllText(userSettings, """{"codeIntel":{"repoMapTokens":2048}}""");
 
-        var (result, system) = RunOneShot();
+        var (result, system) = await RunOneShotAsync();
 
         // RunOneShot already requires exit 0, which a settings error (exit 2) would fail.
         Assert.DoesNotContain("warning:", result.Stderr);

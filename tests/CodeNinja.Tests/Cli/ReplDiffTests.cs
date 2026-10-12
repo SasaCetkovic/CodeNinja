@@ -104,19 +104,19 @@ public sealed class ReplDiffTests : IDisposable
         Jev: new JevSettings(ApiKey: ""));
 
     /// <remarks>Hooks run for real, as <c>bash -c</c> in the project root.</remarks>
-    private Repl CreateRepl(Func<Profile, IChatClient> clients, TextReader input, AgentMode mode = AgentMode.Edit,
+    private async Task<Repl> CreateReplAsync(Func<Profile, IChatClient> clients, TextReader input, AgentMode mode = AgentMode.Edit,
         bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null, HookSettings? hooks = null)
     {
         var settings = CreateSettings(hooks);
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
             ProfileName = "p", InitialMode = mode, DeferRepoMap = deferRepoMap,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
 
-    private Repl CreateRepl(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
         bool deferRepoMap = false, TextWriter? stdout = null, TextWriter? stderr = null, HookSettings? hooks = null) =>
-        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), input, mode, deferRepoMap, stdout, stderr, hooks);
+        await CreateReplAsync(p => new ChatCompletionsClient(new HttpClient(handler), p), input, mode, deferRepoMap, stdout, stderr, hooks);
 
     private static string[] Lines(string text) =>
         text.Replace("\r\n", "\n").Split('\n')
@@ -205,7 +205,7 @@ public sealed class ReplDiffTests : IDisposable
                 fileAfter = LockedFile.Read(sessionFile);
             },
             "three", "/exit");
-        using var repl = CreateRepl(Clients, input);
+        await using var repl = await CreateReplAsync(Clients, input);
         sessionFile = repl.SessionFilePath;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -224,7 +224,7 @@ public sealed class ReplDiffTests : IDisposable
         WriteFile("untracked.txt", "u\n");
         WriteFile(Path.Combine("ign", "x"), "ignored\n");
         var handler = new ScriptedHandler([Content("hello")]);
-        using var repl = CreateRepl(handler, new StringReader("hi\n/exit\n"), AgentMode.Ask);
+        await using var repl = await CreateReplAsync(handler, new StringReader("hi\n/exit\n"), AgentMode.Ask);
         Assert.False(File.Exists(repl.SessionFilePath));
         // Later changes are not part of the baseline.
         WriteFile("later.txt", "l\n");
@@ -330,7 +330,7 @@ public sealed class ReplDiffTests : IDisposable
         int before = 0, after = 0;
         var input = new ScriptedInput("go", () => { before = _stdout.ToString().Length; }, "/diff",
             () => { after = _stdout.ToString().Length; }, "/exit");
-        using var repl = CreateRepl(handler, input, hooks: hooks);
+        await using var repl = await CreateReplAsync(handler, input, hooks: hooks);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -359,7 +359,7 @@ public sealed class ReplDiffTests : IDisposable
         var handler = new ScriptedHandler(
             [ToolCall("e1", "Edit", new { file_path = Path.Combine(Project, "a.txt"), old_string = "one", new_string = "ONE" })],
             [Content("done")]);
-        using var first = CreateRepl(handler, new StringReader("edit it\n/exit\n"), stdout: new StringWriter());
+        await using var first = await CreateReplAsync(handler, new StringReader("edit it\n/exit\n"), stdout: new StringWriter());
         Assert.Equal(0, await first.RunAsync());
         Assert.Equal("ONE\ntwo\nthree\n", File.ReadAllText(Path.Combine(Project, "a.txt")));
         return first.Session.SessionId;
@@ -372,7 +372,7 @@ public sealed class ReplDiffTests : IDisposable
         string id = await RunEditingSessionAsync();
 
         // The new session's own baseline already holds the edit; after /resume the original one is used.
-        using var second = CreateRepl(new ScriptedHandler(), new StringReader($"/diff\n/resume {id}\n/diff\n/exit\n"));
+        await using var second = await CreateReplAsync(new ScriptedHandler(), new StringReader($"/diff\n/resume {id}\n/diff\n/exit\n"));
         Assert.Equal(0, await second.RunAsync());
 
         var lines = Lines(_stdout.ToString());
@@ -394,7 +394,7 @@ public sealed class ReplDiffTests : IDisposable
         string laterBlob = TestGit.Run(Project, "hash-object", later).Trim();
 
         // As --resume does: a placeholder REPL (deferRepoMap) adopts the session before the REPL runs.
-        using var placeholder = CreateRepl(new ScriptedHandler(), new StringReader("/diff\n/exit\n"), deferRepoMap: true);
+        await using var placeholder = await CreateReplAsync(new ScriptedHandler(), new StringReader("/diff\n/exit\n"), deferRepoMap: true);
         Assert.False(TestGit.StoreHas(Sessions, laterBlob));
         Assert.True(await placeholder.ResumeAsync(id, profileOverride: null));
         Assert.False(TestGit.StoreHas(Sessions, laterBlob));
@@ -411,7 +411,7 @@ public sealed class ReplDiffTests : IDisposable
     public async Task ResumePlaceholderWithoutAResumeHasNoBaseline()
     {
         InitRepository();
-        using var placeholder = CreateRepl(new ScriptedHandler(), new StringReader("/diff\n/exit\n"), deferRepoMap: true);
+        await using var placeholder = await CreateReplAsync(new ScriptedHandler(), new StringReader("/diff\n/exit\n"), deferRepoMap: true);
         Assert.Equal(0, await placeholder.RunAsync());
         Assert.Contains("No baseline was recorded for this session.", Lines(_stdout.ToString()));
     }
@@ -421,7 +421,7 @@ public sealed class ReplDiffTests : IDisposable
     {
         InitRepository();
         WriteFile("untracked.txt", "u\n");
-        using var repl = CreateRepl(new ScriptedHandler(), new StringReader("/diff\n/exit\n"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new StringReader("/diff\n/exit\n"));
         Assert.Equal(0, await repl.RunAsync());
 
         var lines = Lines(_stdout.ToString());
@@ -435,7 +435,7 @@ public sealed class ReplDiffTests : IDisposable
     {
         WriteFile("a.txt", "a\n");
         var handler = new ScriptedHandler([Content("hello")]);
-        using var repl = CreateRepl(handler, new StringReader("hi\n/diff\n/exit\n"), AgentMode.Ask);
+        await using var repl = await CreateReplAsync(handler, new StringReader("hi\n/diff\n/exit\n"), AgentMode.Ask);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains("Not a git repository.", Lines(_stdout.ToString()));
@@ -455,7 +455,7 @@ public sealed class ReplDiffTests : IDisposable
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
         }
 
-        using var repl = CreateRepl(new ScriptedHandler(), new StringReader($"/resume {id}\n/diff\n/exit\n"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new StringReader($"/resume {id}\n/diff\n/exit\n"));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains("No baseline was recorded for this session.", Lines(_stdout.ToString()));
@@ -470,7 +470,7 @@ public sealed class ReplDiffTests : IDisposable
         var handler = new ScriptedHandler(
             [ToolCall("w1", "Write", new { file_path = Path.Combine(Project, "new.txt"), content = "n\n" })],
             [Content("ok")]);
-        using var repl = CreateRepl(handler, new StringReader("go\n/diff\n/exit\n"));
+        await using var repl = await CreateReplAsync(handler, new StringReader("go\n/diff\n/exit\n"));
         Assert.Equal(0, await repl.RunAsync());
 
         var lines = Lines(_stdout.ToString());
@@ -495,7 +495,7 @@ public sealed class ReplDiffTests : IDisposable
                 WriteFile("a.txt", "changed\n");
             },
             "/diff", "/exit");
-        using var repl = CreateRepl(new ScriptedHandler(), input);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), input);
         Assert.Equal(0, await repl.RunAsync());
 
         string error = Assert.Single(Lines(_stderr.ToString()), line => line.Length > 0);
@@ -510,7 +510,7 @@ public sealed class ReplDiffTests : IDisposable
         WriteFile("crlf.txt", "plain\r\n");
         TestGit.Commit(Project);
         var input = new ScriptedInput(new Action(() => WriteFile("crlf.txt", "plain\r\nesc\u001b[31m rlo\u202e x\r\n")), "/diff", "/exit");
-        using var repl = CreateRepl(new ScriptedHandler(), input);
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), input);
         Assert.Equal(0, await repl.RunAsync());
 
         string stdout = _stdout.ToString();
@@ -533,7 +533,7 @@ public sealed class ReplDiffTests : IDisposable
         var handler = new ScriptedHandler(
             [ToolCall("w1", "Write", new { file_path = Path.Combine(Project, "new.txt"), content = "n\n" })],
             [Content("ok")]);
-        using (var repl = CreateRepl(handler, new StringReader("go\n/diff\n/exit\n")))
+        await using (var repl = await CreateReplAsync(handler, new StringReader("go\n/diff\n/exit\n")))
         {
             Assert.Equal(0, await repl.RunAsync());
         }
@@ -550,7 +550,7 @@ public sealed class ReplDiffTests : IDisposable
     {
         InitRepository();
         WriteFile("a.txt", "changed\n");
-        using var repl = CreateRepl(new ScriptedHandler(), new StringReader(command + "\n/exit\n"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new StringReader(command + "\n/exit\n"));
         Assert.Equal(0, await repl.RunAsync());
 
         var lines = Lines(_stdout.ToString());
@@ -561,7 +561,7 @@ public sealed class ReplDiffTests : IDisposable
     [Fact]
     public async Task HelpListsDiff()
     {
-        using var repl = CreateRepl(new ScriptedHandler(), new StringReader("/help\n/exit\n"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new StringReader("/help\n/exit\n"));
         Assert.Equal(0, await repl.RunAsync());
         Assert.Contains(Lines(_stdout.ToString()), line => line.StartsWith("  /diff ", StringComparison.Ordinal));
     }
@@ -574,7 +574,7 @@ public sealed class ReplDiffTests : IDisposable
         Directory.CreateDirectory(Sessions);
         File.WriteAllText(WorkingTreeSnapshots.ObjectStorePath(Sessions), "in the way");
         var handler = new ScriptedHandler([Content("hello")]);
-        using var repl = CreateRepl(handler, new StringReader("hi\n/diff\n/exit\n"), AgentMode.Ask);
+        await using var repl = await CreateReplAsync(handler, new StringReader("hi\n/diff\n/exit\n"), AgentMode.Ask);
         Assert.Equal(0, await repl.RunAsync());
 
         string warning = Assert.Single(WithoutContextMeter(_stderr.ToString()));
@@ -626,19 +626,19 @@ public sealed class ProgramDiffTests : IDisposable
     }
 
     [Fact]
-    public void DiffAfterResumeStillShowsTheFirstSessionsEdit()
+    public async Task DiffAfterResumeStillShowsTheFirstSessionsEdit()
     {
         string file = Path.Combine(_projectRoot, "a.txt");
         var handler = new ReplDiffTests.ScriptedHandler(
             [ReplDiffTests.ToolCall("e1", "Edit", new { file_path = file, old_string = "one", new_string = "ONE" })],
             [ReplDiffTests.Content("done")]);
-        var first = ProgramHarness.Run(["--mode", "edit"], ["edit it", "/diff", "/exit"],
+        var first = await ProgramHarness.RunAsync(["--mode", "edit"], ["edit it", "/diff", "/exit"],
             profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
         Assert.True(first.ExitCode == 0, first.Stderr);
         Assert.Equal("ONE\n", File.ReadAllText(file));
         Assert.Contains("+ONE", first.Stdout.Split('\n'));
 
-        var resumed = ProgramHarness.Run(["--resume"], ["/diff", "/exit"],
+        var resumed = await ProgramHarness.RunAsync(["--resume"], ["/diff", "/exit"],
             profile => new ChatCompletionsClient(new HttpClient(new ReplDiffTests.ScriptedHandler()), profile),
             stateHome: StateHome);
 
@@ -651,7 +651,7 @@ public sealed class ProgramDiffTests : IDisposable
     }
 
     [Fact]
-    public void DiffRunsNoTextconvDriverAndLeavesRefsReflogsAndObjectsUnchanged()
+    public async Task DiffRunsNoTextconvDriverAndLeavesRefsReflogsAndObjectsUnchanged()
     {
         // A caching textconv driver set in the repository's own config, since the harness hides the user's. The cache
         // commits its notes, so it also needs an identity there: without one, a diff that runs the driver fails instead
@@ -670,7 +670,7 @@ public sealed class ProgramDiffTests : IDisposable
         var handler = new ReplDiffTests.ScriptedHandler(
             [ReplDiffTests.ToolCall("e1", "Edit", new { file_path = file, old_string = "one", new_string = "ONE" })],
             [ReplDiffTests.Content("done")]);
-        var run = ProgramHarness.Run(["--mode", "edit"], ["edit it", "/diff", "/exit"],
+        var run = await ProgramHarness.RunAsync(["--mode", "edit"], ["edit it", "/diff", "/exit"],
             profile => new ChatCompletionsClient(new HttpClient(handler), profile), stateHome: StateHome);
 
         Assert.True(run.ExitCode == 0, run.Stderr);

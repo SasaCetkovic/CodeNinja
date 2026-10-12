@@ -78,7 +78,7 @@ public class SequentialCliMembershipTests
 
     private sealed class MembershipFixture
     {
-        public int Run() => Program.Main(["--version"]);
+        public Task<int> Run() => Program.Main(["--version"]);
     }
 
     private static Type Outer(Type type)

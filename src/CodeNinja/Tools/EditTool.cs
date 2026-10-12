@@ -92,8 +92,10 @@ public static class EditTool
         var body = Utf8Strict.GetBytes(updated);
         var output = hasBom ? [.. Bom, .. body] : body;
 
-        // Not cancellable: a cancel mid-write could leave the file truncated.
-        await File.WriteAllBytesAsync(filePath, output, CancellationToken.None);
+        // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
+        // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and
+        // a Ctrl+C still release the call while a slow write finishes.
+        await Task.Run(() => File.WriteAllBytes(filePath, output), cancellationToken);
 
         var noun = count == 1 ? "replacement" : "replacements";
 

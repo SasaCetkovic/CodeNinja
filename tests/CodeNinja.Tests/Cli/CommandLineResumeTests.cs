@@ -54,9 +54,9 @@ public sealed class CommandLineResumeTests : IDisposable
     }
 
     // TTY stdin and no terminal: the resume path validates, then skips the REPL because stdout is redirected.
-    private (int ExitCode, string Stderr) RunMain(params string[] args)
+    private async Task<(int ExitCode, string Stderr)> RunMainAsync(params string[] args)
     {
-        var result = ProgramHarness.Run(args, stateHome: _stateHome);
+        var result = await ProgramHarness.RunAsync(args, stateHome: _stateHome);
         return (result.ExitCode, result.Stderr);
     }
 
@@ -65,12 +65,12 @@ public sealed class CommandLineResumeTests : IDisposable
     [InlineData(new[] { "--resume" }, true, null, null)]
     [InlineData(new[] { "--resume", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" }, true, "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", null)]
     [InlineData(new[] { "--resume", "--profile", "t" }, true, null, "t")]
-    public void ResumeOption_IsParsedWithZeroOrOneValue(string[] args, bool resume, string? resumeId, string? profileName)
+    public async Task ResumeOption_IsParsedWithZeroOrOneValue(string[] args, bool resume, string? resumeId, string? profileName)
     {
         CliRequest? captured = null;
-        var root = CommandLineBuilder.BuildRootCommand(request => { captured = request; return 7; });
+        var root = CommandLineBuilder.BuildRootCommand((request, _) => { captured = request; return Task.FromResult(7); });
 
-        int exitCode = root.Parse(args).Invoke();
+        int exitCode = await root.Parse(args).InvokeAsync();
 
         Assert.Equal(7, exitCode);
         Assert.NotNull(captured);
@@ -81,45 +81,45 @@ public sealed class CommandLineResumeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_NoSession_Exits2()
+    public async Task Resume_NoSession_Exits2()
     {
-        var (exitCode, stderr) = RunMain("--resume");
+        var (exitCode, stderr) = await RunMainAsync("--resume");
         Assert.Equal(2, exitCode);
         Assert.Contains("no session to resume", stderr);
     }
 
     [Fact]
-    public void Resume_UnknownId_Exits2()
+    public async Task Resume_UnknownId_Exits2()
     {
         string id = Guid.CreateVersion7().ToString();
-        var (exitCode, stderr) = RunMain("--resume", id);
+        var (exitCode, stderr) = await RunMainAsync("--resume", id);
         Assert.Equal(2, exitCode);
         Assert.Contains($"session not found: {id}", stderr);
     }
 
     [Fact]
-    public void Resume_Latest_Succeeds()
+    public async Task Resume_Latest_Succeeds()
     {
         PersistSession();
-        var (exitCode, stderr) = RunMain("--resume");
+        var (exitCode, stderr) = await RunMainAsync("--resume");
         Assert.True(exitCode == 0, stderr);
     }
 
     [Fact]
-    public void Resume_LockedSession_Exits2WithSessionInUse()
+    public async Task Resume_LockedSession_Exits2WithSessionInUse()
     {
         string id = PersistSession();
         var (store, _) = SessionStore.Open(SessionStore.PathFor(SessionFolder, id));
         using (store)
         {
-            var (exitCode, stderr) = RunMain("--resume", id);
+            var (exitCode, stderr) = await RunMainAsync("--resume", id);
             Assert.Equal(2, exitCode);
             Assert.Contains("session in use", stderr);
         }
     }
 
     [Fact]
-    public void Resume_RecordedProfileMissing_Exits2ListingProfiles()
+    public async Task Resume_RecordedProfileMissing_Exits2ListingProfiles()
     {
         string id = Guid.CreateVersion7().ToString();
         using (var store = SessionStore.Create(SessionFolder, id,
@@ -128,14 +128,14 @@ public sealed class CommandLineResumeTests : IDisposable
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
         }
 
-        var (exitCode, stderr) = RunMain("--resume", id);
+        var (exitCode, stderr) = await RunMainAsync("--resume", id);
         Assert.Equal(2, exitCode);
         Assert.Contains("'vanished' not found", stderr);
         Assert.Contains("t", stderr);
     }
 
     [Fact]
-    public void Resume_WithProfileOverride_UsesItAndRecordsProfileEvent()
+    public async Task Resume_WithProfileOverride_UsesItAndRecordsProfileEvent()
     {
         string id = Guid.CreateVersion7().ToString();
         using (var store = SessionStore.Create(SessionFolder, id,
@@ -144,7 +144,7 @@ public sealed class CommandLineResumeTests : IDisposable
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
         }
 
-        var (exitCode, stderr) = RunMain("--resume", id, "--profile", "t");
+        var (exitCode, stderr) = await RunMainAsync("--resume", id, "--profile", "t");
         Assert.True(exitCode == 0, stderr);
 
         var events = File.ReadAllLines(SessionStore.PathFor(SessionFolder, id))

@@ -177,19 +177,19 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Jev: new JevSettings(ApiKey: ""),
         Context: context);
 
-    private Repl CreateRepl(ScriptedHandler handler, ITerminal terminal, Settings? settings = null,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal, Settings? settings = null,
         IHookProcessExecutor? hookExecutor = null, JsonLinesOutput? jsonLines = null)
     {
         settings ??= CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = AgentMode.Edit, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
             JsonLines = jsonLines });
     }
 
-    private Repl CreateRepl(ScriptedHandler handler, TextReader input, Settings? settings = null) =>
-        CreateRepl(handler, new ConsoleTerminal(input, _stdout, _stderr, width: 200), settings);
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, Settings? settings = null) =>
+        await CreateReplAsync(handler, new ConsoleTerminal(input, _stdout, _stderr, width: 200), settings);
 
     private string[] HandoffFiles() =>
         Directory.Exists(Handoffs) ? Directory.GetFiles(Handoffs).Order(StringComparer.Ordinal).ToArray() : [];
@@ -230,7 +230,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     public async Task InteractiveRejection_PrintsTheErrorThenTheOffer_AndHandsNothingOff()
     {
         var handler = new ScriptedHandler(null, [Content("fine")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "again", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "again", "/exit"));
         string id = repl.Session.SessionId;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -250,7 +250,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     public async Task InteractiveOtherRejection_HasNoOffer()
     {
         var handler = new ScriptedHandler(null, [Content("unused")]) { RejectBody = "{\"error\":{\"message\":\"invalid tool schema\"}}" };
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -263,7 +263,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
         var handler = new ScriptedHandler(ReadNotes("c1", 990), [Content("Done."), Usage(995)]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Read notes", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Read notes", "/exit"),
             CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 1, MaxHandoffs: 3)));
         string id = repl.Session.SessionId;
 
@@ -280,7 +280,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     public async Task SlashHandoff_NotesRejectedAsTooLong_SayTheContextIsTooFull()
     {
         var handler = new ScriptedHandler([Content("hello")], null);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "n", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "n", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -296,7 +296,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         // A session to resume later.
         string resumable;
-        using (var first = CreateRepl(new ScriptedHandler([Content("hello")]), new ScriptedInput("hi", "/exit")))
+        await using (var first = await CreateReplAsync(new ScriptedHandler([Content("hello")]), new ScriptedInput("hi", "/exit")))
         {
             Assert.Equal(0, await first.RunAsync());
             resumable = first.Session.SessionId;
@@ -325,7 +325,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
             }
         }
 
-        using var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput($"/resume {resumable}", "/exit"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput($"/resume {resumable}", "/exit"));
         Assert.Equal(0, await repl.RunAsync());
 
         string[] expected =
@@ -350,7 +350,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     public async Task Listing_IsNotRepeatedAfterAFailedResume()
     {
         WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
-        using var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput("/resume no-such-id", "/exit"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput("/resume no-such-id", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -364,7 +364,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         string path = WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
         string appending = Editor("append.sh", "printf 'Checked.\\n' >> \"$1\"");
         Environment.SetEnvironmentVariable("VISUAL", appending);
-        using (var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput("/handoff review 20261005T110000Z-a.md", "/exit")))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput("/handoff review 20261005T110000Z-a.md", "/exit")))
         {
             Assert.Equal(0, await repl.RunAsync());
         }
@@ -374,7 +374,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Assert.StartsWith("Unreviewed handoff: .agents/handoffs/20261005T110000Z-a.md", _stdout.ToString());
 
         _stdout.GetStringBuilder().Clear();
-        using (var again = CreateRepl(new ScriptedHandler(), new ScriptedInput("/exit")))
+        await using (var again = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput("/exit")))
         {
             Assert.Equal(0, await again.RunAsync());
         }
@@ -387,7 +387,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         string a = WriteHandoff("a.md", Unreviewed("a"));
         string b = WriteHandoff("b.md", "---\nsourceSession: s\n---\nbody\n");
         Environment.SetEnvironmentVariable("EDITOR", Editor("true.sh", "exit 0"));
-        using var repl = CreateRepl(new ScriptedHandler(),
+        await using var repl = await CreateReplAsync(new ScriptedHandler(),
             new ScriptedInput("/handoff review .agents/handoffs/a.md", $"/handoff REVIEW {b}", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -403,7 +403,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         string path = WriteHandoff("a.md", Unreviewed("a"));
         string failing = Editor("fail.sh", "printf 'x' >> \"$1\"; exit 2");
-        using var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput("/handoff review a.md",
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput("/handoff review a.md",
             (Action)(() => Environment.SetEnvironmentVariable("EDITOR", failing)), "/handoff review a.md", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -420,7 +420,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         string path = WriteHandoff("plain.md", "just notes\n");
         Environment.SetEnvironmentVariable("EDITOR", Editor("true.sh", "exit 0"));
-        using var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput("/handoff review plain.md", "/exit"));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput("/handoff review plain.md", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -435,7 +435,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         WriteHandoff("a.txt", Unreviewed("a"));
         File.WriteAllText(Path.Combine(Project, "outside.md"), Unreviewed("o"));
         Environment.SetEnvironmentVariable("EDITOR", Editor("touch.sh", "printf 'edited' > \"$1\""));
-        using var repl = CreateRepl(new ScriptedHandler(), new ScriptedInput(
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), new ScriptedInput(
             "/handoff review nope.md", "/handoff review a.txt", "/handoff review outside.md", "/handoff review ../outside.md",
             "/handoff review .agents/handoffs/../../outside.md", "/handoff review", "/handoff review a.md b.md", "/handoff now",
             "/exit"));
@@ -467,7 +467,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var settings = CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50), hooks);
-        using var repl = CreateRepl(handler, new OneShotTerminal(stdout, stderr), settings, executor);
+        await using var repl = await CreateReplAsync(handler, new OneShotTerminal(stdout, stderr), settings, executor);
         string oldId = repl.Session.SessionId;
 
         int exitCode = await repl.RunOneShotAsync("Read notes");
@@ -508,7 +508,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         var stdout = new StringWriter();
         var jsonLines = new JsonLinesOutput(stdout);
         terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
-        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
+        await using var repl = await CreateReplAsync(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
             jsonLines: jsonLines);
         string id = repl.Session.SessionId;
 
@@ -534,7 +534,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         var stdout = new StringWriter();
         var jsonLines = new JsonLinesOutput(stdout);
         var terminal = new OneShotTerminal(stdout, _stderr, jsonLines: jsonLines);
-        using var repl = CreateRepl(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
+        await using var repl = await CreateReplAsync(handler, terminal, CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)),
             jsonLines: jsonLines);
         string id = repl.Session.SessionId;
 
@@ -560,7 +560,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         bool freshFileCreated = false;
         string id;
         string oldPath;
-        using (var repl = CreateRepl(handler, terminal,
+        await using (var repl = await CreateReplAsync(handler, terminal,
             CreateSettings(contextWindow: 1000, new ContextSettings(HandoffPercent: 50)), jsonLines: jsonLines))
         {
             // The fault fires only once the fresh file exists, so its deletion is not trivially true.

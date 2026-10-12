@@ -419,7 +419,7 @@ public sealed class ToolInvoker
             }
 
             var syntaxFeedback = succeeded
-                ? await CheckSyntaxAsync(function, arguments)
+                ? await CheckSyntaxAsync(function, arguments, cancellationToken)
                 : string.Empty;
 
             // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
@@ -507,7 +507,7 @@ public sealed class ToolInvoker
         }
     }
 
-    private async Task<string> CheckSyntaxAsync(AIFunction function, AIFunctionArguments arguments)
+    private async Task<string> CheckSyntaxAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
             ToolFunction.ToolAccess(function) != "write") return string.Empty;
@@ -520,7 +520,7 @@ public sealed class ToolInvoker
         {
             if (!_syntaxChecker.SupportsPath(filePath)) return string.Empty;
             filePath = Path.GetFullPath(filePath);
-            var diagnostics = await _syntaxChecker.CheckAsync(filePath);
+            var diagnostics = await _syntaxChecker.CheckAsync(filePath, cancellationToken);
 
             if (diagnostics.Count == 0) return string.Empty;
 
@@ -532,6 +532,11 @@ public sealed class ToolInvoker
             }
 
             return string.Join('\n', lines);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The turn was cancelled; the call reports that, as for any later step.
+            throw;
         }
         catch (Exception ex)
         {

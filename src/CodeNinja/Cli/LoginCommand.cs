@@ -132,17 +132,25 @@ internal static class LoginCommand
     internal const string UnofficialWarning =
         "warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.";
 
+    /// <summary>The <c>login</c> command's name.</summary>
+    internal const string LoginName = "login";
+
+    /// <summary>The <c>logout</c> command's name.</summary>
+    internal const string LogoutName = "logout";
+
     private const string DeviceFallback = "signing in with a device code instead";
 
-    /// <summary>Builds the <c>login</c> and <c>logout</c> commands.</summary>
+    /// <summary>
+    ///     Builds the <c>login</c> and <c>logout</c> commands. Their actions use the invocation's token only; a Ctrl+C
+    ///     reaches it through System.CommandLine's process-termination handler, which
+    ///     <see cref="CommandLineBuilder.ParseAndInvokeAsync" /> keeps on for these two commands.
+    /// </summary>
     /// <param name="environment">Returns the environment for one run.</param>
-    /// <param name="cancellationToken">The builder's token, linked with each action's own.</param>
-    public static (Command Login, Command Logout) Create(Func<ChatGptLoginEnvironment> environment,
-        CancellationToken cancellationToken)
+    public static (Command Login, Command Logout) Create(Func<ChatGptLoginEnvironment> environment)
     {
         ArgumentNullException.ThrowIfNull(environment);
 
-        var login = new Command("login", "Sign in to use a subscription instead of an API key");
+        var login = new Command(LoginName, "Sign in to use a subscription instead of an API key");
 
         var deviceOption = new Option<bool>("--device")
         {
@@ -150,33 +158,23 @@ internal static class LoginCommand
         };
 
         var chatgpt = new Command("chatgpt", "Sign in with ChatGPT, or reuse a Codex CLI sign-in") { deviceOption };
-        chatgpt.SetAction((parseResult, actionToken) => RunAsync(actionToken, cancellationToken,
-            token => LoginChatGptAsync(parseResult.GetValue(deviceOption), environment(), Console.Error, token)));
+        chatgpt.SetAction((parseResult, cancellationToken) =>
+            LoginChatGptAsync(parseResult.GetValue(deviceOption), environment(), Console.Error, cancellationToken));
 
         login.Add(chatgpt);
 
         var status = new Command("status", "Show which ChatGPT sign-in CodeNinja uses, without contacting the network");
-        status.SetAction((_, actionToken) => RunAsync(actionToken, cancellationToken,
-            _ => Task.FromResult(Status(environment(), Console.Out, Console.Error))));
+        status.SetAction((_, _) => Task.FromResult(Status(environment(), Console.Out, Console.Error)));
 
         login.Add(status);
 
-        var logout = new Command("logout", "Remove a sign-in CodeNinja stored");
+        var logout = new Command(LogoutName, "Remove a sign-in CodeNinja stored");
         var logoutChatgpt = new Command("chatgpt", "Remove CodeNinja's ChatGPT credentials; a Codex CLI sign-in is left as is");
-        logoutChatgpt.SetAction((_, actionToken) => RunAsync(actionToken, cancellationToken,
-            token => LogoutChatGptAsync(environment(), Console.Error, token)));
+        logoutChatgpt.SetAction((_, cancellationToken) => LogoutChatGptAsync(environment(), Console.Error, cancellationToken));
 
         logout.Add(logoutChatgpt);
 
         return (login, logout);
-    }
-
-    private static async Task<int> RunAsync(CancellationToken actionToken, CancellationToken builderToken,
-        Func<CancellationToken, Task<int>> run)
-    {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(actionToken, builderToken);
-
-        return await run(linked.Token);
     }
 
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,

@@ -9,9 +9,12 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    private void McpServersCommand(string input)
+    /// <returns>False: the session goes on.</returns>
+    private async Task<bool> McpServersCommandAsync(string input, CancellationToken cancellationToken)
     {
-        McpCommand.RunInRepl(input[CommandWord(input).Length..], () => ConfigEditor,
-            line => _terminal.WriteLine(line), line => _terminal.WriteError(line));
+        await McpCommand.RunInReplAsync(input[CommandWord(input).Length..], _ => Task.FromResult(ConfigEditor),
+            line => _terminal.WriteLine(line), line => _terminal.WriteError(line), cancellationToken);
+
+        return false;
     }
 }

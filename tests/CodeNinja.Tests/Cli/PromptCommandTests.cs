@@ -77,10 +77,10 @@ public sealed class PromptCommandTests : IDisposable
         File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
     }
 
-    private ProgramHarness.Result Run(params string[] args) => ProgramHarness.Run(args, userRoot: UserRoot);
+    private async Task<ProgramHarness.Result> RunAsync(params string[] args) => await ProgramHarness.RunAsync(args, userRoot: UserRoot);
 
-    private ProgramHarness.Result RunSession(List<string> systemMessages, string[] args, IReadOnlyList<string>? typedLines = null) =>
-        ProgramHarness.Run(args, typedLines, _ => new CapturingClient(systemMessages), userRoot: UserRoot,
+    private async Task<ProgramHarness.Result> RunSessionAsync(List<string> systemMessages, string[] args, IReadOnlyList<string>? typedLines = null) =>
+        await ProgramHarness.RunAsync(args, typedLines, _ => new CapturingClient(systemMessages), userRoot: UserRoot,
             stateHome: StateHome);
 
     private string Script(string name, string body)
@@ -146,12 +146,12 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_FirstStart_SeedsTheShippedPrompts_AndSendsTheShippedDefaultText()
+    public async Task OneShot_FirstStart_SeedsTheShippedPrompts_AndSendsTheShippedDefaultText()
     {
         Assert.False(Directory.Exists(UserPrompts));
         var systemMessages = new List<string>();
 
-        var result = RunSession(systemMessages, ["-p", "hi"]);
+        var result = await RunSessionAsync(systemMessages, ["-p", "hi"]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("ok\n", result.Stdout);
@@ -167,13 +167,13 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_PromptFolderIsARegularFile_WarnsOnce_AndUsesTheBuiltInText()
+    public async Task OneShot_PromptFolderIsARegularFile_WarnsOnce_AndUsesTheBuiltInText()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(UserPrompts)!);
         File.WriteAllText(UserPrompts, "not a folder");
         var systemMessages = new List<string>();
 
-        var result = RunSession(systemMessages, ["-p", "hi"]);
+        var result = await RunSessionAsync(systemMessages, ["-p", "hi"]);
 
         Assert.Equal(0, result.ExitCode);
         var warning = Assert.Single(result.Stderr.Split('\n'), line => line.StartsWith("warning:", StringComparison.Ordinal));
@@ -183,38 +183,38 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_EditedUserCopy_ProjectOverride_AndNewVariant_ReachTheSystemMessage()
+    public async Task OneShot_EditedUserCopy_ProjectOverride_AndNewVariant_ReachTheSystemMessage()
     {
-        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
         File.WriteAllText(Path.Combine(UserPrompts, "default.md"), "\nEDITED USER DEFAULT\n");
         var edited = new List<string>();
-        Assert.Equal(0, RunSession(edited, ["-p", "hi"]).ExitCode);
+        Assert.Equal(0, (await RunSessionAsync(edited, ["-p", "hi"])).ExitCode);
         Assert.StartsWith("EDITED USER DEFAULT\n\n", Assert.Single(edited));
 
         Directory.CreateDirectory(ProjectPrompts);
         File.WriteAllText(Path.Combine(ProjectPrompts, "default.md"), "PROJECT DEFAULT");
         var overridden = new List<string>();
-        Assert.Equal(0, RunSession(overridden, ["-p", "hi"]).ExitCode);
+        Assert.Equal(0, (await RunSessionAsync(overridden, ["-p", "hi"])).ExitCode);
         Assert.StartsWith("PROJECT DEFAULT\n\n", Assert.Single(overridden));
-        Assert.Equal("project", Source(Run("prompt", "list").Stdout, "default"));
+        Assert.Equal("project", Source((await RunAsync("prompt", "list")).Stdout, "default"));
 
         File.WriteAllText(Path.Combine(UserPrompts, "gpt.md"), "GPT PROMPT");
         WriteSettings(promptVariant: "gpt");
         var added = new List<string>();
-        Assert.Equal(0, RunSession(added, ["-p", "hi"]).ExitCode);
+        Assert.Equal(0, (await RunSessionAsync(added, ["-p", "hi"])).ExitCode);
         Assert.StartsWith("GPT PROMPT\n\n", Assert.Single(added));
     }
 
     [Fact]
-    public void OneShotResume_AfterTheUserCopyIsEdited_SendsTheEditedText_AndReportsTheVariantChange()
+    public async Task OneShotResume_AfterTheUserCopyIsEdited_SendsTheEditedText_AndReportsTheVariantChange()
     {
         var first = new List<string>();
-        Assert.Equal(0, RunSession(first, ["-p", "hi"]).ExitCode);
+        Assert.Equal(0, (await RunSessionAsync(first, ["-p", "hi"])).ExitCode);
         Assert.StartsWith(PromptVariants.GetVariant("default").Trim() + "\n\n", Assert.Single(first));
         File.WriteAllText(Path.Combine(UserPrompts, "default.md"), "EDITED BEFORE RESUME\n");
 
         var resumed = new List<string>();
-        var result = RunSession(resumed, ["--resume", "-p", "again"]);
+        var result = await RunSessionAsync(resumed, ["--resume", "-p", "again"]);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("prefix changed: variant (first request won't hit the cache)", result.Stderr);
@@ -222,15 +222,15 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void UnknownVariantAtStartup_Exits2_WithOneLabelledLine_BeforeAnyMcpServerStarts()
+    public async Task UnknownVariantAtStartup_Exits2_WithOneLabelledLine_BeforeAnyMcpServerStarts()
     {
         string marker = Path.Combine(_root, "mcp-started");
         WriteSettings(promptVariant: "nosuch", marker: marker);
         var systemMessages = new List<string>();
 
-        var oneShot = RunSession(systemMessages, ["-p", "hi"]);
-        var interactive = RunSession(systemMessages, [], typedLines: ["hi"]);
-        var explicitProfile = RunSession(systemMessages, ["-p", "hi", "--profile", "mock"]);
+        var oneShot = await RunSessionAsync(systemMessages, ["-p", "hi"]);
+        var interactive = await RunSessionAsync(systemMessages, [], typedLines: ["hi"]);
+        var explicitProfile = await RunSessionAsync(systemMessages, ["-p", "hi", "--profile", "mock"]);
 
         foreach (var result in new[] { oneShot, interactive, explicitProfile })
         {
@@ -247,23 +247,23 @@ public sealed class PromptCommandTests : IDisposable
         // A path-like variant is unknown too, and reads no file outside the prompt folders.
         File.WriteAllText(Path.Combine(UserPrompts, "..", "x.md"), "OUTSIDE");
         WriteSettings(promptVariant: "../x");
-        var outside = RunSession(systemMessages, ["-p", "hi"]);
+        var outside = await RunSessionAsync(systemMessages, ["-p", "hi"]);
         Assert.Equal(2, outside.ExitCode);
         Assert.Contains("Unknown prompt variant '../x'", outside.Stderr);
 
         // Control: with a known variant the same settings do start the MCP server.
         WriteSettings(promptVariant: "glm", marker: marker);
-        Assert.Equal(0, RunSession(systemMessages, ["-p", "hi"]).ExitCode);
+        Assert.Equal(0, (await RunSessionAsync(systemMessages, ["-p", "hi"])).ExitCode);
         Assert.True(File.Exists(marker));
     }
 
     [Fact]
-    public void UnknownVariantAtStartup_WithControlCharacters_PrintsTheLabelledName()
+    public async Task UnknownVariantAtStartup_WithControlCharacters_PrintsTheLabelledName()
     {
         WriteSettings(promptVariant: "x\u001b]0;t\u0007\u202e");
         var systemMessages = new List<string>();
 
-        var result = RunSession(systemMessages, ["-p", "hi"]);
+        var result = await RunSessionAsync(systemMessages, ["-p", "hi"]);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Unknown prompt variant 'x_]0;t__': no x_]0;t__.md in {ProjectPrompts} or {UserPrompts}, and no shipped " +
@@ -274,12 +274,12 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_PromptFolderIsARegularFile_ShowsBuiltInMissingRows_AndWarnsOnStderr()
+    public async Task List_PromptFolderIsARegularFile_ShowsBuiltInMissingRows_AndWarnsOnStderr()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(UserPrompts)!);
         File.WriteAllText(UserPrompts, "not a folder");
 
-        var result = Run("prompt", "list");
+        var result = await RunAsync("prompt", "list");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(
@@ -296,7 +296,7 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_UnreadableProjectFolder_WarnsOnStderr_AndExits0()
+    public async Task List_UnreadableProjectFolder_WarnsOnStderr_AndExits0()
     {
         if (OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(ProjectPrompts);
@@ -306,7 +306,7 @@ public sealed class PromptCommandTests : IDisposable
         {
             if (PermissionsIgnored(ProjectPrompts)) return;
 
-            var result = Run("prompt", "list");
+            var result = await RunAsync("prompt", "list");
 
             Assert.Equal(0, result.ExitCode);
             Assert.Contains($"warning: cannot read prompt folder '{ProjectPrompts}': ", result.Stderr);
@@ -320,21 +320,21 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void UnreadableUserCopy_ShowAndEditProject_Exit1()
+    public async Task UnreadableUserCopy_ShowAndEditProject_Exit1()
     {
         if (OperatingSystem.IsWindows()) return;
         Environment.SetEnvironmentVariable("EDITOR", "true");
-        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
         string glm = Path.Combine(UserPrompts, "glm.md");
         File.SetUnixFileMode(glm, UnixFileMode.None);
         if (PermissionsIgnored(glm)) return;
 
-        var show = Run("prompt", "show", "glm");
+        var show = await RunAsync("prompt", "show", "glm");
         Assert.Equal(1, show.ExitCode);
         Assert.StartsWith($"cannot read prompt '{glm}': ", show.Stderr);
         Assert.Empty(show.RawStdout);
 
-        var edit = Run("prompt", "edit", "glm", "--project");
+        var edit = await RunAsync("prompt", "edit", "glm", "--project");
         Assert.Equal(1, edit.ExitCode);
         Assert.StartsWith($"cannot read prompt '{glm}': ", edit.Stderr);
         Assert.False(File.Exists(Path.Combine(ProjectPrompts, "glm.md")));
@@ -359,11 +359,11 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void ProjectPromptFolderWithoutExecutePermission_IsAnAccessError_NotASilentFallThrough()
+    public async Task ProjectPromptFolderWithoutExecutePermission_IsAnAccessError_NotASilentFallThrough()
     {
         if (OperatingSystem.IsWindows()) return;
         Environment.SetEnvironmentVariable("EDITOR", "true");
-        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
         Directory.CreateDirectory(ProjectPrompts);
         string glm = Path.Combine(ProjectPrompts, "glm.md");
         File.WriteAllText(glm, "PROJECT GLM");
@@ -373,7 +373,7 @@ public sealed class PromptCommandTests : IDisposable
             if (SearchPermissionIgnored(ProjectPrompts)) return;
             string denied = $"cannot read prompt '{glm}': ";
 
-            var show = Run("prompt", "show", "glm");
+            var show = await RunAsync("prompt", "show", "glm");
             Assert.Equal(1, show.ExitCode);
             Assert.StartsWith(denied, show.Stderr);
             Assert.Single(show.Stderr.Split('\n'), line => line.Length > 0);
@@ -381,7 +381,7 @@ public sealed class PromptCommandTests : IDisposable
             Assert.Equal("", show.Stdout);
 
             // list still lists, and reports each path it cannot inspect once.
-            var list = Run("prompt", "list");
+            var list = await RunAsync("prompt", "list");
             Assert.Equal(0, list.ExitCode);
             string[] warnings = list.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
             Assert.Equal(Shipped.Select(n => $"warning: cannot read prompt '{Path.Combine(ProjectPrompts, n + ".md")}': "),
@@ -389,18 +389,18 @@ public sealed class PromptCommandTests : IDisposable
             Assert.Equal("user", Source(list.Stdout, "glm"));
             Assert.Equal("unedited", UserCopy(list.Stdout, "glm"));
 
-            var editProject = Run("prompt", "edit", "glm", "--project");
+            var editProject = await RunAsync("prompt", "edit", "glm", "--project");
             Assert.Equal(1, editProject.ExitCode);
             Assert.StartsWith(denied, editProject.Stderr);
 
             // The user copy is edited and reset as usual; the override note gives way to the warning.
-            var edit = Run("prompt", "edit", "glm");
+            var edit = await RunAsync("prompt", "edit", "glm");
             Assert.Equal(0, edit.ExitCode);
             Assert.StartsWith("warning: " + denied, edit.Stderr);
             Assert.Single(edit.Stderr.Split('\n'), line => line.Length > 0);
 
             File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "EDITED");
-            var reset = Run("prompt", "reset", "glm");
+            var reset = await RunAsync("prompt", "reset", "glm");
             Assert.Equal(0, reset.ExitCode);
             Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(Path.Combine(UserPrompts, "glm.md")));
             string[] resetLines = reset.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
@@ -411,7 +411,7 @@ public sealed class PromptCommandTests : IDisposable
             // A session does not start on the user copy or the built-in text: exit 2, and no request is sent.
             WriteSettings(promptVariant: "glm");
             var systemMessages = new List<string>();
-            var oneShot = RunSession(systemMessages, ["-p", "hi"]);
+            var oneShot = await RunSessionAsync(systemMessages, ["-p", "hi"]);
             Assert.Equal(2, oneShot.ExitCode);
             Assert.StartsWith(denied, Assert.Single(oneShot.Stderr.Split('\n'), line => line.Contains("cannot read prompt", StringComparison.Ordinal)));
             Assert.Equal("", oneShot.Stdout);
@@ -432,14 +432,14 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void Reset_AManifestThatCannotBeWritten_Exits1_SayingTheCopyWasWritten_AndTheNextStartRecordsIt()
+    public async Task Reset_AManifestThatCannotBeWritten_Exits1_SayingTheCopyWasWritten_AndTheNextStartRecordsIt()
     {
         string manifest = Path.Combine(UserPrompts, PromptLibrary.ManifestFileName);
         string glm = Path.Combine(UserPrompts, "glm.md");
         Directory.CreateDirectory(manifest);
         File.WriteAllText(glm, "MY OWN GLM");
 
-        var reset = Run("prompt", "reset", "glm");
+        var reset = await RunAsync("prompt", "reset", "glm");
 
         Assert.Equal(1, reset.ExitCode);
         string[] lines = reset.Stderr.Split('\n').Where(line => line.Length > 0).ToArray();
@@ -453,7 +453,7 @@ public sealed class PromptCommandTests : IDisposable
         Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(glm));
 
         Directory.Delete(manifest);
-        var list = Run("prompt", "list");
+        var list = await RunAsync("prompt", "list");
 
         Assert.Equal(0, list.ExitCode);
         Assert.Equal("", list.Stderr);
@@ -463,11 +463,11 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void List_Edit_Reset_ShowUneditedThenEditedThenUnedited_AndEveryCommandExits0()
+    public async Task List_Edit_Reset_ShowUneditedThenEditedThenUnedited_AndEveryCommandExits0()
     {
         Environment.SetEnvironmentVariable("VISUAL", Script("append.sh", "printf 'APPENDED LINE\\n' >> \"$1\""));
 
-        var before = Run("prompt", "list");
+        var before = await RunAsync("prompt", "list");
         Assert.Equal(0, before.ExitCode);
         Assert.Equal(
             "NAME      SOURCE  USER COPY\n" +
@@ -480,30 +480,30 @@ public sealed class PromptCommandTests : IDisposable
             "qwen      user    unedited\n",
             before.Stdout);
 
-        var edit = Run("prompt", "edit", "glm");
+        var edit = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(0, edit.ExitCode);
         Assert.EndsWith("APPENDED LINE\n", File.ReadAllText(Path.Combine(UserPrompts, "glm.md")));
         Assert.DoesNotContain("note:", edit.Stderr);
 
-        var edited = Run("prompt", "list");
+        var edited = await RunAsync("prompt", "list");
         Assert.Equal(0, edited.ExitCode);
         Assert.Equal("edited", UserCopy(edited.Stdout, "glm"));
         Assert.Equal("unedited", UserCopy(edited.Stdout, "kimi"));
 
-        var reset = Run("prompt", "reset", "glm");
+        var reset = await RunAsync("prompt", "reset", "glm");
         Assert.Equal(0, reset.ExitCode);
         Assert.Equal(ShippedBytes("glm"), File.ReadAllBytes(Path.Combine(UserPrompts, "glm.md")));
         Assert.Equal($"reset '{Path.Combine(UserPrompts, "glm.md")}' to the shipped glm prompt\n", reset.Stderr);
 
-        var after = Run("prompt", "list");
+        var after = await RunAsync("prompt", "list");
         Assert.Equal(0, after.ExitCode);
         Assert.Equal("unedited", UserCopy(after.Stdout, "glm"));
     }
 
     [Fact]
-    public void List_ShowsAddedAndDefaultChangedCopies_AndProjectOnlyPrompts()
+    public async Task List_ShowsAddedAndDefaultChangedCopies_AndProjectOnlyPrompts()
     {
-        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
         File.WriteAllText(Path.Combine(UserPrompts, "gpt.md"), "GPT");
         File.WriteAllText(Path.Combine(UserPrompts, "kimi.md"), "MY KIMI");
         string manifestPath = Path.Combine(UserPrompts, PromptLibrary.ManifestFileName);
@@ -515,7 +515,7 @@ public sealed class PromptCommandTests : IDisposable
         File.Delete(Path.Combine(UserPrompts, "qwen.md"));
         File.WriteAllText(Path.Combine(UserPrompts, "qwen.md.bak"), "NOT A PROMPT");
 
-        var list = Run("prompt", "list");
+        var list = await RunAsync("prompt", "list");
 
         Assert.Equal(0, list.ExitCode);
         Assert.Equal(
@@ -533,36 +533,36 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void Show_WritesTheEffectiveBytesUnchanged_WithNoLabelling()
+    public async Task Show_WritesTheEffectiveBytesUnchanged_WithNoLabelling()
     {
         byte[] userBytes = [.. Encoding.UTF8.Preamble, .. Encoding.UTF8.GetBytes("USER GLM\u001b[31m\nno final newline")];
         Directory.CreateDirectory(UserPrompts);
         File.WriteAllBytes(Path.Combine(UserPrompts, "glm.md"), userBytes);
 
-        var user = Run("prompt", "show", "GLM");
+        var user = await RunAsync("prompt", "show", "GLM");
         Assert.Equal(0, user.ExitCode);
         Assert.Equal(userBytes, user.RawStdout);
         Assert.Equal("", user.Stdout);
         Assert.Equal("", user.Stderr);
 
-        var shipped = Run("prompt", "show", "kimi");
+        var shipped = await RunAsync("prompt", "show", "kimi");
         Assert.Equal(ShippedBytes("kimi"), shipped.RawStdout);
 
         Directory.CreateDirectory(ProjectPrompts);
         File.WriteAllText(Path.Combine(ProjectPrompts, "glm.md"), "PROJECT GLM");
-        Assert.Equal("PROJECT GLM"u8.ToArray(), Run("prompt", "show", "glm").RawStdout);
+        Assert.Equal("PROJECT GLM"u8.ToArray(), (await RunAsync("prompt", "show", "glm")).RawStdout);
     }
 
     [Theory]
     [InlineData("nosuch")]
     [InlineData("../x")]
     [InlineData(" ")]
-    public void Show_UnknownOrInvalidName_Exits2_AndReadsNoFile(string name)
+    public async Task Show_UnknownOrInvalidName_Exits2_AndReadsNoFile(string name)
     {
         Directory.CreateDirectory(UserPrompts);
         File.WriteAllText(Path.Combine(UserPrompts, "..", "x.md"), "OUTSIDE");
 
-        var result = Run("prompt", "show", name);
+        var result = await RunAsync("prompt", "show", name);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Empty(result.RawStdout);
@@ -570,26 +570,26 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void Edit_WithoutAnEditor_Exits2_AndAFailingEditorExits1()
+    public async Task Edit_WithoutAnEditor_Exits2_AndAFailingEditorExits1()
     {
-        var none = Run("prompt", "edit", "glm");
+        var none = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(2, none.ExitCode);
         Assert.Equal("set $VISUAL or $EDITOR to edit prompts\n", none.Stderr);
 
         Environment.SetEnvironmentVariable("VISUAL", "  ");
         Environment.SetEnvironmentVariable("EDITOR", Script("fail.sh", "exit 3"));
-        var failed = Run("prompt", "edit", "glm");
+        var failed = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(1, failed.ExitCode);
         Assert.Equal($"editor '{Path.Combine(_root, "fail.sh")}' exited with code 3\n", failed.Stderr);
 
         Environment.SetEnvironmentVariable("EDITOR", Path.Combine(_root, "no-such-editor"));
-        var missing = Run("prompt", "edit", "glm");
+        var missing = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(1, missing.ExitCode);
         Assert.Contains("exited with code 127", missing.Stderr);
     }
 
     [Fact]
-    public void Edit_AnEditorThatCannotStart_Exits1_WithOneLine()
+    public async Task Edit_AnEditorThatCannotStart_Exits1_WithOneLine()
     {
         string editor = Script("never-runs.sh", "exit 0");
         Environment.SetEnvironmentVariable("VISUAL", editor);
@@ -598,7 +598,7 @@ public sealed class PromptCommandTests : IDisposable
         ProgramHarness.Result result;
         try
         {
-            result = Run("prompt", "edit", "glm");
+            result = await RunAsync("prompt", "edit", "glm");
         }
         finally
         {
@@ -611,59 +611,59 @@ public sealed class PromptCommandTests : IDisposable
     }
 
     [Fact]
-    public void Edit_PassesThePathAsOneArgument_AndANewNameStartsEmpty()
+    public async Task Edit_PassesThePathAsOneArgument_AndANewNameStartsEmpty()
     {
         string argumentsFile = Path.Combine(_root, "arguments.txt");
         Environment.SetEnvironmentVariable("VISUAL", Script("record.sh", $"printf '%s\\n' \"$#\" \"$@\" > '{argumentsFile}'") + " --wait");
 
-        var result = Run("prompt", "edit", "brand-new");
+        var result = await RunAsync("prompt", "edit", "brand-new");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal(["2", "--wait", Path.Combine(UserPrompts, "brand-new.md")], File.ReadAllLines(argumentsFile));
         Assert.Empty(File.ReadAllBytes(Path.Combine(UserPrompts, "brand-new.md")));
-        Assert.Equal("added", UserCopy(Run("prompt", "list").Stdout, "brand-new"));
+        Assert.Equal("added", UserCopy((await RunAsync("prompt", "list")).Stdout, "brand-new"));
     }
 
     [Fact]
-    public void EditProject_CreatesTheProjectCopyFromTheEffectiveText_AndEditingTheUserCopyNotesTheOverride()
+    public async Task EditProject_CreatesTheProjectCopyFromTheEffectiveText_AndEditingTheUserCopyNotesTheOverride()
     {
         Environment.SetEnvironmentVariable("EDITOR", "true");
-        Assert.Equal(0, Run("prompt", "list").ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
         File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "USER GLM\n");
 
-        var project = Run("prompt", "edit", "glm", "--project");
+        var project = await RunAsync("prompt", "edit", "glm", "--project");
 
         Assert.Equal(0, project.ExitCode);
         Assert.Equal("USER GLM\n", File.ReadAllText(Path.Combine(ProjectPrompts, "glm.md")));
         Assert.DoesNotContain("note:", project.Stderr);
-        Assert.Equal("project", Source(Run("prompt", "list").Stdout, "glm"));
+        Assert.Equal("project", Source((await RunAsync("prompt", "list")).Stdout, "glm"));
 
-        var user = Run("prompt", "edit", "glm");
+        var user = await RunAsync("prompt", "edit", "glm");
         Assert.Equal(0, user.ExitCode);
         Assert.Equal($"note: {Path.Combine(ProjectPrompts, "glm.md")} overrides this prompt in this project\n", user.Stderr);
 
-        var reset = Run("prompt", "reset", "glm");
+        var reset = await RunAsync("prompt", "reset", "glm");
         Assert.Equal(0, reset.ExitCode);
         Assert.Contains($"note: {Path.Combine(ProjectPrompts, "glm.md")} overrides this prompt in this project", reset.Stderr);
         Assert.Equal("USER GLM\n", File.ReadAllText(Path.Combine(ProjectPrompts, "glm.md")));
     }
 
     [Fact]
-    public void Reset_ANameThatIsNotShipped_Exits2()
+    public async Task Reset_ANameThatIsNotShipped_Exits2()
     {
-        var result = Run("prompt", "reset", "gpt");
+        var result = await RunAsync("prompt", "reset", "gpt");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Equal("'gpt' is not a shipped prompt; shipped: claude, deepseek, default, glm, kimi, openai, qwen\n", result.Stderr);
     }
 
     [Fact]
-    public void Reset_AFolderThatCannotBeWritten_Exits1()
+    public async Task Reset_AFolderThatCannotBeWritten_Exits1()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(UserPrompts)!);
         File.WriteAllText(UserPrompts, "not a folder");
 
-        var result = Run("prompt", "reset", "glm");
+        var result = await RunAsync("prompt", "reset", "glm");
 
         Assert.Equal(1, result.ExitCode);
         Assert.Contains($"cannot write prompt folder '{UserPrompts}'", result.Stderr.Split('\n').Last(l => l.Length > 0));
@@ -679,11 +679,11 @@ public sealed class PromptCommandTests : IDisposable
     [InlineData("prompt", "edit", "../x")]
     [InlineData("prompt", "edit", "a/b")]
     [InlineData("prompt", "reset", "../x")]
-    public void UsageErrors_Exit2(params string[] args)
+    public async Task UsageErrors_Exit2(params string[] args)
     {
         Environment.SetEnvironmentVariable("EDITOR", "true");
 
-        var result = Run(args);
+        var result = await RunAsync(args);
 
         Assert.Equal(2, result.ExitCode);
         Assert.NotEqual("", result.Stderr);
@@ -697,9 +697,9 @@ public sealed class PromptCommandTests : IDisposable
     [InlineData("--version")]
     [InlineData("profiles")]
     [InlineData("--list-profiles")]
-    public void HelpVersionAndProfileListing_DoNotSeed(params string[] args)
+    public async Task HelpVersionAndProfileListing_DoNotSeed(params string[] args)
     {
-        Assert.Equal(0, Run(args).ExitCode);
+        Assert.Equal(0, (await RunAsync(args)).ExitCode);
         Assert.False(Directory.Exists(UserPrompts));
     }
 }

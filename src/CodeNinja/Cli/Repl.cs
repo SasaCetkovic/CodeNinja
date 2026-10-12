@@ -21,10 +21,17 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     Interactive REPL loop for CodeNinja sessions (FR1, AC).
 ///     Supports streaming answers, reasoning visibility toggle, profile switching, session resume,
-///     help, and session exit. Each session is persisted to its JSONL file (AD-14); disposing the REPL
-///     releases the file lock.
+///     help, and session exit. Each session is persisted to its JSONL file (AD-14).
 /// </summary>
-public partial class Repl : IDisposable, IAsyncDisposable
+/// <remarks>
+///     A REPL is built only by <see cref="CreateAsync" />, which connects the MCP servers, builds the repository map and
+///     captures the <c>/diff</c> baseline without blocking. It owns a session-lifetime token, linked to the token
+///     <see cref="CreateAsync" /> was given: the background startup load and the line editor's file listing run under it.
+///     Ending the session (Ctrl+D or end of input, <c>/exit</c>, Ctrl+C on an empty line) unwinds the caller's
+///     <c>await using</c>: <see cref="DisposeAsync" /> cancels that token, waits for the background load, and then releases
+///     the provider client, the session file lock, owned MCP connections and the diagnostics log.
+/// </remarks>
+public partial class Repl : IAsyncDisposable
 {
     /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
     public const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
@@ -51,9 +58,12 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private readonly AITool _invalidToolCall;
     private readonly JevDecisions _jevDecisions;
 
+    // The session lifetime: linked to CreateAsync's token and cancelled when disposal begins (BeginDispose). The background
+    // load and the line editor's file listing run under it.
+    private readonly CancellationTokenSource _lifetime;
+
     // The background startup load: the deferred parts built off the critical path, adopted under _loadLock exactly once.
-    // Null when the REPL started synchronously or as a resume placeholder.
-    private readonly CancellationTokenSource? _loadCts;
+    // Null unless the REPL was created with a background load.
     private readonly Lock _loadLock = new();
     private readonly Task? _loadTask;
     private readonly int _maxRepairs;
@@ -119,22 +129,19 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private SessionStore _store;
 
     /// <summary>
-    ///     Builds a REPL synchronously. This constructor is a test seam: it blocks on the MCP connections, the repository
-    ///     map and the <c>/diff</c> baseline (sync-over-async), which is harmless where no synchronization context waits on
-    ///     it. Production code uses <see cref="CreateAsync" />, which connects and builds them without blocking.
+    ///     Composes the REPL from what <see cref="CreateAsync" /> prepared; it never blocks. Only <see cref="CreateAsync" />
+    ///     calls it.
     /// </summary>
-    /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
-    /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
-    public Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null, CancellationToken cancellationToken = default)
-        : this(projectRoot, settings, initialProfile, terminal, options ?? ReplOptions.Default, cancellationToken, null)
-    {
-    }
-
-    /// <param name="startup">
-    ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure and
-    ///     whether the REPL owns the connections; null for the synchronous constructor.
+    /// <param name="options">
+    ///     The optional parts, with <see cref="ReplOptions.McpConnections" /> connected, and <see cref="ReplOptions.RepoMap" />
+    ///     built unless the start defers the map or loads it in the background.
     /// </param>
-    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup? startup)
+    /// <param name="cancellationToken"><see cref="CreateAsync" />'s token, which the session-lifetime token is linked to.</param>
+    /// <param name="startup">
+    ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure,
+    ///     whether the REPL owns the connections and the <c>/diff</c> baseline.
+    /// </param>
+    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup startup)
     {
         var clientFactory = options.ClientFactory;
         var sessionClientFactory = options.SessionClientFactory;
@@ -145,7 +152,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var deferRepoMap = options.DeferRepoMap;
         var backgroundLoad = options.BackgroundLoad;
         var repoMap = options.RepoMap;
-        var repoMapFailure = startup?.RepoMapFailure;
+        var repoMapFailure = startup.RepoMapFailure;
 
         if (clientFactory != null && sessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
 
@@ -160,7 +167,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _hookExecutor = options.HookExecutor;
         _customHookRunner = options.HookRunner;
         _earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
-        _mcpDiagnostics = startup?.McpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
+        _mcpDiagnostics = startup.McpDiagnostics;
 
         // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12, hook.askBrake FR7) log through the
         // router, which buffers until a session log binds.
@@ -194,10 +201,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
                                  chatGptSignIn: ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
 
         _sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
-        _ownsMcpConnections = startup?.OwnsMcpConnections ?? mcpConnections == null;
-
-        _mcpConnections = mcpConnections ?? McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
-            _terminal.WriteError, _mcpDiagnostics, cancellationToken).GetAwaiter().GetResult();
+        _ownsMcpConnections = startup.OwnsMcpConnections;
+        _mcpConnections = mcpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
+        _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
         var placeholders = deferRepoMap || backgroundLoad;
@@ -229,9 +235,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _repoMapFactory = options.RepoMapFactory ?? BuildRepoMapAsync;
 
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
-            var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
-                : placeholders ? (RepoMapSnapshot.Empty, null)
-                : BuildRepoMapOrFallbackAsync(cancellationToken).GetAwaiter().GetResult();
+            // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.
+            var snapshot = repoMap ?? RepoMapSnapshot.Empty;
 
             // DW-96/DW-187: startup skill warnings stay off the terminal; they are buffered with the startup agent
             // warnings, so they drain into the new session log when _mcpDiagnostics binds.
@@ -242,9 +247,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
 
-            // FR22: a new session's /diff baseline; a resume placeholder adopts the resumed session's instead, and a
-            // background start supplies it on adoption, before the file exists.
-            var baselineTree = placeholders ? null : CaptureBaseline(cancellationToken);
+            // FR22: a new session's /diff baseline, captured by CreateAsync; a resume placeholder adopts the resumed
+            // session's instead, and a background start supplies it on adoption, before the file exists.
+            var baselineTree = placeholders ? null : startup.BaselineTree;
 
             // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
             var sessionId = Guid.CreateVersion7().ToString();
@@ -262,7 +267,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             {
                 console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
                     p => SignInProblem(p) is null, _sessionFolder, () => Session?.SessionId, _sensitiveFiles,
-                    effectiveSettings: ConfigSuggestionSettings);
+                    effectiveSettings: ConfigSuggestionSettings, lifetime: _lifetime.Token);
 
                 console.Rotate = RotatePrompt;
                 console.Editor = EditText;
@@ -274,7 +279,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             ToolInvoker = bound.ToolInvoker;
             Client = bound.Client;
             _provider = bound.Provider;
-            if (failure is not null) WriteRepoMapFailure(_diagnostics, failure);
+            if (repoMapFailure is not null) WriteRepoMapFailure(_diagnostics, repoMapFailure);
 
             // A background start is a normal new session: its MCP diagnostics bind now, and the startup warnings
             // discovered later go straight to this log. Only a resume placeholder waits for the adopted session.
@@ -282,13 +287,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             if (backgroundLoad)
             {
-                _loadCts = new CancellationTokenSource();
-                var loadToken = _loadCts.Token;
+                var loadToken = _lifetime.Token;
                 _loadTask = Task.Run(() => LoadInBackgroundAsync(loadToken), loadToken);
             }
         }
         catch
         {
+            // CreateAsync releases the MCP connections it made.
             try
             {
                 _provider?.Dispose();
@@ -301,15 +306,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 }
                 finally
                 {
-                    if (mcpConnections == null)
-                        try
-                        {
-                            (cancellationToken.IsCancellationRequested ? _mcpConnections.AbortAsync() : _mcpConnections.DisposeAsync())
-                                .AsTask().GetAwaiter().GetResult();
-                        }
-                        catch
-                        {
-                        }
+                    _lifetime.Dispose();
                 }
             }
 
@@ -372,30 +369,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary>The one-shot event stream with <c>--output-format jsonl</c>; null in text mode and in the REPL.</summary>
     private JsonLinesOutput? JsonLines { get; }
 
+    /// <summary>
+    ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
+    ///     waits for a background load (it never faults; a cancelled one is observed here, so no exception goes unobserved),
+    ///     then disposes the provider client, the session store (releasing the file lock), owned MCP connections and the
+    ///     diagnostics log.
+    /// </summary>
     public async ValueTask DisposeAsync()
-    {
-        await DisposeCoreAsync(true);
-    }
-
-    /// <summary>
-    ///     Disposes the current provider client, then the session store (releasing the file lock).
-    /// </summary>
-    public void Dispose()
-    {
-        // Only the background load and the owned MCP connections can make this wait, as they always did here.
-        DisposeCoreAsync(false).AsTask().GetAwaiter().GetResult();
-    }
-
-    /// <summary>
-    ///     The one disposal body: waits for a background load (it never faults; a cancelled one is observed here, so no
-    ///     exception goes unobserved), then disposes the provider client (asynchronously when <paramref name="asynchronous" />
-    ///     and it can), the session store, owned MCP connections and the diagnostics log.
-    /// </summary>
-    private async ValueTask DisposeCoreAsync(bool asynchronous)
     {
         if (!BeginDispose()) return;
         if (_loadTask is not null)
-        {
             try
             {
                 await _loadTask;
@@ -404,12 +387,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
             {
             }
 
-            _loadCts!.Dispose();
-        }
+        _lifetime.Dispose();
 
         try
         {
-            if (asynchronous && _provider is IAsyncDisposable asyncProvider)
+            if (_provider is IAsyncDisposable asyncProvider)
                 await asyncProvider.DisposeAsync();
             else
                 _provider.Dispose();
@@ -494,11 +476,17 @@ public partial class Repl : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    ///     Asynchronously creates and initializes a <see cref="Repl" /> instance, establishing MCP connections
-    ///     and composing tools without synchronous constructor blocking (DW-65). <paramref name="options" /> are as for the
-    ///     constructor: for example, null <see cref="ReplOptions.Prompts" /> means the shipped prompt text only.
+    ///     Creates a <see cref="Repl" />, the only way to build one: connects the MCP servers (unless
+    ///     <see cref="ReplOptions.McpConnections" /> are given), builds the repository map and captures the new session's
+    ///     <c>/diff</c> baseline (unless the start defers the map or loads it in the background), all without blocking
+    ///     (DW-65), then composes the tools and the session. For example, null <see cref="ReplOptions.Prompts" /> means the
+    ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>.
     /// </summary>
     /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
+    /// <param name="cancellationToken">
+    ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
+    ///     background load and the file listing.
+    /// </param>
     public static async Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal,
         ReplOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -530,6 +518,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             ownsConnections = true;
         }
 
+        Repl repl;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -549,9 +538,18 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            return new Repl(projectRoot, settings, initialProfile, terminal,
+            // FR22: a new session's /diff baseline, before anything can create its file. A deferred start has none yet: a
+            // resume adopts the resumed session's, and a background load captures it before adoption.
+            var baselineTree = options.DeferRepoMap || options.BackgroundLoad
+                ? null
+                : await CaptureBaselineAsync(projectRoot, options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot),
+                    terminal, cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            repl = new Repl(projectRoot, settings, initialProfile, terminal,
                 options with { RepoMap = snapshot, DiagnosticsBuffer = earlyDiagnostics, McpConnections = connections },
-                cancellationToken, new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections));
+                cancellationToken, new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections, baselineTree));
         }
         catch (Exception ex)
         {
@@ -569,6 +567,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             throw;
         }
+
+        // Cancelled while the REPL was being composed: its lifetime is over before it began, so it is no session to run.
+        if (!cancellationToken.IsCancellationRequested) return repl;
+        await repl.DisposeAsync();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return repl;
     }
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
@@ -1278,21 +1283,22 @@ public partial class Repl : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    ///     Snapshots the working tree as the new session's <c>/diff</c> baseline (FR22) and returns its tree id; null outside
+    ///     Snapshots the working tree as a new session's <c>/diff</c> baseline (FR22) and returns its tree id; null outside
     ///     a git work tree, or after a failure, which prints one warning to stderr. The session continues either way.
     /// </summary>
-    private string? CaptureBaseline(CancellationToken cancellationToken)
+    private static async Task<string?> CaptureBaselineAsync(string projectRoot, string sessionFolder, ITerminal terminal,
+        CancellationToken cancellationToken)
     {
-        return CaptureBaselineAsync(cancellationToken).GetAwaiter().GetResult();
-    }
-
-    /// <summary><see cref="CaptureBaseline" /> without blocking, for a session started by <c>/handoff</c>.</summary>
-    private async Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
-    {
-        var result = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken);
-        if (result.Status == SnapshotStatus.Failed) _terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
+        var result = await WorkingTreeSnapshots.CaptureAsync(projectRoot, sessionFolder, cancellationToken);
+        if (result.Status == SnapshotStatus.Failed) terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
 
         return result.Status == SnapshotStatus.Ok ? result.Text : null;
+    }
+
+    /// <summary>This project's <see cref="CaptureBaselineAsync(string, string, ITerminal, CancellationToken)" />, for a session started by <c>/handoff</c>.</summary>
+    private Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
+    {
+        return CaptureBaselineAsync(_projectRoot, _sessionFolder, _terminal, cancellationToken);
     }
 
     /// <summary>
@@ -1338,22 +1344,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary>
     ///     Resumes a saved session of this project (AD-14): the latest one when <paramref name="id" /> is null
     ///     (excluding the currently open session). Restores its history with reasoning, applies AD-3 stripping
-    ///     for the target origin, rebuilds the prefix and reports changed prefix parts. On failure an error is
-    ///     written to stderr and the current session is kept.
-    /// </summary>
-    /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
-    /// <param name="modeOverride">
-    ///     An explicit mode (<c>--mode</c>); otherwise the latest recorded mode is restored
-    ///     (the current mode is kept when none is recorded).
-    /// </param>
-    /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
-    public bool Resume(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
-    {
-        return ResumeAsync(id, profileOverride, modeOverride, cancellationToken).GetAwaiter().GetResult();
-    }
-
-    /// <summary>
-    ///     Resumes a saved session of this project (AD-14) asynchronously and executes SessionStart lifecycle hook.
+    ///     for the target origin, rebuilds the prefix, reports changed prefix parts and runs the SessionStart hooks. On
+    ///     failure an error is written to stderr and the current session is kept.
     /// </summary>
     /// <param name="id">The unique identifier of the session to resume, or null for the latest session.</param>
     /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
@@ -1552,9 +1544,10 @@ public partial class Repl : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    ///     Marks the REPL disposed, once, and cancels a background load still in progress under <see cref="_loadLock" />, so
-    ///     it can no longer adopt into the store about to be released; the caller then waits for the task (it never faults)
-    ///     so nothing of it outlives the REPL. Returns false when the REPL was already disposed.
+    ///     Marks the REPL disposed, once, and cancels the session-lifetime token under <see cref="_loadLock" />, so a
+    ///     background load still in progress can no longer adopt into the store about to be released and the file listing
+    ///     stops; the caller then waits for the load (it never faults) so nothing of it outlives the REPL. Returns false
+    ///     when the REPL was already disposed.
     /// </summary>
     private bool BeginDispose()
     {
@@ -1562,7 +1555,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             if (_disposed) return false;
             _disposed = true;
-            _loadCts?.Cancel();
+            _lifetime.Cancel();
         }
 
         return true;
@@ -1707,16 +1700,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return RepoMapHelper.BuildAsync(projectRoot, tokenBudget, cancellationToken);
     }
 
-    /// <summary>
-    ///     Runs the map factory; any non-cancellation failure prints one warning and yields an empty map (DW-43).
-    ///     The failure is returned so the caller can log it once a diagnostics log exists.
-    /// </summary>
-    private Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildRepoMapOrFallbackAsync(
-        CancellationToken cancellationToken)
-    {
-        return RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, _terminal, cancellationToken);
-    }
-
     private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure)
     {
         RepoMapHelper.WriteRepoMapFailure(diagnostics, failure);
@@ -1778,8 +1761,16 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return _settings.DefaultProfile ?? profile.ModelId ?? "default";
     }
 
-    /// <summary>What <see cref="CreateAsync" /> prepares before it constructs the REPL.</summary>
-    private sealed record AsyncStartup(McpDiagnosticRouter McpDiagnostics, Exception? RepoMapFailure, bool OwnsMcpConnections);
+    /// <summary>
+    ///     What <see cref="CreateAsync" /> prepares before it constructs the REPL: the MCP diagnostics router it connected
+    ///     through, the map's failure, whether the REPL owns the connections, and the new session's <c>/diff</c> baseline
+    ///     tree (null for a deferred start, outside a git work tree or after a failure).
+    /// </summary>
+    private sealed record AsyncStartup(
+        McpDiagnosticRouter McpDiagnostics,
+        Exception? RepoMapFailure,
+        bool OwnsMcpConnections,
+        string? BaselineTree);
 
     /// <summary>What <see cref="BindSession" /> builds for one session, before any field holds it.</summary>
     private sealed record BoundSession(

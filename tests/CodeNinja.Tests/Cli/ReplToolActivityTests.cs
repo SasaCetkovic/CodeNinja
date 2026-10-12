@@ -97,19 +97,19 @@ public sealed class ReplToolActivityTests : IDisposable
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(Func<Profile, IChatClient> clients, ITerminal terminal, AgentMode mode, Settings? settings = null,
+    private async Task<Repl> CreateReplAsync(Func<Profile, IChatClient> clients, ITerminal terminal, AgentMode mode, Settings? settings = null,
         IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null)
     {
         settings ??= CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
             ProfileName = "p", InitialMode = mode, HookExecutor = executor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
             DisplayReads = displayReads });
     }
 
-    private Repl CreateRepl(ScriptedHandler handler, ITerminal terminal, AgentMode mode, Settings? settings = null,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal, AgentMode mode, Settings? settings = null,
         IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null) =>
-        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), terminal, mode, settings, executor, displayReads);
+        await CreateReplAsync(p => new ChatCompletionsClient(new HttpClient(handler), p), terminal, mode, settings, executor, displayReads);
 
     private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 200);
 
@@ -149,7 +149,7 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("c3", "Bash", new { command = "  echo hi\necho there" })],
             [ToolCall("c4", "Edit", new { file_path = file, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
-        using var repl = CreateRepl(handler, Interactive("fix it\n/exit\n"), AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, Interactive("fix it\n/exit\n"), AgentMode.Edit);
 
         // The tools' own results, from the same tool instances on the same files, before the turn changes anything.
         async Task<string> Run(string name, object arguments)
@@ -250,7 +250,7 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("c2", "Edit", new { file_path = file, old_string = "x", new_string = "y" })],
             [Content("All done.")]);
         using var terminal = new OneShotTerminal(_stdout, _stderr);
-        using var repl = CreateRepl(handler, terminal, AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, terminal, AgentMode.Edit);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
@@ -263,7 +263,7 @@ public sealed class ReplToolActivityTests : IDisposable
     {
         string file = Path.Combine(Project, "a.txt");
         var handler = new ScriptedHandler([ToolCall("c1", "Write", new { file_path = file, content = "x" })], [Content("ok")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
 
         await repl.RunAsync();
 
@@ -276,7 +276,7 @@ public sealed class ReplToolActivityTests : IDisposable
     {
         string missing = Path.Combine(Project, "nope.txt");
         var handler = new ScriptedHandler([ToolCall("c1", "Read", new { file_path = missing })], [Content("ok")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
 
         await repl.RunAsync();
 
@@ -296,7 +296,7 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("c1", "Read", new { file_path = a })],
             [ToolCall("c2", "Bash", new { command = "rm x" })],
             [Content("ok")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit, CreateSettings(hooks), executor);
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit, CreateSettings(hooks), executor);
 
         await repl.RunAsync();
 
@@ -315,7 +315,7 @@ public sealed class ReplToolActivityTests : IDisposable
             [Batch(("c1", "Edit", new { file_path = a, old_string = "old", new_string = "new" }),
                 ("c2", "Read", new { file_path = Path.Combine(Project, "b.txt") }))],
             [Content("ok")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit);
 
         await repl.RunAsync();
 
@@ -353,7 +353,7 @@ public sealed class ReplToolActivityTests : IDisposable
                 ("e2", "Edit", new { file_path = many, old_string = "line 12345", new_string = "LINE 12345" }),
                 ("e3", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" }))],
             [Content("Done.")]);
-        using var repl = CreateRepl(handler, Interactive("edit them\n/exit\n"), AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, Interactive("edit them\n/exit\n"), AgentMode.Edit);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -387,7 +387,7 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
         var budget = new DisplayReadBudget();
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit, displayReads: budget);
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit, displayReads: budget);
 
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
 
@@ -409,7 +409,7 @@ public sealed class ReplToolActivityTests : IDisposable
         var handler = new ScriptedHandler(
             [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
-        using var repl = CreateRepl(handler, Interactive("go\n/exit\n"), AgentMode.Edit,
+        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit,
             displayReads: new DisplayReadBudget(maxOutstanding: 0));
 
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
@@ -424,7 +424,7 @@ public sealed class ReplToolActivityTests : IDisposable
     public async Task ResumedSessionStillShowsToolLines()
     {
         string id;
-        using (var first = CreateRepl(new ScriptedHandler([Content("a")]), Interactive("hi\n/exit\n"), AgentMode.Ask))
+        await using (var first = await CreateReplAsync(new ScriptedHandler([Content("a")]), Interactive("hi\n/exit\n"), AgentMode.Ask))
         {
             await first.RunAsync();
             id = first.Session.SessionId;
@@ -433,8 +433,8 @@ public sealed class ReplToolActivityTests : IDisposable
         string file = WriteFile("r.txt", "r\n");
         var stdout = new StringWriter();
         var handler = new ScriptedHandler([ToolCall("c1", "Read", new { file_path = file })], [Content("ok")]);
-        using var resumed = CreateRepl(handler, new ConsoleTerminal(new StringReader("go\n/exit\n"), stdout, new StringWriter()), AgentMode.Ask);
-        Assert.True(resumed.Resume(id, profileOverride: null));
+        await using var resumed = await CreateReplAsync(handler, new ConsoleTerminal(new StringReader("go\n/exit\n"), stdout, new StringWriter()), AgentMode.Ask);
+        Assert.True(await resumed.ResumeAsync(id, profileOverride: null));
         await resumed.RunAsync();
 
         Assert.Contains("Read r.txt", Lines(stdout));
@@ -463,7 +463,7 @@ public sealed class ReplToolActivityTests : IDisposable
             }
         }
         using var terminal = new OneShotTerminal(_stdout, _stderr);
-        using var repl = CreateRepl(Clients, terminal, AgentMode.Ask);
+        await using var repl = await CreateReplAsync(Clients, terminal, AgentMode.Ask);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 

@@ -167,16 +167,16 @@ public sealed class ReplContextTests : IDisposable
     private static Settings SwitchSettings(params (string Name, int? Window)[] profiles) =>
         CreateSettings(window: 100_000, warnPercent: 60, extraProfiles: profiles);
 
-    private Repl CreateRepl(Func<Profile, IChatClient> clients, TextReader input, Settings settings,
+    private Task<Repl> CreateReplAsync(Func<Profile, IChatClient> clients, TextReader input, Settings settings,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null) =>
-        new(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200),
+        Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = clients,
             SessionFolder = Sessions, ProfileName = "p", InitialMode = mode, HookExecutor = hooks,
             UserHomeOverride = Home, XdgConfigHomeOverride = Config });
 
-    private Repl CreateRepl(HttpMessageHandler handler, string input, Settings? settings = null, AgentMode mode = AgentMode.Ask,
+    private async Task<Repl> CreateReplAsync(HttpMessageHandler handler, string input, Settings? settings = null, AgentMode mode = AgentMode.Ask,
         IHookProcessExecutor? hooks = null) =>
-        CreateRepl(p => new ChatCompletionsClient(new HttpClient(handler), p), new StringReader(input),
+        await CreateReplAsync(p => new ChatCompletionsClient(new HttpClient(handler), p), new StringReader(input),
             settings ?? CreateSettings(), mode, hooks);
 
     // Lines without the prompts in front of them; a command that prints nothing leaves two prompts on one line.
@@ -275,7 +275,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task ProviderFill_ShowsTheReportedTokensAgainstTheWindow()
     {
-        using var repl = CreateRepl(new Handler(Answer("hello", 54_321)), "hi\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("hello", 54_321)), "hi\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(["context 42% · 54k / 128k"], ContextLines);
@@ -284,7 +284,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task NoUsageReported_TheMeterIsTheSumOfTheEstimatedParts()
     {
-        using var repl = CreateRepl(new Handler(Answer("hello")), "hi\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("hello")), "hi\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         var listing = LastListing();
@@ -305,7 +305,7 @@ public sealed class ReplContextTests : IDisposable
     public async Task NoWindow_HasNoPercentages_AndNeverWarns()
     {
         var settings = CreateSettings(window: null, warnPercent: 1);
-        using var repl = CreateRepl(new Handler(Answer("hello", 54_321)), "hi\n/context\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(new Handler(Answer("hello", 54_321)), "hi\n/context\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(["context 54k"], ContextLines);
@@ -322,7 +322,7 @@ public sealed class ReplContextTests : IDisposable
     public async Task BeforeAnyTurn_ContextListsEveryPart_AndAnEstimatedTotal()
     {
         var handler = new Handler();
-        using var repl = CreateRepl(handler, "/context\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         var listing = LastListing();
@@ -351,7 +351,7 @@ public sealed class ReplContextTests : IDisposable
     {
         var settings = CreateSettings(window: 100_000, warnPercent: 60);
         var handler = new Handler(Answer("a", 50_000), Answer("b", 62_000), Answer("c", 70_000), Answer("d", 55_000), Answer("e", 61_000));
-        using var repl = CreateRepl(handler, "one\ntwo\nthree\nfour\nfive\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(handler, "one\ntwo\nthree\nfour\nfive\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -369,7 +369,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task Over100Percent_ShowsThePercent_AndWarns()
     {
-        using var repl = CreateRepl(new Handler(Answer("big", 140_000)), "hi\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("big", 140_000)), "hi\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -392,7 +392,7 @@ public sealed class ReplContextTests : IDisposable
             lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile);
         }
 
-        using var repl = CreateRepl(Clients, new StringReader("delegate\n/context\n/exit\n"), CreateSettings(window: 10_000));
+        await using var repl = await CreateReplAsync(Clients, new StringReader("delegate\n/context\n/exit\n"), CreateSettings(window: 10_000));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Single(child.Bodies);
@@ -406,7 +406,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task ProfileSwitch_KeepsTheReportedTokens_AndUsesTheNewWindow()
     {
-        using var repl = CreateRepl(new Handler(Answer("hello", 54_321)), "hi\n/profile q\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("hello", 54_321)), "hi\n/profile q\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         var listing = LastListing();
@@ -418,7 +418,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task ProfileSwitch_RequestsAfterItUpdateTheFill()
     {
-        using var repl = CreateRepl(new Handler(Answer("one", 54_321), Answer("two", 200_000)), "hi\n/profile q\nagain\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("one", 54_321), Answer("two", 200_000)), "hi\n/profile q\nagain\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -435,7 +435,7 @@ public sealed class ReplContextTests : IDisposable
     {
         // DW-170 (Epic 11 retro F1): 70% warns on 100k; /profile to 200k puts the fill at 35%, so the next 75% warns.
         var handler = new Handler(Answer("one", 70_000), Answer("two", 150_000));
-        using var repl = CreateRepl(handler, "one\n/profile wide\n/context\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile wide\n/context\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
         Assert.Equal(0, await repl.RunAsync());
 
         // Every stderr line: the switch and /context print no meter and no warning of their own.
@@ -456,7 +456,7 @@ public sealed class ReplContextTests : IDisposable
     {
         // 70% warns on 100k; on 110k the fill is still 63%, so the next 72% does not warn again.
         var handler = new Handler(Answer("one", 70_000), Answer("two", 80_000));
-        using var repl = CreateRepl(handler, "one\n/profile near\ntwo\n/exit\n", SwitchSettings(("near", 110_000)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile near\ntwo\n/exit\n", SwitchSettings(("near", 110_000)));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -473,7 +473,7 @@ public sealed class ReplContextTests : IDisposable
         // 50% on 100k leaves the warning armed; /profile to 60k puts the fill at 83% but prints nothing, and the next
         // turn warns.
         var handler = new Handler(Answer("one", 50_000), Answer("two", 50_000));
-        using var repl = CreateRepl(handler, "one\n/profile small\ntwo\n/exit\n", SwitchSettings(("small", 60_000)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile small\ntwo\n/exit\n", SwitchSettings(("small", 60_000)));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -490,7 +490,7 @@ public sealed class ReplContextTests : IDisposable
         // 70% warns on 100k. Without a window there is no percent, so neither the switch nor the 75k turn re-arms;
         // back on 100k the fill is 75%, so the 80% turn does not warn again.
         var handler = new Handler(Answer("one", 70_000), Answer("two", 75_000), Answer("three", 80_000));
-        using var repl = CreateRepl(handler, "one\n/profile none\ntwo\n/profile p\nthree\n/exit\n", SwitchSettings(("none", null)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile none\ntwo\n/profile p\nthree\n/exit\n", SwitchSettings(("none", null)));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -513,7 +513,7 @@ public sealed class ReplContextTests : IDisposable
         IChatClient Clients(Profile profile) => profile.ModelId == "broken"
             ? throw new InvalidOperationException("no client for this profile")
             : new ChatCompletionsClient(new HttpClient(handler), profile);
-        using var repl = CreateRepl(Clients, new StringReader($"one\n/profile {target}\ntwo\n/exit\n"), SwitchSettings(("broken", 200_000)));
+        await using var repl = await CreateReplAsync(Clients, new StringReader($"one\n/profile {target}\ntwo\n/exit\n"), SwitchSettings(("broken", 200_000)));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal("p", repl.CurrentProfileName);
@@ -535,7 +535,7 @@ public sealed class ReplContextTests : IDisposable
         // next 84% warns again.
         var settings = CreateSettings(window: 100_000, warnPercent: 80, extraProfiles: [("mid", 125_000)]);
         var handler = new Handler(Answer("one", 85_000), Answer("two", 105_000));
-        using var repl = CreateRepl(handler, "one\n/profile mid\ntwo\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(handler, "one\n/profile mid\ntwo\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -552,7 +552,7 @@ public sealed class ReplContextTests : IDisposable
     {
         // 72% warns on 100k; on 120k the fill is exactly 60%, which is not below the threshold, so 65% does not warn.
         var handler = new Handler(Answer("one", 72_000), Answer("two", 78_000));
-        using var repl = CreateRepl(handler, "one\n/profile exact\ntwo\n/exit\n", SwitchSettings(("exact", 120_000)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile exact\ntwo\n/exit\n", SwitchSettings(("exact", 120_000)));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(
@@ -569,7 +569,7 @@ public sealed class ReplContextTests : IDisposable
         // 70% warns on 100k; the switch to 200k (35%) fails at the session file, so the profile stays p and the second
         // 70% turn does not warn again.
         var handler = new Handler(Answer("one", 70_000), Answer("two", 70_000));
-        using var repl = CreateRepl(handler, "one\n/profile wide\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
+        await using var repl = await CreateReplAsync(handler, "one\n/profile wide\ntwo\n/exit\n", SwitchSettings(("wide", 200_000)));
         // By the first request the store holds the file (created by the first turn's mode event).
         handler.OnRequest = index =>
         {
@@ -599,7 +599,7 @@ public sealed class ReplContextTests : IDisposable
         // 1,000,000-token window puts it below 60% and re-arms; back on p, the next turn warns again.
         var settings = CreateSettings(window: 1_000, warnPercent: 60, extraProfiles: [("big", 1_000_000)]);
         var handler = new Handler(Answer("one"), Answer("two"));
-        using var repl = CreateRepl(handler, "one\n/profile big\n/profile p\ntwo\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(handler, "one\n/profile big\n/profile p\ntwo\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal("p", repl.CurrentProfileName);
@@ -615,7 +615,7 @@ public sealed class ReplContextTests : IDisposable
     {
         var settings = CreateSettings(window: 100_000);
         string earlier;
-        using (var first = CreateRepl(new Handler(Answer("first", 1_000)), "hi\n/exit\n", settings))
+        await using (var first = await CreateReplAsync(new Handler(Answer("first", 1_000)), "hi\n/exit\n", settings))
         {
             Assert.Equal(0, await first.RunAsync());
             earlier = first.Session.SessionId;
@@ -624,7 +624,7 @@ public sealed class ReplContextTests : IDisposable
         _stderr.GetStringBuilder().Clear();
 
         var handler = new Handler(Answer("one", 70_000), Answer("two", 70_000));
-        using var repl = CreateRepl(handler, $"hi\n/resume {earlier}\n/context\nagain\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(handler, $"hi\n/resume {earlier}\n/context\nagain\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(earlier, repl.Session.SessionId);
@@ -653,7 +653,7 @@ public sealed class ReplContextTests : IDisposable
             [ToolCall("r1", "Read", new { file_path = notes })],
             Answer("I read the notes."),
             Answer(finalAnswer));
-        using var repl = CreateRepl(handler, "read the notes\nsummarize them in one sentence\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "read the notes\nsummarize them in one sentence\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(3, handler.Bodies.Count);
@@ -680,7 +680,7 @@ public sealed class ReplContextTests : IDisposable
             [Reasoning("I should read the notes before answering."), ToolCall("r1", "Read", new { file_path = notes })],
             Answer(earlierAnswer));
         string earlier;
-        using (var first = CreateRepl(earlierHandler, "read the notes\n/exit\n"))
+        await using (var first = await CreateReplAsync(earlierHandler, "read the notes\n/exit\n"))
         {
             Assert.Equal(0, await first.RunAsync());
             earlier = first.Session.SessionId;
@@ -694,7 +694,7 @@ public sealed class ReplContextTests : IDisposable
 
         const string currentAnswer = "hi";
         var handler = new Handler(Answer(currentAnswer));
-        using var repl = CreateRepl(handler, $"hello\n/context\n/resume {earlier}\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, $"hello\n/context\n/resume {earlier}\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(earlier, repl.Session.SessionId);
@@ -708,7 +708,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task FailedResume_KeepsTheReportedTokens()
     {
-        using var repl = CreateRepl(new Handler(Answer("hello", 54_321)), $"hi\n/resume {Guid.NewGuid()}\n/context\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(Answer("hello", 54_321)), $"hi\n/resume {Guid.NewGuid()}\n/context\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains(StderrLines, line => line.StartsWith("session not found: ", StringComparison.Ordinal));
@@ -721,7 +721,7 @@ public sealed class ReplContextTests : IDisposable
     [InlineData("/CONTEXT now")]
     public async Task AnyArgument_PrintsUsageAndNothingElse(string command)
     {
-        using var repl = CreateRepl(new Handler(), command + "\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(), command + "\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(["Usage: /context", ""], StdoutLines[1..]);
@@ -731,7 +731,7 @@ public sealed class ReplContextTests : IDisposable
     [Fact]
     public async Task HelpListsContext()
     {
-        using var repl = CreateRepl(new Handler(), "/help\n/exit\n");
+        await using var repl = await CreateReplAsync(new Handler(), "/help\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains(StdoutLines, line => line.StartsWith("  /context ", StringComparison.Ordinal));
@@ -742,7 +742,7 @@ public sealed class ReplContextTests : IDisposable
     public async Task FailedTurn_PrintsNoMeter()
     {
         var handler = new FailingHandler();
-        using var repl = CreateRepl(handler, "hi\n/exit\n");
+        await using var repl = await CreateReplAsync(handler, "hi\n/exit\n");
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.True(handler.Requests > 0);
@@ -757,7 +757,7 @@ public sealed class ReplContextTests : IDisposable
         ConsoleTerminal? terminal = null;
         var handler = new CancellingHandler(() => terminal!.HandleCancelKey());
         terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), _stdout, _stderr, width: 200);
-        using var repl = new Repl(Project, settings, settings.Profiles!["p"], terminal,
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             UserHomeOverride = Home, XdgConfigHomeOverride = Config });
         Assert.Equal(0, await repl.RunAsync());
@@ -772,7 +772,7 @@ public sealed class ReplContextTests : IDisposable
     {
         var hooks = new HookSettings(UserPromptSubmit: [new(Matcher: "*", Hooks: [new(Command: "gate")])]);
         var handler = new Handler(Answer("never", 54_321));
-        using var repl = CreateRepl(handler, "hi\n/exit\n", CreateSettings(hooks: hooks), hooks: new Hooks(_ => HookBlock("Rule violated")));
+        await using var repl = await CreateReplAsync(handler, "hi\n/exit\n", CreateSettings(hooks: hooks), hooks: new Hooks(_ => HookBlock("Rule violated")));
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(["Rule violated"], StderrLines);
@@ -785,7 +785,7 @@ public sealed class ReplContextTests : IDisposable
         int stops = 0;
         var hooks = new HookSettings(Stop: [new(Matcher: "*", Hooks: [new(Command: "stop")])]);
         var handler = new Handler(Answer("first", 1_000), Answer("continued", 2_000));
-        using var repl = CreateRepl(handler, "hi\n/exit\n", CreateSettings(window: null, hooks: hooks),
+        await using var repl = await CreateReplAsync(handler, "hi\n/exit\n", CreateSettings(window: null, hooks: hooks),
             hooks: new Hooks(_ => ++stops == 1 ? HookBlock("keep going") : HookOk()));
         Assert.Equal(0, await repl.RunAsync());
 
@@ -801,7 +801,7 @@ public sealed class ReplContextTests : IDisposable
             [ToolCall("w", "Write", new { file_path = plan, content = "# Plan\n" }), Usage(1_000)],
             Answer("planned", 2_000),
             Answer("implemented", 3_000));
-        using var repl = CreateRepl(handler, "plan it\ny\n/exit\n", CreateSettings(window: null), AgentMode.Plan);
+        await using var repl = await CreateReplAsync(handler, "plan it\ny\n/exit\n", CreateSettings(window: null), AgentMode.Plan);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(3, handler.Bodies.Count);
@@ -816,7 +816,7 @@ public sealed class ReplContextTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var handler = new Handler(Answer("answer", 140_000));
-        using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
+        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             UserHomeOverride = Home, XdgConfigHomeOverride = Config });
 
@@ -832,7 +832,7 @@ public sealed class ReplContextTests : IDisposable
     {
         var settings = CreateSettings(warnPercent: 40);
         var handler = new Handler(Answer("one", 54_321), Answer("two", 60_000), Answer("three", 61_000));
-        using var repl = CreateRepl(handler, "hi\n/context\nagain\n/context\nthird\n/exit\n", settings);
+        await using var repl = await CreateReplAsync(handler, "hi\n/context\nagain\n/context\nthird\n/exit\n", settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Contains("context 42% · 54k / 128k", StderrLines);

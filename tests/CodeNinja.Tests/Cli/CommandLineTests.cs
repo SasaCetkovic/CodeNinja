@@ -11,14 +11,14 @@ namespace CodeNinja.Tests.Cli;
 public class CommandLineTests
 {
     [Fact]
-    public void Program_VersionFlag_ExitsWithZero()
+    public async Task Program_VersionFlag_ExitsWithZero()
     {
         var originalOut = Console.Out;
         using var sw = new StringWriter();
         Console.SetOut(sw);
         try
         {
-            int exitCode = Program.Main(new[] { "--version" });
+            int exitCode = await Program.Main(new[] { "--version" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
             Assert.False(string.IsNullOrWhiteSpace(output));
@@ -31,7 +31,7 @@ public class CommandLineTests
 
     // DW-161: the run uses a fresh temp project, so it never loads this checkout's project tier or its hooks.
     [Fact]
-    public void Program_NormalExecution_OnSupportedSystem_ExitsWithZero()
+    public async Task Program_NormalExecution_OnSupportedSystem_ExitsWithZero()
     {
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         string? projectRoot = null;
@@ -40,7 +40,7 @@ public class CommandLineTests
             string project = projectRoot = Directory.CreateTempSubdirectory("cn-normal-project-").FullName;
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
 
-            var result = ProgramHarness.Run(Array.Empty<string>());
+            var result = await ProgramHarness.RunAsync(Array.Empty<string>());
 
             Assert.Equal(0, result.ExitCode);
         }
@@ -55,7 +55,7 @@ public class CommandLineTests
     // reads neither the user tier nor ~/.claude. The Jev hint names the run's own user settings file, whose root is
     // gone once Run returns, and both variables are the developer's again.
     [Fact]
-    public void ProgramHarness_UnderDeveloperEnvironment_ReadsNoUserFiles_AndRestoresBothVariables()
+    public async Task ProgramHarness_UnderDeveloperEnvironment_ReadsNoUserFiles_AndRestoresBothVariables()
     {
         const string hintPrefix = "hint: this project recommends Jev; to turn it on, set \"jev\": { \"enabled\": true } in ";
         string? originalHome = Environment.GetEnvironmentVariable("HOME");
@@ -72,7 +72,7 @@ public class CommandLineTests
             HermeticUserConfig.SeedDeveloperEnvironment(dev);
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
 
-            var result = ProgramHarness.Run(["profiles"]);
+            var result = await ProgramHarness.RunAsync(["profiles"]);
 
             Assert.True(result.ExitCode == 0, result.Stderr);
             Assert.Contains("GLM-5.3", result.Stdout);
@@ -104,7 +104,7 @@ public class CommandLineTests
     // DW-163: under a developer's exported XDG_STATE_HOME, a ProgramHarness run that passes no stateHome writes its
     // session under its own root, which is gone once Run returns, and leaves the developer's folder untouched.
     [Fact]
-    public void ProgramHarness_UnderDeveloperStateHome_WritesNoSessionThere_AndRestoresIt()
+    public async Task ProgramHarness_UnderDeveloperStateHome_WritesNoSessionThere_AndRestoresIt()
     {
         string? originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -118,7 +118,7 @@ public class CommandLineTests
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
             string? seenStateHome = null;
 
-            var result = ProgramHarness.Run(["-p", "hi"], clientFactory: _ =>
+            var result = await ProgramHarness.RunAsync(["-p", "hi"], clientFactory: _ =>
             {
                 seenStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
                 return AnsweringClient();
@@ -144,7 +144,7 @@ public class CommandLineTests
     // DW-163: a run that passes stateHome writes its session there, where it outlives the run, and an XDG_STATE_HOME
     // that was unset before the run is unset again afterwards.
     [Fact]
-    public void ProgramHarness_WithStateHome_KeepsTheSessionThere_AndLeavesAnUnsetStateHomeUnset()
+    public async Task ProgramHarness_WithStateHome_KeepsTheSessionThere_AndLeavesAnUnsetStateHomeUnset()
     {
         string? originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -157,7 +157,7 @@ public class CommandLineTests
             Environment.SetEnvironmentVariable("XDG_STATE_HOME", null);
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
 
-            var result = ProgramHarness.Run(["-p", "hi"], clientFactory: _ => AnsweringClient(), stateHome: kept);
+            var result = await ProgramHarness.RunAsync(["-p", "hi"], clientFactory: _ => AnsweringClient(), stateHome: kept);
 
             Assert.True(result.ExitCode == 0, result.Stderr);
             Assert.NotNull(SessionStore.FindLatest(SessionPaths.GetSessionFolder(project, kept), null));
@@ -175,7 +175,7 @@ public class CommandLineTests
     // A settings-loading run (here `profiles list`) seeds the user settings file at the hermetic path before loading;
     // the run passes userRoot so the file outlives it. The file is the default content and the run prints no warning.
     [Fact]
-    public void ProfilesList_WithNoUserSettingsFile_SeedsTheDefaultOne()
+    public async Task ProfilesList_WithNoUserSettingsFile_SeedsTheDefaultOne()
     {
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         string? userRoot = null;
@@ -188,7 +188,7 @@ public class CommandLineTests
             using var fixture = new HermeticUserConfig(root);
             Assert.False(File.Exists(fixture.UserSettingsPath));
 
-            var result = ProgramHarness.Run(["profiles", "list"], userRoot: root);
+            var result = await ProgramHarness.RunAsync(["profiles", "list"], userRoot: root);
 
             Assert.True(result.ExitCode == 0, result.Stderr);
             Assert.DoesNotContain("warning: cannot write user settings file", result.Stderr);
@@ -206,7 +206,7 @@ public class CommandLineTests
     // The root action (sessions and `-p` one-shot runs) seeds the user settings file before loading settings; the
     // onExecute stub keeps the run from reaching a model.
     [Fact]
-    public void OneShot_WithNoUserSettingsFile_SeedsTheDefaultOne()
+    public async Task OneShot_WithNoUserSettingsFile_SeedsTheDefaultOne()
     {
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         var originalErr = Console.Error;
@@ -220,9 +220,9 @@ public class CommandLineTests
             using var fixture = new HermeticUserConfig(root);
             using var stderr = new StringWriter();
             Console.SetError(stderr);
-            var rootCommand = CommandLineBuilder.BuildRootCommand(_ => 0);
+            var rootCommand = CommandLineBuilder.BuildRootCommand((_, _) => Task.FromResult(0));
 
-            int exitCode = rootCommand.Parse(["-p", "hello"]).Invoke();
+            int exitCode = await rootCommand.Parse(["-p", "hello"]).InvokeAsync();
 
             Assert.Equal(0, exitCode);
             Assert.DoesNotContain("warning: cannot write user settings file", stderr.ToString());
@@ -240,7 +240,7 @@ public class CommandLineTests
 
     // `prompt list`, `--version` and `--help` load no settings, so they seed no user settings file.
     [Fact]
-    public void PromptListAndVersion_WithNoUserSettingsFile_SeedNothing()
+    public async Task PromptListAndVersion_WithNoUserSettingsFile_SeedNothing()
     {
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         var originalOut = Console.Out;
@@ -253,15 +253,15 @@ public class CommandLineTests
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", project);
             using var fixture = new HermeticUserConfig(root);
 
-            var list = ProgramHarness.Run(["prompt", "list"], userRoot: root);
+            var list = await ProgramHarness.RunAsync(["prompt", "list"], userRoot: root);
             Assert.True(list.ExitCode == 0, list.Stderr);
             Assert.False(File.Exists(fixture.UserSettingsPath));
 
             using var sw = new StringWriter();
             Console.SetOut(sw);
-            Assert.Equal(0, Program.Main(["--version"]));
+            Assert.Equal(0, await Program.Main(["--version"]));
             Assert.False(File.Exists(fixture.UserSettingsPath));
-            Assert.Equal(0, Program.Main(["--help"]));
+            Assert.Equal(0, await Program.Main(["--help"]));
             Assert.False(File.Exists(fixture.UserSettingsPath));
         }
         finally
@@ -313,6 +313,35 @@ public class CommandLineTests
     {
         await Task.Yield();
         yield return new ChatResponseUpdate(ChatRole.Assistant, text);
+    }
+
+    [Theory]
+    [InlineData(new[] { "login" }, true)]
+    [InlineData(new[] { "login", "chatgpt" }, true)]
+    [InlineData(new[] { "login", "chatgpt", "--device" }, true)]
+    [InlineData(new[] { "login", "status" }, true)]
+    [InlineData(new[] { "logout" }, true)]
+    [InlineData(new[] { "logout", "chatgpt" }, true)]
+    [InlineData(new string[0], false)]
+    [InlineData(new[] { "-p", "login" }, false)]
+    [InlineData(new[] { "--resume" }, false)]
+    [InlineData(new[] { "profiles" }, false)]
+    [InlineData(new[] { "profiles", "list" }, false)]
+    [InlineData(new[] { "prompt", "list" }, false)]
+    [InlineData(new[] { "prompt", "show", "default" }, false)]
+    [InlineData(new[] { "mcp" }, false)]
+    [InlineData(new[] { "mcp", "list" }, false)]
+    [InlineData(new[] { "mcp", "remove", "x" }, false)]
+    public void OnlyLoginAndLogout_KeepSystemCommandLinesProcessTerminationHandler(string[] args, bool handlerOn)
+    {
+        // Login's Ctrl+C reaches it only through the handler; elsewhere the handler would turn a session's Ctrl+C into a
+        // cancellation of the whole action.
+        var root = CommandLineBuilder.BuildRootCommand((_, _) => Task.FromResult(0));
+
+        var configuration = CommandLineBuilder.InvocationConfigurationFor(root.Parse(args));
+
+        if (handlerOn) Assert.NotNull(configuration.ProcessTerminationTimeout);
+        else Assert.Null(configuration.ProcessTerminationTimeout);
     }
 
     // Splits captured console output into lines without their line terminators.

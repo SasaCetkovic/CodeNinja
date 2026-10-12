@@ -76,10 +76,10 @@ public sealed class ReplModeTests : IDisposable
         },
         Tools: new ToolSettings(MaxIterations: 5, Bash: readOnlyPrefixes == null ? null : new BashToolSettings(ReadOnlyPrefixes: readOnlyPrefixes)));
 
-    private Repl CreateRepl(ScriptedHandler handler, string input, StringWriter? stdout = null, AgentMode mode = AgentMode.Ask, Settings? settings = null, StringWriter? stderr = null)
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, StringWriter? stdout = null, AgentMode mode = AgentMode.Ask, Settings? settings = null, StringWriter? stderr = null)
     {
         settings ??= CreateSettings();
-        return new Repl(_projectRoot, settings, settings.Profiles!["p"],
+        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = mode });
     }
@@ -108,7 +108,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("a")], [Content("b")]);
         string path;
-        using (var repl = CreateRepl(handler, "/plan\nfirst\nsecond\n/exit\n"))
+        await using (var repl = await CreateReplAsync(handler, "/plan\nfirst\nsecond\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -135,7 +135,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("a")], [Content("b")], [Content("c")]);
         string path;
-        using (var repl = CreateRepl(handler, "hi\n/edit\nthere\n/edit\nagain\n/exit\n"))
+        await using (var repl = await CreateReplAsync(handler, "hi\n/edit\nthere\n/edit\nagain\n/exit\n"))
         {
             await repl.RunAsync();
             path = repl.SessionFilePath;
@@ -168,7 +168,7 @@ public sealed class ReplModeTests : IDisposable
         var handler = new ScriptedHandler([Content("a")], [Content("b")]);
         var stderr = new StringWriter();
         string path;
-        using (var repl = CreateRepl(handler, "hi\n/edit\nthere\n/exit\n", stderr: stderr))
+        await using (var repl = await CreateReplAsync(handler, "hi\n/edit\nthere\n/exit\n", stderr: stderr))
         {
             // By the first request the store holds the file (created by the ask turn's mode event).
             handler.OnRequest = n =>
@@ -221,7 +221,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler();
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, input, stdout);
+        await using var repl = await CreateReplAsync(handler, input, stdout);
 
         await repl.RunAsync();
 
@@ -238,7 +238,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("a")]);
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "/plan\nhi\n/edit\n/ask\n/exit\n", stdout);
+        await using var repl = await CreateReplAsync(handler, "/plan\nhi\n/edit\n/ask\n/exit\n", stdout);
 
         await repl.RunAsync();
 
@@ -257,7 +257,7 @@ public sealed class ReplModeTests : IDisposable
     {
         var handler = new ScriptedHandler();
         var stdout = new StringWriter();
-        using var repl = CreateRepl(handler, "/mode plan\n/exit\n", stdout);
+        await using var repl = await CreateReplAsync(handler, "/mode plan\n/exit\n", stdout);
 
         await repl.RunAsync();
 
@@ -270,7 +270,7 @@ public sealed class ReplModeTests : IDisposable
     [Fact]
     public async Task ModeCommand_OnlyRecordsRequest_GateChangesAtNextPrompt()
     {
-        using var repl = CreateRepl(new ScriptedHandler(), "/EDIT\n/exit\n");
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "/EDIT\n/exit\n");
 
         await repl.RunAsync();
 
@@ -313,7 +313,7 @@ public sealed class ReplModeTests : IDisposable
             [Content("done 1")],
             [ToolCall("call_2", "Write", new { file_path = second, content = "2" })],
             [Content("done 2")]);
-        using var repl = CreateRepl(handler, "go\nagain\n/exit\n", mode: AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, "go\nagain\n/exit\n", mode: AgentMode.Edit);
         handler.OnRequest = n => { if (n == 1) repl.RequestMode(AgentMode.Ask); };
 
         await repl.RunAsync();
@@ -331,7 +331,7 @@ public sealed class ReplModeTests : IDisposable
             [ToolCall("call_echo", "Bash", new { command = "echo hi" })],
             [ToolCall("call_ls", "Bash", new { command = "ls" })],
             [Content("done")]);
-        using var repl = CreateRepl(handler, "", settings: CreateSettings(["echo"]));
+        await using var repl = await CreateReplAsync(handler, "", settings: CreateSettings(["echo"]));
 
         int exit = await repl.RunOneShotAsync("run them");
 
@@ -353,7 +353,7 @@ public sealed class ReplModeTests : IDisposable
     }
 
     [Fact]
-    public void AskBlock_NamesTheShellTool_BashByDefault()
+    public async Task AskBlock_NamesTheShellTool_BashByDefault()
     {
         Assert.Equal(
             "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; Bash runs only read-only commands.</cn-context>",
@@ -376,7 +376,7 @@ public sealed class ReplModeTests : IDisposable
             [Content("done")]);
         var settings = CreateSettings();
         settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
-        using var repl = CreateRepl(handler, "", settings: settings);
+        await using var repl = await CreateReplAsync(handler, "", settings: settings);
 
         Assert.Equal(0, await repl.RunOneShotAsync("remove x"));
 
@@ -398,7 +398,7 @@ public sealed class ReplModeTests : IDisposable
     public async Task ShellUnset_OffWindows_FirstRequestIsTheBashOne()
     {
         var handler = new ScriptedHandler([Content("done")]);
-        using var repl = CreateRepl(handler, "");
+        await using var repl = await CreateReplAsync(handler, "");
 
         Assert.Equal(0, await repl.RunOneShotAsync("hi"));
 
@@ -417,7 +417,7 @@ public sealed class ReplModeTests : IDisposable
         var settings = CreateSettings();
         settings.Profiles!["q"] = new Profile(ModelId: "q", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "openai");
         settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
-        using var repl = CreateRepl(handler, "hi\n/profile q\nagain\n/exit\n", settings: settings);
+        await using var repl = await CreateReplAsync(handler, "hi\n/profile q\nagain\n/exit\n", settings: settings);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -440,7 +440,7 @@ public sealed class ReplModeTests : IDisposable
         {
             Tools = settings.Tools! with { Shell = "powershell", PowerShell = new PowerShellToolSettings(ReadOnlyPrefixes: ["Get-Date"]) }
         };
-        using var repl = CreateRepl(handler, "", settings: settings);
+        await using var repl = await CreateReplAsync(handler, "", settings: settings);
 
         Assert.Equal(0, await repl.RunOneShotAsync("run it"));
 
@@ -453,14 +453,14 @@ public sealed class ReplModeTests : IDisposable
     public async Task Resume_ReportsResultingMode()
     {
         string id;
-        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
         {
             await repl.RunAsync();
             id = repl.Session.SessionId;
         }
 
         var stdout = new StringWriter();
-        using var resumed = CreateRepl(new ScriptedHandler(), "/edit\n/resume " + id + "\n/exit\n", stdout);
+        await using var resumed = await CreateReplAsync(new ScriptedHandler(), "/edit\n/resume " + id + "\n/exit\n", stdout);
         await resumed.RunAsync();
 
         Assert.Contains("profile 'p', mode 'plan').", stdout.ToString());
@@ -474,7 +474,7 @@ public sealed class ReplModeTests : IDisposable
         var handler = new ScriptedHandler(
             [ToolCall("call_1", "Write", new { file_path = file, content = "1" })],
             [Content("done")]);
-        using var repl = CreateRepl(handler, "", mode: AgentMode.Plan);
+        await using var repl = await CreateReplAsync(handler, "", mode: AgentMode.Plan);
 
         int exit = await repl.RunOneShotAsync("write it");
 
@@ -488,7 +488,7 @@ public sealed class ReplModeTests : IDisposable
     public async Task Resume_RestoresRecordedMode_UnlessOverridden()
     {
         string id;
-        using (var repl = CreateRepl(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
+        await using (var repl = await CreateReplAsync(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
         {
             await repl.RunAsync();
             id = repl.Session.SessionId;
@@ -496,9 +496,9 @@ public sealed class ReplModeTests : IDisposable
 
         // Recorded mode restored and already announced: no new block.
         var handler = new ScriptedHandler([Content("b")]);
-        using (var resumed = CreateRepl(handler, "again\n/exit\n"))
+        await using (var resumed = await CreateReplAsync(handler, "again\n/exit\n"))
         {
-            Assert.True(resumed.Resume(id, profileOverride: null));
+            Assert.True(await resumed.ResumeAsync(id, profileOverride: null));
             Assert.Equal(AgentMode.Plan, resumed.Mode);
             await resumed.RunAsync();
             Assert.Equal("again", UserTexts(resumed)[^1]);
@@ -506,9 +506,9 @@ public sealed class ReplModeTests : IDisposable
         }
 
         // An explicit mode wins and is announced on the next prompt.
-        using (var overridden = CreateRepl(new ScriptedHandler([Content("c")]), "more\n/exit\n"))
+        await using (var overridden = await CreateReplAsync(new ScriptedHandler([Content("c")]), "more\n/exit\n"))
         {
-            Assert.True(overridden.Resume(id, profileOverride: null, modeOverride: AgentMode.Edit));
+            Assert.True(await overridden.ResumeAsync(id, profileOverride: null, modeOverride: AgentMode.Edit));
             Assert.Equal(AgentMode.Edit, overridden.Mode);
             await overridden.RunAsync();
             Assert.Equal(AgentMode.Edit.ContextBlock() + "\nmore", UserTexts(overridden)[^1]);
@@ -520,7 +520,7 @@ public sealed class ReplModeTests : IDisposable
     }
 
     [Fact]
-    public void Resume_NoRecordedMode_KeepsCurrentMode()
+    public async Task Resume_NoRecordedMode_KeepsCurrentMode()
     {
         string id = Guid.CreateVersion7().ToString();
         using (var store = SessionStore.Create(_sessionFolder, id,
@@ -529,8 +529,8 @@ public sealed class ReplModeTests : IDisposable
             store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "old")));
         }
 
-        using var repl = CreateRepl(new ScriptedHandler(), "", mode: AgentMode.Edit);
-        Assert.True(repl.Resume(id, profileOverride: null));
+        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", mode: AgentMode.Edit);
+        Assert.True(await repl.ResumeAsync(id, profileOverride: null));
         Assert.Equal(AgentMode.Edit, repl.Mode);
     }
 }

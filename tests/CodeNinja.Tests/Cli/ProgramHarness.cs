@@ -6,8 +6,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// Virtual-terminal harness for <see cref="Program.Main"/> (DW-7, DW-20). It runs Main with stdin treated as a TTY and
-/// captured stdout/stderr. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
+/// Virtual-terminal harness for <see cref="Program.Main(string[])"/> (DW-7, DW-20). It runs Main with stdin treated as a
+/// TTY and captured stdout/stderr. Without a cancellable <c>cancellationToken</c> it calls the production entry,
+/// <c>Main(args)</c>; with one, the test entry <c>Main(args, cancellationToken)</c>. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
 /// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
 /// With <c>terminalInput</c> instead (passing both throws), the terminal reads from the reader that function returns;
 /// the function receives the captured stdout writer, so a scripted reader can inspect the output at the moment the
@@ -16,6 +17,8 @@ namespace CodeNinja.Tests.Cli;
 /// would), so a test can press keys such as Ctrl+G; <c>typedLines</c> and <c>terminalInput</c> are then ignored.
 /// With <c>repoMapFactory</c>, the interactive new-session start builds the repository map through
 /// <see cref="Program.RepoMapFactoryOverride"/>, so a test can hold the startup load open.
+/// With <c>terminalCreated</c>, the test receives each terminal the harness attaches, for example to press Ctrl+C through
+/// <see cref="ConsoleTerminal.HandleCancelKey"/> while a turn runs.
 /// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
 /// <c>CODEX_HOME</c> through <see cref="HermeticUserConfig"/>, so Main never reads the developer's user settings,
 /// <c>~/.claude</c> (DW-154) or Codex CLI sign-in (<c>codeninja login</c> then reads <c>home/.codex</c> under the root).
@@ -43,7 +46,7 @@ internal static class ProgramHarness
         public byte[] RawStdout { get; init; } = [];
     }
 
-    public static Result Run(
+    public static async Task<Result> RunAsync(
         string[] args,
         IReadOnlyList<string>? typedLines = null,
         Func<Profile, IChatClient>? clientFactory = null,
@@ -52,7 +55,8 @@ internal static class ProgramHarness
         string? stateHome = null,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
         Func<TextWriter, TextReader>? terminalInput = null,
-        Func<ConsoleKeyInfo>? readKey = null)
+        Func<ConsoleKeyInfo>? readKey = null,
+        Action<ConsoleTerminal>? terminalCreated = null)
     {
         if (typedLines != null && terminalInput != null)
         {
@@ -103,16 +107,23 @@ internal static class ProgramHarness
             else
             {
                 string script = string.Concat((typedLines ?? []).Select(l => l + "\n"));
-                Program.TerminalFactoryOverride = () => new ConsoleTerminal(
-                    terminalInput != null ? terminalInput(stdout) : new StringReader(script),
-                    stdout,
-                    stderr,
-                    onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"),
-                    width: readKey != null ? 80 : null,
-                    readKey: readKey);
+                Program.TerminalFactoryOverride = () =>
+                {
+                    var terminal = new ConsoleTerminal(
+                        terminalInput != null ? terminalInput(stdout) : new StringReader(script),
+                        stdout,
+                        stderr,
+                        onExit: code => throw new InvalidOperationException($"terminal requested process exit {code}"),
+                        width: readKey != null ? 80 : null,
+                        readKey: readKey);
+                    terminalCreated?.Invoke(terminal);
+                    return terminal;
+                };
             }
 
-            int exitCode = Program.Main(args, cancellationToken);
+            int exitCode = cancellationToken.CanBeCanceled
+                ? await Program.Main(args, cancellationToken)
+                : await Program.Main(args);
             return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = rawStdout.ToArray() };
         }
         finally

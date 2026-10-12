@@ -64,7 +64,7 @@ public sealed class ReplLogoTests : IDisposable
             : new ConsoleKeyInfo(c, 0, false, false, false)));
         var terminal = new ConsoleTerminal(new StringReader(interactive ? "" : "/exit\n"), stdout, new StringWriter(),
             width: width, readKey: interactive ? keys.Dequeue : null);
-        using var repl = new Repl(project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => new ScriptedChatClient(),
+        await using var repl = await Repl.CreateAsync(project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => new ScriptedChatClient(),
             SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t" });
 
         Assert.Equal(0, await repl.RunAsync());

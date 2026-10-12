@@ -128,6 +128,29 @@ public sealed class ProcessRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_ReaderAbandonedAfterTheGrace_StopsReading_SoALaterLineNeverReachesTheCallback()
+    {
+        // The shell exits at once; its background child holds stdout open and prints a line after the reader grace.
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var watch = Stopwatch.StartNew();
+        var run = await ProcessRunner.RunAsync(Bash("(sleep 2; echo late) & echo early"), new ProcessRunOptions(
+            TimeSpan.FromSeconds(20),
+            OnStdoutLine: line =>
+            {
+                lines.Enqueue(line);
+
+                return ValueTask.CompletedTask;
+            }));
+
+        Assert.Equal("early\n", run.StandardOutput);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"the run waited for the late line: {watch.Elapsed}");
+
+        // Well past the moment the late line is written.
+        await Task.Delay(TimeSpan.FromSeconds(4) - watch.Elapsed);
+        Assert.Equal(["early"], lines);
+    }
+
+    [Fact]
     public async Task Run_Cancellation_KillsTheTree_AndThrows()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
@@ -203,11 +226,11 @@ public sealed class ProcessRunnerTests : IDisposable
     }
 
     [Fact]
-    public void DefaultProcessRunner_LargeStderrBeforeStdout_DoesNotDeadlock()
+    public async Task DefaultProcessRunner_LargeStderrBeforeStdout_DoesNotDeadlock()
     {
         // 200,000 bytes of stderr fill its pipe while stdout is still empty; reading stdout first would hang forever.
-        var result = new DefaultProcessRunner(TimeSpan.FromSeconds(30)).Run("bash",
-            "-c \"head -c 200000 /dev/zero | tr '\\0' e >&2; echo version 1\"", _root);
+        var result = await new DefaultProcessRunner(TimeSpan.FromSeconds(30)).RunAsync("bash",
+            "-c \"head -c 200000 /dev/zero | tr '\\0' e >&2; echo version 1\"", _root, CancellationToken.None);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("version 1\n", result.StandardOutput);
@@ -215,10 +238,11 @@ public sealed class ProcessRunnerTests : IDisposable
     }
 
     [Fact]
-    public void DefaultProcessRunner_Hang_IsATimeoutFailure()
+    public async Task DefaultProcessRunner_Hang_IsATimeoutFailure()
     {
         var watch = Stopwatch.StartNew();
-        var result = new DefaultProcessRunner(TimeSpan.FromMilliseconds(500)).Run("bash", "-c \"sleep 30\"", _root);
+        var result = await new DefaultProcessRunner(TimeSpan.FromMilliseconds(500)).RunAsync("bash", "-c \"sleep 30\"", _root,
+            CancellationToken.None);
 
         Assert.Equal(-1, result.ExitCode);
         Assert.Equal(string.Empty, result.StandardOutput);

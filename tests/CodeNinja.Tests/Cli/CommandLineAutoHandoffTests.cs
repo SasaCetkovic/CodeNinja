@@ -78,7 +78,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         }));
     }
 
-    private static (int ExitCode, string Stdout, string Stderr) Run(params string[] args)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(params string[] args)
     {
         var originalOut = Console.Out;
         var originalErr = Console.Error;
@@ -89,7 +89,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Program.IsInputRedirectedOverride = () => false;
         try
         {
-            int exitCode = Program.Main(args);
+            int exitCode = await Program.Main(args);
             return (exitCode, stdout.ToString(), stderr.ToString());
         }
         finally
@@ -205,12 +205,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     private static string[] Types(JsonElement[] events) => events.Select(e => e.GetProperty("type").GetString()!).ToArray();
 
     [Fact]
-    public void Threshold_WritesAnUnreviewedHandoff_ContinuesInAFreshSession_AndExits0()
+    public async Task Threshold_WritesAnUnreviewedHandoff_ContinuesInAFreshSession_AndExits0()
     {
         WriteSettings();
         Script(request => Threshold(request));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--mode", "edit");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--mode", "edit");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -255,12 +255,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Jsonl_StreamsTheNotesTheHandoffAndTheFreshSessionsToolEvents()
+    public async Task Jsonl_StreamsTheNotesTheHandoffAndTheFreshSessionsToolEvents()
     {
         WriteSettings();
         Script(request => Threshold(request));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -293,7 +293,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Jsonl_ACallInTheNotesResponse_StreamsAsNotExecuted_BeforeTheHandoff()
+    public async Task Jsonl_ACallInTheNotesResponse_StreamsAsNotExecuted_BeforeTheHandoff()
     {
         static async IAsyncEnumerable<ChatResponseUpdate> NotesWithCall(FunctionCallContent call)
         {
@@ -309,7 +309,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         WriteSettings();
         Script(request => request.Kind == Kind.Notes ? NotesWithCall(ReadCall("n1")) : Threshold(request));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -333,7 +333,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Rejection_SkipsTheNotes_AndContinues()
+    public async Task Rejection_SkipsTheNotes_AndContinues()
     {
         WriteSettings(handoffPercent: null);
         Script(request => request.Kind switch
@@ -344,7 +344,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             _ => Reply(new TextContent("Done."), 100)
         });
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -357,14 +357,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void FullContext_SkipsTheNotes()
+    public async Task FullContext_SkipsTheNotes()
     {
         WriteSettings();
         Script(request => request.Kind == Kind.Notes
             ? throw new InvalidOperationException("no notes request expected")
             : Threshold(request, original: [100, 1000]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -372,12 +372,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void NotesRejectedAsTooLong_SayTheContextIsTooFull()
+    public async Task NotesRejectedAsTooLong_SayTheContextIsTooFull()
     {
         WriteSettings();
         Script(request => request.Kind == Kind.Notes ? Reject() : Threshold(request));
 
-        var (exitCode, _, stderr) = Run("-p", "Read notes");
+        var (exitCode, _, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.EndsWith("The model's notes are missing: the context is too full for the model to write them\n",
@@ -385,12 +385,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Limit_AnotherCrossingInTheFreshSession_Continues_WithoutASecondFile_AndExits0()
+    public async Task Limit_AnotherCrossingInTheFreshSession_Continues_WithoutASecondFile_AndExits0()
     {
         WriteSettings(maxHandoffs: 1);
         Script(request => Threshold(request, fresh: [200, 900]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -404,12 +404,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Limit_InJsonl_ContinuesToTheResult_WithoutASecondHandoff()
+    public async Task Limit_InJsonl_ContinuesToTheResult_WithoutASecondHandoff()
     {
         WriteSettings(maxHandoffs: 1);
         Script(request => Threshold(request, fresh: [200, 900]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -422,12 +422,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void MaxHandoffsZero_ACrossingDoesNotHandOff_AndTheRunCompletes()
+    public async Task MaxHandoffsZero_ACrossingDoesNotHandOff_AndTheRunCompletes()
     {
         WriteSettings(maxHandoffs: 0);
         Script(request => Threshold(request));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -439,12 +439,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void StartingFill_OverTheThreshold_ThatDoesNotGrow_NeverHandsOff()
+    public async Task StartingFill_OverTheThreshold_ThatDoesNotGrow_NeverHandsOff()
     {
         WriteSettings(handoffPercent: 10);
         Script(request => Threshold(request, original: [300, 300]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -454,12 +454,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void StartingFill_OverTheThreshold_ThatGrows_HandsOffAfterThatRound()
+    public async Task StartingFill_OverTheThreshold_ThatGrows_HandsOffAfterThatRound()
     {
         WriteSettings(handoffPercent: 10);
         Script(request => Threshold(request, original: [300, 350, 400]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -470,12 +470,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void StartingFill_AFreshSessionOverTheThresholdAtItsStart_Continues()
+    public async Task StartingFill_AFreshSessionOverTheThresholdAtItsStart_Continues()
     {
         WriteSettings();
         Script(request => Threshold(request, fresh: [900, 900]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -485,12 +485,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void StartingFill_FreshSessionsThatStartOverTheThresholdAndGrow_HandOffUpToTheLimit_ThenContinue()
+    public async Task StartingFill_FreshSessionsThatStartOverTheThresholdAndGrow_HandOffUpToTheLimit_ThenContinue()
     {
         WriteSettings(maxHandoffs: 2);
         Script(request => Threshold(request, fresh: [900, 950]));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -502,14 +502,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Limit_ReachedByTheThreshold_ThenARejection_Exits1_WithTheMaxHandoffsError()
+    public async Task Limit_ReachedByTheThreshold_ThenARejection_Exits1_WithTheMaxHandoffsError()
     {
         WriteSettings(maxHandoffs: 1);
         Script(request => request is { Kind: Kind.Fresh }
             ? request.Rounds == 0 ? Reply(ReadCall("c2"), 200) : Reject()
             : Threshold(request));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.Equal(1, exitCode);
         Assert.Equal("", stdout);
@@ -518,12 +518,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void NoWindow_NeverHandsOffByThreshold()
+    public async Task NoWindow_NeverHandsOffByThreshold()
     {
         WriteSettings(contextWindow: null, handoffPercent: 1);
         Script(request => request.Rounds == 0 ? Reply(ReadCall("c1"), 999_999) : Reply(new TextContent("Done."), 999_999));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -532,12 +532,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void FinalAnswerOverTheThreshold_IsDelivered_WithoutAHandoff()
+    public async Task FinalAnswerOverTheThreshold_IsDelivered_WithoutAHandoff()
     {
         WriteSettings();
         Script(_ => Reply(new TextContent("Done."), 990));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -553,7 +553,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Jsonl_ARejectionAfterStreamedText_HandsOff_WithoutGluingThatText()
+    public async Task Jsonl_ARejectionAfterStreamedText_HandsOff_WithoutGluingThatText()
     {
         WriteSettings(handoffPercent: null);
         Script(request => request.Kind switch
@@ -564,7 +564,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             _ => Reply(new TextContent("Done."), 100)
         });
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes", "--output-format", "jsonl");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
 
         Assert.True(exitCode == 0, stderr);
         var events = Events(stdout);
@@ -591,12 +591,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     };
 
     [Fact]
-    public void ExactlyAtTheThreshold_DoesNotHandOff()
+    public async Task ExactlyAtTheThreshold_DoesNotHandOff()
     {
         WriteSettings(handoffPercent: 50);
         Script(request => ReadTwiceUpTo(request, 500));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -607,12 +607,12 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     [Theory]
     [InlineData(810, true)]
     [InlineData(790, false)]
-    public void TheDefaultHandoffPercentIs80(long tokens, bool handsOff)
+    public async Task TheDefaultHandoffPercentIs80(long tokens, bool handsOff)
     {
         WriteSettings(handoffPercent: null);
         Script(request => ReadTwiceUpTo(request, tokens));
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
@@ -621,14 +621,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void ARejectionWithTheLimitReached_Exits1_WithTheMaxHandoffsError()
+    public async Task ARejectionWithTheLimitReached_Exits1_WithTheMaxHandoffsError()
     {
         WriteSettings(maxHandoffs: 1);
         Script(request => request.Kind == Kind.Notes
             ? throw new InvalidOperationException("no notes request expected")
             : Reject());
 
-        var (exitCode, stdout, stderr) = Run("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.Equal(1, exitCode);
         Assert.Equal("", stdout);
@@ -638,14 +638,14 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public void Jsonl_ARejectionWithTheLimitReached_EndsWithTheMaxHandoffsError()
+    public async Task Jsonl_ARejectionWithTheLimitReached_EndsWithTheMaxHandoffsError()
     {
         WriteSettings(maxHandoffs: 1);
         Script(request => request.Kind == Kind.Notes
             ? throw new InvalidOperationException("no notes request expected")
             : Reject());
 
-        var (exitCode, stdout, _) = Run("-p", "Read notes", "--output-format", "jsonl");
+        var (exitCode, stdout, _) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
 
         Assert.Equal(1, exitCode);
         var events = Events(stdout);

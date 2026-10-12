@@ -29,7 +29,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         return path;
     }
 
-    private Repl Create(Handler handler, StringWriter? errors = null, int max = 10000,
+    private async Task<Repl> CreateAsync(Handler handler, StringWriter? errors = null, int max = 10000,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, HookSettings? hooks = null, bool defer = false)
     {
         Directory.CreateDirectory(Project);
@@ -37,7 +37,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         {
             ["test"] = new(ModelId: "test", Provider: new("https://example.com/v1", "key"))
         }, Tools: new(MaxResultChars: max), Hooks: hooks);
-        return new Repl(Project, settings, settings.Profiles!["test"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["test"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, InitialMode = mode, HookExecutor = executor, RepoMap = RepoMapSnapshot.Empty,
@@ -83,7 +83,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         var handler = new Handler([Skill("test"), Skill("test")], [Skill("test")], [], [Skill("test")]);
         string id;
         IReadOnlyList<ChatMessage> fork;
-        using (var repl = Create(handler, errors, max: 20))
+        await using (var repl = await CreateAsync(handler, errors, max: 20))
         {
             var tool = Assert.IsType<ToolFunction>(Assert.Single(repl.Tools, tool => tool.Name == "Skill"));
             Assert.Equal("read", ToolFunction.ToolAccess(tool));
@@ -112,7 +112,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         // Rediscover metadata on resume, but a previously loaded skill never needs its body read again.
         Write("test", "different body");
         var resumedHandler = new Handler([Skill("test")]) { OnRequest = count => { if (count == 1) File.Delete(path); } };
-        using var resumed = Create(resumedHandler, defer: true);
+        await using var resumed = await CreateAsync(resumedHandler, defer: true);
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.Equal(0, await resumed.RunOneShotAsync("resumed"));
         Assert.Equal("Skill already loaded: \"test\"", Results(resumedHandler.Requests[^1])[^1]);
@@ -133,7 +133,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         });
         var hooks = new HookSettings(PreToolUse: [new("Skill", [new(Command: "pre")])]);
         var handler = new Handler([Skill("original")], [Skill("original")], [Skill("rewritten")], [Skill("original")], []);
-        using var repl = Create(handler, executor: executor, hooks: hooks);
+        await using var repl = await CreateAsync(handler, executor: executor, hooks: hooks);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var results = Results(handler.Requests[^1]);
         Assert.StartsWith("tool call blocked:", results[0]);
@@ -145,7 +145,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         {
             OnRequest = count => { if (count == 1) File.Delete(path); if (count == 2) Write("original", "REPAIRED"); }
         };
-        using var retry = Create(retryHandler);
+        await using var retry = await CreateAsync(retryHandler);
         Assert.Equal(0, await retry.RunOneShotAsync("retry"));
         var retries = Results(retryHandler.Requests[^1]);
         Assert.StartsWith("error:", retries[0]);
@@ -160,7 +160,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         var executor = new Executor((_, count) => count == 1 ? "{\"decision\":\"block\",\"reason\":\"retry\"}" : "{\"additionalContext\":\"POST CONTEXT\"}");
         var hooks = new HookSettings(PostToolUse: [new("Skill", [new(Command: "post")])]);
         var handler = new Handler([Skill("test"), Skill("test")], [Skill("test")]);
-        using var repl = Create(handler, max: 1, executor: executor, hooks: hooks);
+        await using var repl = await CreateAsync(handler, max: 1, executor: executor, hooks: hooks);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
         var results = Results(handler.Requests[^1]);
         Assert.Single(results, result => result.StartsWith("tool call blocked:"));
@@ -184,7 +184,7 @@ public sealed class ReplSkillActivationTests : IDisposable
         string marker = Path.Combine(folder, "executed");
         File.WriteAllText(script, "echo SCRIPT OUTPUT\nprintf done > '" + marker + "'\n");
         var handler = new Handler([Skill("test")], [new("Read", new { file_path = resource })], [new("Bash", new { command = "bash '" + script + "'" })]);
-        using var repl = Create(handler, mode: mode);
+        await using var repl = await CreateAsync(handler, mode: mode);
         Assert.Equal(0, await repl.RunOneShotAsync("dependencies"));
         string[] results = Results(handler.Requests[^1]);
         Assert.DoesNotContain("PRIVATE RESOURCE", results[0]);

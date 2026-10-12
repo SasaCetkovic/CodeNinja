@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Internal test seams, such as ReplSuggestions.FileListing. -->
+    <InternalsVisibleTo Include="CodeNinja.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
     <PackageReference Include="Microsoft.Extensions.AI" Version="10.10.0" />
     <PackageReference Include="System.CommandLine" Version="2.0.12" />

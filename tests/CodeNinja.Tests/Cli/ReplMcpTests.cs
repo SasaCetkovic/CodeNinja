@@ -25,20 +25,6 @@ public sealed class ReplMcpTests : IDisposable
             ["first"] = new(ModelId: "first", Provider: new("https://example.invalid/v1", "key"), PromptVariant: "deepseek"),
             ["second"] = new(ModelId: "second", Provider: new("https://example.invalid/v1", "key"), PromptVariant: "glm")
         }, Mcp: new(servers, ConnectTimeout: 1));
-    private Repl Create(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
-        StringWriter? output = null, bool defer = false, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null,
-        AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null,
-        CancellationToken cancellationToken = default)
-    {
-        Directory.CreateDirectory(Project);
-        return new Repl(Project, settings, settings.Profiles!["first"],
-            new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
-            new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            SessionFolder = Sessions, ProfileName = "first", RepoMap = RepoMapSnapshot.Empty, DeferRepoMap = defer,
-            RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home,
-            InitialMode = mode, DiagnosticsBuffer = buffer, HookExecutor = executor }, cancellationToken: cancellationToken);
-    }
-
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
         StringWriter? output = null, bool defer = false, Func<Profile, Microsoft.Extensions.AI.IChatClient>? factory = null,
         AgentMode mode = AgentMode.Ask, BufferedHookDiagnostics? buffer = null, IHookProcessExecutor? executor = null,
@@ -56,13 +42,13 @@ public sealed class ReplMcpTests : IDisposable
     private sealed class Handler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
-        public Action<int>? OnRequest { get; init; }
+        public Func<int, Task>? OnRequest { get; init; }
         public (string Name, object Arguments)[] Calls { get; init; } = [];
         public (string Name, object Arguments)[][]? Rounds { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-            OnRequest?.Invoke(Bodies.Count);
+            if (OnRequest is { } onRequest) await onRequest(Bodies.Count);
             var calls = Rounds is not null && Bodies.Count <= Rounds.Length ? Rounds[Bodies.Count - 1] : Bodies.Count == 1 ? Calls : [];
             object delta = calls.Length > 0 ? new
             {
@@ -112,7 +98,7 @@ public sealed class ReplMcpTests : IDisposable
             Hooks = new(PreToolUse: [new("mcp__server__.*", [new(Command: "pre")])],
                 PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
         };
-        using var repl = Create(settings, handler, mode: mode, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: mode, executor: executor);
         var catalog = repl.Tools.Where(t => t.Name.StartsWith("mcp__")).Cast<ToolFunction>().ToArray();
         foreach (var tool in catalog)
         {
@@ -172,7 +158,7 @@ public sealed class ReplMcpTests : IDisposable
         {
             Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
         };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("results"));
         Assert.Equal(new[] { "first\nsecond\n[image omitted]\n[audio omitted]\nfixture://text\nresource text\n[binary resource omitted]\nlink title\nfixture://link\nlink description\n{\"answer\":42}",
             "{\"answer\":42}", "", "error:", "error: failure", "link name\nfixture://link",
@@ -219,7 +205,7 @@ public sealed class ReplMcpTests : IDisposable
         var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString()) : stdio.Settings }) with { Hooks = hooks };
         var handler = new Handler { Calls = [("mcp__server__raw_tool", new { value = 123 }), ("mcp__server__raw_tool", new { value = "blocked" }),
             ("mcp__server__raw_tool", new { value = "bad-rewrite" }), ("mcp__server__raw_tool", new { value = "rewrite" })] };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("hooks"));
         var results = Results(handler.Bodies[1]);
         Assert.StartsWith("error: invalid arguments", results[0]);
@@ -247,16 +233,16 @@ public sealed class ReplMcpTests : IDisposable
         using var healthy = new StdioMcpFixture();
         await using var http = new HttpMcpFixture { Tools = ["raw.tool"] };
         var handler = new Handler { Rounds = [[("mcp__server__raw_tool", new { value = during ? "die" : "first" })],
-            [("mcp__server__raw_tool", new { value = "later" }), ("mcp__healthy__echo", new { value = "peer" })]], OnRequest = count =>
+            [("mcp__server__raw_tool", new { value = "later" }), ("mcp__healthy__echo", new { value = "peer" })]], OnRequest = async count =>
             {
                 if (count != 1 || during) return;
-                if (remote) http.StopAsync().GetAwaiter().GetResult(); else stdio.StopAsync().GetAwaiter().GetResult();
+                if (remote) await http.StopAsync(); else await stdio.StopAsync();
             } };
         var errors = new StringWriter();
         var executor = new Executor((_, _) => new(0, "{}", "", false, TimeSpan.Zero));
         var settings = Settings(new() { ["server"] = remote ? new(Type: "http", Url: http.Url.ToString(), Headers: new() { ["X-Fixture"] = "SECRET_HEADER" }) : stdio.Settings,
             ["healthy"] = healthy.Settings }) with { Hooks = new(PostToolUse: [new("mcp__.*", [new(Command: "post")])]) };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, errors: errors, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, errors: errors, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("lost server"));
         // An HTTP server dying mid-call is indistinguishable from a missing reply, so the interrupted
         // call is not latched; the next call then fails at connection level and latches.
@@ -287,7 +273,7 @@ public sealed class ReplMcpTests : IDisposable
             Tools = new(MaxResultChars: 40), Hooks = new(PostToolUse: [new("^mcp__server__echo$", [new(Command: "post")])])
         };
         var handler = new Handler { Calls = [("mcp__server__echo", new { value = "large" })] };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("limits"));
         string result = Assert.Single(Results(handler.Bodies[1]));
         Assert.Contains("[output truncated:", result);
@@ -308,7 +294,7 @@ public sealed class ReplMcpTests : IDisposable
         {
             Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
         };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("remote rejection"));
         Assert.Equal(new[] { "error: remote protocol error (-32602)", "raw.tool:healthy" }, Results(handler.Bodies[1]));
         Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
@@ -327,7 +313,7 @@ public sealed class ReplMcpTests : IDisposable
         {
             Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
         };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("HTTP failure"));
         Assert.Equal(new[] { $"error: HTTP status {status}", "remote:healthy" }, Results(handler.Bodies[1]));
         Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
@@ -344,7 +330,7 @@ public sealed class ReplMcpTests : IDisposable
         {
             Hooks = new(PostToolUse: [new("mcp__server__.*", [new(Command: "post")])])
         };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit, executor: executor);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit, executor: executor);
         Assert.Equal(0, await repl.RunOneShotAsync("no reply"));
         Assert.Equal(new[] { "error: MCP call failed", "remote:later" }, Results(handler.Bodies[1]));
         Assert.Equal(Results(handler.Bodies[1]), executor.Invocations.Select(i => i.Payload.GetProperty("tool_response").GetString()));
@@ -358,15 +344,15 @@ public sealed class ReplMcpTests : IDisposable
         using var stdio = new StdioMcpFixture(["z.tool", "a"]);
         await using var http = new HttpMcpFixture();
         var settings = Settings(new() { ["stdio"] = stdio.Settings, ["http"] = new(Type: "http", Url: http.Url.ToString()) });
-        var handler = new Handler { OnRequest = count =>
+        var handler = new Handler { OnRequest = async count =>
         {
             if (count == 1)
             {
                 File.WriteAllText(stdio.ToolFile, "[\"new-tool\"]"); http.Tools = ["new-remote"];
-                stdio.EmitChangedAsync().GetAwaiter().GetResult();
+                await stdio.EmitChangedAsync();
             }
         }};
-        using var repl = Create(settings, handler, "first\nsecond\n/profile second\nthird\n/exit\n");
+        await using var repl = await CreateAsync(settings, handler, "first\nsecond\n/profile second\nthird\n/exit\n");
         string initialHash = PrefixHashes.Compute(repl.Tools, "", "").Tools;
         Assert.All(repl.Tools.OfType<ToolFunction>().Where(t => t.Name.StartsWith("mcp__")), t => Assert.Equal("exec", ToolFunction.ToolAccess(t)));
         Assert.Equal(0, await repl.RunAsync());
@@ -382,7 +368,7 @@ public sealed class ReplMcpTests : IDisposable
         Assert.Equal(initialHash, PrefixHashes.Compute(repl.Tools, "", "").Tools);
         Assert.Single(stdio.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/list");
         Assert.Single(stdio.Messages, m => m.TryGetProperty("fixtureEvent", out _));
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.All(Lines(repl.SessionFilePath).Where(l => l.TryGetProperty("prefix", out _)),
             l => Assert.Equal(initialHash, l.GetProperty("prefix").GetProperty("tools").GetString()));
         await McpConnectionsTests.WaitForAsync(() => !stdio.Running); Assert.True(http.Deleted);
@@ -395,7 +381,7 @@ public sealed class ReplMcpTests : IDisposable
         using var stdio = new StdioMcpFixture(["z.tool", "a"]);
         var output = new StringWriter();
         var handler = new Handler();
-        using var repl = Create(Settings(new() { ["stdio"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
+        await using var repl = await CreateAsync(Settings(new() { ["stdio"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
         Assert.Equal(0, await repl.RunAsync());
 
         string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
@@ -417,7 +403,7 @@ public sealed class ReplMcpTests : IDisposable
         using var stdio = new StdioMcpFixture(["a"]);
         var output = new StringWriter();
         var handler = new Handler();
-        using var repl = Create(Settings(new() { ["数据库"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
+        await using var repl = await CreateAsync(Settings(new() { ["数据库"] = stdio.Settings }), handler, "/context\n/exit\n", output: output);
         Assert.Equal(0, await repl.RunAsync());
 
         string[] lines = output.ToString().Replace("\r\n", "\n").Split('\n')
@@ -445,20 +431,20 @@ public sealed class ReplMcpTests : IDisposable
         using var fixture = new StdioMcpFixture(["old"]);
         var settings = Settings(new() { ["server"] = fixture.Settings });
         string id, path;
-        using (var first = Create(settings, new Handler()))
+        await using (var first = await CreateAsync(settings, new Handler()))
         {
             await first.RunOneShotAsync("save"); id = first.Session.SessionId; path = first.SessionFilePath;
         }
         File.WriteAllText(fixture.ToolFile, "[\"fresh\"]");
         var errors = new StringWriter(); var handler = new Handler();
-        using (var resumed = Create(settings, handler, errors: errors, defer: true))
+        await using (var resumed = await CreateAsync(settings, handler, errors: errors, defer: true))
         {
             Assert.True(await resumed.ResumeAsync(id, null));
             await resumed.RunOneShotAsync("fresh");
             Assert.Contains("mcp__server__fresh", Tools(Assert.Single(handler.Bodies)).GetRawText());
             File.WriteAllText(fixture.ToolFile, "[\"later\"]");
             // Release and re-open the same stored target through another session, retaining this instance's snapshot.
-            using (var target = Create(settings, new Handler())) { await target.RunOneShotAsync("target"); id = target.Session.SessionId; }
+            await using (var target = await CreateAsync(settings, new Handler())) { await target.RunOneShotAsync("target"); id = target.Session.SessionId; }
             Assert.True(await resumed.ResumeAsync(id, null));
             await resumed.RunOneShotAsync("same instance");
             Assert.Contains("mcp__server__fresh", Tools(handler.Bodies[1]).GetRawText());
@@ -474,7 +460,7 @@ public sealed class ReplMcpTests : IDisposable
         using var fixture = new StdioMcpFixture();
         var settings = Settings(new() { ["healthy"] = fixture.Settings, ["broken"] = new(Command: "missing-executable-secret") });
         var errors = new StringWriter(); var output = new StringWriter(); var handler = new Handler();
-        using var repl = Create(settings, handler, errors: errors, output: output);
+        await using var repl = await CreateAsync(settings, handler, errors: errors, output: output);
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         Assert.All(output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), line => Assert.Equal("done", line));
         Assert.Contains("MCP server 'broken'", errors.ToString());
@@ -492,7 +478,7 @@ public sealed class ReplMcpTests : IDisposable
         using var fixture = new StdioMcpFixture();
         await using var http = new HttpMcpFixture();
         var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
-        Assert.Throws<IOException>(() => Create(settings, new Handler(), factory: _ => throw new IOException("provider failed")));
+        await Assert.ThrowsAsync<IOException>(() => CreateAsync(settings, new Handler(), factory: _ => throw new IOException("provider failed")));
         await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
         Assert.True(http.Deleted);
     }
@@ -503,7 +489,7 @@ public sealed class ReplMcpTests : IDisposable
         await using var http = new HttpMcpFixture { DeleteDelay = 30 };
         var settings = Settings(new() { ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        await Task.Run(() => Assert.Throws<IOException>(() => Create(settings, new Handler(),
+        await Task.Run(() => Assert.ThrowsAsync<IOException>(() => CreateAsync(settings, new Handler(),
             factory: _ => throw new IOException("provider failed")))).WaitAsync(TimeSpan.FromSeconds(2));
         Assert.True(http.Deleted);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
@@ -517,7 +503,7 @@ public sealed class ReplMcpTests : IDisposable
         var settings = Settings(new() { ["server"] = fixture.Settings, ["remote"] = new(Type: "http", Url: http.Url.ToString()) });
         using var cts = new CancellationTokenSource();
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        await Task.Run(() => Assert.ThrowsAny<OperationCanceledException>(() => Create(settings, new Handler(),
+        await Task.Run(() => Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateAsync(settings, new Handler(),
             factory: _ => { cts.Cancel(); throw new OperationCanceledException(cts.Token); },
             cancellationToken: cts.Token))).WaitAsync(TimeSpan.FromSeconds(2));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2));
@@ -577,11 +563,32 @@ public sealed class ReplMcpTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateAsync_WhenCancelledWhileComposing_DisposesTheReplAndThrows()
+    {
+        using var fixture = new StdioMcpFixture();
+        var settings = Settings(new() { ["server"] = fixture.Settings });
+        using var cts = new CancellationTokenSource();
+        // The client is created while the REPL is composed, after every awaited startup step.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => CreateAsync(settings, new Handler(),
+            factory: profile =>
+            {
+                cts.Cancel();
+                return new ChatCompletionsClient(new HttpClient(new Handler()), profile);
+            },
+            cancellationToken: cts.Token));
+        await McpConnectionsTests.WaitForAsync(() => !fixture.Running);
+        Assert.False(fixture.Running);
+        Assert.Empty(Directory.Exists(Sessions)
+            ? Directory.GetFiles(Sessions, "*.jsonl").Where(path => !path.EndsWith(".log.jsonl", StringComparison.Ordinal))
+            : []);
+    }
+
+    [Fact]
     public async Task CreateAsync_WithConfiguredMcpServers_ReturnsReplWithOperationalTools()
     {
         using var fixture = new StdioMcpFixture();
         var settings = Settings(new() { ["healthy"] = fixture.Settings });
-        using var repl = await CreateAsync(settings, new Handler());
+        await using var repl = await CreateAsync(settings, new Handler());
         Assert.Contains(repl.Tools, t => t.Name == "mcp__healthy__echo");
     }
 
@@ -592,7 +599,7 @@ public sealed class ReplMcpTests : IDisposable
         using var healthy = new StdioMcpFixture();
         var settings = Settings(new() { ["bad"] = bad.Settings, ["healthy"] = healthy.Settings });
         var handler = new Handler(); var errors = new StringWriter();
-        using var repl = Create(settings, handler, errors: errors);
+        await using var repl = await CreateAsync(settings, handler, errors: errors);
         Assert.Equal(0, await repl.RunOneShotAsync("hello"));
         string tools = Tools(Assert.Single(handler.Bodies)).GetRawText();
         Assert.Contains("mcp__healthy__echo", tools);
@@ -610,7 +617,7 @@ public sealed class ReplMcpTests : IDisposable
             ["http"] = new(Type: "http", Url: http.Url.ToString(), Headers: new() { ["X-Fixture"] = "private-header" }) });
         var handler = new Handler { Calls = [("mcp__stdio__raw_stdio", new { value = "stdio-argument" }),
             ("mcp__http__raw_http", new { value = "http-argument" })] };
-        using var repl = Create(settings, handler, mode: AgentMode.Edit);
+        await using var repl = await CreateAsync(settings, handler, mode: AgentMode.Edit);
         Assert.Equal(0, await repl.RunOneShotAsync("call both tools"));
         Assert.Equal(2, handler.Bodies.Count);
         var localCall = Assert.Single(stdio.Messages, m => m.TryGetProperty("method", out var method) && method.GetString() == "tools/call");
@@ -635,7 +642,7 @@ public sealed class ReplMcpTests : IDisposable
         using var second = new StdioMcpFixture();
         var settings = Settings(new() { ["alpha"] = first.Settings, ["beta"] = second.Settings });
         var buffer = new BufferedHookDiagnostics();
-        using var repl = Create(settings, new Handler(), buffer: buffer);
+        await using var repl = await CreateAsync(settings, new Handler(), buffer: buffer);
         string firstId = repl.Session.SessionId;
         string firstLog = Path.Combine(Sessions, firstId + ".log.jsonl");
         async Task EmitBothAsync(int times)
@@ -654,7 +661,7 @@ public sealed class ReplMcpTests : IDisposable
         AssertOnePerServer(firstLog);
         await repl.RunOneShotAsync("save");
         string adoptedId;
-        using (var target = Create(Settings([]), new Handler()))
+        await using (var target = await CreateAsync(Settings([]), new Handler()))
         {
             await target.RunOneShotAsync("save"); adoptedId = target.Session.SessionId;
         }
@@ -691,9 +698,9 @@ public sealed class ReplMcpTests : IDisposable
     {
         var settings = Settings([]);
         string id;
-        using (var first = Create(settings, new Handler())) { await first.RunOneShotAsync("save"); id = first.Session.SessionId; }
+        await using (var first = await CreateAsync(settings, new Handler())) { await first.RunOneShotAsync("save"); id = first.Session.SessionId; }
         settings = settings with { Mcp = new(new() { ["broken"] = new(Type: "invalid") }) };
-        using var resumed = Create(settings, new Handler(), defer: true);
+        await using var resumed = await CreateAsync(settings, new Handler(), defer: true);
         string placeholder = resumed.Session.SessionId;
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.False(File.Exists(Path.Combine(Sessions, placeholder + ".log.jsonl")));

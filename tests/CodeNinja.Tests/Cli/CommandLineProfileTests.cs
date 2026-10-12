@@ -49,7 +49,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-154: the profile listing reads the user tier from the fixture's XDG_CONFIG_HOME.
     [Fact]
-    public void Program_ProfilesCommand_ListsProfileFromFixtureUserSettings()
+    public async Task Program_ProfilesCommand_ListsProfileFromFixtureUserSettings()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_userConfig.UserSettingsPath)!);
         File.WriteAllText(_userConfig.UserSettingsPath, """
@@ -64,7 +64,7 @@ public sealed class CommandLineProfileTests : IDisposable
         Console.SetOut(sw);
         try
         {
-            int exitCode = Program.Main(new[] { "profiles" });
+            int exitCode = await Program.Main(new[] { "profiles" });
 
             Assert.Equal(0, exitCode);
             Assert.Contains("      Model ID: user-tier-model", ProfileBlock(sw.ToString(), "  - user-tier-only:"));
@@ -76,14 +76,14 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfilesCommand_ListsProfilesAndExitsWithZero()
+    public async Task Program_ProfilesCommand_ListsProfilesAndExitsWithZero()
     {
         var originalOut = Console.Out;
         using var sw = new StringWriter();
         Console.SetOut(sw);
         try
         {
-            int exitCode = Program.Main(new[] { "profiles" });
+            int exitCode = await Program.Main(new[] { "profiles" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
@@ -100,14 +100,14 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ListProfilesOption_ExitsWithZero()
+    public async Task Program_ListProfilesOption_ExitsWithZero()
     {
         var originalOut = Console.Out;
         using var sw = new StringWriter();
         Console.SetOut(sw);
         try
         {
-            int exitCode = Program.Main(new[] { "--list-profiles" });
+            int exitCode = await Program.Main(new[] { "--list-profiles" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
@@ -122,7 +122,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfileWithUnsetEnvironmentVariable_ExitsWithCode2AndNamesVariable()
+    public async Task Program_ProfileWithUnsetEnvironmentVariable_ExitsWithCode2AndNamesVariable()
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
@@ -151,7 +151,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
 
-            int exitCode = Program.Main(new[] { "--profile", "broken-env-profile" });
+            int exitCode = await Program.Main(new[] { "--profile", "broken-env-profile" });
             Assert.Equal(2, exitCode);
 
             string errOutput = swErr.ToString();
@@ -169,7 +169,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_SettingsWithUnknownKey_ExitsWithCode2AndNamesFileAndKey()
+    public async Task Program_SettingsWithUnknownKey_ExitsWithCode2AndNamesFileAndKey()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_invalid_" + Guid.NewGuid().ToString("N"));
         string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
@@ -191,7 +191,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
 
-            int exitCode = Program.Main(Array.Empty<string>());
+            int exitCode = await Program.Main(Array.Empty<string>());
             Assert.Equal(2, exitCode);
 
             string errOutput = swErr.ToString();
@@ -210,7 +210,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_McpFileWithLoneSurrogateKeyName_ExitsWithCode2AndNamesContainingKey()
+    public async Task Program_McpFileWithLoneSurrogateKeyName_ExitsWithCode2AndNamesContainingKey()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_surrogate_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -227,7 +227,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
 
-            int exitCode = Program.Main(Array.Empty<string>());
+            int exitCode = await Program.Main(Array.Empty<string>());
             Assert.Equal(2, exitCode);
 
             string errOutput = swErr.ToString();
@@ -248,18 +248,19 @@ public sealed class CommandLineProfileTests : IDisposable
 
     private sealed class AllPresentProcessRunner : IProcessRunner
     {
-        public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null) =>
-            new(0, "ripgrep 15.0.0", string.Empty);
+        public Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new ProcessResult(0, "ripgrep 15.0.0", string.Empty));
     }
 
     // Runs `--prompt hi` in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
-    private static ProgramHarness.Result RunPromptInProject(string settingsJson) =>
-        RunInProject(settingsJson, ["--prompt", "hi"], out _);
+    private static Task<ProgramHarness.Result> RunPromptInProjectAsync(string settingsJson) =>
+        RunInProjectAsync(settingsJson, ["--prompt", "hi"], out _);
 
     // Runs Main with args in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
     // The project is a fresh temp directory; projectRoot is its full path (deleted again on return). typedLines attach
     // a terminal through ProgramHarness, so the REPL path is taken.
-    private static ProgramHarness.Result RunInProject(
+    private static Task<ProgramHarness.Result> RunInProjectAsync(
         string settingsJson,
         string[] args,
         out string projectRoot,
@@ -267,6 +268,16 @@ public sealed class CommandLineProfileTests : IDisposable
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_label_" + Guid.NewGuid().ToString("N"));
         projectRoot = Path.GetFullPath(tempDir);
+        return RunInProjectAsync(settingsJson, args, tempDir, projectRoot, typedLines);
+    }
+
+    private static async Task<ProgramHarness.Result> RunInProjectAsync(
+        string settingsJson,
+        string[] args,
+        string tempDir,
+        string projectRoot,
+        IReadOnlyList<string>? typedLines)
+    {
         string codeNinjaDir = Path.Combine(projectRoot, ".codeninja");
         Directory.CreateDirectory(codeNinjaDir);
         var originalCheckerFactory = Program.EnvironmentCheckerFactoryOverride;
@@ -280,7 +291,7 @@ public sealed class CommandLineProfileTests : IDisposable
                 processRunner: new AllPresentProcessRunner(),
                 isWindows: () => false,
                 isMacOS: () => false);
-            return ProgramHarness.Run(args, typedLines,
+            return await ProgramHarness.RunAsync(args, typedLines,
                 clientFactory: _ => throw new InvalidOperationException("no network in test"));
         }
         finally
@@ -327,10 +338,10 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-139: a lone surrogate in a profile's extras is a settings error at load, before any request.
     [Fact]
-    public void Program_ExtrasWithLoneSurrogateValue_ExitsWithCode2AndNamesItsKey()
+    public async Task Program_ExtrasWithLoneSurrogateValue_ExitsWithCode2AndNamesItsKey()
     {
         // File text: \ud800 is a JSON escape for an unpaired high surrogate.
-        var result = RunPromptInProject("""{"profiles":{"p":{"extras":{"x":"\ud800"}}}}""");
+        var result = await RunPromptInProjectAsync("""{"profiles":{"p":{"extras":{"x":"\ud800"}}}}""");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("(key 'profiles.p.extras.x')", result.Stderr);
@@ -339,10 +350,10 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-138: a defaultProfile with terminal escapes is labelled in the not-found error.
     [Fact]
-    public void Program_UnknownDefaultProfileWithEscapes_ExitsWithCode2AndLabelsName()
+    public async Task Program_UnknownDefaultProfileWithEscapes_ExitsWithCode2AndLabelsName()
     {
         // File text: \u001b and \u0007 are JSON escapes for ESC and BEL.
-        var result = RunPromptInProject("""{"defaultProfile":"x\u001b]0;t\u0007"}""");
+        var result = await RunPromptInProjectAsync("""{"defaultProfile":"x\u001b]0;t\u0007"}""");
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("Profile 'x_]0;t_' not found in settings.", result.Stderr);
@@ -351,13 +362,13 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-138: a profile name with control and format characters is labelled in the unset-variable error.
     [Fact]
-    public void Program_DefaultProfileWithUnsetVariableAndEscapedName_ExitsWithCode2AndLabelsName()
+    public async Task Program_DefaultProfileWithUnsetVariableAndEscapedName_ExitsWithCode2AndLabelsName()
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
 
         // File text: \u001b and \u202e are JSON escapes for ESC and RLO.
-        var result = RunPromptInProject($$"""
+        var result = await RunPromptInProjectAsync($$"""
             {
                 "defaultProfile": "p\u001b\u202e",
                 "profiles": { "p\u001b\u202e": { "modelId": "m", "apiKey": "${{{unsetVar}}}" } }
@@ -370,7 +381,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfilesCommand_RedactsLiteralSecretsAndKeepsEnvReferences()
+    public async Task Program_ProfilesCommand_RedactsLiteralSecretsAndKeepsEnvReferences()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_redact_" + Guid.NewGuid().ToString("N"));
         string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
@@ -419,7 +430,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
 
-            int exitCode = Program.Main(new[] { "profiles" });
+            int exitCode = await Program.Main(new[] { "profiles" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
@@ -454,14 +465,14 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfilesCommand_BuiltInProfilesShowEnvReferenceAndNonSecretExtras()
+    public async Task Program_ProfilesCommand_BuiltInProfilesShowEnvReferenceAndNonSecretExtras()
     {
         var originalOut = Console.Out;
         using var sw = new StringWriter();
         Console.SetOut(sw);
         try
         {
-            int exitCode = Program.Main(new[] { "profiles" });
+            int exitCode = await Program.Main(new[] { "profiles" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
@@ -477,7 +488,7 @@ public sealed class CommandLineProfileTests : IDisposable
     }
 
     [Fact]
-    public void Program_ProfilesCommand_ProfileWithoutKeyOmitsApiKeyLine()
+    public async Task Program_ProfilesCommand_ProfileWithoutKeyOmitsApiKeyLine()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_nokey_" + Guid.NewGuid().ToString("N"));
         string codeNinjaDir = Path.Combine(tempDir, ".codeninja");
@@ -500,7 +511,7 @@ public sealed class CommandLineProfileTests : IDisposable
 
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", tempDir);
 
-            int exitCode = Program.Main(new[] { "profiles" });
+            int exitCode = await Program.Main(new[] { "profiles" });
             Assert.Equal(0, exitCode);
             string output = sw.ToString();
 
@@ -526,9 +537,9 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-194: a line whose value the profile does not set is left out, so no label is printed with nothing after it.
     [Fact]
-    public void Program_ProfilesCommand_OmitsEveryLineWhoseValueTheProfileDoesNotSet()
+    public async Task Program_ProfilesCommand_OmitsEveryLineWhoseValueTheProfileDoesNotSet()
     {
-        var result = RunInProject("""
+        var result = await RunInProjectAsync("""
             {
                 "profiles": {
                     "no-key": { "modelId": "no-key-model" },
@@ -548,9 +559,9 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-196: the Sampling line names only the members the profile sets, and is left out when it sets none.
     [Fact]
-    public void Program_ProfilesCommand_ListsOnlyTheSamplingMembersTheProfileSets()
+    public async Task Program_ProfilesCommand_ListsOnlyTheSamplingMembersTheProfileSets()
     {
-        var result = RunInProject("""
+        var result = await RunInProjectAsync("""
             {
                 "profiles": {
                     "all-set": { "modelId": "all-model", "sampling": { "temperature": 2, "topP": 1, "topK": 20 } },
@@ -576,9 +587,9 @@ public sealed class CommandLineProfileTests : IDisposable
     [Theory]
     [InlineData("profiles")]
     [InlineData("--list-profiles")]
-    public void Program_ProfileListing_PrintsProviderAuth_OnlyForAProfileThatSetsIt(string command)
+    public async Task Program_ProfileListing_PrintsProviderAuth_OnlyForAProfileThatSetsIt(string command)
     {
-        var result = RunInProject("""
+        var result = await RunInProjectAsync("""
             {
                 "profiles": {
                     "sub": { "modelId": "gpt-fixture", "protocol": "responses", "provider": { "auth": "chatgpt" } },
@@ -606,9 +617,9 @@ public sealed class CommandLineProfileTests : IDisposable
     [InlineData("""{ "protocol": "chat-completions", "provider": { "auth": "chatgpt" } }""")]
     [InlineData("""{ "protocol": "responses", "apiKey": "k", "provider": { "auth": "chatgpt" } }""")]
     [InlineData("""{ "protocol": "responses", "provider": { "auth": "chatgpt", "apiKey": "k" } }""")]
-    public void Program_BadProviderAuth_ExitsWithCode2AndNamesFileAndKey(string profile)
+    public async Task Program_BadProviderAuth_ExitsWithCode2AndNamesFileAndKey(string profile)
     {
-        var result = RunInProject($$"""{ "defaultProfile": "sub", "profiles": { "sub": {{profile}} } }""", ["--prompt", "hi"], out string projectRoot);
+        var result = await RunInProjectAsync($$"""{ "defaultProfile": "sub", "profiles": { "sub": {{profile}} } }""", ["--prompt", "hi"], out string projectRoot);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains("(key 'profiles.sub.provider.auth')", result.Stderr);
@@ -626,9 +637,9 @@ public sealed class CommandLineProfileTests : IDisposable
     [InlineData("responses ", "--prompt hi")]
     [InlineData("chat\\u202e", "--prompt hi")]
     [InlineData("chat\\u202e", "profiles")]
-    public void Program_UnknownProtocol_ExitsWithCode2AndNamesFileKeyAndAcceptedValues(string protocol, string command)
+    public async Task Program_UnknownProtocol_ExitsWithCode2AndNamesFileKeyAndAcceptedValues(string protocol, string command)
     {
-        var result = RunInProject(
+        var result = await RunInProjectAsync(
             $$"""{ "defaultProfile": "sub", "profiles": { "sub": { "modelId": "m", "protocol": "{{protocol}}" } } }""",
             command.Split(' '), out string projectRoot);
 
@@ -668,9 +679,9 @@ public sealed class CommandLineProfileTests : IDisposable
     [InlineData("profiles")]
     [InlineData("profiles list")]
     [InlineData("--list-profiles")]
-    public void Program_ProfileListing_LabelsSettingsText(string command)
+    public async Task Program_ProfileListing_LabelsSettingsText(string command)
     {
-        var result = RunInProject(EscapedProfileSettings, command.Split(' '), out _);
+        var result = await RunInProjectAsync(EscapedProfileSettings, command.Split(' '), out _);
 
         Assert.Equal(0, result.ExitCode);
         string[] block = ProfileBlock(result.Stdout, "  - x_]0;t_:");
@@ -693,10 +704,10 @@ public sealed class CommandLineProfileTests : IDisposable
     // DW-145: a ${NAME} reference followed by a line ending is not a pure reference, so the listing redacts it, both as
     // the API key and as a secret-key extras value; a value that is exactly ${NAME} is still shown.
     [Fact]
-    public void Program_ProfilesCommand_RedactsEnvReferenceFollowedByLineEnding()
+    public async Task Program_ProfilesCommand_RedactsEnvReferenceFollowedByLineEnding()
     {
         // File text: \n is a JSON escape for a line feed.
-        var result = RunInProject("""
+        var result = await RunInProjectAsync("""
             {
                 "profiles": {
                     "nl": {
@@ -756,7 +767,7 @@ public sealed class CommandLineProfileTests : IDisposable
     // '_'. The test needs he-IL culture data (ICU), and it guards the line only where that culture's negative sign
     // carries a format mark; the expected line is computed under the same culture.
     [Fact]
-    public void Program_ProfilesCommand_KeepsCultureFormattedSamplingLine()
+    public async Task Program_ProfilesCommand_KeepsCultureFormattedSamplingLine()
     {
         var originalCulture = CultureInfo.CurrentCulture;
         try
@@ -764,7 +775,7 @@ public sealed class CommandLineProfileTests : IDisposable
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("he-IL");
             string expected = "      Sampling: Temperature=" + (-0.5).ToString();
 
-            var result = RunInProject(
+            var result = await RunInProjectAsync(
                 """{"profiles":{"neg":{"modelId":"neg-model","sampling":{"temperature":-0.5}}}}""",
                 ["profiles"], out _);
 
@@ -791,12 +802,12 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-160: --profile in a different case than its settings key names the key in the unset-variable error.
     [Fact]
-    public void Program_ProfileOptionInDifferentCaseWithUnsetVariable_NamesSettingsKey()
+    public async Task Program_ProfileOptionInDifferentCaseWithUnsetVariable_NamesSettingsKey()
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
 
-        var result = RunInProject(KimiK3WithUnsetKeySettings(unsetVar), ["--profile", "kimi k3", "--prompt", "hi"], out _);
+        var result = await RunInProjectAsync(KimiK3WithUnsetKeySettings(unsetVar), ["--profile", "kimi k3", "--prompt", "hi"], out _);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'Kimi K3' is not set.", result.Stderr);
@@ -806,13 +817,13 @@ public sealed class CommandLineProfileTests : IDisposable
     // DW-177: a project profile keyed in a different case than the built-in it replaces is named with the project's
     // spelling, not the built-in's.
     [Fact]
-    public void Program_ProjectProfileInDifferentCaseThanBuiltIn_NamesProjectSpelling()
+    public async Task Program_ProjectProfileInDifferentCaseThanBuiltIn_NamesProjectSpelling()
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
         string settingsJson = KimiK3WithUnsetKeySettings(unsetVar).Replace("\"Kimi K3\"", "\"KIMI K3\"");
 
-        var result = RunInProject(settingsJson, ["--profile", "kimi k3", "--prompt", "hi"], out _);
+        var result = await RunInProjectAsync(settingsJson, ["--profile", "kimi k3", "--prompt", "hi"], out _);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'KIMI K3' is not set.", result.Stderr);
@@ -822,11 +833,11 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-177: the listing shows a case-only project override once, under the project's spelling.
     [Fact]
-    public void Program_ListProfiles_ProjectProfileInDifferentCaseThanBuiltIn_ListsProjectSpellingOnce()
+    public async Task Program_ListProfiles_ProjectProfileInDifferentCaseThanBuiltIn_ListsProjectSpellingOnce()
     {
         string settingsJson = """{ "profiles": { "KIMI K3": { "modelId": "project-kimi" } } }""";
 
-        var result = RunInProject(settingsJson, ["--list-profiles"], out _);
+        var result = await RunInProjectAsync(settingsJson, ["--list-profiles"], out _);
 
         Assert.Equal(0, result.ExitCode);
         var lines = Lines(result.Stdout);
@@ -837,12 +848,12 @@ public sealed class CommandLineProfileTests : IDisposable
 
     // DW-192: one file with two profile names that differ only in case is a settings error, not a silent last-wins.
     [Fact]
-    public void Program_ListProfiles_CaseOnlyDuplicateProfilesInOneFile_ExitsWithSettingsError()
+    public async Task Program_ListProfiles_CaseOnlyDuplicateProfilesInOneFile_ExitsWithSettingsError()
     {
         string settingsJson =
             """{ "profiles": { "Kimi K3": { "modelId": "first" }, "KIMI K3": { "modelId": "second" } } }""";
 
-        var result = RunInProject(settingsJson, ["--list-profiles"], out string projectRoot);
+        var result = await RunInProjectAsync(settingsJson, ["--list-profiles"], out string projectRoot);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains(Path.Combine(projectRoot, ".codeninja", "settings.json"), result.Stderr);
@@ -854,15 +865,15 @@ public sealed class CommandLineProfileTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Program_DefaultProfileInDifferentCaseWithUnsetVariable_NamesSettingsKey(bool interactive)
+    public async Task Program_DefaultProfileInDifferentCaseWithUnsetVariable_NamesSettingsKey(bool interactive)
     {
         string unsetVar = "UNSET_VAR_CLI_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(unsetVar, null);
         string settingsJson = KimiK3WithUnsetKeySettings(unsetVar, defaultProfile: "kimi k3");
 
         var result = interactive
-            ? RunInProject(settingsJson, [], out _, typedLines: [])
-            : RunInProject(settingsJson, ["--prompt", "hi"], out _);
+            ? await RunInProjectAsync(settingsJson, [], out _, typedLines: [])
+            : await RunInProjectAsync(settingsJson, ["--prompt", "hi"], out _);
 
         Assert.Equal(2, result.ExitCode);
         Assert.Contains($"Environment variable '{unsetVar}' referenced in profile 'Kimi K3' is not set.", result.Stderr);

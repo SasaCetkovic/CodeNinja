@@ -16,8 +16,11 @@ namespace CodeNinja.Cli;
 ///     8 rows at a time.
 /// </summary>
 /// <remarks>
-///     Profiles are resolved, sessions listed and files discovered at most once per prompt, when their list first opens.
-///     A failure to list sessions or files, or a file listing that takes over 2 seconds, shows no suggestions and no error.
+///     Profiles are resolved and sessions listed at most once per prompt, when their list first opens. Files are listed
+///     once per prompt in the background, starting when the prompt begins (<see cref="BeginPrompt" />): a key never waits
+///     for the listing, and an <c>@</c> typed before it is ready shows no file suggestions until a later key finds it
+///     ready. A failure to list sessions or files, or a file listing that takes over 2 seconds (it is then cancelled and
+///     not retried within that prompt), shows no suggestions and no error.
 /// </remarks>
 public sealed class ReplSuggestions : ISuggestionSource
 {
@@ -36,19 +39,26 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("remove", "Remove an MCP server")
     ];
 
-    // How long the first '@' of a prompt waits for the file listing before showing no file suggestions.
+    // How long a prompt's file listing may run before it is cancelled and the prompt shows no file suggestions.
     private static readonly TimeSpan FileDiscoveryTimeout = TimeSpan.FromSeconds(2);
+
+    private static readonly Task<IReadOnlyList<string>?> NoListing = Task.FromResult<IReadOnlyList<string>?>(null);
     private readonly Func<string?> _currentSessionId;
     private readonly Func<CancellationToken, Task<List<string>>> _discoverFiles;
     private readonly Func<Settings> _effectiveSettings;
     private readonly Func<Profile, bool> _hasSignIn;
+    private readonly CancellationToken _lifetime;
 
     private readonly string _projectRoot;
     private readonly SensitiveFiles _sensitiveFiles;
     private readonly string _sessionFolder;
     private readonly Settings _settings;
     private readonly Func<SkillCatalog> _skills;
-    private IReadOnlyList<string>? _files;
+
+    // The current prompt's file listing: the relative paths once it succeeded, null after a failure, a cancellation or
+    // the timeout; it never faults. Its token source is cancelled when the next prompt begins.
+    private Task<IReadOnlyList<string>?> _listing = NoListing;
+    private CancellationTokenSource? _listingCts;
 
     private IReadOnlyList<Suggestion>? _profiles;
     private IReadOnlyList<Suggestion>? _sessions;
@@ -69,9 +79,14 @@ public sealed class ReplSuggestions : ISuggestionSource
     ///     The merged settings whose values the <c>/config</c> keys show; <paramref name="settings" />
     ///     when null.
     /// </param>
+    /// <param name="lifetime">
+    ///     The session's lifetime: every file listing is cancelled when it is. A token that cannot be cancelled
+    ///     (the default) leaves only the per-prompt timeout.
+    /// </param>
     public ReplSuggestions(string projectRoot, Settings settings, Func<SkillCatalog> skills, Func<Profile, bool> hasSignIn,
         string sessionFolder, Func<string?> currentSessionId, SensitiveFiles sensitiveFiles,
-        Func<CancellationToken, Task<List<string>>>? discoverFiles = null, Func<Settings>? effectiveSettings = null)
+        Func<CancellationToken, Task<List<string>>>? discoverFiles = null, Func<Settings>? effectiveSettings = null,
+        CancellationToken lifetime = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
@@ -83,18 +98,42 @@ public sealed class ReplSuggestions : ISuggestionSource
         _sensitiveFiles = sensitiveFiles ?? throw new ArgumentNullException(nameof(sensitiveFiles));
         _discoverFiles = discoverFiles ?? (ct => RepositoryFiles.DiscoverAsync(_projectRoot, null, ct));
         _effectiveSettings = effectiveSettings ?? (() => _settings);
+        _lifetime = lifetime;
     }
 
     /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order (<see cref="Repl.SlashCommands" />).</summary>
     public static IReadOnlyList<Suggestion> Commands { get; } =
         Repl.SlashCommands.Select(command => new Suggestion(command.Name, command.Description)).ToArray();
 
+    /// <summary>
+    ///     Test seam: the current prompt's file listing, which completes (it never faults) once the files are listed, the
+    ///     listing failed or it timed out.
+    /// </summary>
+    internal Task FileListing => _listing;
+
+    /// <summary>
+    ///     Drops what the previous prompt listed, cancels its file listing if it still runs and starts this prompt's on the
+    ///     thread pool, under a token linked to the session's lifetime that times out after 2 seconds. Nothing of the
+    ///     discovery runs on the caller's thread, and it never waits for the listing.
+    /// </summary>
     public void BeginPrompt()
     {
         _profiles = null;
         _sessions = null;
         _settingKeys = null;
-        _files = null;
+
+        if (_listingCts is { } previous)
+        {
+            // A listing still running sees its token cancelled, which stays observable after the dispose.
+            _listingCts = null;
+            previous.Cancel();
+            previous.Dispose();
+        }
+
+        _listingCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
+        _listingCts.CancelAfter(FileDiscoveryTimeout);
+        var token = _listingCts.Token;
+        _listing = Task.Run(() => ListFilesAsync(token));
     }
 
     public SuggestionList? Suggest(string line, int cursor)
@@ -237,7 +276,8 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// </summary>
     private IReadOnlyList<Suggestion> MatchFiles(string query)
     {
-        var files = _files ??= ListFiles();
+        // Never waits: a listing still running, failed, cancelled or timed out offers no files.
+        if (_listing is not { IsCompletedSuccessfully: true, Result: { } files }) return [];
         if (query.StartsWith("./", StringComparison.Ordinal)) query = query[2..];
         var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
@@ -314,14 +354,17 @@ public sealed class ReplSuggestions : ISuggestionSource
         return index == 0 || path[index - 1] == '/';
     }
 
-    /// <summary>The project's files relative to the root with <c>/</c> separators, without sensitive ones; empty on failure.</summary>
-    private IReadOnlyList<string> ListFiles()
+    /// <summary>
+    ///     The project's files relative to the root with <c>/</c> separators, without sensitive ones; null on failure,
+    ///     cancellation or timeout. It never faults.
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> ListFilesAsync(CancellationToken cancellationToken)
     {
         try
         {
-            using var timeout = new CancellationTokenSource(FileDiscoveryTimeout);
+            var files = await _discoverFiles(cancellationToken).WaitAsync(cancellationToken);
 
-            return _discoverFiles(timeout.Token).WaitAsync(timeout.Token).GetAwaiter().GetResult()
+            return files
                 .Where(path => !_sensitiveFiles.IsSensitive(path))
                 .Select(path => Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/'))
                 .Where(path => !path.StartsWith("../", StringComparison.Ordinal) && path != ".." && !Path.IsPathRooted(path))
@@ -329,8 +372,8 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
         catch (Exception)
         {
-            // A failure or timeout shows no file suggestions and no error.
-            return [];
+            // A failure, a cancellation or the timeout shows no file suggestions and no error.
+            return null;
         }
     }
 }

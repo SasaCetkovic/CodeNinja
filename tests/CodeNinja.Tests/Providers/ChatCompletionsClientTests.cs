@@ -89,12 +89,8 @@ public class ChatCompletionsClientTests
 
         public override void Flush() { }
 
+        // Reading is synchronous at heart (an in-memory copy, then the fault); ReadAsync wraps it.
         public override int Read(byte[] buffer, int offset, int count)
-        {
-            return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
-        }
-
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             if (_position >= _failAfterBytes)
             {
@@ -107,10 +103,15 @@ public class ChatCompletionsClientTests
             {
                 Array.Copy(_initialData, _position, buffer, offset, toCopy);
                 _position += toCopy;
-                return Task.FromResult(toCopy);
+                return toCopy;
             }
 
             throw _faultException;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(Read(buffer, offset, count));
         }
 
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();

@@ -154,14 +154,14 @@ public sealed class ReplHandoffTests : IDisposable
         Jev: new JevSettings(ApiKey: ""),
         Handoff: handoff);
 
-    private Repl CreateRepl(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
         HookSettings? hooks = null, HandoffSettings? handoff = null, IHookProcessExecutor? hookExecutor = null,
         Action<ConsoleTerminal>? terminalCreated = null, Settings? settings = null, Action<int>? onExit = null)
     {
         settings ??= CreateSettings(hooks, handoff);
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: onExit, width: 200);
         terminalCreated?.Invoke(terminal);
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = mode, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
@@ -224,7 +224,7 @@ public sealed class ReplHandoffTests : IDisposable
             [Content(Notes)],
             [Content("continuing")]);
         string oldId = "", newId = "";
-        using (var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/exit")))
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/exit")))
         {
             oldId = repl.Session.SessionId;
             Assert.Equal(0, await repl.RunAsync());
@@ -310,7 +310,7 @@ public sealed class ReplHandoffTests : IDisposable
         const string command = "Write-Output hi; exit 3";
         var handler = new ScriptedHandler([ToolCall("call_ps", "PowerShell", new { command })], [Content("ran")], [Content(Notes)]);
         var settings = CreateSettings() with { Tools = new ToolSettings(MaxIterations: 10, Shell: "powershell") };
-        using var repl = CreateRepl(handler, new ScriptedInput("Run it", "/handoff", "n", "/exit"), settings: settings);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Run it", "/handoff", "n", "/exit"), settings: settings);
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -325,7 +325,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task Decline_KeepsTheSession_WithOnlyTheRequestAndNotesAdded_OutsideGit()
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "n", "next", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "n", "next", "/exit"));
         string id = repl.Session.SessionId;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -346,7 +346,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task EndOfInputAtTheOffer_KeepsTheSession()
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff"));
         string id = repl.Session.SessionId;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -360,7 +360,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task OtherAnswers_AskAgain()
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("fresh")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "maybe", "/exit", " YES ", "go", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "maybe", "/exit", " YES ", "go", "/exit"));
         string id = repl.Session.SessionId;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -375,7 +375,7 @@ public sealed class ReplHandoffTests : IDisposable
         string failing = Editor("failing.sh", "exit 3");
         string appending = Editor("append.sh", "printf 'EXTRA\\n' >> \"$1\"");
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("fresh")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff",
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff",
             "e",
             (Action)(() => Environment.SetEnvironmentVariable("EDITOR", failing)), "edit",
             (Action)(() => Environment.SetEnvironmentVariable("VISUAL", appending)), "E",
@@ -410,7 +410,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task NotesFail_TheFileHoldsTheFacts_AndTheOfferIsStillMade()
     {
         var handler = new ScriptedHandler([Content("hello")], null, [Content("fresh")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "", "go on", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "", "go on", "/exit"));
         string id = repl.Session.SessionId;
 
         Assert.Equal(0, await repl.RunAsync());
@@ -426,7 +426,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task Chained_KeepsTheFirstSessionsTask()
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("fresh")], [Content("second notes")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/handoff", "n", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/handoff", "n", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -441,7 +441,7 @@ public sealed class ReplHandoffTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("fresh")]);
         string oldId = "";
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on",
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on",
             (Func<string>)(() => $"/resume {oldId}"), "/exit"));
         oldId = repl.Session.SessionId;
 
@@ -460,7 +460,7 @@ public sealed class ReplHandoffTests : IDisposable
             [ToolCall("b2", "Bash", new { command = "dotnet() { echo ignored; }; dotnet test" })],
             [Content("done")],
             [Content(Notes)]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Run checks", "/handoff", "n", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Run checks", "/handoff", "n", "/exit"),
             handoff: new HandoffSettings(["make check"]));
 
         Assert.Equal(0, await repl.RunAsync());
@@ -473,7 +473,7 @@ public sealed class ReplHandoffTests : IDisposable
     public async Task Usage_AndAnEmptySession_DoNothing()
     {
         var handler = new ScriptedHandler();
-        using var repl = CreateRepl(handler, new ScriptedInput("/handoff now", "/HANDOFF", "/exit"));
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/handoff now", "/HANDOFF", "/exit"));
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -495,7 +495,7 @@ public sealed class ReplHandoffTests : IDisposable
                 if (index == 1) terminal!.HandleCancelKey();
             }
         };
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "next", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "next", "/exit"),
             terminalCreated: t => terminal = t);
         string id = repl.Session.SessionId;
 
@@ -512,7 +512,7 @@ public sealed class ReplHandoffTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
         Repl? repl = null;
-        using (repl = CreateRepl(handler, new ScriptedInput("Fix login",
+        await using (repl = await CreateReplAsync(handler, new ScriptedInput("Fix login",
             (Action)(() => SessionStoreFaults.FailWrites(repl!.Session.Store!, text => text.Contains("\"kind\":\"handoff\""),
                 () => new IOException("disk full"))),
             "/handoff", "y", "next", "/exit")))
@@ -539,7 +539,7 @@ public sealed class ReplHandoffTests : IDisposable
         bool freshFileCreated = false;
         string id;
         string oldPath;
-        using (var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "next", "/exit")))
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y", "next", "/exit")))
         {
             // The fault fires only once the fresh file exists, so its deletion is not trivially true.
             repl.FreshSessionStoreCreated = store =>
@@ -575,7 +575,7 @@ public sealed class ReplHandoffTests : IDisposable
         var hooks = new HookSettings(SessionStart: hook, UserPromptSubmit: hook, Stop: hook);
         var executor = new RecordingHooks();
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("fresh")]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y", "go on", "/exit"),
             hooks: hooks, hookExecutor: executor, mode: AgentMode.Plan);
         string oldId = repl.Session.SessionId;
 
@@ -610,7 +610,7 @@ public sealed class ReplHandoffTests : IDisposable
         ];
         var handler = new ScriptedHandler(Answer("one", 70_000), Answer(Notes, 71_000), Answer("two", 70_000));
         int listed = 0;
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y",
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y",
                 (Action)(() => listed = _stdout.ToString().Length), "/context", "go on", "/exit"),
             settings: CreateSettings(contextWindow: 100_000));
 
@@ -635,7 +635,7 @@ public sealed class ReplHandoffTests : IDisposable
     {
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("again")]);
         string oldId = "";
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "y",
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "y",
             (Func<string>)(() => $"/resume {oldId}"), "next", "/exit"));
         oldId = repl.Session.SessionId;
 
@@ -657,7 +657,7 @@ public sealed class ReplHandoffTests : IDisposable
         ConsoleTerminal? terminal = null;
         var exits = new List<int>();
         var handler = new ScriptedHandler([Content("hello")], [Content(Notes)]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Fix login", "/handoff", "e", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "e", "/exit"),
             terminalCreated: t => terminal = t, onExit: exits.Add);
         string id = repl.Session.SessionId;
 
@@ -685,7 +685,7 @@ public sealed class ReplHandoffTests : IDisposable
             [ToolCall("b1", "Bash", new { command = test })],
             [Content("done")],
             [Content(Notes)]);
-        using var repl = CreateRepl(handler, new ScriptedInput("Run the tests", "/handoff", "n", "/exit"),
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("Run the tests", "/handoff", "n", "/exit"),
             settings: CreateSettings(maxResultChars: 50));
 
         Assert.Equal(0, await repl.RunAsync());

@@ -1,52 +1,53 @@
-using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace CodeNinja.Cli;
 
 public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
+/// <summary>
+///     The startup check of the runtime prerequisites (AD-17): <c>git</c>, <c>bash</c> and <c>rg</c> 15 or later, on every
+///     OS. A missing or too old one fails with exit code 2 and an install hint for the OS: <c>winget</c> on Windows,
+///     Homebrew on macOS and the common package managers elsewhere.
+/// </summary>
 public partial class EnvironmentChecker
 {
     private readonly Func<bool> _isMacOS;
     private readonly Func<bool> _isWindows;
     private readonly IProcessRunner _processRunner;
 
+    /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
+    /// <param name="isMacOS">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
     public EnvironmentChecker(
         IProcessRunner? processRunner = null,
         Func<bool>? isWindows = null,
         Func<bool>? isMacOS = null)
     {
         _processRunner = processRunner ?? new DefaultProcessRunner();
-        _isWindows = isWindows ?? (() => RuntimeInformation.IsOSPlatform(OSPlatform.Windows));
-        _isMacOS = isMacOS ?? (() => RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
+        _isWindows = isWindows ?? OperatingSystem.IsWindows;
+        _isMacOS = isMacOS ?? OperatingSystem.IsMacOS;
     }
 
-    public CheckResult CheckEnvironment()
+    /// <summary>Checks git, then bash, then rg; the first that fails is the result.</summary>
+    public async Task<CheckResult> CheckEnvironmentAsync(CancellationToken cancellationToken)
     {
-        if (_isWindows())
-            return new CheckResult(
-                false,
-                "CodeNinja v1 supports Linux and macOS only. On Windows, please use WSL (Windows Subsystem for Linux).",
-                2);
-
-        var gitCheck = CheckGit();
+        var gitCheck = await CheckGitAsync(cancellationToken);
 
         if (!gitCheck.Success) return gitCheck;
 
-        var bashCheck = CheckBash();
+        var bashCheck = await CheckBashAsync(cancellationToken);
 
         if (!bashCheck.Success) return bashCheck;
 
-        var rgCheck = CheckRipgrep();
+        var rgCheck = await CheckRipgrepAsync(cancellationToken);
 
         if (!rgCheck.Success) return rgCheck;
 
         return new CheckResult(true, null, 0);
     }
 
-    public CheckResult CheckGit()
+    public async Task<CheckResult> CheckGitAsync(CancellationToken cancellationToken)
     {
-        var result = _processRunner.Run("git", "--version");
+        var result = await _processRunner.RunAsync("git", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
             return new CheckResult(
@@ -57,9 +58,9 @@ public partial class EnvironmentChecker
         return new CheckResult(true, null, 0);
     }
 
-    public CheckResult CheckBash()
+    public async Task<CheckResult> CheckBashAsync(CancellationToken cancellationToken)
     {
-        var result = _processRunner.Run("bash", "--version");
+        var result = await _processRunner.RunAsync("bash", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
             return new CheckResult(
@@ -70,9 +71,9 @@ public partial class EnvironmentChecker
         return new CheckResult(true, null, 0);
     }
 
-    public CheckResult CheckRipgrep()
+    public async Task<CheckResult> CheckRipgrepAsync(CancellationToken cancellationToken)
     {
-        var result = _processRunner.Run("rg", "--version");
+        var result = await _processRunner.RunAsync("rg", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
             return new CheckResult(
@@ -103,6 +104,15 @@ public partial class EnvironmentChecker
 
     private string GetInstallHint(string tool)
     {
+        if (_isWindows())
+            return tool switch
+            {
+                "rg" => "Install hint: winget install BurntSushi.ripgrep.MSVC",
+                "git" => "Install hint: winget install Git.Git",
+                "bash" => "Install hint: bash comes with Git for Windows (winget install Git.Git); add its bin folder (for example C:\\Program Files\\Git\\bin) to PATH",
+                _ => $"Install hint: winget install {tool}"
+            };
+
         if (_isMacOS())
             return tool switch
             {
@@ -123,6 +133,13 @@ public partial class EnvironmentChecker
 
     private string GetUpgradeHint(string tool)
     {
+        if (_isWindows())
+            return tool switch
+            {
+                "rg" => "Install hint: winget upgrade BurntSushi.ripgrep.MSVC",
+                _ => $"Install hint: winget upgrade {tool}"
+            };
+
         if (_isMacOS())
             return tool switch
             {

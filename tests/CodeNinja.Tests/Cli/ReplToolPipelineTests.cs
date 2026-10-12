@@ -64,7 +64,7 @@ public sealed class ReplToolPipelineTests : IDisposable
         var handler = new CapturingHandler();
         var terminal = new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), new StringWriter(), new StringWriter());
         var settings = CreateSettings();
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder });
 
         await repl.RunAsync();
@@ -97,7 +97,7 @@ public sealed class ReplToolPipelineTests : IDisposable
             var handler = new CapturingHandler();
             var terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), new StringWriter(), new StringWriter());
             var settings = CreateSettings();
-            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
                 new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder });
             await repl.RunAsync();
             using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
@@ -141,14 +141,14 @@ public sealed class ReplToolPipelineTests : IDisposable
     }
 
     [Fact]
-    public void ToolInvoker_ReceivesConfiguredToolSettings()
+    public async Task ToolInvoker_ReceivesConfiguredToolSettings()
     {
         string folder = Path.Combine(Path.GetTempPath(), "cn-repl-" + Guid.NewGuid().ToString("N"));
         try
         {
             var settings = CreateSettings() with { Tools = new ToolSettings(MaxResultChars: 40) };
             var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
-            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
                 new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = folder });
 
             string result = repl.ToolInvoker.Truncate(new string('a', 100), "c");
@@ -166,7 +166,7 @@ public sealed class ReplToolPipelineTests : IDisposable
     {
         var terminal = new ConsoleTerminal(new StringReader("/profile q\n/exit\n"), new StringWriter(), new StringWriter());
         var settings = CreateSettings(maxIterations: 7);
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = _sessionFolder });
 
         void AssertFicc()
@@ -186,14 +186,14 @@ public sealed class ReplToolPipelineTests : IDisposable
     }
 
     [Fact]
-    public void ToolInvoker_ReceivesHookRunner()
+    public async Task ToolInvoker_ReceivesHookRunner()
     {
         string folder = Path.Combine(Path.GetTempPath(), "cn-repl-hooks-" + Guid.NewGuid().ToString("N"));
         try
         {
             var settings = CreateSettings();
             var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
-            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
+            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
                 new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = folder });
 
             Assert.NotNull(repl.ToolInvoker.HookRunner);

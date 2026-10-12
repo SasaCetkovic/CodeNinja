@@ -11,7 +11,9 @@ namespace CodeNinja.Cli;
 ///     On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine" />
 ///     reads with a <see cref="LineEditor" /> offering <see cref="Suggestions" />, with Shift+Tab calling <see cref="Rotate" />
 ///     and Ctrl+G calling <see cref="Editor" />; there, Ctrl+C at the prompt is a key (it
-///     clears a typed line, and exits with code 1 on an empty one). Otherwise it reads a plain line. The editor recalls the
+///     clears a typed line, and on an empty one ends the session: <see cref="ReadLine" /> throws
+///     <see cref="SessionInterruptedException" />, so the REPL is disposed and the process exits with code 1). Otherwise it
+///     reads a plain line. The editor recalls the
 ///     lines submitted through this terminal with ↑/↓: every non-blank submission is kept, a line equal to the previous
 ///     entry once, in memory only for the life of this terminal (the answers to the plan and handoff offers included).
 ///     While the line editor reads, bracketed paste is on (<c>ESC[?2004h</c>), so a pasted block stays one line; it is
@@ -65,6 +67,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private volatile bool _pasteModeOn;
     private bool _reasoningRendered;
 
+    /// <param name="onExit">
+    ///     What a Ctrl+C with no turn left to cancel does (the second press while a turn is cancelling, or a
+    ///     SIGINT while nothing is registered): <see cref="Environment.Exit" /> when null. Ctrl+C on an empty line in the line
+    ///     editor never calls it.
+    /// </param>
     /// <param name="width">
     ///     The tool activity width; when null, <see cref="Console.WindowWidth" /> on a real console,
     ///     otherwise 80.
@@ -336,10 +343,12 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     /// <summary>
     ///     Reads the line with a <see cref="LineEditor" /> after the prompt already on the current line. Ctrl+C reaches the
-    ///     editor as a key while it reads; on an empty line it exits with code 1, as Ctrl+C at the prompt always has.
-    ///     Bracketed paste, when taken, is on only during the read: it is switched off before that exit. A submitted line
+    ///     editor as a key while it reads; on an empty line it ends the session with <see cref="SessionInterruptedException" />
+    ///     (exit code 1, as Ctrl+C at the prompt always had), so the REPL is disposed on the way out.
+    ///     Bracketed paste, when taken, is on only during the read: it is switched off before that exception. A submitted line
     ///     joins the history the next read recalls, unless it is blank or equal to the last entry.
     /// </summary>
+    /// <exception cref="SessionInterruptedException">Ctrl+C was pressed on an empty line.</exception>
     private string? ReadEditedLine()
     {
         string prompt;
@@ -449,7 +458,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 }
         }
 
-        if (result.Outcome == LineEditorOutcome.Interrupted) _onExit(1);
+        if (result.Outcome == LineEditorOutcome.Interrupted) throw new SessionInterruptedException();
         if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line)
                                                               && (_history.Count == 0 || _history[^1] != line))
             _history.Add(line);

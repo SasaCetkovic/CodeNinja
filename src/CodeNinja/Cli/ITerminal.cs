@@ -35,6 +35,9 @@ public interface ITerminal : ITurnTerminal
     ///     Reads a line from the user input stream (null on EOF/Ctrl+D). An interactive terminal may let ↑/↓ recall this
     ///     terminal's earlier submissions; a non-interactive one keeps none.
     /// </summary>
+    /// <exception cref="SessionInterruptedException">
+    ///     The user ended the session with Ctrl+C on an empty line (an interactive terminal only).
+    /// </exception>
     string? ReadLine();
 
     /// <summary>

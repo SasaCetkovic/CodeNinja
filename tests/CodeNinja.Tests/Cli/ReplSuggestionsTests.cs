@@ -27,12 +27,18 @@ public sealed class ReplSuggestionsTests : IDisposable
             xdgConfigHomeOverride: Path.Combine(_root, "config"));
     }
 
+    /// <summary>
+    /// A source whose first prompt has begun: its file listing runs on the thread pool, so a test that needs the files
+    /// awaits <see cref="ReplSuggestions.FileListing"/> first.
+    /// </summary>
     private ReplSuggestions Create(SkillCatalog? skills = null, Settings? settings = null, Func<Profile, bool>? hasSignIn = null,
-        string? currentSession = null, Func<CancellationToken, Task<List<string>>>? files = null, SensitiveFiles? sensitive = null)
+        string? currentSession = null, Func<CancellationToken, Task<List<string>>>? files = null, SensitiveFiles? sensitive = null,
+        CancellationToken lifetime = default)
     {
         var catalog = skills ?? SkillCatalog.Empty;
         var source = new ReplSuggestions(Project, settings ?? new Settings(), () => catalog, hasSignIn ?? (_ => true), Sessions,
-            () => currentSession, sensitive ?? new SensitiveFiles(Project), files ?? (_ => Task.FromResult(new List<string>())));
+            () => currentSession, sensitive ?? new SensitiveFiles(Project), files ?? (_ => Task.FromResult(new List<string>())),
+            lifetime: lifetime);
         source.BeginPrompt();
         return source;
     }
@@ -262,7 +268,7 @@ public sealed class ReplSuggestionsTests : IDisposable
     }
 
     [Fact]
-    public void FilesMatchBySubstringOrderedBySegmentStartThenLengthThenOrdinal()
+    public async Task FilesMatchBySubstringOrderedBySegmentStartThenLengthThenOrdinal()
     {
         string[] relative =
         [
@@ -282,6 +288,7 @@ public sealed class ReplSuggestionsTests : IDisposable
             listings++;
             return Task.FromResult(relative.Select(r => Path.Combine(Project, r.Replace('/', Path.DirectorySeparatorChar))).ToList());
         });
+        await source.FileListing;
 
         var list = At(source, "see @repl");
         Assert.Equal((4, 9, false), (list!.Start, list.End, list.AppendSpace));
@@ -303,51 +310,138 @@ public sealed class ReplSuggestionsTests : IDisposable
 
         Assert.Equal(1, listings);
         source.BeginPrompt();
+        await source.FileListing;
         At(source, "@x");
         Assert.Equal(2, listings);
     }
 
     [Fact]
-    public void AFilePathWithASpaceIsQuotedAndALeadingDotSlashIsIgnored()
+    public async Task AFilePathWithASpaceIsQuotedAndALeadingDotSlashIsIgnored()
     {
         var source = Create(files: _ => Task.FromResult(new List<string>
         {
             Path.Combine(Project, "docs", "my notes.md"),
             Path.Combine(Project, "src", "A", "repl.cs")
         }));
+        await source.FileListing;
         Assert.Equal(["\"docs/my notes.md\""], Items(At(source, "@notes")));
         Assert.Equal(["src/A/repl.cs"], Items(At(source, "@./src/A")));
         Assert.Equal(["src/A/repl.cs"], Items(At(source, "@./A/rep")));
     }
 
     [Fact]
-    public void AFileListingThatTakesTooLongShowsNoSuggestions()
+    public async Task AFileListingThatTakesTooLongIsCancelledAt2Seconds_ShowsNoSuggestions_AndIsNotRetriedWithinThePrompt()
     {
+        CancellationToken seen = default;
+        int listings = 0;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var source = Create(files: ct =>
+        {
+            listings++;
+            seen = ct;
+            return new TaskCompletionSource<List<string>>().Task;
+        });
+
+        // The key never waits for the listing.
+        Assert.Null(At(source, "@"));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"the key waited {watch.Elapsed}");
+
+        await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(30));
+        Assert.True(seen.IsCancellationRequested);
+
+        // The listing is not retried within the prompt.
+        Assert.Null(At(source, "@src"));
+        Assert.Equal(1, listings);
+    }
+
+    [Fact]
+    public async Task AnAtSignBeforeTheListingIsReady_ShowsNoFiles_WithoutWaiting_AndALaterKeyShowsThem()
+    {
+        var pending = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = Create(files: _ => pending.Task);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Null(At(source, "@"));
+        Assert.Null(At(source, "@kep"));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"the keys waited {watch.Elapsed}");
+
+        pending.SetResult([Path.Combine(Project, "kept.txt")]);
+        await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(["kept.txt"], Items(At(source, "@kept")));
+    }
+
+    [Fact]
+    public async Task EachPromptStartsItsOwnListing_AndCancelsTheOneBefore()
+    {
+        var tokens = new System.Collections.Concurrent.ConcurrentQueue<CancellationToken>();
+        using var calls = new SemaphoreSlim(0);
+        var source = Create(files: ct =>
+        {
+            tokens.Enqueue(ct);
+            calls.Release();
+            return new TaskCompletionSource<List<string>>().Task;
+        });
+        Assert.True(await calls.WaitAsync(TimeSpan.FromSeconds(30)), "the first listing never started");
+        var first = Assert.Single(tokens);
+        Assert.False(first.IsCancellationRequested);
+
+        source.BeginPrompt();
+
+        Assert.True(first.IsCancellationRequested);
+        Assert.True(await calls.WaitAsync(TimeSpan.FromSeconds(30)), "the second listing never started");
+        Assert.Equal(2, tokens.Count);
+        Assert.False(tokens.Last().IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task TheListingNeverRunsOnThePromptThread()
+    {
+        int promptThread = Environment.CurrentManagedThreadId;
+        int? listingThread = null;
+        var source = Create(files: _ =>
+        {
+            listingThread = Environment.CurrentManagedThreadId;
+            return Task.FromResult(new List<string>());
+        });
+
+        await source.FileListing;
+
+        Assert.NotNull(listingThread);
+        Assert.NotEqual(promptThread, listingThread);
+    }
+
+    [Fact]
+    public async Task EndingTheSessionCancelsTheListing()
+    {
+        using var lifetime = new CancellationTokenSource();
         CancellationToken seen = default;
         var source = Create(files: ct =>
         {
             seen = ct;
             return new TaskCompletionSource<List<string>>().Task;
-        });
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Null(At(source, "@"));
-        Assert.InRange(watch.Elapsed, TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(30));
+        }, lifetime: lifetime.Token);
+
+        lifetime.Cancel();
+
+        await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.True(seen.IsCancellationRequested);
-        // The listing is not retried within the prompt.
-        Assert.Null(At(source, "@src"));
+        Assert.Null(At(source, "@"));
     }
 
     [Fact]
-    public void AFileListingFailureShowsNoSuggestions()
+    public async Task AFileListingFailureShowsNoSuggestions()
     {
         var source = Create(files: _ => throw new InvalidOperationException("rg failed"));
+        await source.FileListing;
         Assert.Null(At(source, "@"));
         var faulted = Create(files: _ => Task.FromException<List<string>>(new IOException("rg failed")));
+        await faulted.FileListing;
         Assert.Null(At(faulted, "@src"));
     }
 
     [Fact]
-    public void RealDiscoveryRespectsIgnoreFiles()
+    public async Task RealDiscoveryRespectsIgnoreFiles()
     {
         File.WriteAllText(Path.Combine(Project, ".ignore"), "ignored.txt\n");
         File.WriteAllText(Path.Combine(Project, "ignored.txt"), "");
@@ -356,6 +450,7 @@ public sealed class ReplSuggestionsTests : IDisposable
         var source = new ReplSuggestions(Project, new Settings(), () => SkillCatalog.Empty, _ => true, Sessions, () => null,
             new SensitiveFiles(Project));
         source.BeginPrompt();
+        await source.FileListing.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([".ignore", "kept.txt"], Items(At(source, "@")));
     }
 
@@ -364,7 +459,7 @@ public sealed class ReplSuggestionsTests : IDisposable
     [InlineData("a")]
     [InlineData("src/")]
     [InlineData("b/c")]
-    public void FileMatches_AreTheFirst200OfTheFullThreeKeyOrder(string query)
+    public async Task FileMatches_AreTheFirst200OfTheFullThreeKeyOrder(string query)
     {
         // A5: the bounded selection must equal sorting every match and taking the first 200.
         var random = new Random(7);
@@ -375,6 +470,7 @@ public sealed class ReplSuggestionsTests : IDisposable
             .Distinct(StringComparer.Ordinal).ToList();
         var absolute = relative.Select(r => Path.Combine(Project, r.Replace('/', Path.DirectorySeparatorChar))).ToList();
         var source = Create(files: _ => Task.FromResult(absolute));
+        await source.FileListing;
 
         var expected = relative
             .Select(path => (Path: path, Hit: ReferenceMatch(path, query)))

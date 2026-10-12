@@ -9,12 +9,17 @@ public class ProjectRootResolver
         _processRunner = processRunner ?? new DefaultProcessRunner();
     }
 
-    public string ResolveProjectRoot(string? currentWorkingDirectory = null)
+    /// <summary>
+    ///     The project root (AD-17): <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />
+    ///     (else <c>CODENINJA_PROJECT_ROOT</c>, else the current directory), or that directory itself outside a repository.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was cancelled.</exception>
+    public async Task<string> ResolveProjectRootAsync(string? currentWorkingDirectory, CancellationToken cancellationToken)
     {
         var envRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         var cwd = currentWorkingDirectory ?? (!string.IsNullOrEmpty(envRoot) ? envRoot : Directory.GetCurrentDirectory());
 
-        var result = _processRunner.Run("git", "rev-parse --show-toplevel", cwd);
+        var result = await _processRunner.RunAsync("git", "rev-parse --show-toplevel", cwd, cancellationToken);
         if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
         {
             var gitRoot = result.StandardOutput.Trim();

@@ -60,7 +60,7 @@ public sealed class CommandLineOneShotTests : IDisposable
 
     private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
 
-    private static (int ExitCode, string Stdout, string Stderr) RunMain(params string[] args)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunMainAsync(params string[] args)
     {
         var originalOut = Console.Out;
         var originalErr = Console.Error;
@@ -70,7 +70,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         Console.SetError(stderr);
         try
         {
-            int exitCode = Program.Main(args);
+            int exitCode = await Program.Main(args);
             return (exitCode, stdout.ToString(), stderr.ToString());
         }
         finally
@@ -80,7 +80,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         }
     }
 
-    private static (int ExitCode, string Stdout, string Stderr) RunMainWithStdin(string stdin, params string[] args)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunMainWithStdinAsync(string stdin, params string[] args)
     {
         var originalIn = Console.In;
         var originalOut = Console.Out;
@@ -95,7 +95,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         Program.IsInputRedirectedOverride = () => true;
         try
         {
-            int exitCode = Program.Main(args);
+            int exitCode = await Program.Main(args);
             return (exitCode, stdout.ToString(), stderr.ToString());
         }
         finally
@@ -154,11 +154,11 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_PromptViaFlag_OutputsOnlyFinalAnswerToStdout_StatusToStderr_Exit0()
+    public async Task OneShot_PromptViaFlag_OutputsOnlyFinalAnswerToStdout_StatusToStderr_Exit0()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("The answer is 42.");
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "What is the meaning of life?");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "What is the meaning of life?");
 
         Assert.Equal(0, exitCode);
         Assert.Equal("The answer is 42.\n", stdout);
@@ -175,7 +175,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_RepoWithUnreadableFileAndDirectory_StartsAndExits0()
+    public async Task OneShot_RepoWithUnreadableFileAndDirectory_StartsAndExits0()
     {
         if (OperatingSystem.IsWindows()) return;
         File.WriteAllText(Path.Combine(_projectRoot, "healthy.py"), "def Healthy(): pass\n");
@@ -197,7 +197,7 @@ public sealed class CommandLineOneShotTests : IDisposable
             File.SetUnixFileMode(lockedFile, UnixFileMode.None);
             File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
 
-            var (exitCode, stdout, stderr) = RunMain("-p", "hello");
+            var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello");
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal("hi\n", stdout);
@@ -214,22 +214,22 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_PromptViaLongFlag_OutputsOnlyFinalAnswerToStdout()
+    public async Task OneShot_PromptViaLongFlag_OutputsOnlyFinalAnswerToStdout()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Response from --prompt");
 
-        var (exitCode, stdout, stderr) = RunMain("--prompt", "Explain quantum computing");
+        var (exitCode, stdout, stderr) = await RunMainAsync("--prompt", "Explain quantum computing");
 
         Assert.Equal(0, exitCode);
         Assert.Equal("Response from --prompt\n", stdout);
     }
 
     [Fact]
-    public void OneShot_PromptViaStdin_OutputsOnlyFinalAnswerToStdout_Exit0()
+    public async Task OneShot_PromptViaStdin_OutputsOnlyFinalAnswerToStdout_Exit0()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Answer from piped stdin.");
 
-        var (exitCode, stdout, stderr) = RunMainWithStdin("Tell me a joke\n");
+        var (exitCode, stdout, stderr) = await RunMainWithStdinAsync("Tell me a joke\n");
 
         Assert.Equal(0, exitCode);
         Assert.Equal("Answer from piped stdin.\n", stdout);
@@ -237,12 +237,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_DefaultMode_IsAsk()
+    public async Task OneShot_DefaultMode_IsAsk()
     {
         CliRequest? captured = null;
-        var root = CommandLineBuilder.BuildRootCommand(req => { captured = req; return 0; });
+        var root = CommandLineBuilder.BuildRootCommand((req, _) => { captured = req; return Task.FromResult(0); });
 
-        int exitCode = root.Parse(new[] { "-p", "hello" }).Invoke();
+        int exitCode = await root.Parse(new[] { "-p", "hello" }).InvokeAsync();
 
         Assert.Equal(0, exitCode);
         Assert.NotNull(captured);
@@ -254,12 +254,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     [InlineData("ask", AgentMode.Ask)]
     [InlineData("PLAN", AgentMode.Plan)]
     [InlineData("Edit", AgentMode.Edit)]
-    public void Mode_ParsedCaseInsensitively(string text, AgentMode expected)
+    public async Task Mode_ParsedCaseInsensitively(string text, AgentMode expected)
     {
         CliRequest? captured = null;
-        var root = CommandLineBuilder.BuildRootCommand(req => { captured = req; return 0; });
+        var root = CommandLineBuilder.BuildRootCommand((req, _) => { captured = req; return Task.FromResult(0); });
 
-        int exitCode = root.Parse(new[] { "-p", "hello", "--mode", text }).Invoke();
+        int exitCode = await root.Parse(new[] { "-p", "hello", "--mode", text }).InvokeAsync();
 
         Assert.Equal(0, exitCode);
         Assert.Equal(expected, captured!.Mode);
@@ -270,20 +270,20 @@ public sealed class CommandLineOneShotTests : IDisposable
     [InlineData("ASK")]
     [InlineData("plan")]
     [InlineData("edit")]
-    public void OneShot_ExplicitValidMode_Accepted_Exit0(string mode)
+    public async Task OneShot_ExplicitValidMode_Accepted_Exit0(string mode)
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("OK");
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", mode);
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello", "--mode", mode);
 
         Assert.Equal(0, exitCode);
         Assert.Equal("OK\n", stdout);
     }
 
     [Fact]
-    public void OneShot_UnknownMode_Exits2_ReportsToStderr_NothingOnStdout()
+    public async Task OneShot_UnknownMode_Exits2_ReportsToStderr_NothingOnStdout()
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "foo");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello", "--mode", "foo");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -291,9 +291,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_UnknownModeWithControlAndFormatCharacters_EchoesASafeValue()
+    public async Task OneShot_UnknownModeWithControlAndFormatCharacters_EchoesASafeValue()
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--mode", "x\u001b[2J\u202e");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello", "--mode", "x\u001b[2J\u202e");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -332,12 +332,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_EditMode_ScriptedWriteInsideProject_WritesFile_Exit0()
+    public async Task OneShot_EditMode_ScriptedWriteInsideProject_WritesFile_Exit0()
     {
         string file = Path.Combine(_projectRoot, "src", "out.txt");
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "write it", "--mode", "edit");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "write it", "--mode", "edit");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("finished\n", stdout);
@@ -346,16 +346,16 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_ResumeWithoutMode_RunsInAsk_EvenWhenSessionRecordedEdit()
+    public async Task OneShot_ResumeWithoutMode_RunsInAsk_EvenWhenSessionRecordedEdit()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("ok");
-        var (exit1, _, stderr1) = RunMain("-p", "first", "--mode", "edit");
+        var (exit1, _, stderr1) = await RunMainAsync("-p", "first", "--mode", "edit");
         Assert.True(exit1 == 0, stderr1);
         string id = Path.GetFileNameWithoutExtension(SessionStore.FindLatest(SessionFolder, null)!);
 
         string file = Path.Combine(_projectRoot, "src", "resumed.txt");
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
-        var (exit2, stdout2, stderr2) = RunMain("--resume", id, "-p", "write it");
+        var (exit2, stdout2, stderr2) = await RunMainAsync("--resume", id, "-p", "write it");
 
         Assert.True(exit2 == 0, stderr2);
         Assert.Equal("finished\n", stdout2);
@@ -373,12 +373,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_AskMode_ScriptedWrite_IsBlocked_FileAbsent_Exit0()
+    public async Task OneShot_AskMode_ScriptedWrite_IsBlocked_FileAbsent_Exit0()
     {
         string file = Path.Combine(_projectRoot, "src", "out.txt");
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(m => WriteThenAnswer(m, file));
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "write it", "--mode", "ask");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "write it", "--mode", "ask");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("finished\n", stdout);
@@ -389,9 +389,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void OneShot_EmptyPromptViaFlag_Exits2_ReportsToStderr_NothingOnStdout(string emptyPrompt)
+    public async Task OneShot_EmptyPromptViaFlag_Exits2_ReportsToStderr_NothingOnStdout(string emptyPrompt)
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", emptyPrompt);
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", emptyPrompt);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -401,9 +401,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("   \n")]
-    public void OneShot_EmptyPromptViaStdin_Exits2_ReportsToStderr_NothingOnStdout(string emptyStdin)
+    public async Task OneShot_EmptyPromptViaStdin_Exits2_ReportsToStderr_NothingOnStdout(string emptyStdin)
     {
-        var (exitCode, stdout, stderr) = RunMainWithStdin(emptyStdin);
+        var (exitCode, stdout, stderr) = await RunMainWithStdinAsync(emptyStdin);
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -411,9 +411,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_UnknownCliOption_Exits2_ReportsToStderr_NothingOnStdout()
+    public async Task OneShot_UnknownCliOption_Exits2_ReportsToStderr_NothingOnStdout()
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--unknown-option");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello", "--unknown-option");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -421,11 +421,11 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_ProviderFailure_Exits1_ReportsToStderr_NothingOnStdout()
+    public async Task OneShot_ProviderFailure_Exits1_ReportsToStderr_NothingOnStdout()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => ThrowErrorAsync("Provider connection lost"));
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "trigger error");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "trigger error");
 
         Assert.Equal(1, exitCode);
         Assert.Empty(stdout);
@@ -442,11 +442,11 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_TurnCancellation_Exits1_ReportsToStderr_NothingOnStdout()
+    public async Task OneShot_TurnCancellation_Exits1_ReportsToStderr_NothingOnStdout()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => ThrowCancelAsync());
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "trigger cancel");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "trigger cancel");
 
         Assert.Equal(1, exitCode);
         Assert.Empty(stdout);
@@ -463,11 +463,11 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_SessionPersisted_AndCanBeResumed()
+    public async Task OneShot_SessionPersisted_AndCanBeResumed()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Persisted answer.");
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "What is stored?");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "What is stored?");
 
         Assert.Equal(0, exitCode);
         Assert.Equal("Persisted answer.\n", stdout);
@@ -490,7 +490,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         }
 
         // Test resume via codeninja --resume
-        var (resumeExit, resumeStdout, resumeStderr) = ProgramHarness.Run(["--resume"], stateHome: _stateHome);
+        var (resumeExit, resumeStdout, resumeStderr) = await ProgramHarness.RunAsync(["--resume"], stateHome: _stateHome);
         Assert.True(resumeExit == 0, resumeStderr);
     }
 
@@ -619,7 +619,7 @@ public sealed class CommandLineOneShotTests : IDisposable
                 ["mock"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"))
             });
 
-        using var repl = new Repl(
+        await using var repl = await Repl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["mock"],
@@ -659,7 +659,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_Resume_WithPromptFlag_ContinuesSession_Exit0()
+    public async Task OneShot_Resume_WithPromptFlag_ContinuesSession_Exit0()
     {
         int turn = 0;
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(msgs =>
@@ -669,12 +669,12 @@ public sealed class CommandLineOneShotTests : IDisposable
         });
 
         // Turn 1: Initial one-shot run
-        var (exitCode1, stdout1, stderr1) = RunMain("-p", "First prompt");
+        var (exitCode1, stdout1, stderr1) = await RunMainAsync("-p", "First prompt");
         Assert.Equal(0, exitCode1);
         Assert.Equal("Answer for turn 1\n", stdout1);
 
         // Turn 2: Resume with -p
-        var (exitCode2, stdout2, stderr2) = RunMain("--resume", "-p", "Second prompt");
+        var (exitCode2, stdout2, stderr2) = await RunMainAsync("--resume", "-p", "Second prompt");
         Assert.Equal(0, exitCode2);
         Assert.Equal("Answer for turn 2\n", stdout2);
 
@@ -695,7 +695,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_Resume_WithPipedStdin_ContinuesSession_Exit0()
+    public async Task OneShot_Resume_WithPipedStdin_ContinuesSession_Exit0()
     {
         int turn = 0;
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(msgs =>
@@ -705,11 +705,11 @@ public sealed class CommandLineOneShotTests : IDisposable
         });
 
         // Turn 1: Initial one-shot run
-        var (exitCode1, stdout1, stderr1) = RunMain("-p", "First prompt");
+        var (exitCode1, stdout1, stderr1) = await RunMainAsync("-p", "First prompt");
         Assert.Equal(0, exitCode1);
 
         // Turn 2: Resume with piped stdin
-        var (exitCode2, stdout2, stderr2) = RunMainWithStdin("Second prompt from stdin\n", "--resume");
+        var (exitCode2, stdout2, stderr2) = await RunMainWithStdinAsync("Second prompt from stdin\n", "--resume");
         Assert.Equal(0, exitCode2);
         Assert.Equal("Answer for turn 2\n", stdout2);
 
@@ -726,10 +726,10 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_Resume_InvalidResumeId_WithPromptFlag_Exits2()
+    public async Task OneShot_Resume_InvalidResumeId_WithPromptFlag_Exits2()
     {
         string fakeId = Guid.CreateVersion7().ToString();
-        var (exitCode, stdout, stderr) = RunMain("--resume", fakeId, "-p", "hello");
+        var (exitCode, stdout, stderr) = await RunMainAsync("--resume", fakeId, "-p", "hello");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -737,9 +737,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_UnknownProfile_Exits2_ReportsToStderr_NothingOnStdout()
+    public async Task OneShot_UnknownProfile_Exits2_ReportsToStderr_NothingOnStdout()
     {
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello", "--profile", "non-existent-profile");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello", "--profile", "non-existent-profile");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(stdout);
@@ -830,7 +830,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_MalformedClaudeSettings_LogsWarningToStderr_AndBuffersDiagnosticEventIntoSessionLog()
+    public async Task OneShot_MalformedClaudeSettings_LogsWarningToStderr_AndBuffersDiagnosticEventIntoSessionLog()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
 
@@ -842,7 +842,7 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         try
         {
-            var (exitCode, stdout, stderr) = RunMain("-p", "hello with malformed claude settings");
+            var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello with malformed claude settings");
 
             Assert.Equal(0, exitCode);
             Assert.Contains("Mock answer", stdout);
@@ -888,7 +888,7 @@ public sealed class CommandLineOneShotTests : IDisposable
     // DW-154: a fixture built under a developer's environment reads neither its user tier nor its ~/.claude, and its
     // Dispose puts the developer's values back. This test's own fixture then restores the real values and deletes dev.
     [Fact]
-    public void Fixture_UnderDeveloperEnvironment_OneShotReadsNoUserFiles_AndDisposeRestoresTheDeveloperValues()
+    public async Task Fixture_UnderDeveloperEnvironment_OneShotReadsNoUserFiles_AndDisposeRestoresTheDeveloperValues()
     {
         string dev = Path.Combine(_root, "dev");
         HermeticUserConfig.SeedDeveloperEnvironment(dev);
@@ -898,7 +898,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         {
             Program.ClientFactoryOverride = _ => new OneShotMockChatClient("Isolated answer.");
 
-            var (exitCode, stdout, stderr) = RunMain("-p", "hi");
+            var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hi");
 
             Assert.True(exitCode == 0, stderr);
             Assert.Equal("Isolated answer.\n", stdout);
@@ -934,14 +934,14 @@ public sealed class CommandLineOneShotTests : IDisposable
 
     // DW-154: Main reads ~/.claude from the fixture's home.
     [Fact]
-    public void OneShot_MalformedClaudeSettingsInFixtureHome_WarnsWithItsPath_Exit0()
+    public async Task OneShot_MalformedClaudeSettingsInFixtureHome_WarnsWithItsPath_Exit0()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
         string userClaudeSettings = Path.Combine(_userConfig.Home, ".claude", "settings.json");
         Directory.CreateDirectory(Path.GetDirectoryName(userClaudeSettings)!);
         File.WriteAllText(userClaudeSettings, "{ not json");
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello");
 
         Assert.Equal(0, exitCode);
         Assert.Contains("Mock answer", stdout);
@@ -1001,12 +1001,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_ProjectSettingsRaiseJev_WarnsOnStderr_AndLogsSettingsWarningsInTheSessionLog()
+    public async Task OneShot_ProjectSettingsRaiseJev_WarnsOnStderr_AndLogsSettingsWarningsInTheSessionLog()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
         WriteProjectSettingsThatRaiseJev();
 
-        var (exitCode, stdout, stderr) = RunMain("-p", "hello with a project that raises Jev");
+        var (exitCode, stdout, stderr) = await RunMainAsync("-p", "hello with a project that raises Jev");
 
         Assert.Equal(0, exitCode);
         Assert.Contains("Mock answer", stdout);
@@ -1019,11 +1019,11 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_Resume_ProjectSettingsRaiseJev_WarnsOnStderr_AndDrainsSettingsWarningsIntoTheResumedLog()
+    public async Task OneShot_Resume_ProjectSettingsRaiseJev_WarnsOnStderr_AndDrainsSettingsWarningsIntoTheResumedLog()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
 
-        var (exitCode1, _, stderr1) = RunMain("-p", "First prompt");
+        var (exitCode1, _, stderr1) = await RunMainAsync("-p", "First prompt");
         Assert.Equal(0, exitCode1);
         Assert.DoesNotContain("jev.enabled", stderr1);
         string? initialSession = SessionStore.FindLatest(SessionFolder, null);
@@ -1031,7 +1031,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         string sessionId = Path.GetFileNameWithoutExtension(initialSession!);
 
         WriteProjectSettingsThatRaiseJev();
-        var (exitCode2, _, stderr2) = RunMain("--resume", sessionId, "-p", "Second prompt");
+        var (exitCode2, _, stderr2) = await RunMainAsync("--resume", sessionId, "-p", "Second prompt");
 
         Assert.Equal(0, exitCode2);
         AssertJevBrakeWarnings(stderr2);
@@ -1041,12 +1041,12 @@ public sealed class CommandLineOneShotTests : IDisposable
     }
 
     [Fact]
-    public void OneShot_Resume_WithMalformedClaudeSettings_DrainsToResumedSessionLog_NoPlaceholderLogLeaked()
+    public async Task OneShot_Resume_WithMalformedClaudeSettings_DrainsToResumedSessionLog_NoPlaceholderLogLeaked()
     {
         Program.ClientFactoryOverride = _ => new OneShotMockChatClient(_ => SingleTextUpdate("Mock answer"));
 
         // Turn 1: Initial one-shot run without malformed settings
-        var (exitCode1, stdout1, _) = RunMain("-p", "First prompt");
+        var (exitCode1, stdout1, _) = await RunMainAsync("-p", "First prompt");
         Assert.Equal(0, exitCode1);
 
         string? initialSession = SessionStore.FindLatest(SessionFolder, null);
@@ -1063,7 +1063,7 @@ public sealed class CommandLineOneShotTests : IDisposable
         try
         {
             // Turn 2: Resume session
-            var (exitCode2, stdout2, stderr2) = RunMain("--resume", sessionId, "-p", "Second prompt");
+            var (exitCode2, stdout2, stderr2) = await RunMainAsync("--resume", sessionId, "-p", "Second prompt");
             Assert.Equal(0, exitCode2);
             Assert.Contains("Warning: Failed to parse Claude settings file", stderr2);
 

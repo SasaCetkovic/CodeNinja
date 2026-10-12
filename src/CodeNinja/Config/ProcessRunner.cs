@@ -48,7 +48,9 @@ public sealed record ProcessRunResult(
 ///     The one process runner (B2): every stream redirected as UTF-8, output captured up to a cap while the rest is
 ///     drained, an optional timeout, optional stdin bytes and per-line callbacks, and the whole process tree killed on
 ///     timeout or cancellation. After the process exits (or is killed) the readers get <see cref="ReaderGrace" /> to finish,
-///     since a backgrounded grandchild may hold a pipe open forever; readers still running then are abandoned.
+///     since a backgrounded grandchild may hold a pipe open forever; readers and the input writer still running then are
+///     abandoned: the run's abandon token, which they read and write with, is cancelled, so they stop at their next read or
+///     write instead of leaking. Whatever they captured by then is the result.
 /// </summary>
 public static class ProcessRunner
 {
@@ -94,13 +96,16 @@ public static class ProcessRunner
         using var process = new Process { StartInfo = startInfo };
         process.Start();
 
+        // Cancelled when DrainAsync gives up on the readers and the input writer, so an abandoned one stops at its next read
+        // or write. Disposed only after it is cancelled or every reader and the writer finished (see DrainAsync).
+        var abandon = new CancellationTokenSource();
         var run = new Run(process);
         var stdout = new Capture(options.MaxCapturedChars);
         var stderr = options.MergeOutput ? stdout : new Capture(options.MaxCapturedChars);
         var pending = Task.WhenAll(
-            run.PumpAsync(process.StandardOutput, stdout, options.OnStdoutLine, options.KillWhenCapped),
-            run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, false),
-            WriteInputAsync(process, options.StandardInput));
+            run.PumpAsync(process.StandardOutput, stdout, options.OnStdoutLine, options.KillWhenCapped, abandon.Token),
+            run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, false, abandon.Token),
+            WriteInputAsync(process, options.StandardInput, abandon.Token));
 
         // Kill synchronously inside Cancel() so the tree is gone before the caller reports the cancellation.
         using var cancelRegistration = cancellationToken.Register(static state => KillTree((Process)state!), process);
@@ -114,12 +119,12 @@ public static class ProcessRunner
         catch (OperationCanceledException)
         {
             KillTree(process);
-            await DrainAsync(pending);
+            await DrainAsync(pending, abandon);
             cancellationToken.ThrowIfCancellationRequested();
             timedOut = true;
         }
 
-        if (!timedOut) await DrainAsync(pending);
+        if (!timedOut) await DrainAsync(pending, abandon);
         run.CallbackFailure?.Throw();
 
         return new ProcessRunResult(
@@ -144,20 +149,22 @@ public static class ProcessRunner
         }
     }
 
-    private static async Task WriteInputAsync(Process process, ReadOnlyMemory<byte>? input)
+    /// <param name="abandon">Cancelled when the run stops waiting for this writer.</param>
+    private static async Task WriteInputAsync(Process process, ReadOnlyMemory<byte>? input, CancellationToken abandon)
     {
         try
         {
             if (input is { Length: > 0 } bytes)
             {
                 var stream = process.StandardInput.BaseStream;
-                await stream.WriteAsync(bytes, CancellationToken.None);
-                await stream.FlushAsync(CancellationToken.None);
+                await stream.WriteAsync(bytes, abandon);
+                await stream.FlushAsync(abandon);
             }
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
         {
-            // The process may exit (or be killed) before or while its input is written; its output still tells the story.
+            // The process may exit (or be killed) before or while its input is written, or the run may have abandoned the
+            // write; its output still tells the story.
         }
         finally
         {
@@ -173,9 +180,10 @@ public static class ProcessRunner
     }
 
     /// <summary>
-    ///     Waits for the readers and the input writer at most <see cref="ReaderGrace" />; whatever still runs is abandoned.
+    ///     Waits for the readers and the input writer at most <see cref="ReaderGrace" />; whatever still runs is abandoned:
+    ///     <paramref name="abandon" /> is cancelled, so it stops at its next read or write, and is disposed once it has.
     /// </summary>
-    private static async Task DrainAsync(Task pending)
+    private static async Task DrainAsync(Task pending, CancellationTokenSource abandon)
     {
         try
         {
@@ -183,13 +191,21 @@ public static class ProcessRunner
         }
         catch (TimeoutException)
         {
-            _ = pending.ContinueWith(static t => _ = t.Exception,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            abandon.Cancel();
+            _ = pending.ContinueWith(static (t, state) =>
+                {
+                    _ = t.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                }, abandon, TaskContinuationOptions.ExecuteSynchronously);
+
+            return;
         }
         catch (Exception)
         {
             // A reader failing (e.g. the stream closed under it) only loses output it could not read.
         }
+
+        abandon.Dispose();
     }
 
     /// <summary>The state the readers of one run share: the process and the first failure of a line callback.</summary>
@@ -197,19 +213,34 @@ public static class ProcessRunner
     {
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
-        public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped)
+        /// <param name="abandon">Cancelled when the run stops waiting for this reader; it then ends quietly.</param>
+        public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped,
+            CancellationToken abandon)
+        {
+            try
+            {
+                await ReadAsync(reader, capture, onLine, killWhenCapped, abandon);
+            }
+            catch (OperationCanceledException) when (abandon.IsCancellationRequested)
+            {
+                // Abandoned after the reader grace, like a pipe closed under it: what was read is kept.
+            }
+        }
+
+        private async Task ReadAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped,
+            CancellationToken abandon)
         {
             if (onLine is null)
             {
                 var buffer = new char[4096];
                 int read;
-                while ((read = await reader.ReadAsync(buffer.AsMemory(), CancellationToken.None)) > 0)
+                while ((read = await reader.ReadAsync(buffer.AsMemory(), abandon)) > 0)
                     Keep(capture, buffer.AsSpan(0, read), false, killWhenCapped);
 
                 return;
             }
 
-            while (await reader.ReadLineAsync(CancellationToken.None) is { } line)
+            while (await reader.ReadLineAsync(abandon) is { } line)
             {
                 Keep(capture, line, true, killWhenCapped);
 

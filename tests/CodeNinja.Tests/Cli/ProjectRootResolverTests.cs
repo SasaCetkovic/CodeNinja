@@ -12,14 +12,15 @@ public class ProjectRootResolverTests
         public string StandardOutput { get; set; } = "";
         public string StandardError { get; set; } = "";
 
-        public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null)
+        public Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
+            CancellationToken cancellationToken)
         {
-            return new ProcessResult(ExitCode, StandardOutput, StandardError);
+            return Task.FromResult(new ProcessResult(ExitCode, StandardOutput, StandardError));
         }
     }
 
     [Fact]
-    public void ResolveProjectRoot_InsideGitRepo_ReturnsGitTopLevel()
+    public async Task ResolveProjectRoot_InsideGitRepo_ReturnsGitTopLevel()
     {
         string expectedDir = Directory.GetCurrentDirectory();
         var runner = new FakeProcessRunner
@@ -29,13 +30,13 @@ public class ProjectRootResolverTests
         };
 
         var resolver = new ProjectRootResolver(runner);
-        string root = resolver.ResolveProjectRoot();
+        string root = await resolver.ResolveProjectRootAsync(null, CancellationToken.None);
 
         Assert.Equal(Path.GetFullPath(expectedDir), root);
     }
 
     [Fact]
-    public void ResolveProjectRoot_OutsideGitRepo_ReturnsCurrentWorkingDirectory()
+    public async Task ResolveProjectRoot_OutsideGitRepo_ReturnsCurrentWorkingDirectory()
     {
         string fakeCwd = Directory.GetCurrentDirectory();
         var runner = new FakeProcessRunner
@@ -45,16 +46,16 @@ public class ProjectRootResolverTests
         };
 
         var resolver = new ProjectRootResolver(runner);
-        string root = resolver.ResolveProjectRoot(fakeCwd);
+        string root = await resolver.ResolveProjectRootAsync(fakeCwd, CancellationToken.None);
 
         Assert.Equal(Path.GetFullPath(fakeCwd), root);
     }
 
     [Fact]
-    public void ResolveProjectRoot_LiveGitRepo_ResolvesRealRoot()
+    public async Task ResolveProjectRoot_LiveGitRepo_ResolvesRealRoot()
     {
         var resolver = new ProjectRootResolver();
-        string root = resolver.ResolveProjectRoot();
+        string root = await resolver.ResolveProjectRootAsync(null, CancellationToken.None);
 
         Assert.True(Directory.Exists(root));
         Assert.True(Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git")));

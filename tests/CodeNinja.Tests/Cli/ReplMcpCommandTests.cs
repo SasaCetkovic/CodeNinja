@@ -64,11 +64,11 @@ public sealed class ReplMcpCommandTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(Handler handler, string input, bool backgroundLoad = false,
+    private async Task<Repl> CreateReplAsync(Handler handler, string input, bool backgroundLoad = false,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null)
     {
         var settings = CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["p"],
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 400),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             RepoMapFactory = repoMapFactory, UserHomeOverride = Home, XdgConfigHomeOverride = Xdg,
@@ -78,7 +78,7 @@ public sealed class ReplMcpCommandTests : IDisposable
     private async Task<Handler> Run(string input)
     {
         var handler = new Handler();
-        using var repl = CreateRepl(handler, input);
+        await using var repl = await CreateReplAsync(handler, input);
         Assert.Equal(0, await repl.RunAsync());
         return handler;
     }
@@ -224,7 +224,7 @@ public sealed class ReplMcpCommandTests : IDisposable
     public async Task AnAddedServer_IsNotConnected_AndTheToolCatalogStaysFrozen()
     {
         var handler = new Handler();
-        using var repl = CreateRepl(handler,
+        await using var repl = await CreateReplAsync(handler,
             $"/mcp add marker -- /bin/sh -c \"touch '{Marker}'\"\nhi\n/exit\n");
         string[] before = repl.Tools.Select(tool => tool.Name).ToArray();
 
@@ -245,7 +245,7 @@ public sealed class ReplMcpCommandTests : IDisposable
     {
         var held = new TaskCompletionSource<RepoMapSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new Handler();
-        using var repl = CreateRepl(handler, "/mcp add btt --url 'http://127.0.0.1:64832/mcp'\n/mcp\n/exit\n",
+        await using var repl = await CreateReplAsync(handler, "/mcp add btt --url 'http://127.0.0.1:64832/mcp'\n/mcp\n/exit\n",
             backgroundLoad: true, repoMapFactory: (_, _, ct) => held.Task.WaitAsync(ct));
         string[] before = repl.Tools.Select(tool => tool.Name).ToArray();
 

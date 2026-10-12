@@ -79,6 +79,8 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         private readonly TaskCompletionSource<bool> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool Called => _called.Task.IsCompleted;
+        /// <summary>Completes when the load first calls the factory.</summary>
+        public Task CalledTask => _called.Task;
         public bool Released => _gate.Task.IsCompleted;
         /// <summary>Completes when the factory returns: true when it was cancelled, false when it delivered the map.</summary>
         public Task<bool> Ended => _ended.Task;
@@ -112,13 +114,13 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 10),
         Jev: new JevSettings(ApiKey: ""));
 
-    private Repl CreateRepl(Handler handler, TextReader input, bool backgroundLoad,
+    private async Task<Repl> CreateReplAsync(Handler handler, TextReader input, bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
         TextWriter? stdout = null, TextWriter? stderr = null, Settings? settings = null)
     {
         settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
-        return new Repl(Project, settings, settings.Profiles!["first"], terminal,
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "first", InitialMode = AgentMode.Edit, RepoMapFactory = factory,
             UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad });
@@ -190,7 +192,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
                     && _stdout.ToString().EndsWith("> ", StringComparison.Ordinal);
             },
             "hello", "/exit");
-        using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
         var run = repl.RunAsync();
 
         await WaitForLoadingLine(run);
@@ -213,7 +215,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var factory = new BlockingMapFactory();
         var handler = new Handler();
         var input = new ScriptedInput("/helper do it", "/profile second", "again", "/exit");
-        using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
         var run = repl.RunAsync();
 
         await WaitForLoadingLine(run);
@@ -238,7 +240,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var factory = new BlockingMapFactory();
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("/context", "/exit"), backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/context", "/exit"), backgroundLoad: true, factory.Build);
         var run = repl.RunAsync();
 
         await WaitForLoadingLine(run);
@@ -262,7 +264,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var input = new ScriptedInput("/help", "/plan", "/ask", "/edit",
             () => Assert.True(SpinWait.SpinUntil(() => factory.Called, TimeSpan.FromSeconds(20)), "the load never started"),
             "/exit");
-        var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+        var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
         Assert.Equal(0, await repl.RunAsync());
         Assert.True(factory.Called);
         Assert.False(factory.Released);
@@ -272,7 +274,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Contains("edit> plan> ask> edit> ", _stdout.ToString());
         Assert.DoesNotContain(Loading, _stderr.ToString());
 
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not cancelled");
         string stdout = _stdout.ToString(), stderr = _stderr.ToString();
         await Task.Delay(50);
@@ -298,7 +300,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var factory = new BlockingMapFactory();
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
 
         // A command that waited for the held load would never return.
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
@@ -320,7 +322,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var factory = new BlockingMapFactory();
         var handler = new Handler();
         using var cts = new CancellationTokenSource();
-        using var repl = CreateRepl(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
         var run = repl.RunAsync(cts.Token);
 
         await WaitForLoadingLine(run);
@@ -337,7 +339,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var factory = new BlockingMapFactory();
         var handler = new Handler();
         var input = new ScriptedInput("/help\nx", "/plan\t", "/exit");
-        using var repl = CreateRepl(handler, input, backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
         // A built-in that waited for the held load would never return.
         Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
         Assert.False(factory.Released);
@@ -351,7 +353,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     public async Task EndOfInputDuringLoadExitsWithoutWaiting()
     {
         var factory = new BlockingMapFactory();
-        using var repl = CreateRepl(new Handler(), new StringReader(""), backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(new Handler(), new StringReader(""), backgroundLoad: true, factory.Build);
         Assert.Equal(0, await repl.RunAsync());
         Assert.False(factory.Released);
         Assert.DoesNotContain(Loading, _stderr.ToString());
@@ -363,15 +365,17 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var factory = new BlockingMapFactory();
         var handler = new Handler();
         using var cts = new CancellationTokenSource();
-        var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, factory.Build);
+        var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, factory.Build);
         var run = repl.RunAsync(cts.Token);
 
         await WaitForLoadingLine(run);
+        // The load task may not have started yet on a busy thread pool; the factory must be running before the cancel.
+        await factory.CalledTask.WaitAsync(TimeSpan.FromSeconds(20));
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
         Assert.Empty(handler.Bodies);
 
-        repl.Dispose();
+        await repl.DisposeAsync();
         Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not cancelled");
         Assert.Single(Lines(_stderr.ToString()), line => line == Loading);
     }
@@ -389,14 +393,14 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var syncOut = new StringWriter();
         var syncErr = new StringWriter();
         string syncHeader, syncBaseline;
-        using (var sync = CreateRepl(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false, stdout: syncOut, stderr: syncErr))
+        await using (var sync = await CreateReplAsync(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false, stdout: syncOut, stderr: syncErr))
         {
             Assert.Equal(0, await sync.RunAsync());
             (syncHeader, syncBaseline) = HeaderAndBaseline(sync);
         }
 
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true);
         Assert.Equal(0, await repl.RunAsync());
         var (header, baseline) = HeaderAndBaseline(repl);
 
@@ -425,14 +429,14 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var settings = CreateSettings() with { Tools = new ToolSettings(MaxIterations: 10, Shell: "powershell") };
         var syncHandler = new Handler();
-        using (var sync = CreateRepl(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false,
+        await using (var sync = await CreateReplAsync(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false,
                    stdout: new StringWriter(), stderr: new StringWriter(), settings: settings))
         {
             Assert.Equal(0, await sync.RunAsync());
         }
 
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, settings: settings);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, settings: settings);
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
@@ -447,7 +451,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     public async Task MapBuildFailureLogsOnceAndTheSessionContinuesWithoutAMap()
     {
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
             (_, _, _) => throw new InvalidOperationException("parser exploded"));
         Assert.Equal(0, await repl.RunAsync());
 
@@ -473,7 +477,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         File.WriteAllText(WorkingTreeSnapshots.ObjectStorePath(Sessions), "in the way");
         var factory = new BlockingMapFactory();
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/diff", "/exit"), backgroundLoad: true, factory.Build);
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/diff", "/exit"), backgroundLoad: true, factory.Build);
         var run = repl.RunAsync();
         await WaitForLoadingLine(run);
         factory.Release(RepoMapSnapshot.Empty);
@@ -498,7 +502,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         WriteSkill("healthy", "usable metadata");
         string invalidAgent = WriteFile(Path.Combine(Project, ".agents", "agents", "broken.md"), "no frontmatter here");
         var handler = new Handler();
-        using var repl = CreateRepl(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
             (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty));
         Assert.Equal(0, await repl.RunAsync());
 
