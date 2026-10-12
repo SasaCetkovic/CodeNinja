@@ -235,8 +235,6 @@ public class Program
                 // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
                 AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
 
-                Console.Error.WriteLine($"CodeNinja initialized for repository: {DisplayText.Safe(request.ProjectRoot)}");
-
                 if (request.Resume)
                 {
                     Profile resumeProfile = request.Profile
@@ -287,8 +285,6 @@ public class Program
             }
 
             // Interactive / resume path
-            Console.WriteLine($"CodeNinja initialized for repository: {DisplayText.Safe(request.ProjectRoot)}");
-
             if (!request.Resume)
             {
                 // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL

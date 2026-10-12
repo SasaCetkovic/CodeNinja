@@ -42,8 +42,10 @@ codeninja --version
 
 An interactive session shows its prompt before the repository map, skills and agents are built; the first prompt (or
 any command that needs them) waits for that work, printing `loading repository map…` when it has to. When stdin and
-stdout are both a terminal and `TERM` is not `dumb`, the REPL reads each prompt (and the answer to the
-plan offer) with a small line editor; otherwise, for example with piped input, it reads plain lines as before. The
+stdout are both a terminal and `TERM` is not `dumb`, the session starts with a five-line ASCII "CodeNinja" logo (left
+out when the terminal is narrower than its 45 columns), and the REPL reads each prompt (and the answer to the
+plan offer) with a small line editor; otherwise, for example with piped input, it prints no logo and reads plain lines
+as before. The
 prompt shows the [mode](#modes) the next turn runs in: `ask> `, `plan> ` or `edit> `. The
 input stays on one row and scrolls sideways when it is wider than the terminal. Widths count terminal columns: a
 wide character (CJK, most emoji) takes two and a combining mark none.
@@ -718,7 +720,7 @@ profile '<name>' is not set.`, `no model profile is usable: …`, the `note: no 
 `--resume` and `/profile` messages that name a profile. A profile error exits with code 2 only when it stops startup;
 a failed `/profile` switch in the REPL keeps the current profile. The same replacement applies to the settings text
 printed by the profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`),
-after secret redaction, and to the project root in the `CodeNinja initialized for repository:` startup line. In the
+after secret redaction. In the
 interactive REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner
 and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
 and to the session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the

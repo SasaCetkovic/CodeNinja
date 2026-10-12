@@ -43,7 +43,6 @@ public class CommandLineTests
             var result = ProgramHarness.Run(Array.Empty<string>());
 
             Assert.Equal(0, result.ExitCode);
-            Assert.Contains("CodeNinja initialized for repository: " + project, Lines(result.Stdout));
         }
         finally
         {

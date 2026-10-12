@@ -20,6 +20,12 @@ public interface ITerminal : ITurnTerminal
     int Width { get; }
 
     /// <summary>
+    ///     Whether this is an interactive terminal: true when <see cref="ReadLine" /> reads with the line editor, that is
+    ///     on a real console whose stdin and stdout are not redirected and whose <c>TERM</c> is not <c>dumb</c>.
+    /// </summary>
+    bool IsInteractive => false;
+
+    /// <summary>
     ///     Whether <see cref="ReplaceErrorLine" /> rewrites the last stderr line in place: true only on a real console whose
     ///     stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.
     /// </summary>

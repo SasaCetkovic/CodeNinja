@@ -225,7 +225,7 @@ public sealed class ProgramInteractiveTests : IDisposable
         var result = Run([]);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("CodeNinja initialized for repository", result.Stdout);
+        Assert.DoesNotContain("CodeNinja initialized for repository", result.Stdout);
         Assert.Contains("CodeNinja interactive session started", result.Stdout);
         Assert.Empty(_client.RequestsReceived);
     }
@@ -242,7 +242,6 @@ public sealed class ProgramInteractiveTests : IDisposable
         var result = ProgramHarness.Run([]);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("CodeNinja initialized for repository", result.Stdout);
         Assert.DoesNotContain("CodeNinja interactive session started", result.Stdout);
     }
 

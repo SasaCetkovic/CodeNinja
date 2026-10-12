@@ -162,6 +162,9 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public int Width => TerminalWidth.Resolve(_width, _isRealConsole);
 
+    /// <summary>True when <see cref="ReadLine" /> reads with the line editor (or the <c>readKey</c> test seam is set).</summary>
+    public bool IsInteractive => _useLineEditor;
+
     /// <summary>True on a real console whose stderr is not redirected and whose <c>TERM</c> is not <c>dumb</c>.</summary>
     public bool CanReplaceErrorLine { get; }
 

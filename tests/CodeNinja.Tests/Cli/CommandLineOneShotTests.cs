@@ -162,7 +162,7 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Equal("The answer is 42.\n", stdout);
-        Assert.Contains("CodeNinja initialized for repository", stderr);
+        Assert.DoesNotContain("CodeNinja initialized for repository", stderr);
         Assert.DoesNotContain("The answer is 42.", stderr);
         Assert.DoesNotContain(">", stdout);
         Assert.DoesNotContain("CodeNinja initialized for repository", stdout);
@@ -222,7 +222,6 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Equal("Response from --prompt\n", stdout);
-        Assert.Contains("CodeNinja initialized for repository", stderr);
     }
 
     [Fact]
@@ -234,7 +233,6 @@ public sealed class CommandLineOneShotTests : IDisposable
 
         Assert.Equal(0, exitCode);
         Assert.Equal("Answer from piped stdin.\n", stdout);
-        Assert.Contains("CodeNinja initialized for repository", stderr);
         Assert.DoesNotContain("Answer from piped stdin.", stderr);
     }
 

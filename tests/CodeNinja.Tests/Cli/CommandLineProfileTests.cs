@@ -257,17 +257,16 @@ public sealed class CommandLineProfileTests : IDisposable
         RunInProject(settingsJson, ["--prompt", "hi"], out _);
 
     // Runs Main with args in a project whose .codeninja/settings.json is settingsJson, with git, bash and rg present.
-    // The project is a fresh temp directory, or a directory named projectDirName inside one; projectRoot is its full
-    // path (deleted again on return). typedLines attach a terminal through ProgramHarness, so the REPL path is taken.
+    // The project is a fresh temp directory; projectRoot is its full path (deleted again on return). typedLines attach
+    // a terminal through ProgramHarness, so the REPL path is taken.
     private static ProgramHarness.Result RunInProject(
         string settingsJson,
         string[] args,
         out string projectRoot,
-        IReadOnlyList<string>? typedLines = null,
-        string? projectDirName = null)
+        IReadOnlyList<string>? typedLines = null)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "cli_test_label_" + Guid.NewGuid().ToString("N"));
-        projectRoot = Path.GetFullPath(projectDirName == null ? tempDir : Path.Combine(tempDir, projectDirName));
+        projectRoot = Path.GetFullPath(tempDir);
         string codeNinjaDir = Path.Combine(projectRoot, ".codeninja");
         Directory.CreateDirectory(codeNinjaDir);
         var originalCheckerFactory = Program.EnvironmentCheckerFactoryOverride;
@@ -776,35 +775,6 @@ public sealed class CommandLineProfileTests : IDisposable
         {
             CultureInfo.CurrentCulture = originalCulture;
         }
-    }
-
-    // DW-143: the one-shot startup line on stderr labels the project root (ESC and RLO in the directory name).
-    [Fact]
-    public void Program_OneShotStartupLine_LabelsProjectRoot()
-    {
-        var result = RunInProject("""{"defaultProfile":"missing"}""", ["--prompt", "hi"], out string projectRoot,
-            projectDirName: "r\u001bs\u202et");
-
-        Assert.Equal(2, result.ExitCode);
-        string labelledRoot = Path.Combine(Path.GetDirectoryName(projectRoot)!, "r_s_t");
-        Assert.Contains("CodeNinja initialized for repository: " + labelledRoot, Lines(result.Stderr));
-        Assert.Contains("Profile 'missing' not found in settings.", result.Stderr);
-        AssertSafeLines(result.Stderr);
-    }
-
-    // DW-143: the interactive startup line on stdout labels the project root (ESC and RLO in the directory name).
-    [Fact]
-    public void Program_InteractiveStartupLine_LabelsProjectRoot()
-    {
-        var result = RunInProject("""{"defaultProfile":"missing"}""", [], out string projectRoot,
-            typedLines: [], projectDirName: "r\u001bs\u202et");
-
-        Assert.Equal(2, result.ExitCode);
-        string labelledRoot = Path.Combine(Path.GetDirectoryName(projectRoot)!, "r_s_t");
-        Assert.Contains("CodeNinja initialized for repository: " + labelledRoot, Lines(result.Stdout));
-        Assert.Contains("Profile 'missing' not found in settings.", result.Stderr);
-        AssertSafeLines(result.Stdout);
-        AssertSafeLines(result.Stderr);
     }
 
     // A project profile keyed "Kimi K3" whose apiKey references unsetVar; it replaces the built-in of that name.

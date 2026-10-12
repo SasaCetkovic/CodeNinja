@@ -26,8 +26,8 @@ namespace CodeNinja.Config;
 ///         list
 ///     </c>
 ///     and <c>--list-profiles</c>): profile names, model ids, endpoints, the other profile strings, and
-///     <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the project root in the
-///     <c>CodeNinja initialized for repository:</c> startup line; to the session id, read from the session file's header,
+///     <c>extras</c> keys and values after secret redaction. Outside settings, it also applies to the session id, read
+///     from the session file's header,
 ///     in the <c>Resumed session</c> line; to the user-typed id in the <c>session not found:</c> error of
 ///     <c>/resume</c> and <c>--resume</c>; to the command word, as typed, in the REPL's <c>Unknown command:</c> line; to
 ///     the <c>--mode</c> value in the <c>Unknown mode</c> error and the <c>--output-format</c> value in the

@@ -756,6 +756,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
+        ShowLogo();
+
         // FR28: handoffs written by unattended runs come first.
         ShowUnreviewedHandoffs();
         _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");

@@ -176,7 +176,6 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.All(events, e => Assert.False(e.TryGetProperty("agentId", out _)));
 
         // stderr is unchanged by the format: the tool line still goes there.
-        Assert.Contains("CodeNinja initialized for repository", stderr);
         Assert.Contains("Read", stderr);
     }
 
