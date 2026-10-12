@@ -78,9 +78,9 @@ public sealed class ReplRepoMapTests : IDisposable
         settings ??= Settings();
         return new Repl(_project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            sessionFolder: _sessions, profileName: "first", initialMode: AgentMode.Edit,
-            repoMap: snapshot, deferRepoMap: defer, repoMapFactory: factory);
+            new ReplOptions { ClientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            SessionFolder = _sessions, ProfileName = "first", InitialMode = AgentMode.Edit,
+            RepoMap = snapshot, DeferRepoMap = defer, RepoMapFactory = factory });
     }
 
     private async Task<Repl> CreateAsync(Handler handler, string input = "", Settings? settings = null, StringWriter? errors = null,
@@ -92,9 +92,9 @@ public sealed class ReplRepoMapTests : IDisposable
         settings ??= Settings();
         return await Repl.CreateAsync(_project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            sessionFolder: _sessions, profileName: "first", initialMode: AgentMode.Edit,
-            repoMap: snapshot, deferRepoMap: defer, repoMapFactory: factory,
+            new ReplOptions { ClientFactory = clientFactory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            SessionFolder = _sessions, ProfileName = "first", InitialMode = AgentMode.Edit,
+            RepoMap = snapshot, DeferRepoMap = defer, RepoMapFactory = factory },
             cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
@@ -435,8 +435,8 @@ public sealed class ReplRepoMapTests : IDisposable
         var settings = Settings();
         Assert.ThrowsAny<OperationCanceledException>(() => new Repl(_project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors),
-            clientFactory: p => new ChatCompletionsClient(new HttpClient(new Handler()), p),
-            sessionFolder: _sessions, profileName: "first", cancellationToken: cancelled.Token));
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(new Handler()), p),
+            SessionFolder = _sessions, ProfileName = "first" }, cancellationToken: cancelled.Token));
         Assert.DoesNotContain("warning:", errors.ToString());
     }
 

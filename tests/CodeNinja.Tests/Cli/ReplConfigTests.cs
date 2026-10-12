@@ -115,9 +115,9 @@ public sealed class ReplConfigTests : IDisposable
         settings ??= CreateSettings();
         return new Repl(Project, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
-            initialMode: mode, hookExecutor: hooks, repoMapFactory: repoMapFactory, userHomeOverride: Home,
-            xdgConfigHomeOverride: Xdg, backgroundLoad: backgroundLoad);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
+            InitialMode = mode, HookExecutor = hooks, RepoMapFactory = repoMapFactory, UserHomeOverride = Home,
+            XdgConfigHomeOverride = Xdg, BackgroundLoad = backgroundLoad });
     }
 
     private async Task<Handler> Run(string input, params long[] promptTokens)

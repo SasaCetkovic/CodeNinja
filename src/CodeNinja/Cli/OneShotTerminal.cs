@@ -12,7 +12,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 public class OneShotTerminal : ITerminal, IDisposable
 {
-    private readonly object _cancellationLock = new();
+    private readonly TurnCancellation _cancellation;
     private readonly bool _isRealConsole;
 
     private readonly Action<int> _onExit;
@@ -20,9 +20,7 @@ public class OneShotTerminal : ITerminal, IDisposable
     private readonly TextWriter _stdout;
     private readonly int? _width;
 
-    private CancellationTokenSource? _activeCts;
-
-    // Text mode: the final answer is on stdout (DeliverFinalAnswer ran). Guarded by _cancellationLock, as Ctrl+C reads
+    // Text mode: the final answer is on stdout (DeliverFinalAnswer ran). Guarded by the Ctrl+C lock, as Ctrl+C reads
     // it on another thread. In jsonl mode the answered state is the stream's own (ClosedByResult).
     private bool _answerDelivered;
     private bool _reasoningRendered;
@@ -48,18 +46,12 @@ public class OneShotTerminal : ITerminal, IDisposable
         _stdout = stdout ?? Console.Out;
         _stderr = stderr ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
+        _cancellation = new TurnCancellation(ExitOnSecondPress);
         _isRealConsole = stdout == null && stderr == null;
         _width = width;
         CanReplaceErrorLine = rewritableError ?? (_isRealConsole && ErrorLineRewritable.Value);
 
-        if (_isRealConsole)
-            try
-            {
-                Console.CancelKeyPress += OnCancelKeyPress;
-            }
-            catch
-            {
-            }
+        if (_isRealConsole) _cancellation.SubscribeToConsole();
     }
 
     /// <summary>The run's stdout event stream with <c>--output-format jsonl</c>; null in text mode.</summary>
@@ -67,14 +59,7 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public void Dispose()
     {
-        if (_isRealConsole)
-            try
-            {
-                Console.CancelKeyPress -= OnCancelKeyPress;
-            }
-            catch
-            {
-            }
+        if (_isRealConsole) _cancellation.UnsubscribeFromConsole();
     }
 
     public bool ReasoningVisible { get; set; } = false;
@@ -104,7 +89,7 @@ public class OneShotTerminal : ITerminal, IDisposable
         if (!ReasoningVisible || string.IsNullOrEmpty(delta)) return;
 
         _reasoningRendered = true;
-        _stderr.Write($"\u001b[2m{delta}\u001b[0m");
+        _stderr.Write(TerminalText.Dimmed(delta));
         _stderr.Flush();
     }
 
@@ -113,9 +98,8 @@ public class OneShotTerminal : ITerminal, IDisposable
         if (!ReasoningVisible || !_reasoningRendered) return;
 
         _reasoningRendered = false;
-        var seconds = Math.Max(1, (int)Math.Round(duration.TotalSeconds));
         _stderr.WriteLine();
-        _stderr.WriteLine($"\u001b[2mthought for {seconds}s\u001b[0m");
+        _stderr.WriteLine(TerminalText.Thought(duration));
         _stderr.Flush();
     }
 
@@ -139,7 +123,7 @@ public class OneShotTerminal : ITerminal, IDisposable
     public void WriteRetry(string reason)
     {
         JsonLines?.ResponseDiscarded();
-        _stderr.WriteLine($"↻ retrying: {reason}");
+        _stderr.WriteLine(TerminalText.Retry(reason));
         _stderr.Flush();
     }
 
@@ -165,7 +149,7 @@ public class OneShotTerminal : ITerminal, IDisposable
             return;
         }
 
-        _stderr.Write(ErrorLineRewritable.Replace + line + "\n");
+        _stderr.Write(TerminalText.ReplacedErrorLine(line));
         _stderr.Flush();
     }
 
@@ -189,59 +173,30 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
     {
-        lock (_cancellationLock)
-        {
-            _activeCts = cts;
-        }
-
-        return new TurnCancellationScope(this);
+        return _cancellation.Register(cts);
     }
 
-    private void UnregisterTurnCancellation()
-    {
-        lock (_cancellationLock)
-        {
-            _activeCts = null;
-        }
-    }
-
-    private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
-    {
-        HandleCancelKey(e);
-    }
-
+    /// <summary>
+    ///     Handles one Ctrl+C: the first cancels the running turn; a second, or one with no turn running, exits.
+    /// </summary>
     public void HandleCancelKey(ConsoleCancelEventArgs? e = null)
     {
-        lock (_cancellationLock)
-        {
-            if (_activeCts != null && !_activeCts.IsCancellationRequested)
-            {
-                // First Ctrl+C: Cancel current turn through the cancellation token (AC)
-                if (e != null) e.Cancel = true;
-                try
-                {
-                    _activeCts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-            else
-            {
-                // Second Ctrl+C, or one with no turn to cancel: Exit with code 1 (AC); the event stream still ends with
-                // its error line. Once the run's successful outcome is on stdout (the text answer, or the jsonl
-                // result event), the run has succeeded and only its teardown remains (MCP shutdown, Repl dispose):
-                // exit with the run's own code 0 and write nothing (DW-200). The key still ends the process, as
-                // teardown can hang.
-                if (e != null) e.Cancel = false;
+        _cancellation.Handle(e);
+    }
 
-                // Error is dropped on a stream already closed, by result or by error, so nothing follows the last
-                // line. Reading ClosedByResult after it also covers a result the Repl wrote just before it.
-                JsonLines?.Error("Exited on Ctrl+C.", true);
-                var answered = JsonLines?.ClosedByResult ?? _answerDelivered;
-                _onExit(answered ? 0 : 1);
-            }
-        }
+    // Runs under the Ctrl+C lock.
+    private void ExitOnSecondPress()
+    {
+        // Second Ctrl+C, or one with no turn to cancel: Exit with code 1 (AC); the event stream still ends with
+        // its error line. Once the run's successful outcome is on stdout (the text answer, or the jsonl
+        // result event), the run has succeeded and only its teardown remains (MCP shutdown, Repl dispose):
+        // exit with the run's own code 0 and write nothing (DW-200). The key still ends the process, as
+        // teardown can hang.
+        // Error is dropped on a stream already closed, by result or by error, so nothing follows the last
+        // line. Reading ClosedByResult after it also covers a result the Repl wrote just before it.
+        JsonLines?.Error("Exited on Ctrl+C.", true);
+        var answered = JsonLines?.ClosedByResult ?? _answerDelivered;
+        _onExit(answered ? 0 : 1);
     }
 
     /// <summary>
@@ -265,29 +220,9 @@ public class OneShotTerminal : ITerminal, IDisposable
             _stdout.Flush();
         }
 
-        lock (_cancellationLock)
+        lock (_cancellation.Gate)
         {
             _answerDelivered = true;
-        }
-    }
-
-    private sealed class TurnCancellationScope : IDisposable
-    {
-        private readonly OneShotTerminal _terminal;
-        private bool _disposed;
-
-        public TurnCancellationScope(OneShotTerminal terminal)
-        {
-            _terminal = terminal;
-        }
-
-        public void Dispose()
-        {
-            if (!_disposed)
-            {
-                _disposed = true;
-                _terminal.UnregisterTurnCancellation();
-            }
         }
     }
 }

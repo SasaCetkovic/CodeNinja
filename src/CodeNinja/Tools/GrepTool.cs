@@ -51,6 +51,14 @@ public sealed class GrepTool
 
     private const int FilesPerBatch = 500;
 
+    /// <summary>
+    ///     How much backend output one call reads (A9): the backend is stopped there, and the result ends with
+    ///     <see cref="CappedMarker" />. <c>Glob</c>, <c>Search</c> and file discovery read their whole output.
+    /// </summary>
+    internal const int MaxOutputChars = 1_000_000;
+
+    internal const string CappedMarker = "[output capped: further output discarded]";
+
     private static readonly string[] NoticeKinds =
         [": binary file matches", ": WARNING: stopped searching binary file after match"];
 
@@ -155,19 +163,28 @@ public sealed class GrepTool
         var result = respectIgnore && !string.IsNullOrEmpty(glob)
             ? await SearchListedFilesAsync(argv, glob, ToolArgs.GetString(args, "type"),
                 mode is not ("content" or "count"), cancellationToken).ConfigureAwait(false)
-            : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken).ConfigureAwait(false);
+            : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: MaxOutputChars)
+                .ConfigureAwait(false);
+
+        // A capped run may end inside a record: line-based output keeps its whole lines, and the NUL-terminated paths
+        // of the files mode drop a piece without its NUL.
+        var raw = result.OutputCapped && mode is "content" or "count"
+            ? result.StandardOutput[..(result.StandardOutput.LastIndexOf('\n') + 1)]
+            : result.StandardOutput;
 
         // The final output is filtered on every path: the backend searches an explicitly passed file even when an
         // exclusion glob matches it, and listed-file batches pass every candidate explicitly.
         var (output, withheld) = mode switch
         {
-            "content" => ContentLines(result.StandardOutput, ToolArgs.GetBool(args, "-n") ?? true),
-            "count" => CountLines(result.StandardOutput),
-            _ => SearchPaths.WithoutSensitivePaths(result.StandardOutput, _sensitiveFiles)
+            "content" => ContentLines(raw, ToolArgs.GetBool(args, "-n") ?? true),
+            "count" => CountLines(raw),
+            _ => SearchPaths.WithoutSensitivePaths(raw, _sensitiveFiles)
         };
 
-        return SearchPaths.FormatHits(result with { StandardOutput = output }, "No matches found",
+        var hits = SearchPaths.FormatHits(result with { StandardOutput = output }, "No matches found",
             ToolArgs.GetInt(args, "head_limit"), withheld);
+
+        return result.OutputCapped ? hits + "\n" + CappedMarker : hits;
     }
 
     /// <summary>
@@ -381,18 +398,25 @@ public sealed class GrepTool
         var output = new List<string>();
         var errors = new List<string>();
         var exitCode = 1;
+        var room = MaxOutputChars;
+        var capped = false;
 
-        for (var start = 0; start < files.Count; start += FilesPerBatch)
+        for (var start = 0; start < files.Count && !capped; start += FilesPerBatch)
         {
             var batchArgv = argv.Take(argv.Count - 1).ToList();
             batchArgv.AddRange(files.Skip(start).Take(FilesPerBatch));
-            var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken).ConfigureAwait(false);
+            var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken,
+                maxOutputChars: Math.Max(room, 0)).ConfigureAwait(false);
 
-            var text = nulTerminated ? batch.StandardOutput : batch.StandardOutput.TrimEnd('\n', '\r');
+            capped = batch.OutputCapped;
+            var text = nulTerminated || capped ? batch.StandardOutput : batch.StandardOutput.TrimEnd('\n', '\r');
             if (text.Length > 0)
             {
                 output.Add(text);
                 exitCode = 0;
+
+                // The joining line break counts against the cap too.
+                room -= text.Length + (nulTerminated ? 0 : 1);
             }
             else if (batch.ExitCode >= 2)
             {
@@ -402,7 +426,7 @@ public sealed class GrepTool
 
         if (output.Count == 0 && errors.Count > 0) return new RipgrepResult(2, string.Empty, errors[0]);
 
-        return new RipgrepResult(exitCode, string.Join(nulTerminated ? string.Empty : "\n", output), string.Empty);
+        return new RipgrepResult(exitCode, string.Join(nulTerminated ? string.Empty : "\n", output), string.Empty, capped);
     }
 
     private static void AddCount(List<string> argv, string flag, int? value)
@@ -442,10 +466,24 @@ internal static class SearchPaths
 
         if (output.Length == 0) return notice + (result.ExitCode >= 2 ? $"error: {result.FirstErrorLine}" : noHitsMessage);
 
+        // The first `limit` lines: everything before the limit-th line break, when there is one.
         if (headLimit is int limit && limit > 0)
         {
-            var lines = output.Split('\n');
-            if (lines.Length > limit) output = string.Join('\n', lines.Take(limit));
+            var end = -1;
+            for (var i = 0; i < limit; i++)
+            {
+                var next = output.AsSpan(end + 1).IndexOf('\n');
+                if (next < 0)
+                {
+                    end = -1;
+
+                    break;
+                }
+
+                end += next + 1;
+            }
+
+            if (end >= 0) output = output[..end];
         }
 
         return notice + output;

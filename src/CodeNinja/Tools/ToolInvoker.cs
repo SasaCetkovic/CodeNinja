@@ -1,5 +1,6 @@
-using System.Collections.Concurrent;
+using System.Buffers;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
@@ -32,10 +33,14 @@ namespace CodeNinja.Tools;
 /// </summary>
 public sealed class ToolInvoker
 {
+    // A tool's schema never changes, so each function's is built once, for every invoker (A16).
+    private static readonly ConditionalWeakTable<AIFunction, JsonSchema> Schemas = new();
+    private static readonly EvaluationOptions ListOutput = new() { OutputFormat = OutputFormat.List };
+    private static readonly SearchValues<char> InvalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
+
     private readonly IHookDiagnostics? _diagnostics;
     private readonly DisplayReadBudget _displayReads;
     private readonly RepeatedCallGuard _repeats = new();
-    private readonly ConcurrentDictionary<string, JsonSchema> _schemaCache = new(StringComparer.Ordinal);
     private readonly string _sessionFolder;
     private readonly string _sessionId;
     private readonly ToolSettings _settings;
@@ -107,7 +112,7 @@ public sealed class ToolInvoker
     /// </summary>
     public string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
 
-    private int TimeoutSeconds => _settings.TimeoutSeconds > 0 ? _settings.TimeoutSeconds : 120;
+    private int TimeoutSeconds => _settings.EffectiveTimeoutSeconds;
 
     /// <summary>
     ///     Sets the loop limit and the profile name its <c>loop</c> diagnostics lines carry (FR29): once the model has made
@@ -172,7 +177,7 @@ public sealed class ToolInvoker
         }
         catch (Exception ex)
         {
-            result = $"error: {OneLine(ex.Message)}";
+            result = $"error: {DisplayText.OneLine(ex.Message)}";
         }
 
         if (report != null) ReportCompleted(context, report, result, finished);
@@ -482,7 +487,7 @@ public sealed class ToolInvoker
         }
         catch (Exception ex)
         {
-            return $"error: {OneLine(ex.Message)}";
+            return $"error: {DisplayText.OneLine(ex.Message)}";
         }
         finally
         {
@@ -531,7 +536,7 @@ public sealed class ToolInvoker
         catch (Exception ex)
         {
             // A completed mutation must remain successful even if reading or native parsing fails.
-            return $"Syntax-check warning for {filePath}: {OneLine(ex.Message)}";
+            return $"Syntax-check warning for {filePath}: {DisplayText.OneLine(ex.Message)}";
         }
     }
 
@@ -588,18 +593,17 @@ public sealed class ToolInvoker
 
         if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
 
-        var schemaText = schemaElement.GetRawText();
-        var schema = _schemaCache.GetOrAdd(function.Name + "\n" + schemaText, _ => JsonSchema.Build(schemaElement));
+        var schema = Schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
 
         var instance = JsonSerializer.SerializeToElement(
             new Dictionary<string, object?>(arguments, StringComparer.Ordinal),
             AIJsonUtilities.DefaultOptions);
 
-        var results = schema.Evaluate(instance, new EvaluationOptions { OutputFormat = OutputFormat.List });
+        var results = schema.Evaluate(instance, ListOutput);
 
         if (results.IsValid) return null;
 
-        return OneLine(FirstError(results) ?? "arguments do not match the schema");
+        return DisplayText.OneLine(FirstError(results) ?? "arguments do not match the schema");
     }
 
     private static string? FirstError(EvaluationResults results)
@@ -729,7 +733,7 @@ public sealed class ToolInvoker
     /// </summary>
     public string Truncate(string output, string? callId)
     {
-        var max = _settings.MaxResultChars;
+        var max = _settings.EffectiveMaxResultChars;
 
         if (max <= 0 || output.Length <= max) return output;
 
@@ -746,7 +750,7 @@ public sealed class ToolInvoker
         }
         catch (Exception ex)
         {
-            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {OneLine(ex.Message)}]";
+            return $"{kept}\n[output truncated: showing {shown} of {total} characters; full output could not be saved: {DisplayText.OneLine(ex.Message)}]";
         }
     }
 
@@ -777,15 +781,13 @@ public sealed class ToolInvoker
     private static string SafeFileName(string? callId)
     {
         var name = string.IsNullOrWhiteSpace(callId) ? Guid.CreateVersion7().ToString() : callId;
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = name.Select(c => invalid.Contains(c) ? '_' : c).ToArray();
 
-        return new string(chars);
-    }
+        if (!name.AsSpan().ContainsAny(InvalidFileNameChars)) return name;
 
-    private static string OneLine(string text)
-    {
-        return string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return string.Create(name.Length, name, static (chars, source) =>
+        {
+            for (var i = 0; i < source.Length; i++) chars[i] = InvalidFileNameChars.Contains(source[i]) ? '_' : source[i];
+        });
     }
 
     private static object? ConvertJsonElement(JsonElement element)

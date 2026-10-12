@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
@@ -35,17 +35,9 @@ public sealed class JsonLinesOutput
 {
     public const int SchemaVersion = 1;
 
-    // Relaxed escaping keeps non-ASCII text readable; control characters, including line breaks, are still escaped,
-    // so every event stays on one line.
-    private static readonly JsonSerializerOptions LineOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-        WriteIndented = false
-    };
-
     // Tool arguments hold MEAI values (JsonElement, primitives, dictionaries); AIJsonUtilities knows them all.
     private static readonly JsonSerializerOptions InputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly StringBuilder _responseReasoning = new();
 
     // The open root model response: what it has streamed so far, and whether its assistant event is written.
@@ -331,7 +323,7 @@ public sealed class JsonLinesOutput
         };
     }
 
-    private void Write(params JsonObject[] events)
+    private void Write(params ReadOnlySpan<JsonObject> events)
     {
         Write(false, events);
     }
@@ -340,7 +332,7 @@ public sealed class JsonLinesOutput
     ///     True for a root call's event, which first writes the open response's
     ///     <c>assistant</c> event when it is not written yet.
     /// </param>
-    private void Write(bool rootToolEvent, params JsonObject[] events)
+    private void Write(bool rootToolEvent, params ReadOnlySpan<JsonObject> events)
     {
         lock (_lock)
         {
@@ -373,10 +365,11 @@ public sealed class JsonLinesOutput
         }
     }
 
-    // Callers hold _lock.
+    // Callers hold _lock, so the event and its line break are one line on stdout.
     private void WriteLine(JsonObject item)
     {
-        _stdout.Write(item.ToJsonString(LineOptions) + "\n");
+        _stdout.Write(item.ToJsonString(JsonText.Relaxed));
+        _stdout.Write('\n');
         _stdout.Flush();
     }
 }

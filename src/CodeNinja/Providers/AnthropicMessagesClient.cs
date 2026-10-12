@@ -1,12 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.ServerSentEvents;
-using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
@@ -25,7 +22,7 @@ namespace CodeNinja.Providers;
 ///     within the current turn: a signature is bound to the exact prefix, which can change between turns, and dropping an
 ///     earlier turn's thinking is allowed. Readable reasoning text is never sent.
 /// </summary>
-public sealed class AnthropicMessagesClient : IChatClient
+public sealed class AnthropicMessagesClient : ProtocolChatClient
 {
     /// <summary>The endpoint of an <c>anthropic</c> profile with no <c>provider.endpoint</c> and no <see cref="BaseUrlVariable" />.</summary>
     public const string DefaultEndpoint = "https://api.anthropic.com";
@@ -45,20 +42,12 @@ public sealed class AnthropicMessagesClient : IChatClient
 
     private const string MessagesPath = "/v1/messages";
 
-    /// <summary>Schema keywords the API refuses at the top level of a tool's <c>input_schema</c>.</summary>
-    private static readonly string[] TopLevelCombinators = ["oneOf", "allOf", "anyOf"];
-
-    private static readonly Regex ValidId = new("^[a-zA-Z0-9_-]+$", RegexOptions.Compiled);
-    private static readonly Regex InvalidIdChar = new("[^a-zA-Z0-9_-]", RegexOptions.Compiled);
-
     /// <summary>Anthropic's "overloaded" status, retried like 429 and 500–504 by this client only.</summary>
     private const int OverloadedStatusCode = 529;
 
-    private readonly bool _disposeHttpClient;
-    private readonly HttpClient _httpClient;
-    private readonly TimeSpan _initialBackoff;
-    private readonly int _maxRetries;
-    private readonly string _originProvider;
+    /// <summary>Schema keywords the API refuses at the top level of a tool's <c>input_schema</c>.</summary>
+    private static readonly string[] TopLevelCombinators = ["oneOf", "allOf", "anyOf"];
+
     private readonly Profile _profile;
 
     /// <param name="httpClient">The transport; disposed with the client when <paramref name="disposeHttpClient" /> is set.</param>
@@ -73,274 +62,36 @@ public sealed class AnthropicMessagesClient : IChatClient
         TimeSpan? initialBackoff = null,
         ISet<string>? sessionCallIds = null,
         bool disposeHttpClient = false)
+        : base(httpClient, profile, null, maxRetries, initialBackoff, sessionCallIds, disposeHttpClient)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _profile = profile ?? throw new ArgumentNullException(nameof(profile));
-        Provider = ProtocolClientSupport.ResolveProvider(profile, null);
-        _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, Provider);
-        ModelId = profile.ModelId ?? "default";
-        Protocol = ProtocolClientSupport.ProtocolOf(profile);
+        _profile = profile;
         RequestUri = ResolveRequestUri(profile);
-        _maxRetries = maxRetries >= 0 ? maxRetries : 3;
-        _initialBackoff = initialBackoff ?? TimeSpan.FromMilliseconds(50);
-        SessionCallIds = sessionCallIds ?? new HashSet<string>(StringComparer.Ordinal);
-        _disposeHttpClient = disposeHttpClient;
 
         Metadata = new ChatClientMetadata(Provider, RequestUri.IsAbsoluteUri ? RequestUri : null, ModelId);
     }
 
-    public ChatClientMetadata Metadata { get; }
-
-    public string Provider { get; }
-
-    public string ModelId { get; }
-
-    public string Protocol { get; }
-
-    public ISet<string> SessionCallIds { get; }
-
     /// <summary>The URL every request is posted to.</summary>
     public Uri RequestUri { get; }
 
-    /// <summary>
-    ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> this client stamps on its updates when the
-    ///     request names no other model (AD-3).
-    /// </summary>
-    public string Origin => ProtocolClientSupport.Origin(_originProvider, ModelId, Protocol);
-
-    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation]
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(chatMessages);
-
-        var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
-        var body = BuildRequestBody(chatMessages, options, effectiveModelId, origin);
-
-        await using var attempt = await OpenAsync(body, cancellationToken).ConfigureAwait(false);
-        var state = new StreamState(attempt.Secret);
-
-        ChatResponseUpdate Update(AIContent? content = null, ChatFinishReason? finishReason = null)
-        {
-            return new ChatResponseUpdate
-            {
-                Contents = content is null ? [] : [content],
-                Role = ChatRole.Assistant,
-                MessageId = attempt.MessageId,
-                ModelId = effectiveModelId,
-                FinishReason = finishReason,
-                AdditionalProperties = new AdditionalPropertiesDictionary
-                {
-                    [ProtocolClientSupport.OriginKey] = origin
-                }
-            };
-        }
-
-        var hasEvent = attempt.HasFirstEvent;
-        while (hasEvent)
-        {
-            // Text and thinking go out as they arrive; message_stop yields the finish reason and ends the read.
-            var content = state.Handle(attempt.Events.Current);
-            if (state.Terminal)
-            {
-                yield return Update(finishReason: state.FinishReason);
-
-                break;
-            }
-
-            if (content != null) yield return Update(content);
-
-            try
-            {
-                hasEvent = await attempt.Events.MoveNextAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
-            }
-        }
-
-        // A clean end without message_stop is a truncated response; never commit it.
-        if (!state.Terminal) throw new TurnFailureException("SSE stream ended without a terminal event (message_stop).");
-
-        // The loop keeps one protected string per assistant message, so every thinking block goes in one update.
-        if (state.ThinkingBlocks.Count > 0)
-            yield return Update(new TextReasoningContent(string.Empty)
-            {
-                ProtectedData = new JsonArray(state.ThinkingBlocks.Select(b => (JsonNode?)b.ToJson()).ToArray()).ToJsonString()
-            });
-
-        // Tool calls only now, as complete FunctionCallContent items with ids unique in the session.
-        if (state.Calls.HasCalls)
-        {
-            var calls = state.Calls.GetFunctionCalls(SessionCallIds);
-            if (calls.Count > 0)
-            {
-                var update = Update();
-                update.Contents = calls.Cast<AIContent>().ToList();
-
-                yield return update;
-            }
-        }
-
-        // Token usage last, as MEAI UsageContent; nothing above this client sees the wire field names.
-        if (state.Usage != null) yield return Update(new UsageContent(state.Usage));
-    }
-
-    public async Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(chatMessages);
-
-        var reasoning = new StringBuilder();
-        var text = new StringBuilder();
-        var toolCalls = new List<FunctionCallContent>();
-        string? protectedReasoning = null;
-        string? messageId = null;
-        var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
-        ChatFinishReason? finishReason = null;
-        UsageDetails? usage = null;
-
-        await foreach (var update in GetStreamingResponseAsync(chatMessages, options, cancellationToken).ConfigureAwait(false))
-        {
-            foreach (var content in update.Contents)
-                switch (content)
-                {
-                    case UsageContent uc:
-                        // Usage belongs to the response, never to the assistant message (one per stream).
-                        usage = uc.Details;
-
-                        break;
-                    case TextReasoningContent rc:
-                        reasoning.Append(rc.Text);
-                        protectedReasoning ??= rc.ProtectedData;
-
-                        break;
-                    case TextContent tc:
-                        text.Append(tc.Text);
-
-                        break;
-                    case FunctionCallContent fcc:
-                        toolCalls.Add(fcc);
-
-                        break;
-                }
-
-            messageId = update.MessageId ?? messageId;
-            finishReason = update.FinishReason ?? finishReason;
-        }
-
-        var contents = new List<AIContent>();
-        if (reasoning.Length > 0 || protectedReasoning != null) contents.Add(new TextReasoningContent(reasoning.ToString()) { ProtectedData = protectedReasoning });
-
-        if (text.Length > 0) contents.Add(new TextContent(text.ToString()));
-
-        contents.AddRange(toolCalls);
-
-        var assistantMessage = new ChatMessage(ChatRole.Assistant, contents)
-        {
-            MessageId = messageId,
-            AdditionalProperties = new AdditionalPropertiesDictionary { [ProtocolClientSupport.OriginKey] = origin }
-        };
-
-        return new ChatResponse(assistantMessage)
-        {
-            ModelId = effectiveModelId,
-            FinishReason = finishReason,
-            Usage = usage,
-            AdditionalProperties = new AdditionalPropertiesDictionary { [ProtocolClientSupport.OriginKey] = origin }
-        };
-    }
-
-    public object? GetService(Type serviceType, object? serviceKey = null)
-    {
-        if (serviceType == typeof(AnthropicMessagesClient) || serviceType == typeof(IChatClient)) return this;
-
-        if (serviceType == typeof(ChatClientMetadata)) return Metadata;
-
-        if (serviceType == typeof(HttpClient)) return _httpClient;
-
-        return null;
-    }
-
-    public void Dispose()
-    {
-        if (_disposeHttpClient) _httpClient.Dispose();
-    }
-
-    /// <summary>
-    ///     Sends the request until its stream has produced a first SSE event (or ended cleanly). Each attempt gets a fresh
-    ///     <c>MessageId</c>. A network error, 429, 500–504 or 529 is retried with backoff up to the retry limit; nothing
-    ///     after the first event is.
-    /// </summary>
-    private async Task<SseAttempt> OpenAsync(string body, CancellationToken cancellationToken)
+    private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {
         var secret = _profile.ApiKey ?? _profile.Provider?.ApiKey;
 
-        for (var attempt = 1;; attempt++)
-        {
-            var messageId = $"msg_{Guid.NewGuid():N}";
-
-            using var request = CreateHttpRequestMessage(body, secret);
-
-            HttpResponseMessage response;
-            try
-            {
-                response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            }
-            catch (HttpRequestException) when (attempt <= _maxRetries)
-            {
-                await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt), cancellationToken).ConfigureAwait(false);
-
-                continue;
-            }
-
-            if (IsTransient(response.StatusCode) && attempt <= _maxRetries)
-            {
-                var retryAfter = response.Headers.RetryAfter;
-                response.Dispose();
-                await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt, retryAfter), cancellationToken).ConfigureAwait(false);
-
-                continue;
-            }
-
-            // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
-            if (!response.IsSuccessStatusCode) await ProtocolClientSupport.ThrowForStatusAsync(response, cancellationToken, secret).ConfigureAwait(false);
-
-            var opened = new SseAttempt(response, messageId, secret);
-            try
-            {
-                await opened.ReadFirstEventAsync(cancellationToken).ConfigureAwait(false);
-
-                return opened;
-            }
-            catch (Exception ex) when (ex is HttpRequestException or IOException && attempt <= _maxRetries && !cancellationToken.IsCancellationRequested)
-            {
-                // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
-                await opened.DisposeAsync().ConfigureAwait(false);
-                await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt), cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await opened.DisposeAsync().ConfigureAwait(false);
-
-                throw;
-            }
-        }
+        return ValueTask.FromResult(new PreparedRequest(CreateHttpRequestMessage(body, secret), secret));
     }
 
-    private static bool IsTransient(HttpStatusCode statusCode)
+    /// <summary>429, 500–504, and Anthropic's 529 (overloaded).</summary>
+    private protected override bool IsTransient(HttpStatusCode statusCode)
     {
         return ProtocolClientSupport.IsTransientStatusCode(statusCode) || (int)statusCode == OverloadedStatusCode;
     }
 
-    private HttpRequestMessage CreateHttpRequestMessage(string body, string? secret)
+    private protected override ProtocolStreamState CreateStreamState(string? secret)
+    {
+        return new StreamState(secret);
+    }
+
+    private HttpRequestMessage CreateHttpRequestMessage(byte[] body, string? secret)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, RequestUri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
@@ -352,12 +103,13 @@ public sealed class AnthropicMessagesClient : IChatClient
         // Header extras last, so a profile can replace any of the headers above.
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile, true);
 
-        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        request.Content = ProtocolClientSupport.JsonContent(body);
 
         return request;
     }
 
-    private string BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
+    private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
+        string effectiveModelId, string origin)
     {
         var (system, messages) = BuildMessages(chatMessages, origin);
         var body = new JsonObject
@@ -405,7 +157,7 @@ public sealed class AnthropicMessagesClient : IChatClient
                 if (ProtocolClientSupport.IsSupportedJsonType(value)) body[key] = JsonSerializer.SerializeToNode(value);
             }
 
-        return body.ToJsonString();
+        return JsonSerializer.SerializeToUtf8Bytes(body);
     }
 
     /// <summary>
@@ -531,11 +283,11 @@ public sealed class AnthropicMessagesClient : IChatClient
     /// </summary>
     private static string WireId(string callId)
     {
-        if (ValidId.IsMatch(callId)) return callId;
+        if (ProtocolClientSupport.IsValidId(callId)) return callId;
 
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(callId)))[..8];
 
-        return InvalidIdChar.Replace(callId, "_") + "_" + hash;
+        return ProtocolClientSupport.ReplaceInvalidIdChars(callId) + "_" + hash;
     }
 
     private static JsonObject TextBlock(string text)
@@ -678,35 +430,39 @@ public sealed class AnthropicMessagesClient : IChatClient
         }
     }
 
-    /// <summary>What one stream has produced so far. <see cref="Handle" /> turns each SSE event into at most one content.</summary>
-    private sealed class StreamState(string? secret)
+    /// <summary>
+    ///     Reads Messages events: text and thinking deltas stream as they arrive, thinking blocks and tool inputs are
+    ///     captured, and <c>message_stop</c> is the terminal event that ends the read.
+    /// </summary>
+    private sealed class StreamState(string? secret) : ProtocolStreamState(secret)
     {
+        /// <summary>Every <c>thinking</c> and <c>redacted_thinking</c> block, in the order they started.</summary>
+        private readonly List<CapturedBlock> _thinkingBlocks = [];
+
         private readonly Dictionary<int, CapturedBlock> _thinkingByIndex = new();
         private readonly Dictionary<int, string> _toolInputAtStart = new();
         private readonly HashSet<int> _toolInputStreamed = [];
         private long? _cacheCreationTokens;
         private long? _cacheReadTokens;
+        private ChatFinishReason? _finishReason;
         private long? _inputTokens;
         private long? _outputTokens;
         private bool _sawUsage;
         private string? _stopReason;
         private long? _thinkingTokens;
 
-        /// <summary>Every <c>thinking</c> and <c>redacted_thinking</c> block, in the order they started.</summary>
-        public List<CapturedBlock> ThinkingBlocks { get; } = [];
+        public override string UnterminatedMessage => "SSE stream ended without a terminal event (message_stop).";
 
-        public ToolCallAccumulator Calls { get; } = new();
-
-        /// <summary>Whether <c>message_stop</c> arrived.</summary>
-        public bool Terminal { get; private set; }
-
-        public ChatFinishReason? FinishReason { get; private set; }
+        /// <summary>Every thinking block, as it arrived, in one opaque JSON array (AD-3).</summary>
+        public override string? ProtectedReasoning => _thinkingBlocks.Count > 0
+            ? new JsonArray(_thinkingBlocks.Select(b => (JsonNode?)b.ToJson()).ToArray()).ToJsonString()
+            : null;
 
         /// <summary>
         ///     The usage the stream reported: input counts the uncached, cache-write and cache-read tokens, cached is the
         ///     cache reads, and total is input plus output.
         /// </summary>
-        public UsageDetails? Usage
+        public override UsageDetails? Usage
         {
             get
             {
@@ -727,80 +483,73 @@ public sealed class AnthropicMessagesClient : IChatClient
             }
         }
 
-        /// <exception cref="TurnFailureException">The event is an error, ends the message for an unknown reason, or is not JSON.</exception>
-        public AIContent? Handle(SseItem<string> item)
+        /// <summary><c>message_stop</c> yields the finish reason and ends the read.</summary>
+        public override StreamStep Handle(SseEvent item)
         {
-            var data = item.Data;
+            var content = Read(item);
 
-            if (string.IsNullOrWhiteSpace(data)) return null;
+            return Terminal ? new StreamStep(null, _finishReason, true) : StreamStep.Of(content);
+        }
 
-            JsonDocument doc;
-            try
+        /// <exception cref="TurnFailureException">The event is an error, ends the message for an unknown reason, or is not JSON.</exception>
+        private AIContent? Read(SseEvent item)
+        {
+            if (item.IsBlank) return null;
+
+            var root = JsonOf(item).RootElement;
+
+            if (root.ValueKind != JsonValueKind.Object) return null;
+
+            switch (Text(root, "type") ?? item.EventType)
             {
-                doc = JsonDocument.Parse(data);
-            }
-            catch (JsonException ex)
-            {
-                throw new TurnFailureException($"SSE stream carried a malformed JSON chunk: {ex.Message}", ex);
-            }
+                case "message_start":
+                    if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object) ReadUsage(message);
 
-            using (doc)
-            {
-                var root = doc.RootElement;
+                    return null;
 
-                if (root.ValueKind != JsonValueKind.Object) return null;
+                case "content_block_start":
+                    return StartBlock(root);
 
-                switch (Text(root, "type") ?? item.EventType)
-                {
-                    case "message_start":
-                        if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object) ReadUsage(message);
+                case "content_block_delta":
+                    return Delta(root);
 
-                        return null;
+                case "content_block_stop":
+                    StopBlock(root);
 
-                    case "content_block_start":
-                        return StartBlock(root);
+                    return null;
 
-                    case "content_block_delta":
-                        return Delta(root);
+                case "message_delta":
+                    if (root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object &&
+                        Text(delta, "stop_reason") is { } stopReason)
+                        _stopReason = stopReason;
 
-                    case "content_block_stop":
-                        StopBlock(root);
+                    ReadUsage(root);
 
-                        return null;
+                    return null;
 
-                    case "message_delta":
-                        if (root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object &&
-                            Text(delta, "stop_reason") is { } stopReason)
-                            _stopReason = stopReason;
+                case "message_stop":
+                    _finishReason = _stopReason switch
+                    {
+                        "tool_use" => ChatFinishReason.ToolCalls,
+                        "end_turn" or "stop_sequence" => Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop,
+                        "max_tokens" or "model_context_window_exceeded" => ChatFinishReason.Length,
+                        "refusal" => ChatFinishReason.ContentFilter,
+                        _ => throw new TurnFailureException($"Anthropic stream ended with stop reason {Clean(_stopReason) ?? "none"}.")
+                    };
 
-                        ReadUsage(root);
+                    Terminal = true;
 
-                        return null;
+                    return null;
 
-                    case "message_stop":
-                        FinishReason = _stopReason switch
-                        {
-                            "tool_use" => ChatFinishReason.ToolCalls,
-                            "end_turn" or "stop_sequence" => Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop,
-                            "max_tokens" or "model_context_window_exceeded" => ChatFinishReason.Length,
-                            "refusal" => ChatFinishReason.ContentFilter,
-                            _ => throw new TurnFailureException($"Anthropic stream ended with stop reason {Clean(_stopReason) ?? "none"}.")
-                        };
+                case "error":
+                    // The error fields are under "error", or on the event itself.
+                    var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
 
-                        Terminal = true;
+                    throw new TurnFailureException($"Anthropic stream error: {DescribeError(error)}");
 
-                        return null;
-
-                    case "error":
-                        // The error fields are under "error", or on the event itself.
-                        var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
-
-                        throw new TurnFailureException($"Anthropic stream error: {DescribeError(error)}");
-
-                    default:
-                        // ping, and events a later API version adds.
-                        return null;
-                }
+                default:
+                    // ping, and events a later API version adds.
+                    return null;
             }
         }
 
@@ -816,7 +565,7 @@ public sealed class AnthropicMessagesClient : IChatClient
 
                 case "thinking":
                     var thinking = new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!);
-                    ThinkingBlocks.Add(thinking);
+                    _thinkingBlocks.Add(thinking);
                     _thinkingByIndex[index] = thinking;
 
                     // An empty reasoning update starts the loop's thinking timer before any text arrives.
@@ -824,7 +573,7 @@ public sealed class AnthropicMessagesClient : IChatClient
 
                 case "redacted_thinking":
                     // Kept as raw JSON, so the block goes back to the provider with every value unchanged.
-                    ThinkingBlocks.Add(new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!));
+                    _thinkingBlocks.Add(new CapturedBlock((JsonObject)JsonNode.Parse(block.GetRawText())!));
 
                     return null;
 
@@ -901,42 +650,13 @@ public sealed class AnthropicMessagesClient : IChatClient
         {
             // The error event's own type is not a kind of error.
             var type = Text(error, "type") is { } t && t != "error" ? Clean(t) : null;
-            var message = Clean(Text(error, "message"));
 
-            return (type, message) switch
-            {
-                (not null, not null) => $"{type}: {message}",
-                (not null, null) => type,
-                (null, not null) => message,
-                _ => "no error details"
-            };
-        }
-
-        /// <summary>Server-provided text for an exception message: no credential, and at most 1000 characters.</summary>
-        private string? Clean(string? text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return null;
-
-            text = ProtocolClientSupport.Redact(text.Trim(), secret);
-
-            return text.Length > ProtocolClientSupport.MaxErrorBodyChars ? text[..ProtocolClientSupport.MaxErrorBodyChars] : text;
+            return Describe(type, Clean(Text(error, "message")));
         }
 
         private static int Index(JsonElement root)
         {
             return Number(root, "index") is long index and >= 0 and <= int.MaxValue ? (int)index : 0;
-        }
-
-        private static string? Text(JsonElement parent, string name)
-        {
-            return parent.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
-        }
-
-        private static long? Number(JsonElement parent, string name)
-        {
-            return parent.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out var value)
-                ? value
-                : null;
         }
     }
 }

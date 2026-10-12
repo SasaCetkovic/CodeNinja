@@ -74,7 +74,7 @@ public sealed record PromptListing(IReadOnlyList<PromptListEntry> Entries, IRead
 ///     </para>
 ///     Files are read on every call: nothing is cached, so the caller decides when a prompt is read.
 /// </summary>
-public sealed class PromptLibrary
+public sealed partial class PromptLibrary
 {
     /// <summary>The manifest file name in the user folder.</summary>
     public const string ManifestFileName = ".written.json";
@@ -780,12 +780,8 @@ public sealed class PromptLibrary
         }
     }
 
-    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
-    private static extern int Link(
-        [MarshalAs(UnmanagedType.LPUTF8Str)]
-        string oldPath,
-        [MarshalAs(UnmanagedType.LPUTF8Str)]
-        string newPath);
+    [LibraryImport("libc", EntryPoint = "link", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int Link(string oldPath, string newPath);
 
     /// <summary>Whether the upgrade's target still holds the bytes it was read as; a target that is gone does not.</summary>
     private static bool StillHolds(string target, byte[] expected)

@@ -20,7 +20,7 @@ internal sealed class RepeatedCallGuard
     private static readonly Decision Runs = new(false, 0, 0, null);
     private readonly ConditionalWeakTable<FunctionCallContent, Decision> _decisions = new();
 
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private string? _lastArguments;
     private string? _lastName;
     private int? _limit;

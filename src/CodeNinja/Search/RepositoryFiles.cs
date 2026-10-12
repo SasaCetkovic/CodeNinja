@@ -1,3 +1,5 @@
+using CodeNinja.Config;
+
 namespace CodeNinja.Search;
 
 /// <summary>
@@ -8,10 +10,6 @@ namespace CodeNinja.Search;
 /// </summary>
 public static class RepositoryFiles
 {
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
-
     /// <summary>Pinned ignore-respecting flags, then <c>--files --null</c>, optional <c>--follow</c>, and the root.</summary>
     public static List<string> BuildArguments(string discoveryRoot, bool follow = false)
     {
@@ -70,13 +68,14 @@ public static class RepositoryFiles
 
         // Traversal may fail in an unrelated directory after producing useful records. Keep those records;
         // process launch failures and cancellation still propagate from the runner.
-        var files = new HashSet<string>(PathComparer);
+        var files = new HashSet<string>(ProjectPaths.Comparer);
+        var links = new LinkAncestors(target);
         foreach (var file in listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var absolute = Path.GetFullPath(file, root);
-            if ((fileScope ? PathComparer.Equals(absolute, target) : IsWithin(absolute, target)) &&
-                !HasLinkAncestor(absolute, target, false)) files.Add(absolute);
+            if ((fileScope ? ProjectPaths.Comparer.Equals(absolute, target) : IsWithin(absolute, target)) &&
+                !links.Has(absolute)) files.Add(absolute);
         }
 
         return files.Order(StringComparer.Ordinal).ToList();
@@ -116,10 +115,7 @@ public static class RepositoryFiles
 
     private static bool IsWithin(string path, string directory)
     {
-        var relative = Path.GetRelativePath(directory, path);
-
-        return relative == "." || (!Path.IsPathRooted(relative) && relative != ".." &&
-                                   !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        return ProjectPaths.TryRelative(directory, path) is not null;
     }
 
     private static bool HasLinkAncestor(string scope, string root, bool includeRoot = true)
@@ -128,17 +124,63 @@ public static class RepositoryFiles
              current is not null && IsWithin(current, root);
              current = Path.GetDirectoryName(current))
         {
-            if (!includeRoot && PathComparer.Equals(current, root)) break;
-            try
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Missing or unreadable scopes are handled by retrieval, without suppressing cancellation.
-            }
+            if (!includeRoot && ProjectPaths.Comparer.Equals(current, root)) break;
+            if (IsLink(current)) return true;
         }
 
         return false;
+    }
+
+    private static bool IsLink(string path)
+    {
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Missing or unreadable scopes are handled by retrieval, without suppressing cancellation.
+            return false;
+        }
+    }
+
+    /// <summary>
+    ///     <see cref="HasLinkAncestor" /> for many files under one root, the root itself excluded, with each directory's
+    ///     answer remembered (A2): a listing stats every directory once instead of once per file below it.
+    /// </summary>
+    private sealed class LinkAncestors(string root)
+    {
+        private readonly Dictionary<string, bool> _directories = new(ProjectPaths.Comparer);
+        private readonly List<string> _visited = [];
+
+        /// <summary>Whether the file, or a directory between it and the root, is a link.</summary>
+        public bool Has(string file)
+        {
+            _visited.Clear();
+            var found = false;
+            for (var current = file;
+                 current is not null && IsWithin(current, root);
+                 current = Path.GetDirectoryName(current))
+            {
+                if (!ReferenceEquals(current, file) && _directories.TryGetValue(current, out var known))
+                {
+                    found = known;
+
+                    break;
+                }
+
+                if (ProjectPaths.Comparer.Equals(current, root)) break;
+                if (!ReferenceEquals(current, file)) _visited.Add(current);
+                if (!IsLink(current)) continue;
+                found = true;
+
+                break;
+            }
+
+            // Every directory walked through leads to the same answer from there on up.
+            foreach (var directory in _visited) _directories[directory] = found;
+
+            return found;
+        }
     }
 }

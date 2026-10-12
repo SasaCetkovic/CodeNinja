@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -41,6 +42,10 @@ public static class UnifiedDiff
 
     public const string NoNewlineMarker = "\\ No newline at end of file";
 
+    // Tab and printable ASCII, which a shown line keeps as they are.
+    private static readonly SearchValues<char> Plain = SearchValues.Create(
+        "\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
+
     /// <summary>
     ///     The hunk lines turning <paramref name="before" /> into <paramref name="after" />; empty when the texts are equal,
     ///     both have no lines, or together have more than <see cref="MaxInputLines" /> lines or more than
@@ -60,9 +65,9 @@ public static class UnifiedDiff
 
         var oldLines = SplitLines(before);
         var newLines = SplitLines(after);
-        var ops = Script(oldLines, newLines);
+        var ops = Script(before, oldLines, after, newLines);
 
-        return Hunks(ops, oldLines, newLines);
+        return Hunks(ops, before, oldLines, after, newLines);
     }
 
     /// <summary>
@@ -74,35 +79,38 @@ public static class UnifiedDiff
     }
 
     /// <summary>
-    ///     Splits text into lines that keep their <c>\n</c>; only the last line can lack one.
+    ///     Splits text into the ranges of its lines, each with its <c>\n</c>; only the last line can lack one.
     /// </summary>
-    private static List<string> SplitLines(string text)
+    private static List<Range> SplitLines(string text)
     {
-        var lines = new List<string>();
+        var lines = new List<Range>();
         var start = 0;
         while (start < text.Length)
         {
             var newline = text.IndexOf('\n', start);
             if (newline < 0)
             {
-                lines.Add(text[start..]);
+                lines.Add(start..text.Length);
 
                 break;
             }
 
-            lines.Add(text[start..(newline + 1)]);
+            lines.Add(start..(newline + 1));
             start = newline + 1;
         }
 
         return lines;
     }
 
-    private static List<Op> Script(List<string> oldLines, List<string> newLines)
+    private static List<Op> Script(string before, List<Range> oldLines, string after, List<Range> newLines)
     {
-        // Equal lines share one id, so the search compares integers.
-        var ids = new Dictionary<string, int>(StringComparer.Ordinal);
-        var a = oldLines.Select(line => Id(ids, line)).ToArray();
-        var b = newLines.Select(line => Id(ids, line)).ToArray();
+        // Equal lines share one id, so the search compares integers. Lines are looked up as spans: only a line not
+        // seen before becomes a string, as its key.
+        var ids = new Dictionary<string, int>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
+        var a = new int[oldLines.Count];
+        for (var i = 0; i < a.Length; i++) a[i] = Id(ids, before.AsSpan()[oldLines[i]]);
+        var b = new int[newLines.Count];
+        for (var j = 0; j < b.Length; j++) b[j] = Id(ids, after.AsSpan()[newLines[j]]);
 
         var prefix = 0;
         while (prefix < a.Length && prefix < b.Length && a[prefix] == b[prefix]) prefix++;
@@ -130,11 +138,11 @@ public static class UnifiedDiff
         return GroupChanges(ops);
     }
 
-    private static int Id(Dictionary<string, int> ids, string line)
+    private static int Id(Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> ids, ReadOnlySpan<char> line)
     {
         if (!ids.TryGetValue(line, out var id))
         {
-            id = ids.Count;
+            id = ids.Dictionary.Count;
             ids[line] = id;
         }
 
@@ -265,7 +273,7 @@ public static class UnifiedDiff
         return grouped;
     }
 
-    private static List<string> Hunks(List<Op> ops, List<string> oldLines, List<string> newLines)
+    private static List<string> Hunks(List<Op> ops, string before, List<Range> oldLines, string after, List<Range> newLines)
     {
         // Line positions before each op, so a hunk's ranges are differences of these counters.
         var oldBefore = new int[ops.Count + 1];
@@ -310,9 +318,9 @@ public static class UnifiedDiff
             for (var i = start; i < end; i++)
             {
                 var op = ops[i];
-                var line = op.Kind == Kind.Insert ? newLines[op.New] : oldLines[op.Old];
-                var prefix = op.Kind switch { Kind.Delete => '-', Kind.Insert => '+', _ => ' ' };
-                lines.Add(prefix + Shown(line));
+                var line = op.Kind == Kind.Insert ? after.AsSpan()[newLines[op.New]] : before.AsSpan()[oldLines[op.Old]];
+                var prefix = op.Kind switch { Kind.Delete => "-", Kind.Insert => "+", _ => " " };
+                lines.Add(Shown(prefix, WithoutBreak(line)));
                 if (!line.EndsWith('\n')) lines.Add(NoNewlineMarker);
             }
 
@@ -337,27 +345,40 @@ public static class UnifiedDiff
         };
     }
 
-    /// <summary>
-    ///     A line as shown: without its <c>\n</c> or <c>\r\n</c> break, with Control, Format and line or paragraph
-    ///     separator characters other than tab replaced by <c>_</c> (a surrogate pair is one character). <c>/diff</c> shows
-    ///     its lines by the same rule (<see cref="WorkingTreeSnapshots.DisplayLines" />).
-    /// </summary>
-    internal static string Shown(string line)
+    /// <summary>A line without its <c>\n</c> or <c>\r\n</c> break.</summary>
+    internal static ReadOnlySpan<char> WithoutBreak(ReadOnlySpan<char> line)
     {
-        var length = line.EndsWith("\r\n", StringComparison.Ordinal) ? line.Length - 2
-            : line.EndsWith('\n') ? line.Length - 1
-            : line.Length;
+        return line.EndsWith("\r\n") ? line[..^2]
+            : line.EndsWith('\n') ? line[..^1]
+            : line;
+    }
 
-        var builder = new StringBuilder(length);
-        for (var i = 0; i < length;)
+    /// <summary>
+    ///     <paramref name="prefix" /> and then a line's <paramref name="content" /> (its line break already left out) as
+    ///     shown: Control, Format and line or paragraph separator characters other than tab replaced by <c>_</c> (a
+    ///     surrogate pair is one character). <c>/diff</c> shows its lines by the same rule
+    ///     (<see cref="WorkingTreeSnapshots.DisplayLines" />).
+    /// </summary>
+    internal static string Shown(string prefix, ReadOnlySpan<char> content)
+    {
+        // Tab and printable ASCII stay as they are: a line made only of them is copied once.
+        var first = content.IndexOfAnyExcept(Plain);
+
+        if (first < 0) return string.Concat(prefix, content);
+
+        var builder = new StringBuilder(prefix.Length + content.Length).Append(prefix).Append(content[..first]);
+        for (var i = first; i < content.Length;)
         {
-            var width = i + 1 < length && char.IsSurrogatePair(line[i], line[i + 1]) ? 2 : 1;
-            var category = CharUnicodeInfo.GetUnicodeCategory(line, i);
-            if (line[i] != '\t' && category is UnicodeCategory.Control or UnicodeCategory.Format
+            var pair = i + 1 < content.Length && char.IsSurrogatePair(content[i], content[i + 1]);
+            var category = pair
+                ? CharUnicodeInfo.GetUnicodeCategory(char.ConvertToUtf32(content[i], content[i + 1]))
+                : CharUnicodeInfo.GetUnicodeCategory(content[i]);
+            var width = pair ? 2 : 1;
+            if (content[i] != '\t' && category is UnicodeCategory.Control or UnicodeCategory.Format
                     or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
                 builder.Append('_');
             else
-                builder.Append(line, i, width);
+                builder.Append(content.Slice(i, width));
 
             i += width;
         }

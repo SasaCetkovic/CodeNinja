@@ -1,6 +1,6 @@
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Config;
 
 namespace CodeNinja.Jev;
 
@@ -96,10 +96,7 @@ public sealed record JevRequest(string State, IReadOnlyList<JevQuestion> Questio
 /// </summary>
 internal static class JevWire
 {
-    internal static readonly JsonSerializerOptions Options = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
+    internal static readonly JsonSerializerOptions Options = JsonText.Relaxed;
 
     /// <summary>The serialized <c>"id":{...}</c> member of one question.</summary>
     internal static string QuestionMember(JevQuestion question)

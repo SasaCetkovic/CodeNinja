@@ -110,9 +110,9 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
             });
         var handler = new Handler(Call(tool, args), Text("done"));
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
+            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home);
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });
 
         Assert.Equal(0, await repl.RunOneShotAsync("find DATABASE_URL"));
 

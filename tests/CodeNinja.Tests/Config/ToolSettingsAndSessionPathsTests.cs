@@ -21,6 +21,44 @@ public class ToolSettingsAndSessionPathsTests
     }
 
     [Fact]
+    public void UnsetToolKeys_AreNull_AndAZeroStillCountsAsUnsetInTheMerge()
+    {
+        string file = WriteTemp("""{ "tools": { "maxIterations": 0, "timeoutSeconds": 9 } }""");
+        try
+        {
+            var loaded = SettingsLoader.LoadAndValidateSettingsFile(file);
+            Assert.Null(loaded.Tools!.MaxResultChars);
+            Assert.Equal(0, loaded.Tools.MaxIterations);
+
+            var lower = new Settings(Tools: new ToolSettings(MaxResultChars: 500, MaxIterations: 7));
+            var merged = SettingsLoader.MergeSettings(lower, loaded);
+
+            Assert.Equal(500, merged.Tools!.MaxResultChars);
+            Assert.Equal(7, merged.Tools.MaxIterations);
+            Assert.Equal(9, merged.Tools.TimeoutSeconds);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void EffectiveToolValues_FallBackToTheDefaults()
+    {
+        var unset = new ToolSettings();
+        Assert.Equal(ToolSettings.DefaultMaxResultChars, unset.EffectiveMaxResultChars);
+        Assert.Equal(ToolSettings.DefaultMaxIterations, unset.EffectiveMaxIterations);
+        Assert.Equal(ToolSettings.DefaultTimeoutSeconds, unset.EffectiveTimeoutSeconds);
+
+        var set = new ToolSettings(5, -1, 0);
+        Assert.Equal(5, set.EffectiveMaxResultChars);
+        Assert.Equal(ToolSettings.DefaultMaxIterations, set.EffectiveMaxIterations);
+        Assert.Equal(ToolSettings.DefaultTimeoutSeconds, set.EffectiveTimeoutSeconds);
+        Assert.DoesNotContain("Effective", System.Text.Json.JsonSerializer.Serialize(set), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void NewToolKeys_LoadAndMergeOverDefaults()
     {
         string file = WriteTemp("""{ "tools": { "maxIterations": 5, "timeoutSeconds": 9 } }""");

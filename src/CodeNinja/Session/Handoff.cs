@@ -31,7 +31,7 @@ public sealed record HandoffFacts(
 ///     the file text, the <c>&lt;cn-context kind="handoff"&gt;</c> block and the notes prompt. Nothing here reads the disk
 ///     except through the spill reader it is given, and nothing writes but <see cref="WriteNew" />.
 /// </summary>
-public static class Handoff
+public static partial class Handoff
 {
     /// <summary>The folder handoff files are written to, relative to the project root.</summary>
     public const string Folder = ".agents/handoffs";
@@ -76,14 +76,18 @@ public static class Handoff
     private const string ContextClose = "</cn-context>";
     private const string HandoffBlockOpen = "<cn-context kind=\"handoff\">";
 
-    private static readonly Regex ExitCodeLine = new(@"^exit code: (-?\d+)\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"^exit code: (-?\d+)\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex ExitCodeLine();
 
-    private static readonly Regex TruncationMarker = new(
-        @"^\[output truncated: showing \d+ of \d+ characters; full output saved to (.+)\]\r?$",
-        RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"^\[output truncated: showing \d+ of \d+ characters; full output saved to (.+)\]\r?$",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex TruncationMarker();
 
-    private static readonly Regex EscapedContextTag = new(@"<\\(/?)(cn-context)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"<\\(/?)(cn-context)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EscapedContextTag();
+
+    [GeneratedRegex("[a-z0-9]+", RegexOptions.CultureInvariant)]
+    private static partial Regex WordRun();
 
     /// <summary>
     ///     The facts of <paramref name="transcript" />.
@@ -183,7 +187,7 @@ public static class Handoff
     /// <summary>Undoes <see cref="HookModels.EscapeContextTags" />.</summary>
     private static string Unescape(string text)
     {
-        return EscapedContextTag.Replace(text, m => "<" + m.Groups[1].Value + m.Groups[2].Value);
+        return EscapedContextTag().Replace(text, m => "<" + m.Groups[1].Value + m.Groups[2].Value);
     }
 
     /// <summary>
@@ -224,13 +228,13 @@ public static class Handoff
     private static HandoffCommand Command(string command, string result, Func<string, string?> readSpill)
     {
         var text = result;
-        if (TruncationMarker.Matches(result) is { Count: > 0 } markers)
+        if (TruncationMarker().Matches(result) is { Count: > 0 } markers)
         {
             var marker = markers[^1];
             text = readSpill(marker.Groups[1].Value) ?? result[..marker.Index].TrimEnd('\n');
         }
 
-        if (ExitCodeLine.Matches(text) is { Count: > 0 } exits)
+        if (ExitCodeLine().Matches(text) is { Count: > 0 } exits)
         {
             var exit = exits[^1];
 
@@ -299,7 +303,7 @@ public static class Handoff
     public static string Slug(string task)
     {
         ArgumentNullException.ThrowIfNull(task);
-        var words = Regex.Matches(task.ToLowerInvariant(), "[a-z0-9]+", RegexOptions.CultureInvariant).Select(m => m.Value);
+        var words = WordRun().Matches(task.ToLowerInvariant()).Select(m => m.Value);
         var slug = new StringBuilder();
 
         foreach (var word in words)

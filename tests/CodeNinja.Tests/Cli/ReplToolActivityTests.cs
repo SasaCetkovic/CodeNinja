@@ -101,10 +101,10 @@ public sealed class ReplToolActivityTests : IDisposable
         IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null)
     {
         settings ??= CreateSettings();
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal, clients, sessionFolder: Sessions,
-            profileName: "p", initialMode: mode, hookExecutor: executor,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"),
-            displayReads: displayReads);
+        return new Repl(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
+            ProfileName = "p", InitialMode = mode, HookExecutor = executor,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
+            DisplayReads = displayReads });
     }
 
     private Repl CreateRepl(ScriptedHandler handler, ITerminal terminal, AgentMode mode, Settings? settings = null,

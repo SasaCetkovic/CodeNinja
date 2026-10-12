@@ -24,7 +24,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private const string PasteModeOn = "\u001b[?2004h";
     private const string PasteModeOff = "\u001b[?2004l";
     private const int MaxCurrentLine = 1024;
-    private readonly object _cancellationLock = new();
+    private readonly TurnCancellation _cancellation;
 
     private readonly TextWriter _error;
 
@@ -54,8 +54,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private readonly int? _width;
 
     // Guards the writers and _atLineStart, so tool activity from concurrent calls sees the cursor position it follows.
-    private readonly object _writeLock = new();
-    private CancellationTokenSource? _activeCts;
+    private readonly Lock _writeLock = new();
 
     private bool _atLineStart = true;
 
@@ -98,6 +97,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
         _out = outWriter ?? Console.Out;
         _error = errorWriter ?? Console.Error;
         _onExit = onExit ?? (code => Environment.Exit(code));
+        _cancellation = new TurnCancellation(() => _onExit(1));
         _isRealConsole = inReader == null && outWriter == null;
         CanReplaceErrorLine = rewritableError ?? (_isRealConsole && errorWriter == null && ErrorLineRewritable.Value);
         _width = width;
@@ -107,15 +107,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
         if (_isRealConsole)
         {
-            try
-            {
-                Console.CancelKeyPress += OnCancelKeyPress;
-            }
-            catch
-            {
-                // In environments where Console.CancelKeyPress is not supported, ignore
-            }
-
+            _cancellation.SubscribeToConsole();
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
 
             // .NET runs no ProcessExit handler on SIGTERM or SIGHUP.
@@ -144,14 +136,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
     {
         if (_isRealConsole)
         {
-            try
-            {
-                Console.CancelKeyPress -= OnCancelKeyPress;
-            }
-            catch
-            {
-            }
-
+            _cancellation.UnsubscribeFromConsole();
             AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
             _sigTermRegistration?.Dispose();
             _sigHupRegistration?.Dispose();
@@ -207,7 +192,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
         lock (_writeLock)
         {
             // ANSI 2m is dimmed / faint
-            _out.Write($"\u001b[2m{delta}\u001b[0m");
+            _out.Write(TerminalText.Dimmed(delta));
             _out.Flush();
             _atLineStart = delta[^1] == '\n';
             _currentLine = string.Empty;
@@ -219,12 +204,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
         if (!ReasoningVisible || !_reasoningRendered) return;
 
         _reasoningRendered = false;
-        var seconds = Math.Max(1, (int)Math.Round(duration.TotalSeconds));
         lock (_writeLock)
         {
             // Clear current line if in an interactive ANSI terminal and print collapsed thought
             _out.WriteLine();
-            _out.WriteLine($"\u001b[2mthought for {seconds}s\u001b[0m");
+            _out.WriteLine(TerminalText.Thought(duration));
             _out.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
@@ -235,7 +219,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
     {
         lock (_writeLock)
         {
-            _out.WriteLine($"↻ retrying: {reason}");
+            _out.WriteLine(TerminalText.Retry(reason));
             _out.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
@@ -281,7 +265,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 return;
             }
 
-            _error.Write(ErrorLineRewritable.Replace + line + "\n");
+            _error.Write(TerminalText.ReplacedErrorLine(line));
             _error.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
@@ -321,12 +305,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
     {
-        lock (_cancellationLock)
-        {
-            _activeCts = cts;
-        }
-
-        return new TurnCancellationScope(this);
+        return _cancellation.Register(cts);
     }
 
     private PosixSignalRegistration? RegisterSignal(PosixSignal signal)
@@ -508,7 +487,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
     private void SwitchPasteOffAtEnd()
     {
         if (!_pasteModeOn) return;
-        var locked = Monitor.TryEnter(_writeLock, TimeSpan.FromMilliseconds(200));
+        var locked = _writeLock.TryEnter(TimeSpan.FromMilliseconds(200));
         try
         {
             _out.Write(PasteModeOff);
@@ -521,65 +500,15 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
         finally
         {
-            if (locked) Monitor.Exit(_writeLock);
+            if (locked) _writeLock.Exit();
         }
     }
 
-    private void UnregisterTurnCancellation()
-    {
-        lock (_cancellationLock)
-        {
-            _activeCts = null;
-        }
-    }
-
-    private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
-    {
-        HandleCancelKey(e);
-    }
-
+    /// <summary>
+    ///     Handles one Ctrl+C: the first cancels the running turn; a second, or one with no turn running, exits with code 1.
+    /// </summary>
     public void HandleCancelKey(ConsoleCancelEventArgs? e = null)
     {
-        lock (_cancellationLock)
-        {
-            if (_activeCts != null && !_activeCts.IsCancellationRequested)
-            {
-                // First Ctrl+C: Cancel current turn through the cancellation token (AC)
-                if (e != null) e.Cancel = true;
-                try
-                {
-                    _activeCts.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-            else
-            {
-                // Second Ctrl+C: Exit with code 1 (AC)
-                if (e != null) e.Cancel = false;
-                _onExit(1);
-            }
-        }
-    }
-
-    private sealed class TurnCancellationScope : IDisposable
-    {
-        private readonly ConsoleTerminal _terminal;
-        private bool _disposed;
-
-        public TurnCancellationScope(ConsoleTerminal terminal)
-        {
-            _terminal = terminal;
-        }
-
-        public void Dispose()
-        {
-            if (!_disposed)
-            {
-                _disposed = true;
-                _terminal.UnregisterTurnCancellation();
-            }
-        }
+        _cancellation.Handle(e);
     }
 }

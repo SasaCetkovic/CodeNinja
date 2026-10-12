@@ -1,12 +1,16 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
+using CodeNinja.Config;
 
 namespace CodeNinja.Search;
 
 /// <summary>
-///     Result of one search-backend process run.
+///     Result of one search-backend process run. <paramref name="OutputCapped" /> is true when stdout reached the run's
+///     cap and the backend was stopped: the output is its first part, possibly ending in an incomplete record, and the
+///     exit code is 0 (hits were found).
 /// </summary>
-public sealed record RipgrepResult(int ExitCode, string StandardOutput, string StandardError)
+public sealed record RipgrepResult(int ExitCode, string StandardOutput, string StandardError, bool OutputCapped = false)
 {
     /// <summary>
     ///     First non-empty stderr line with the backend's own <c>rg: </c> prefix removed, so it never reaches the model.
@@ -72,9 +76,11 @@ public static class RipgrepRunner
     /// <summary>
     ///     Runs the backend with the given argv (which must start with <see cref="BuildBaseArguments" />).
     ///     On cancellation the whole process tree is killed and <see cref="OperationCanceledException" /> is thrown.
+    ///     Output is read whole, unless <paramref name="maxOutputChars" /> is set: then the backend is killed as soon as its
+    ///     output reaches that many characters, and the result keeps those and is <see cref="RipgrepResult.OutputCapped" />.
     /// </summary>
     public static async Task<RipgrepResult> RunAsync(IReadOnlyList<string> arguments, string workingDirectory,
-        CancellationToken cancellationToken, string? standardInput = null)
+        CancellationToken cancellationToken, string? standardInput = null, int? maxOutputChars = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -82,87 +88,31 @@ public static class RipgrepRunner
         {
             FileName = Executable,
             WorkingDirectory = workingDirectory,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.Default,
+            StandardErrorEncoding = Encoding.Default
         };
 
         foreach (var arg in arguments) psi.ArgumentList.Add(arg);
 
-        using var process = new Process { StartInfo = psi };
+        var options = new ProcessRunOptions(
+            MaxCapturedChars: maxOutputChars ?? int.MaxValue,
+            StandardInput: standardInput is null ? null : Encoding.Default.GetBytes(standardInput),
+            KillWhenCapped: maxOutputChars is not null);
+
+        ProcessRunResult run;
         try
         {
-            process.Start();
+            run = await ProcessRunner.RunAsync(psi, options, cancellationToken).ConfigureAwait(false);
         }
         catch (Win32Exception)
         {
             throw new InvalidOperationException("the search backend is not available on this system");
         }
 
-        using var cancellationRegistration = cancellationToken.Register(() =>
-        {
-            try
-            {
-                process.Kill(true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Already exited.
-            }
-        });
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
-        var inputTask = WriteInputAsync(process, standardInput, cancellationToken);
-
-        try
-        {
-            await Task.WhenAll(inputTask, process.WaitForExitAsync(cancellationToken)).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                process.Kill(true);
-            }
-            catch (InvalidOperationException)
-            {
-                // Already exited.
-            }
-
-            throw;
-        }
-
-        var stdout = await stdoutTask.ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
-
-        return new RipgrepResult(process.ExitCode, stdout, stderr);
-    }
-
-    private static async Task WriteInputAsync(Process process, string? input, CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (input is not null) await process.StandardInput.WriteAsync(input.AsMemory(), cancellationToken).ConfigureAwait(false);
-        }
-        catch (IOException)
-        {
-            // Invalid queries can make the child exit before consuming stdin. Its exit code and
-            // stderr still carry the useful error; cancellation continues through WaitForExitAsync.
-        }
-        finally
-        {
-            try
-            {
-                process.StandardInput.Close();
-            }
-            catch (IOException)
-            {
-                // A child that rejected its arguments may already have closed its input pipe.
-            }
-        }
+        // Killed at the cap: hits were found, so the stop is no failure.
+        return run.StdoutCapped
+            ? new RipgrepResult(0, run.StandardOutput, run.StandardError, true)
+            : new RipgrepResult(run.ExitCode ?? -1, run.StandardOutput, run.StandardError);
     }
 }

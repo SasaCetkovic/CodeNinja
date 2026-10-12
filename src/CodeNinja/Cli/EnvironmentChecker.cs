@@ -5,7 +5,7 @@ namespace CodeNinja.Cli;
 
 public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
-public class EnvironmentChecker
+public partial class EnvironmentChecker
 {
     private readonly Func<bool> _isMacOS;
     private readonly Func<bool> _isWindows;
@@ -80,7 +80,7 @@ public class EnvironmentChecker
                 $"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}",
                 2);
 
-        var match = Regex.Match(result.StandardOutput, @"^\s*(?:ripgrep\s+)?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?");
+        var match = RipgrepVersion().Match(result.StandardOutput);
 
         if (!match.Success || !int.TryParse(match.Groups["major"].Value, out var majorVersion))
             return new CheckResult(
@@ -136,4 +136,7 @@ public class EnvironmentChecker
             _ => $"Install hint: please upgrade {tool} using your package manager"
         };
     }
+
+    [GeneratedRegex(@"^\s*(?:ripgrep\s+)?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?")]
+    private static partial Regex RipgrepVersion();
 }

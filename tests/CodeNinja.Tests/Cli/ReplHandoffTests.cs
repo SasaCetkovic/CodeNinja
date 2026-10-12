@@ -162,9 +162,9 @@ public sealed class ReplHandoffTests : IDisposable
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: onExit, width: 200);
         terminalCreated?.Invoke(terminal);
         return new Repl(Project, settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
-            initialMode: mode, hookExecutor: hookExecutor,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"));
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
+            InitialMode = mode, HookExecutor = hookExecutor,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
 
     private void WriteFile(string relative, string text)

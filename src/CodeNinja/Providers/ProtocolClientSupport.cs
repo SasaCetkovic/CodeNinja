@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -11,9 +13,9 @@ namespace CodeNinja.Providers;
 /// <summary>
 ///     What every protocol client shares (AD-4): the origin an assistant message is stamped with and the check of that
 ///     stamp, provider resolution (with the effective endpoint of an <c>anthropic</c> profile), header and body extras
-///     classification, the retry rules before the first SSE event, the non-success throw, and the string forms of tool
-///     results and call arguments. One copy, so <see cref="ChatCompletionsClient" />, <see cref="ResponsesClient" /> and
-///     <see cref="AnthropicMessagesClient" /> cannot drift apart.
+///     classification, the request that is retried only before its first SSE event, the non-success throw, the collected
+///     response, and the string forms of tool results and call arguments. One copy, so <see cref="ChatCompletionsClient" />,
+///     <see cref="ResponsesClient" /> and <see cref="AnthropicMessagesClient" /> cannot drift apart.
 /// </summary>
 internal static class ProtocolClientSupport
 {
@@ -36,6 +38,15 @@ internal static class ProtocolClientSupport
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
+
+    /// <summary>The extras keys that set the session-affinity headers, matched ignoring case.</summary>
+    private static readonly FrozenSet<string> AffinitySpellings =
+        new[] { "sessionAffinity", "session-affinity", "session_affinity", "x-session-affinity" }
+            .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The characters a wire id may hold where the API requires <c>^[a-zA-Z0-9_-]+$</c>.</summary>
+    private static readonly SearchValues<char> IdChars =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
     /// <summary>The profile's protocol as written, or <see cref="DefaultProtocol" /> when it is blank.</summary>
     public static string ProtocolOf(Profile profile)
@@ -194,10 +205,7 @@ internal static class ProtocolClientSupport
         {
             if (value == null) continue;
 
-            if (string.Equals(key, "sessionAffinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "session-affinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "session_affinity", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(key, "x-session-affinity", StringComparison.OrdinalIgnoreCase))
+            if (AffinitySpellings.Contains(key))
             {
                 var strVal = value.ToString() ?? string.Empty;
                 Add("session-affinity", strVal);
@@ -228,10 +236,7 @@ internal static class ProtocolClientSupport
     /// <summary>Extras that become request headers; they are never copied into the request body.</summary>
     public static bool IsHeaderExtra(string key)
     {
-        return string.Equals(key, "sessionAffinity", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(key, "session-affinity", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(key, "session_affinity", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(key, "x-session-affinity", StringComparison.OrdinalIgnoreCase)
+        return AffinitySpellings.Contains(key)
                || key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
                || key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
                || string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase);
@@ -251,15 +256,19 @@ internal static class ProtocolClientSupport
         return code == 429 || (code >= 500 && code <= 504);
     }
 
-    /// <summary>The wait before retry number <paramref name="attempt" />: <c>Retry-After</c> when the response has one, else exponential.</summary>
-    public static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null)
+    /// <summary>
+    ///     The wait before retry number <paramref name="attempt" />: <c>Retry-After</c> when the response has one (a date
+    ///     is measured on <paramref name="time" />, the system clock by default), else exponential.
+    /// </summary>
+    public static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null,
+        TimeProvider? time = null)
     {
         if (retryAfter != null)
         {
             if (retryAfter.Delta.HasValue) return retryAfter.Delta.Value;
             if (retryAfter.Date.HasValue)
             {
-                var delay = retryAfter.Date.Value - DateTimeOffset.UtcNow;
+                var delay = retryAfter.Date.Value - (time ?? TimeProvider.System).GetUtcNow();
 
                 return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
             }
@@ -270,6 +279,178 @@ internal static class ProtocolClientSupport
         var factor = Math.Pow(2, attempt - 1);
 
         return TimeSpan.FromMilliseconds(initialBackoff.TotalMilliseconds * factor);
+    }
+
+    /// <summary>
+    ///     Sends the request until its stream has produced a first SSE event (or ended cleanly) (B1). Each attempt is
+    ///     prepared afresh (<paramref name="prepareRequest" />: a ChatGPT sign-in is asked again) and gets a fresh
+    ///     <c>MessageId</c>. A network error, a status <paramref name="isTransient" /> accepts, and a connection that drops
+    ///     before the first event are retried with backoff up to <paramref name="maxRetries" /> times; nothing after the
+    ///     first event is. Any other non-success status throws (<see cref="ThrowForStatusAsync" />) with the attempt's
+    ///     secret cut out and <paramref name="failureHint" /> appended.
+    /// </summary>
+    public static async Task<SseAttempt> OpenAsync(HttpClient httpClient,
+        Func<CancellationToken, ValueTask<PreparedRequest>> prepareRequest, Func<HttpStatusCode, bool> isTransient,
+        Func<HttpStatusCode, string?> failureHint, int maxRetries, TimeSpan initialBackoff,
+        CancellationToken cancellationToken, TimeProvider? time = null)
+    {
+        time ??= TimeProvider.System;
+        for (var attempt = 1;; attempt++)
+        {
+            var messageId = $"msg_{Guid.NewGuid():N}";
+
+            // A ChatGptSignInException fails the turn with its own message; signing in is not something a retry fixes.
+            var (request, secret) = await prepareRequest(cancellationToken).ConfigureAwait(false);
+            using (request)
+            {
+                HttpResponseMessage response;
+                try
+                {
+                    response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (HttpRequestException) when (attempt <= maxRetries)
+                {
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken).ConfigureAwait(false);
+
+                    continue;
+                }
+
+                if (isTransient(response.StatusCode) && attempt <= maxRetries)
+                {
+                    var retryAfter = response.Headers.RetryAfter;
+                    response.Dispose();
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, retryAfter, time), time, cancellationToken).ConfigureAwait(false);
+
+                    continue;
+                }
+
+                // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
+                if (!response.IsSuccessStatusCode)
+                    await ThrowForStatusAsync(response, cancellationToken, secret, failureHint(response.StatusCode)).ConfigureAwait(false);
+
+                var opened = new SseAttempt(response, messageId, secret);
+                try
+                {
+                    await opened.ReadFirstEventAsync(cancellationToken).ConfigureAwait(false);
+
+                    return opened;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException && attempt <= maxRetries &&
+                                           !cancellationToken.IsCancellationRequested)
+                {
+                    // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
+                    await opened.DisposeAsync().ConfigureAwait(false);
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await opened.DisposeAsync().ConfigureAwait(false);
+
+                    throw;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The non-streaming response of a protocol client: the streamed updates collected into one assistant message
+    ///     (reasoning text with any protected data, then text, then the tool calls), stamped with <paramref name="origin" />,
+    ///     with the last message id and finish reason the stream reported and its usage.
+    /// </summary>
+    public static async Task<ChatResponse> CollectAsync(IAsyncEnumerable<ChatResponseUpdate> updates, string effectiveModelId,
+        string origin)
+    {
+        var reasoning = new StringBuilder();
+        var text = new StringBuilder();
+        var toolCalls = new List<FunctionCallContent>();
+        string? protectedReasoning = null;
+        string? messageId = null;
+        ChatFinishReason? finishReason = null;
+        UsageDetails? usage = null;
+
+        await foreach (var update in updates.ConfigureAwait(false))
+        {
+            foreach (var content in update.Contents)
+                switch (content)
+                {
+                    case UsageContent uc:
+                        // Usage belongs to the response, never to the assistant message (one per stream).
+                        usage = uc.Details;
+
+                        break;
+                    case TextReasoningContent rc:
+                        reasoning.Append(rc.Text);
+                        protectedReasoning ??= rc.ProtectedData;
+
+                        break;
+                    case TextContent tc:
+                        text.Append(tc.Text);
+
+                        break;
+                    case FunctionCallContent fcc:
+                        toolCalls.Add(fcc);
+
+                        break;
+                }
+
+            messageId = update.MessageId ?? messageId;
+            finishReason = update.FinishReason ?? finishReason;
+        }
+
+        var contents = new List<AIContent>();
+        if (reasoning.Length > 0 || protectedReasoning != null)
+            contents.Add(new TextReasoningContent(reasoning.ToString()) { ProtectedData = protectedReasoning });
+
+        if (text.Length > 0) contents.Add(new TextContent(text.ToString()));
+
+        contents.AddRange(toolCalls);
+
+        var assistantMessage = new ChatMessage(ChatRole.Assistant, contents)
+        {
+            MessageId = messageId,
+            AdditionalProperties = new AdditionalPropertiesDictionary { [OriginKey] = origin }
+        };
+
+        return new ChatResponse(assistantMessage)
+        {
+            ModelId = effectiveModelId,
+            FinishReason = finishReason,
+            Usage = usage,
+            AdditionalProperties = new AdditionalPropertiesDictionary { [OriginKey] = origin }
+        };
+    }
+
+    /// <summary>A request body as <c>application/json; charset=utf-8</c> content, sent as it is (A18).</summary>
+    public static HttpContent JsonContent(byte[] body)
+    {
+        var content = new ByteArrayContent(body);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+
+        return content;
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="id" /> already matches <c>^[a-zA-Z0-9_-]+$</c> as a .NET regex does: one or more allowed
+    ///     characters, where <c>$</c> also matches before a final line feed.
+    /// </summary>
+    public static bool IsValidId(string id)
+    {
+        var span = id.AsSpan();
+        if (span.EndsWith('\n')) span = span[..^1];
+
+        return span.Length > 0 && !span.ContainsAnyExcept(IdChars);
+    }
+
+    /// <summary><paramref name="id" /> with every character outside <c>[a-zA-Z0-9_-]</c> (each UTF-16 unit) replaced by <c>_</c>.</summary>
+    public static string ReplaceInvalidIdChars(string id)
+    {
+        if (!id.AsSpan().ContainsAnyExcept(IdChars)) return id;
+
+        return string.Create(id.Length, id, static (chars, source) =>
+        {
+            for (var i = 0; i < source.Length; i++) chars[i] = IdChars.Contains(source[i]) ? source[i] : '_';
+        });
     }
 
     /// <summary>

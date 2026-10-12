@@ -39,9 +39,9 @@ public sealed class ReplSkillCommandTests : IDisposable
         }, Hooks: hooks);
         return new Repl(Project, settings, settings.Profiles!["test"],
             terminal ?? new ConsoleTerminal(new StringReader(script), output, errors),
-            clientFactory: profile => new ChatCompletionsClient(new HttpClient(handler), profile),
-            sessionFolder: Sessions, hookExecutor: executor, repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
-            repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home);
+            new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
+            SessionFolder = Sessions, HookExecutor = executor, RepoMap = RepoMapSnapshot.Empty, DeferRepoMap = defer,
+            RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home });
     }
 
     /// <summary>Answers every request with <c>done</c> and keeps the request bodies.</summary>

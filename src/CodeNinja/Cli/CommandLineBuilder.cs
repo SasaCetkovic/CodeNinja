@@ -27,11 +27,9 @@ public sealed record CliRequest(
     CancellationToken CancellationToken = default,
     OutputFormat OutputFormat = OutputFormat.Text);
 
-public static class CommandLineBuilder
+public static partial class CommandLineBuilder
 {
     internal const string RedactedPlaceholder = "[redacted]";
-
-    private static readonly Regex PureEnvReferenceRegex = new(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z", RegexOptions.Compiled);
 
     private static readonly string[] SecretKeyFragments =
         ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
@@ -107,49 +105,18 @@ public static class CommandLineBuilder
             PrintProfiles(settings);
         }
 
-        profilesCommand.SetAction(parseResult =>
+        int ListProfiles()
         {
-            try
+            return CommandFailures.Run(() =>
             {
                 ExecuteListProfiles();
 
                 return 0;
-            }
-            catch (SettingsValidationException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
+            }, ex => SettingsFailure(ex, false), Console.Error.WriteLine);
+        }
 
-                return 2;
-            }
-            catch (UnsetEnvironmentVariableException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-
-                return 2;
-            }
-        });
-
-        listSubCommand.SetAction(parseResult =>
-        {
-            try
-            {
-                ExecuteListProfiles();
-
-                return 0;
-            }
-            catch (SettingsValidationException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-
-                return 2;
-            }
-            catch (UnsetEnvironmentVariableException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-
-                return 2;
-            }
-        });
+        profilesCommand.SetAction(_ => ListProfiles());
+        listSubCommand.SetAction(_ => ListProfiles());
 
         profilesCommand.Add(listSubCommand);
         rootCommand.Add(profilesCommand);
@@ -167,124 +134,112 @@ public static class CommandLineBuilder
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
-        rootCommand.SetAction(parseResult =>
+        rootCommand.SetAction(parseResult => CommandFailures.Run(() =>
         {
-            try
+            var listProfiles = parseResult.GetValue(listProfilesOption);
+            if (listProfiles)
             {
-                var listProfiles = parseResult.GetValue(listProfilesOption);
-                if (listProfiles)
+                ExecuteListProfiles();
+
+                return 0;
+            }
+
+            var resolver = new ProjectRootResolver();
+            var projectRoot = resolver.ResolveProjectRoot();
+
+            var profileName = parseResult.GetValue(profileOption);
+            Settings? cliOverrides = null;
+            if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
+
+            var diagnosticsBuffer = new BufferedHookDiagnostics();
+            UserSettingsFile.Seed(Console.Error);
+            var settings = SettingsLoader.Load(projectRoot, cliOverrides, diagnostics: diagnosticsBuffer);
+
+            Profile? resolvedProfile = null;
+            if (!string.IsNullOrEmpty(profileName))
+            {
+                // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
+                profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
+                resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
+            }
+
+            var resume = parseResult.GetResult(resumeOption) != null;
+            var resumeId = resume ? parseResult.GetValue(resumeOption) : null;
+
+            var promptSpecified = parseResult.GetResult(promptOption) != null;
+            var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
+            if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
+            {
+                Console.Error.WriteLine("Prompt cannot be empty.");
+
+                return 2;
+            }
+
+            AgentMode? mode = null;
+            if (parseResult.GetResult(modeOption) != null)
+            {
+                var modeText = parseResult.GetValue(modeOption);
+                if (!AgentModes.TryParse(modeText, out var parsedMode))
                 {
-                    ExecuteListProfiles();
-
-                    return 0;
-                }
-
-                var resolver = new ProjectRootResolver();
-                var projectRoot = resolver.ResolveProjectRoot();
-
-                var profileName = parseResult.GetValue(profileOption);
-                Settings? cliOverrides = null;
-                if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
-
-                var diagnosticsBuffer = new BufferedHookDiagnostics();
-                UserSettingsFile.Seed(Console.Error);
-                var settings = SettingsLoader.Load(projectRoot, cliOverrides, diagnostics: diagnosticsBuffer);
-
-                Profile? resolvedProfile = null;
-                if (!string.IsNullOrEmpty(profileName))
-                {
-                    // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
-                    profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
-                    resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
-                }
-
-                var resume = parseResult.GetResult(resumeOption) != null;
-                var resumeId = resume ? parseResult.GetValue(resumeOption) : null;
-
-                var promptSpecified = parseResult.GetResult(promptOption) != null;
-                var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
-                if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
-                {
-                    Console.Error.WriteLine("Prompt cannot be empty.");
+                    Console.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
 
                     return 2;
                 }
 
-                AgentMode? mode = null;
-                if (parseResult.GetResult(modeOption) != null)
+                mode = parsedMode;
+            }
+
+            var outputFormat = OutputFormat.Text;
+            if (parseResult.GetResult(outputFormatOption) != null)
+            {
+                var formatText = parseResult.GetValue(outputFormatOption);
+                switch (formatText?.Trim().ToLowerInvariant())
                 {
-                    var modeText = parseResult.GetValue(modeOption);
-                    if (!AgentModes.TryParse(modeText, out var parsedMode))
-                    {
-                        Console.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
+                    case "text":
+                        break;
+                    case "jsonl":
+                        outputFormat = OutputFormat.Jsonl;
+
+                        break;
+                    default:
+                        Console.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
 
                         return 2;
-                    }
-
-                    mode = parsedMode;
                 }
-
-                var outputFormat = OutputFormat.Text;
-                if (parseResult.GetResult(outputFormatOption) != null)
-                {
-                    var formatText = parseResult.GetValue(outputFormatOption);
-                    switch (formatText?.Trim().ToLowerInvariant())
-                    {
-                        case "text":
-                            break;
-                        case "jsonl":
-                            outputFormat = OutputFormat.Jsonl;
-
-                            break;
-                        default:
-                            Console.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
-
-                            return 2;
-                    }
-                }
-
-                return onExecute(new CliRequest(
-                    projectRoot,
-                    settings,
-                    resolvedProfile,
-                    string.IsNullOrEmpty(profileName) ? null : profileName,
-                    resume,
-                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
-                    prompt,
-                    mode,
-                    diagnosticsBuffer,
-                    cancellationToken,
-                    outputFormat));
             }
-            catch (SettingsValidationException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
 
-                return 2;
-            }
-            catch (UnsetEnvironmentVariableException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-
-                return 2;
-            }
-            catch (KeyNotFoundException ex)
-            {
-                Console.Error.WriteLine(ex.Message);
-
-                return 2;
-            }
-            catch (PromptException ex)
-            {
-                // An unknown or unreadable prompt variant is a config error (AD-14). Caught here, because
-                // System.CommandLine would otherwise report it as an unhandled exception with exit code 1.
-                Console.Error.WriteLine(DisplayText.Safe(ex.Message));
-
-                return 2;
-            }
-        });
+            return onExecute(new CliRequest(
+                projectRoot,
+                settings,
+                resolvedProfile,
+                string.IsNullOrEmpty(profileName) ? null : profileName,
+                resume,
+                string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
+                prompt,
+                mode,
+                diagnosticsBuffer,
+                cancellationToken,
+                outputFormat));
+        }, ex => SettingsFailure(ex, true), Console.Error.WriteLine));
 
         return rootCommand;
+    }
+
+    /// <summary>
+    ///     The exit code 2 line of a settings error: an invalid settings file or an unset <c>${VAR}</c>, and, when a
+    ///     session starts, an unknown profile or an unknown or unreadable prompt variant (a config error, AD-14, caught
+    ///     here because System.CommandLine would otherwise report it as an unhandled exception with exit code 1). Null for
+    ///     anything else.
+    /// </summary>
+    private static (int Code, string Line)? SettingsFailure(Exception ex, bool sessionStart)
+    {
+        return ex switch
+        {
+            SettingsValidationException or UnsetEnvironmentVariableException => (2, ex.Message),
+            KeyNotFoundException when sessionStart => (2, ex.Message),
+            PromptException when sessionStart => (2, DisplayText.Safe(ex.Message)),
+            _ => null
+        };
     }
 
     /// <summary>
@@ -394,8 +349,11 @@ public static class CommandLineBuilder
     {
         if (value == null) return string.Empty;
 
-        return PureEnvReferenceRegex.IsMatch(value) ? value : RedactedPlaceholder;
+        return PureEnvReference().IsMatch(value) ? value : RedactedPlaceholder;
     }
+
+    [GeneratedRegex(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z")]
+    private static partial Regex PureEnvReference();
 
     /// <summary>
     ///     Renders a profile value for listing, redacting it when <paramref name="key" /> is secret-bearing. JSON objects,

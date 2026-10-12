@@ -33,10 +33,10 @@ public sealed class ReplMcpTests : IDisposable
         Directory.CreateDirectory(Project);
         return new Repl(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            sessionFolder: Sessions, profileName: "first", repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
-            repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
-            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor, cancellationToken: cancellationToken);
+            new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            SessionFolder = Sessions, ProfileName = "first", RepoMap = RepoMapSnapshot.Empty, DeferRepoMap = defer,
+            RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home,
+            InitialMode = mode, DiagnosticsBuffer = buffer, HookExecutor = executor }, cancellationToken: cancellationToken);
     }
 
     private async Task<Repl> CreateAsync(Settings settings, Handler handler, string input = "", StringWriter? errors = null,
@@ -47,10 +47,10 @@ public sealed class ReplMcpTests : IDisposable
         Directory.CreateDirectory(Project);
         return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
-            sessionFolder: Sessions, profileName: "first", repoMap: RepoMapSnapshot.Empty, deferRepoMap: defer,
-            repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home,
-            initialMode: mode, diagnosticsBuffer: buffer, hookExecutor: executor,
+            new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
+            SessionFolder = Sessions, ProfileName = "first", RepoMap = RepoMapSnapshot.Empty, DeferRepoMap = defer,
+            RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home,
+            InitialMode = mode, DiagnosticsBuffer = buffer, HookExecutor = executor },
             cancellationToken: cancellationToken);
     }
     private sealed class Handler : HttpMessageHandler

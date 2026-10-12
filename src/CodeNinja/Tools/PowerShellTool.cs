@@ -59,8 +59,7 @@ public sealed class PowerShellTool
         }
         catch (Win32Exception ex)
         {
-            var reason = string.Join(' ', ex.Message.Split(['\r', '\n'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).TrimEnd('.');
+            var reason = DisplayText.OneLine(ex.Message).TrimEnd('.');
 
             return $"error: cannot run pwsh: {reason}. PowerShell 7.6 or later must be on PATH";
         }

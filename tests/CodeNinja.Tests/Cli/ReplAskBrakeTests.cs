@@ -102,13 +102,13 @@ public sealed class ReplAskBrakeTests : IDisposable
         Directory.CreateDirectory(Project);
         var queue = new Queue<Handler>(handlers);
         return new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) =>
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)
                     return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "p", initialMode: AgentMode.Edit, hookExecutor: new HookExecutor(),
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev);
+            SessionFolder = Sessions, ProfileName = "p", InitialMode = AgentMode.Edit, HookExecutor = new HookExecutor(),
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev });
     }
 
     /// <summary>Answers <c>risky</c> for the brake; any other point gets no answers (and falls back).</summary>

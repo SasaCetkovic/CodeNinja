@@ -7,7 +7,7 @@ namespace CodeNinja.Config;
 public sealed class BufferedHookDiagnostics : IHookDiagnostics
 {
     private readonly List<(string Kind, object Fields)> _entries = new();
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
 
     /// <summary>
     ///     Records a diagnostic event into the buffer.

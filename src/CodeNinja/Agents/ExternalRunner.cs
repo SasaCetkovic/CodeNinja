@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Config;
 
 namespace CodeNinja.Agents;
 
@@ -149,65 +150,56 @@ public static class ExternalRunner
         var startInfo = new ProcessStartInfo(request.Executable)
         {
             WorkingDirectory = request.WorkingDirectory,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
 
         foreach (var arg in Arguments(request)) startInfo.ArgumentList.Add(arg);
 
-        using var process = new Process { StartInfo = startInfo };
+        // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input. Stdout is parsed line by
+        // line as it arrives; only the last stderr lines are kept, for a failure without a result.
+        var stderr = new Queue<string>();
+        var parser = new StreamParser(request.Runner);
+        var callbackFailed = false;
+        ProcessRunResult run;
         try
         {
-            process.Start();
+            run = await ProcessRunner.RunAsync(startInfo, new ProcessRunOptions(
+                MaxCapturedChars: 0,
+                OnStdoutLine: line =>
+                {
+                    try
+                    {
+                        var calls = parser.Read(line);
+                        for (var i = 0; i < calls; i++) toolCall();
+                    }
+                    catch
+                    {
+                        // The runner kills the CLI and rethrows this once it is gone; it is no start failure.
+                        callbackFailed = true;
+
+                        throw;
+                    }
+
+                    return ValueTask.CompletedTask;
+                },
+                OnStderrLine: line =>
+                {
+                    if (string.IsNullOrWhiteSpace(line)) return ValueTask.CompletedTask;
+                    lock (stderr)
+                    {
+                        stderr.Enqueue(line);
+                        if (stderr.Count > StderrTailLines) stderr.Dequeue();
+                    }
+
+                    return ValueTask.CompletedTask;
+                }), cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException && !callbackFailed)
         {
             // For example a binary removed since discovery, or an argument over the system's size limit.
             return new ExternalRunResult(false, $"{request.Runner} could not start: {ex.Message}", null);
         }
-
-        // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input.
-        process.StandardInput.Close();
-        using var kill = cancellationToken.Register(() => KillTree(process));
-
-        var stderr = new Queue<string>();
-        var stderrTask = Task.Run(async () =>
-        {
-            while (await process.StandardError.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                lock (stderr)
-                {
-                    stderr.Enqueue(line);
-                    if (stderr.Count > StderrTailLines) stderr.Dequeue();
-                }
-            }
-        }, CancellationToken.None);
-
-        var parser = new StreamParser(request.Runner);
-        try
-        {
-            while (await process.StandardOutput.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
-            {
-                var calls = parser.Read(line);
-                for (var i = 0; i < calls; i++) toolCall();
-            }
-        }
-        catch
-        {
-            // Never leave the CLI running unattended.
-            KillTree(process);
-
-            throw;
-        }
-
-        await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-        await stderrTask.ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
 
         if (parser.Result is { } result) return result;
         string? lastError;
@@ -217,20 +209,8 @@ public static class ExternalRunner
         }
 
         return new ExternalRunResult(false,
-            $"{request.Runner} exited with code {process.ExitCode}" + (lastError is null ? "" : ": " + lastError.Trim()),
+            $"{request.Runner} exited with code {run.ExitCode}" + (lastError is null ? "" : ": " + lastError.Trim()),
             parser.SessionId);
-    }
-
-    private static void KillTree(Process process)
-    {
-        try
-        {
-            process.Kill(true);
-        }
-        catch (Exception)
-        {
-            // Already exited, or a descendant could not be killed; this runs from a cancellation callback, so it never throws.
-        }
     }
 
     /// <summary>

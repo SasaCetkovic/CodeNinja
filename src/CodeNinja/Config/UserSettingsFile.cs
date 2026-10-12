@@ -1,6 +1,3 @@
-using System.Runtime.InteropServices;
-using System.Security;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -20,12 +17,9 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class UserSettingsFile
 {
-    private const int EEXIST = 17;
-
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
-
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
+        TypeInfoResolver = SettingsJsonContext.Resolver,
         WriteIndented = true,
         IndentSize = 2,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -55,9 +49,9 @@ public static class UserSettingsFile
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
-            return CreateNew(path, Utf8NoBom.GetBytes(DefaultContent()));
+            return CreateNew(path, AtomicFile.Utf8NoBom.GetBytes(DefaultContent()));
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             stderr.WriteLine(DisplayText.Safe($"warning: cannot write user settings file '{path}': {ex.Message}"));
 
@@ -109,71 +103,18 @@ public static class UserSettingsFile
     /// <returns>False when a file appeared at the target meanwhile, which is kept.</returns>
     private static bool CreateNew(string target, byte[] bytes)
     {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
-        var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+        var temp = AtomicFile.TempPathBeside(target);
         try
         {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(true);
-            }
-
+            AtomicFile.WriteNew(temp, bytes);
             BeforePublish?.Invoke(target);
 
-            return PublishNew(temp, target);
+            return AtomicFile.PublishNew(temp, target);
         }
         finally
         {
             // Gone already after a rename; still there after a hard link, a kept target or a failure.
-            try
-            {
-                File.Delete(temp);
-            }
-            catch (Exception ex) when (IsFileSystemFailure(ex))
-            {
-            }
+            AtomicFile.TryDelete(temp);
         }
-    }
-
-    /// <summary>
-    ///     A hard link fails when anything has the name, and the content is complete from the first instant. Where hard
-    ///     links are unavailable (the file system, Windows, a missing entry point), <see cref="File.Move(string, string, bool)" />
-    ///     without overwrite stands in.
-    /// </summary>
-    private static bool PublishNew(string temp, string target)
-    {
-        if (!OperatingSystem.IsWindows())
-            try
-            {
-                if (Link(temp, target) == 0) return true;
-                if (Marshal.GetLastPInvokeError() == EEXIST) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
-            }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-            {
-            }
-
-        try
-        {
-            File.Move(temp, target, false);
-
-            return true;
-        }
-        catch (IOException) when (File.Exists(target))
-        {
-            return false;
-        }
-    }
-
-    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
-    private static extern int Link(
-        [MarshalAs(UnmanagedType.LPUTF8Str)]
-        string oldPath,
-        [MarshalAs(UnmanagedType.LPUTF8Str)]
-        string newPath);
-
-    private static bool IsFileSystemFailure(Exception ex)
-    {
-        return ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
     }
 }

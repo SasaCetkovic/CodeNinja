@@ -57,7 +57,7 @@ public sealed class ReplSubagentTests : IDisposable
             ? new ConsoleTerminal(new StringReader("task\n/exit\n"), _stdout, _stderr) { ReasoningVisible = true }
             : new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true });
         return new Repl(Project, settings, settings.Profiles![profileName], terminal,
-            sessionClientFactory: (profile, ids) =>
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
                 {
@@ -65,11 +65,11 @@ public sealed class ReplSubagentTests : IDisposable
                     _clients.Add((profile, ids, handler));
                     return new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids, disposeHttpClient: true);
                 }
-            }, sessionFolder: Sessions, initialMode: mode, profileName: profileName, hookExecutor: executor,
-            userHomeOverride: Home, deferRepoMap: defer, childRouter: router, prompts: prompts, jsonLines: jsonLines,
+            }, SessionFolder = Sessions, InitialMode = mode, ProfileName = profileName, HookExecutor = executor,
+            UserHomeOverride = Home, DeferRepoMap = defer, ChildRouter = router, Prompts = prompts, JsonLines = jsonLines,
             // Hermetic: no claude/agy built-in types unless a test supplies fake runners.
-            resolveExecutable: resolveExecutable ?? (_ => null),
-            repoMapFactory: async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; });
+            ResolveExecutable = resolveExecutable ?? (_ => null),
+            RepoMapFactory = async (root, budget, token) => { ++_mapBuilds; _map = await Repl.BuildRepoMapAsync(root, budget, token); return _map; } });
     }
 
     private sealed class Handler(params string[] rounds) : HttpMessageHandler
@@ -2600,6 +2600,28 @@ public sealed class ReplSubagentTests : IDisposable
         var capLog = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
             line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "cap_reached");
         Assert.Equal(1, capLog.GetProperty("continuations").GetInt32());
+    }
+
+    [Fact]
+    public async Task AnAlwaysBlockingSubagentStop_WithNoSessionToResume_EndsAfterTheFirstRun()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var executor = new StopExecutor((_, _, _) => HookOutput("{\"decision\":\"block\",\"reason\":\"again\"}"));
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude" }));
+        var settings = Settings(hooks: new(SubagentStop: [new("*", [new(Command: "stop")])]));
+        using var repl = Create(parent, [], settings: settings, executor: executor, resolveExecutable: FakeRunner("claude",
+            """echo '{"type":"result","subtype":"success","is_error":false,"result":"first answer"}'"""));
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        Assert.Single(Runs());
+        Assert.Equal("first answer", Result(parent.Requests[^1]));
+        var refusal = Assert.Single(Lines(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl")),
+            line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "no_resume_id");
+        Assert.Equal("hook", refusal.GetProperty("kind").GetString());
+        Assert.Equal("SubagentStop", refusal.GetProperty("event").GetString());
+        Assert.Equal("The claude run reported no session to resume", refusal.GetProperty("reason").GetString());
+        Assert.Equal(0, refusal.GetProperty("continuations").GetInt32());
     }
 
     [Fact]

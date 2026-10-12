@@ -42,9 +42,9 @@ public static class EditTool
 
     public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if (!Path.IsPathFullyQualified(filePath)) return "error: file_path must be an absolute path";
+        if (error is not null) return error;
 
         var oldString = ToolArgs.GetString(args, "old_string") ?? string.Empty;
         var newString = ToolArgs.GetString(args, "new_string") ?? string.Empty;
@@ -54,9 +54,7 @@ public static class EditTool
 
         if (string.Equals(oldString, newString, StringComparison.Ordinal)) return "error: old_string and new_string are identical";
 
-        if (Directory.Exists(filePath)) return $"error: {filePath} is a directory";
-
-        if (!File.Exists(filePath)) return $"error: file not found: {filePath}";
+        if (ToolArgs.ExistingFileError(filePath) is { } missing) return missing;
 
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
         var hasBom = bytes.AsSpan().StartsWith(Bom);

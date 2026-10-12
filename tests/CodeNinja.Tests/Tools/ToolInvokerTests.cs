@@ -283,6 +283,25 @@ public sealed class ToolInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task SchemaCache_IsPerFunction_SoSameNamedToolsKeepTheirOwnSchemas()
+    {
+        var strict = Tool("Same", (_, _) => Task.FromResult("strict ran"),
+            """{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}""");
+        var loose = Tool("Same", (_, _) => Task.FromResult("loose ran"), """{"type":"object"}""");
+        var first = CreateInvoker();
+        var second = CreateInvoker();
+
+        foreach (var invoker in new[] { first, second, first })
+        {
+            Assert.StartsWith("error: invalid arguments for Same: ",
+                Assert.IsType<string>(await invoker.InvokeAsync(Context(strict, "c1"), CancellationToken.None)));
+            Assert.Equal("loose ran", await invoker.InvokeAsync(Context(loose, "c2"), CancellationToken.None));
+            Assert.Equal("strict ran", await invoker.InvokeAsync(
+                Context(strict, "c3", new Dictionary<string, object?> { ["n"] = 1 }), CancellationToken.None));
+        }
+    }
+
+    [Fact]
     public async Task SchemaFailure_WrongType_ReturnsErrorAndDoesNotInvoke()
     {
         bool invoked = false;

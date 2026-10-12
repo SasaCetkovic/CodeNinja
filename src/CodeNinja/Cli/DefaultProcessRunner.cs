@@ -1,9 +1,22 @@
 using System.Diagnostics;
+using System.Globalization;
+using CodeNinja.Config;
 
 namespace CodeNinja.Cli;
 
-public class DefaultProcessRunner : IProcessRunner
+/// <summary>
+///     The synchronous runner for startup probes (<c>git rev-parse</c>, <c>--version</c> checks), on
+///     <see cref="ProcessRunner" />: both output streams are read together, so a probe that fills its stderr pipe first
+///     cannot deadlock, and one that hangs past its timeout (<see cref="DefaultTimeout" /> unless set) is killed and fails
+///     like any other.
+/// </summary>
+public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
 {
+    /// <summary>How long a probe may run unless the constructor says otherwise.</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
+
     public ProcessResult Run(string fileName, string arguments, string? workingDirectory = null)
     {
         try
@@ -13,21 +26,15 @@ public class DefaultProcessRunner : IProcessRunner
                 FileName = fileName,
                 Arguments = arguments,
                 WorkingDirectory = workingDirectory ?? Directory.GetCurrentDirectory(),
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
                 CreateNoWindow = true
             };
 
-            using var process = Process.Start(psi);
+            var run = ProcessRunner.RunAsync(psi, new ProcessRunOptions(_timeout)).GetAwaiter().GetResult();
 
-            if (process == null) return new ProcessResult(-1, string.Empty, $"Failed to start process: {fileName}");
-
-            var stdout = process.StandardOutput.ReadToEnd();
-            var stderr = process.StandardError.ReadToEnd();
-            process.WaitForExit(10000);
-
-            return new ProcessResult(process.ExitCode, stdout, stderr);
+            return run.TimedOut
+                ? new ProcessResult(-1, string.Empty,
+                    $"{fileName} timed out after {_timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds")
+                : new ProcessResult(run.ExitCode!.Value, run.StandardOutput, run.StandardError);
         }
         catch (Exception ex)
         {

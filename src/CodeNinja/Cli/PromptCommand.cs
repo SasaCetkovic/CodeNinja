@@ -141,26 +141,14 @@ internal static class PromptCommand
     private static int Show(PromptLibrary library, string? argument, Func<Stream> openStandardOutput, TextWriter stderr)
     {
         var name = NormalizeArgument(argument);
-        ResolvedPrompt resolved;
-        try
-        {
-            // An invalid name (a blank one included) is unknown and reads no file.
-            resolved = PromptVariants.IsValidName(name)
-                ? library.Resolve(name)
-                : throw new UnknownPromptException(name, library.ProjectDirectory, library.UserDirectory);
-        }
-        catch (UnknownPromptException ex)
-        {
-            stderr.WriteLine(DisplayText.Safe(ex.Message));
+        ResolvedPrompt resolved = null!;
 
-            return 2;
-        }
-        catch (PromptException ex)
-        {
-            stderr.WriteLine(DisplayText.Safe(ex.Message));
+        // An invalid name (a blank one included) is unknown and reads no file.
+        var failed = Attempt(() => resolved = PromptVariants.IsValidName(name)
+            ? library.Resolve(name)
+            : throw new UnknownPromptException(name, library.ProjectDirectory, library.UserDirectory), stderr, 2);
 
-            return 1;
-        }
+        if (failed != 0) return failed;
 
         Console.Out.Flush();
         using var stdout = openStandardOutput();
@@ -189,18 +177,10 @@ internal static class PromptCommand
             return 2;
         }
 
-        string path;
-        try
-        {
-            path = project ? library.EnsureProjectCopy(name) : library.EnsureUserCopy(name);
-        }
-        catch (PromptException ex)
-        {
-            stderr.WriteLine(DisplayText.Safe(ex.Message));
+        var path = string.Empty;
+        var failed = Attempt(() => path = project ? library.EnsureProjectCopy(name) : library.EnsureUserCopy(name), stderr);
 
-            return 1;
-        }
-
+        if (failed != 0) return failed;
         if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved) return 1;
 
         if (!project) WriteOverrideNote(library, name, stderr);
@@ -218,18 +198,10 @@ internal static class PromptCommand
             return 2;
         }
 
-        string path;
-        try
-        {
-            path = library.Reset(name);
-        }
-        catch (PromptException ex)
-        {
-            stderr.WriteLine(DisplayText.Safe(ex.Message));
+        var path = string.Empty;
+        var failed = Attempt(() => path = library.Reset(name), stderr);
 
-            return 1;
-        }
-
+        if (failed != 0) return failed;
         stderr.WriteLine(DisplayText.Safe($"reset '{path}' to the shipped {name} prompt"));
         WriteOverrideNote(library, name, stderr);
 
@@ -242,18 +214,29 @@ internal static class PromptCommand
     /// </summary>
     private static void WriteOverrideNote(PromptLibrary library, string name, TextWriter stderr)
     {
-        bool overridden;
-        try
-        {
-            overridden = library.HasProjectCopy(name);
-        }
-        catch (PromptException ex)
-        {
-            stderr.WriteLine(DisplayText.Safe("warning: " + ex.Message));
+        var overridden = false;
 
-            return;
-        }
-
+        if (Attempt(() => overridden = library.HasProjectCopy(name), stderr, warning: true) != 0) return;
         if (overridden) stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
+    }
+
+    /// <summary>
+    ///     Runs a prompt-file step. A <see cref="PromptException" /> becomes one labelled stderr line (a
+    ///     <c>warning:</c> one with <paramref name="warning" />) and exit code 1; an <see cref="UnknownPromptException" />
+    ///     takes <paramref name="unknownCode" />. Returns 0 when the step succeeds.
+    /// </summary>
+    private static int Attempt(Action step, TextWriter stderr, int unknownCode = 1, bool warning = false)
+    {
+        return CommandFailures.Run(() =>
+        {
+            step();
+
+            return 0;
+        }, ex => ex switch
+        {
+            UnknownPromptException => (unknownCode, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+            PromptException => (1, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+            _ => null
+        }, stderr.WriteLine);
     }
 }

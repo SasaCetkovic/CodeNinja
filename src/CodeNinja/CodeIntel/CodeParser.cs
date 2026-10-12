@@ -1,28 +1,45 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using TreeSitter;
 
 namespace CodeNinja.CodeIntel;
 
-/// <summary>Executes the same native parse and tags-query pipeline for every registration.</summary>
+/// <summary>
+///     Executes the same native parse and tags-query pipeline for every registration. Instances are safe for concurrent
+///     use: each call rents a native grammar, parser and compiled tags query from a per-language pool (A1), so none is ever
+///     used by two threads at once, and returns them after a successful call; a call that fails discards what it rented.
+///     The stages a <see cref="CodeParserException" /> names, and their order, are those of a fresh build.
+/// </summary>
 public sealed class CodeParser
 {
+    // Keyed by registration, so a test's throwaway definitions take their pool with them.
+    private static readonly ConditionalWeakTable<LanguageDefinition, NativePool> Pools = new();
+
     /// <summary>Parse syntax independently of embedded tags queries and query capture limits.</summary>
     public IReadOnlyList<SyntaxDiagnostic> ParseSyntax(LanguageDefinition language, string source)
     {
         ArgumentNullException.ThrowIfNull(language);
         ArgumentNullException.ThrowIfNull(source);
         var stage = "native grammar loading";
+        NativeGrammar? native = null;
+        var succeeded = false;
         try
         {
-            using var nativeLanguage = new Language(language.GrammarName);
+            native = Rent(language);
             stage = "native parsing";
-            using var parser = new Parser(nativeLanguage);
-            using var tree = parser.Parse(source) ?? throw new InvalidOperationException("Native parser returned no tree.");
+            using var tree = native.Parse(source);
+            var diagnostics = SyntaxDiagnostics(tree.RootNode, source);
+            succeeded = true;
 
-            return SyntaxDiagnostics(tree.RootNode, source);
+            return diagnostics;
         }
         catch (Exception ex) when (ex is not CodeParserException)
         {
             throw new CodeParserException(language, stage, ex);
+        }
+        finally
+        {
+            Release(language, native, succeeded);
         }
     }
 
@@ -31,16 +48,17 @@ public sealed class CodeParser
         ArgumentNullException.ThrowIfNull(language);
         ArgumentNullException.ThrowIfNull(source);
         var stage = "embedded query loading";
+        NativeGrammar? native = null;
+        var succeeded = false;
         try
         {
             var queryText = language.LoadTagsQuery();
             stage = "native grammar loading";
-            using var nativeLanguage = new Language(language.GrammarName);
+            native = Rent(language);
             stage = "native parsing";
-            using var parser = new Parser(nativeLanguage);
-            using var tree = parser.Parse(source) ?? throw new InvalidOperationException("Native parser returned no tree.");
+            using var tree = native.Parse(source);
             stage = "tags query compilation";
-            using var query = new Query(nativeLanguage, queryText);
+            var query = native.Query ??= new Query(native.Language, queryText);
             stage = "tags query execution";
             using var cursor = new QueryCursor();
             cursor.Execute(query, tree.RootNode);
@@ -70,10 +88,13 @@ public sealed class CodeParser
             if (cursor.IsMatchLimitExceeded)
                 throw new InvalidOperationException("Native query cursor exceeded its match limit.");
 
-            return new ParseResult(language.Name, tree.RootNode.HasError, Array.AsReadOnly(captures.Distinct().ToArray()))
+            var result = new ParseResult(language.Name, tree.RootNode.HasError, Array.AsReadOnly(captures.Distinct().ToArray()))
             {
                 SyntaxDiagnostics = SyntaxDiagnostics(tree.RootNode, source)
             };
+            succeeded = true;
+
+            return result;
 
             SourceRange Range(Node node)
             {
@@ -92,6 +113,30 @@ public sealed class CodeParser
         {
             throw new CodeParserException(language, stage, ex);
         }
+        finally
+        {
+            Release(language, native, succeeded);
+        }
+    }
+
+    /// <summary>A pooled grammar with its parser, or a new one (which can fail: the grammar loading stage).</summary>
+    private static NativeGrammar Rent(LanguageDefinition language)
+    {
+        return Pools.GetValue(language, static _ => new NativePool()).TryTake(out var native)
+            ? native
+            : new NativeGrammar(language.GrammarName);
+    }
+
+    /// <summary>
+    ///     Gives a rented grammar back to the pool once the call's tree and cursor are gone, or disposes it after a failure,
+    ///     whose native state is not trusted again.
+    /// </summary>
+    private static void Release(LanguageDefinition language, NativeGrammar? native, bool succeeded)
+    {
+        if (native is null) return;
+
+        if (succeeded) Pools.GetValue(language, static _ => new NativePool()).Add(native);
+        else native.Dispose();
     }
 
     private static IReadOnlyList<SyntaxDiagnostic> SyntaxDiagnostics(Node root, string source)
@@ -133,6 +178,35 @@ public sealed class CodeParser
             if (line < 0) line = ~line - 1;
 
             return new SourceLocation(offset, line, offset - lineStarts[line]);
+        }
+    }
+
+    /// <summary>Idle native grammars of one language; each is used by one call at a time.</summary>
+    private sealed class NativePool : ConcurrentBag<NativeGrammar>;
+
+    /// <summary>
+    ///     One native grammar and, once used, the parser bound to it and the compiled tags query. They are used together,
+    ///     by one call at a time; the parser and the query are created in the stages a fresh build would create them.
+    /// </summary>
+    private sealed class NativeGrammar(string grammarName) : IDisposable
+    {
+        private Parser? _parser;
+
+        public Language Language { get; } = new(grammarName);
+        public Query? Query { get; set; }
+
+        public void Dispose()
+        {
+            Query?.Dispose();
+            _parser?.Dispose();
+            Language.Dispose();
+        }
+
+        public Tree Parse(string source)
+        {
+            _parser ??= new Parser(Language);
+
+            return _parser.Parse(source) ?? throw new InvalidOperationException("Native parser returned no tree.");
         }
     }
 }

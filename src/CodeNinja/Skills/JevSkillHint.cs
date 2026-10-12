@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using CodeNinja.Jev;
 
 namespace CodeNinja.Skills;
@@ -34,8 +33,6 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
 
     private const string FitsTrue = "A listed skill is clearly meant for this kind of request.";
     private const string FitsFalse = "No listed skill is clearly meant for this request.";
-
-    private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public SkillHintPoint() : base(JevPoint.SkillHint)
     {
@@ -127,28 +124,19 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     /// <summary>Collapses whitespace, trims, and cuts rune-safe to at most <paramref name="maxBytes" /> UTF-8 bytes with an ellipsis.</summary>
     internal static string CutPrompt(string? prompt, int maxBytes = MaxPromptBytes)
     {
-        var collapsed = Collapse(prompt);
+        var collapsed = JevText.Collapse(prompt);
 
-        if (Encoding.UTF8.GetByteCount(collapsed) <= maxBytes) return collapsed;
+        if (JevText.FitsUtf8(collapsed, maxBytes)) return collapsed;
 
         var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(Ellipsis));
-        var usedBytes = 0;
-        var chars = 0;
-        foreach (var rune in collapsed.EnumerateRunes())
-        {
-            if (usedBytes + rune.Utf8SequenceLength > budget) break;
 
-            usedBytes += rune.Utf8SequenceLength;
-            chars += rune.Utf16SequenceLength;
-        }
-
-        return string.Concat(collapsed.AsSpan(0, chars).TrimEnd(), Ellipsis);
+        return string.Concat(JevText.CutUtf8(collapsed, budget).TrimEnd(), Ellipsis);
     }
 
     /// <summary>Collapses whitespace, trims, and caps at <paramref name="cap" /> chars with an ellipsis, never splitting a surrogate pair.</summary>
     internal static string Description(string? text, int cap)
     {
-        var collapsed = Collapse(text);
+        var collapsed = JevText.Collapse(text);
 
         if (collapsed.Length <= cap) return collapsed;
 
@@ -156,11 +144,6 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
         if (length > 0 && char.IsHighSurrogate(collapsed[length - 1])) length--;
 
         return string.Concat(collapsed.AsSpan(0, length).TrimEnd(), Ellipsis);
-    }
-
-    private static string Collapse(string? text)
-    {
-        return WhitespaceRun.Replace(text ?? string.Empty, " ").Trim();
     }
 
     private static string BuildState(string request, IReadOnlyList<SkillMetadata> candidates, int descriptionCap)

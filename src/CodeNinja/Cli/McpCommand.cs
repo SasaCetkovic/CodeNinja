@@ -18,7 +18,7 @@ namespace CodeNinja.Cli;
 ///     usage error, 1 when the change cannot be made or a file cannot be read, written or validated. Every line goes
 ///     through <see cref="DisplayText.Safe" />; header and env values are never printed.
 /// </summary>
-public static class McpCommand
+public static partial class McpCommand
 {
     public const string ReplUsage =
         "Usage: /mcp [list] | /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local] | " +
@@ -33,7 +33,8 @@ public static class McpCommand
 
     // The charset of mcp__<server>__<tool> aliases, so a new server's tool names show its name unchanged, unless the
     // alias passes 64 characters.
-    private static readonly Regex NamePattern = new(@"\A[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NamePattern();
 
     /// <summary>
     ///     The <c>codeninja mcp</c> subcommand, writing to the console, for the project of
@@ -194,16 +195,9 @@ public static class McpCommand
     private static int Run(Action? prepare, Action<string> stderr, Func<int> action)
     {
         prepare?.Invoke();
-        try
-        {
-            return action();
-        }
-        catch (SettingsEditException ex)
-        {
-            stderr(DisplayText.Safe(ex.Message));
 
-            return Failed;
-        }
+        return CommandFailures.Run(action,
+            ex => ex is SettingsEditException ? (Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)
@@ -308,7 +302,7 @@ public static class McpCommand
         problem =
             dash >= 0 && command.Length < afterDash
                 ? "give the server name before --"
-                : !NamePattern.IsMatch(name)
+                : !NamePattern().IsMatch(name)
                     ? $"invalid server name '{name}': use letters, digits, '_' and '-'"
                     : command.Length > afterDash
                         ? "unexpected argument before --; put the command and its arguments after --"

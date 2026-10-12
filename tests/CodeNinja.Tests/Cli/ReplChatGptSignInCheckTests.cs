@@ -109,9 +109,9 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         settings ??= Settings();
         return new Repl(Project, settings, settings.Profiles![profile],
             terminal ?? new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (p, ids) => new ChatCompletionsClient(new HttpClient(handler, disposeHandler: false), p,
+            new ReplOptions { SessionClientFactory = (p, ids) => new ChatCompletionsClient(new HttpClient(handler, disposeHandler: false), p,
                 sessionCallIds: ids, disposeHttpClient: true),
-            sessionFolder: Sessions, profileName: profile, userHomeOverride: Home, jevClient: jev, chatGptSignIn: signIn);
+            SessionFolder = Sessions, ProfileName = profile, UserHomeOverride = Home, JevClient = jev, ChatGptSignIn = signIn });
     }
 
     private static string ToolResult(JsonElement request) => request.GetProperty("messages").EnumerateArray()

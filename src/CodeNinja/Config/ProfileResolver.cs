@@ -5,10 +5,8 @@ namespace CodeNinja.Config;
 /// <summary>
 ///     Resolves profile definitions and expands environment variable secrets (${VAR}).
 /// </summary>
-public static class ProfileResolver
+public static partial class ProfileResolver
 {
-    private static readonly Regex EnvVarRegex = new(@"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", RegexOptions.Compiled);
-
     /// <summary>
     ///     Resolves a profile by name from the given settings, replacing environment variable references.
     ///     Throws UnsetEnvironmentVariableException if any referenced variable is unset.
@@ -72,7 +70,7 @@ public static class ProfileResolver
     {
         if (string.IsNullOrEmpty(input)) return input;
 
-        return EnvVarRegex.Replace(input, match =>
+        return EnvVarRegex().Replace(input, match =>
         {
             var varName = match.Groups[1].Value;
             var value = Environment.GetEnvironmentVariable(varName);
@@ -82,4 +80,7 @@ public static class ProfileResolver
             return value;
         });
     }
+
+    [GeneratedRegex(@"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")]
+    private static partial Regex EnvVarRegex();
 }

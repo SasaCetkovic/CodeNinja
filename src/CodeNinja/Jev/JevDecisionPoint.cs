@@ -106,7 +106,7 @@ public sealed class JevInvalidRequestException : Exception
 /// <summary>
 ///     Deterministic request limits, enforced before anything is sent.
 /// </summary>
-public static class JevLimits
+public static partial class JevLimits
 {
     public const int MaxChoiceOptions = 255;
     public const int MinScoreLevels = 2;
@@ -121,9 +121,9 @@ public static class JevLimits
 
     public const string TruncationMarker = "…[truncated]";
 
-    private static readonly Regex CountOrComputeGuard = new(
-        @"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    [GeneratedRegex(@"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CountOrComputeGuard();
 
     /// <summary>
     ///     Validates <paramref name="request" /> and returns it with its state truncated to the byte budget.
@@ -147,7 +147,7 @@ public static class JevLimits
 
             if (question.Instructions == null) throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
 
-            if (CountOrComputeGuard.IsMatch(question.Instructions))
+            if (CountOrComputeGuard().IsMatch(question.Instructions))
                 throw new JevInvalidRequestException(
                     $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
 
@@ -195,17 +195,6 @@ public static class JevLimits
     {
         if (Encoding.UTF8.GetByteCount(state) <= budget) return state;
 
-        var prefixBudget = budget - markerBytes;
-        var usedBytes = 0;
-        var chars = 0;
-        foreach (var rune in state.EnumerateRunes())
-        {
-            if (usedBytes + rune.Utf8SequenceLength > prefixBudget) break;
-
-            usedBytes += rune.Utf8SequenceLength;
-            chars += rune.Utf16SequenceLength;
-        }
-
-        return string.Concat(state.AsSpan(0, chars), TruncationMarker);
+        return string.Concat(JevText.CutUtf8(state, budget - markerBytes), TruncationMarker);
     }
 }

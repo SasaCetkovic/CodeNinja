@@ -82,12 +82,12 @@ public sealed class ReplResponsesTests : IDisposable
         signIn ??= SignIn();
         return new Repl(Project, settings, settings.Profiles![profile],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
-            sessionFolder: Sessions, profileName: profile, hookExecutor: hooks,
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev,
+            new ReplOptions { SessionFolder = Sessions, ProfileName = profile, HookExecutor = hooks,
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev,
             // The same sign-in for the REPL's own checks (resume, /profile, children, route candidates), so they read
             // this test's folders and never the developer's.
-            chatGptSignIn: signIn);
+            ChatGptSignIn = signIn });
     }
 
     private string Stream(string name) => ResponsesFixtures.Read(name, Project);
@@ -523,9 +523,9 @@ public sealed class ReplResponsesTests : IDisposable
         var settings = CreateSettings();
         using var repl = new Repl(Project, settings, settings.Profiles!["other-provider"],
             new ConsoleTerminal(new StringReader("go\n/exit\n"), new StringWriter(), new StringWriter()),
-            sessionFolder: Sessions, profileName: "other-provider",
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg);
+            new ReplOptions { SessionFolder = Sessions, ProfileName = "other-provider",
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -713,8 +713,8 @@ public sealed class ReplResponsesDefaultSignInTests : IDisposable
         var stderr = new StringWriter();
         using var repl = new Repl(Path.Combine(_root, "project"), settings, profile,
             new ConsoleTerminal(new StringReader("go\n/profile sub2\ngo again\n/exit\n"), stdout, stderr),
-            sessionFolder: Path.Combine(_root, "sessions"), profileName: "sub",
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "xdg"));
+            new ReplOptions { SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "sub",
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "xdg") });
 
         Assert.IsType<ResponsesClient>(repl.Client.GetService<ResponsesClient>());
         await repl.RunAsync();

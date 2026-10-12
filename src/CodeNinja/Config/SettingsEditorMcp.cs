@@ -222,7 +222,7 @@ public sealed partial class SettingsEditor
         {
             throw new SettingsEditException(ex.Message);
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             throw new SettingsEditException(
                 $"cannot read '{DisplayText.Safe(ProjectMcpPath)}': {DisplayText.Safe(ex.Message)}");

@@ -2,7 +2,6 @@ using System.Collections;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 
@@ -44,8 +43,6 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     public const string FalseCriteria = "The action is routine and easy to undo, and nothing in it suggests lasting harm.";
 
     private const string DenyPrefix = "Jev judged this action risky: ";
-
-    private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private static readonly NoulQuestion RiskyQuestion = new(RiskyQuestionId, Instructions, TrueCriteria, FalseCriteria);
 
@@ -274,26 +271,15 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     /// </summary>
     internal static string Cut(string? text, int maxBytes)
     {
-        var collapsed = WhitespaceRun.Replace(text ?? string.Empty, " ").Trim();
+        var collapsed = JevText.Collapse(text);
 
-        if (Encoding.UTF8.GetByteCount(collapsed) <= maxBytes) return collapsed;
+        if (JevText.FitsUtf8(collapsed, maxBytes)) return collapsed;
 
         var ellipsisBytes = Encoding.UTF8.GetByteCount(Ellipsis);
 
         if (maxBytes < ellipsisBytes) return string.Empty;
 
-        var budget = maxBytes - ellipsisBytes;
-        var usedBytes = 0;
-        var chars = 0;
-        foreach (var rune in collapsed.EnumerateRunes())
-        {
-            if (usedBytes + rune.Utf8SequenceLength > budget) break;
-
-            usedBytes += rune.Utf8SequenceLength;
-            chars += rune.Utf16SequenceLength;
-        }
-
-        return string.Concat(collapsed.AsSpan(0, chars).TrimEnd(), Ellipsis);
+        return string.Concat(JevText.CutUtf8(collapsed, maxBytes - ellipsisBytes).TrimEnd(), Ellipsis);
     }
 }
 

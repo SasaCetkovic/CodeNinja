@@ -18,17 +18,31 @@ public abstract record ExchangeUnit
 /// </summary>
 public sealed record UserExchangeUnit : ExchangeUnit
 {
+    // Built once, like AssistantExchangeUnit's list; equality below stays the message's alone.
+    private readonly ChatMessage[] _messages;
+
     public UserExchangeUnit(ChatMessage userMessage)
     {
         ArgumentNullException.ThrowIfNull(userMessage);
 
         if (userMessage.Role != ChatRole.User) throw new ArgumentException($"UserExchangeUnit requires a user message, received '{userMessage.Role}'.", nameof(userMessage));
         UserMessage = userMessage;
+        _messages = [userMessage];
     }
 
     public ChatMessage UserMessage { get; }
 
-    public override IReadOnlyList<ChatMessage> Messages => [UserMessage];
+    public override IReadOnlyList<ChatMessage> Messages => _messages;
+
+    public bool Equals(UserExchangeUnit? other)
+    {
+        return other is not null && base.Equals(other) && EqualityComparer<ChatMessage>.Default.Equals(UserMessage, other.UserMessage);
+    }
+
+    public override int GetHashCode()
+    {
+        return HashCode.Combine(base.GetHashCode(), UserMessage);
+    }
 }
 
 /// <summary>

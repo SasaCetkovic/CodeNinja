@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
@@ -21,7 +20,7 @@ public partial class Repl
                                                   "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
                                                   "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
 
-    private readonly object _childAllocationLock = new();
+    private readonly Lock _childAllocationLock = new();
     private readonly Dictionary<string, long> _childNumbers = new(StringComparer.Ordinal);
     private readonly HashSet<string> _childNumbersToRefresh = new(StringComparer.Ordinal);
 
@@ -175,34 +174,20 @@ public partial class Repl
                 Catalog = catalog.Text
             };
 
-        var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
-                          ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
+        using var childScope = BeginChild(parent, parentStore, profileName, profile, parts, parent.RepoMap,
+            ForkExchangeUnits(ReasoningStripper.Strip(snapshot, ProtocolClientSupport.OriginFor(profile))), mode,
+            "agent-resolution", new
+            {
+                profile = profileName, effort = profile.ReasoningEffort,
+                profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
+            }, cancellationToken);
 
-        using var childStore = AllocateChild(parent.SessionId, profileName, parts, spawnCallId);
-        parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
-        var child = new Session.Session(_projectRoot, profile, childStore.SessionId, childStore, parent.RepoMap);
-        foreach (var unit in ForkExchangeUnits(ReasoningStripper.Strip(snapshot, ProtocolClientSupport.OriginFor(profile))))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            child.CommitUnit(unit);
-        }
-
-        childStore.AppendModeEvent(mode.ToWire());
-        var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
-        diagnostics.Write("agent-resolution", new
-        {
-            profile = profileName, effort = profile.ReasoningEffort,
-            profileSource = resolution.ProfileSource, effortSource = resolution.EffortSource
-        });
-
-        // DW-81: the child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
-        var childJev = _jevDecisions.WithDiagnostics(diagnostics);
-        var hooks = new HookRunner(_settings, _hookExecutor, diagnostics,
-            new JevAskBrake(childJev, _sensitiveFiles));
-
+        var child = childScope.Child;
+        var diagnostics = childScope.Diagnostics;
+        var hooks = childScope.Hooks;
         var hookIdentity = new HookAgentIdentity(
             parent.SessionId, parentStore.FilePath,
-            child.SessionId, childStore.FilePath, type?.Name ?? "");
+            child.SessionId, childScope.Store.FilePath, type?.Name ?? "");
 
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
             agentIdentity: hookIdentity, displayReads: _displayReads, diagnostics: diagnostics);
@@ -220,12 +205,12 @@ public partial class Repl
 
         var skillTool = SkillToolFactory.Create(
             () => catalog,
-            () => _toolSettings.MaxResultChars,
+            () => _toolSettings.EffectiveMaxResultChars,
             message => diagnostics.Write("skill-warning", new { message }),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
 
-        var searchTool = BuiltInTools.CreateSearch(_projectRoot, _settings, new JevSearchRanker(childJev, _projectRoot), _symbolIndex);
+        var searchTool = BuiltInTools.CreateSearch(_projectRoot, _settings, new JevSearchRanker(childScope.Jev, _projectRoot), _symbolIndex);
 
         // The same schemas and shared MCP handles are retained; only the stateful Skill delegate and the Search tool
         // (whose ranker logs to the child) are replaced.
@@ -236,30 +221,19 @@ public partial class Repl
             _ => t
         }));
 
-        var toolCount = 0;
-        var outcome = "failed";
-
-        // Identifies this child's count line, which each call rewrites in place on a terminal that can.
-        var countLine = new object();
         var bound = CreateClient(profile, SeedCallIds(child.ExchangeUnits), invoker, diagnostics,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
 
-        try
+        return await RunChildScopeAsync(childScope, description, $"profile '{DisplayText.Safe(profileName)}'", profileName, async () =>
         {
             var ficc = (FunctionInvokingChatClient)bound.Pipeline;
             ficc.FunctionInvoker = async (call, ct) =>
             {
-                // One child's calls can run concurrently; counting and drawing together keeps the drawn count rising.
-                lock (countLine)
-                {
-                    ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
-                }
+                CountChildCall(childScope);
 
                 return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
             };
 
-            ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (profile '{DisplayText.Safe(profileName)}')");
-            jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, profileName);
             var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock(_shellTool) };
             if (!fork)
             {
@@ -280,80 +254,54 @@ public partial class Repl
             var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(prompt), prefix, cancellationToken, blocks)
                 .ConfigureAwait(false);
 
-            var continuations = 0;
-            var maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
-            while (true)
+            result = await RunStopHookLoopAsync(result, hooks, diagnostics, "SubagentStop",
+                stopHookActive => new HookContext(
+                    hookIdentity.SessionId, hookIdentity.TranscriptPath, _projectRoot,
+                    mode.ToPermissionMode(), StopHookActive: stopHookActive,
+                    AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
+                    AgentType: hookIdentity.AgentType),
+                current => current.IsCancelled || !current.IsSuccess || cancellationToken.IsCancellationRequested ||
+                           ReachedIterationLimit(current),
+                null,
+                async (_, stopResult) =>
+                {
+                    // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
+                    var continuationBlocks = new List<string> { ForkModeContext(childGate) };
+                    if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                        continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+
+                    // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
+                    var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
+                        ? HookModels.EscapeContextTags(stopResult.Reason)
+                        : "SubagentStop hook continuation";
+
+                    return await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            if (result.IsCancelled)
             {
-                if (result.IsCancelled)
-                {
-                    outcome = "cancelled";
+                childScope.Outcome = "cancelled";
 
-                    return "error: cancelled";
-                }
-
-                if (!result.IsSuccess) return "error: child failed: " + OneLineStatus(result.Error?.Message ?? "unknown failure");
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true)
-                    return "error: child reached the tool iteration limit without a final answer";
-
-                var stopResult = await hooks.RunHooksAsync("SubagentStop", new HookContext(
-                        hookIdentity.SessionId, hookIdentity.TranscriptPath, _projectRoot,
-                        mode.ToPermissionMode(), StopHookActive: continuations > 0,
-                        AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
-                        AgentType: hookIdentity.AgentType),
-                    cancellationToken).ConfigureAwait(false);
-
-                if (!stopResult.IsBlocked) break;
-                if (continuations >= maxStopContinuations)
-                {
-                    diagnostics.Write("hook", new
-                    {
-                        @event = "SubagentStop", outcome = "cap_reached", reason = "Max stop continuations reached",
-                        continuations, maxStopContinuations
-                    });
-
-                    break;
-                }
-
-                continuations++;
-
-                // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
-                var continuationBlocks = new List<string> { ForkModeContext(childGate) };
-                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
-                    continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
-
-                // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
-                var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                    ? HookModels.EscapeContextTags(stopResult.Reason)
-                    : "SubagentStop hook continuation";
-
-                result = await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
+                return "error: cancelled";
             }
+
+            if (!result.IsSuccess) return "error: child failed: " + DisplayText.OneLine(result.Error?.Message ?? "unknown failure");
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (ReachedIterationLimit(result)) return "error: child reached the tool iteration limit without a final answer";
 
             cancellationToken.ThrowIfCancellationRequested();
-            outcome = "completed";
+            childScope.Outcome = "completed";
 
             return result.AssistantMessage?.Text ?? string.Empty;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            outcome = "cancelled";
+        }, () => DisposeIfNotCurrent(bound.Provider), cancellationToken).ConfigureAwait(false);
+    }
 
-            throw;
-        }
-        finally
-        {
-            try
-            {
-                ChildStatus(child.SessionId, $"{outcome} ({ToolCalls(Volatile.Read(ref toolCount))})", countLine);
-                jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
-            }
-            finally
-            {
-                DisposeIfNotCurrent(bound.Provider);
-            }
-        }
+    /// <summary>Whether a child's last answer still calls tools: the tool-iteration limit cut it off.</summary>
+    private static bool ReachedIterationLimit(TurnResult result)
+    {
+        return result.AssistantMessage?.Contents.OfType<FunctionCallContent>().Any() == true;
     }
 
     private static IEnumerable<ExchangeUnit> ForkExchangeUnits(IReadOnlyList<ChatMessage> snapshot)
@@ -467,80 +415,34 @@ public partial class Repl
         return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
     }
 
-    private static string OneLineStatus(string text)
-    {
-        return string.Join(' ',
-            text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-    }
-
     private async Task<string> GitContextAsync(CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5));
-        using var process = new Process
+        const int limit = 16_384;
+        const string truncated = "\n[git status truncated]";
+        var start = new ProcessStartInfo("git")
         {
-            StartInfo = new ProcessStartInfo("git")
-            {
-                WorkingDirectory = _projectRoot, UseShellExecute = false,
-                RedirectStandardOutput = true, RedirectStandardError = true,
-                ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
-            }
+            WorkingDirectory = _projectRoot,
+            ArgumentList = { "--no-optional-locks", "status", "--short", "--branch" }
         };
 
         string snapshot;
         try
         {
-            process.Start();
-            var output = ReadBoundedAsync(process.StandardOutput, deadline.Token);
-            var errors = ReadBoundedAsync(process.StandardError, deadline.Token);
-            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            snapshot = process.ExitCode == 0
-                ? await output.ConfigureAwait(false)
-                : "Git status unavailable: " + OneLineStatus(await errors.ConfigureAwait(false));
+            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(TimeSpan.FromSeconds(5), limit), cancellationToken)
+                .ConfigureAwait(false);
 
-            await Task.WhenAll(output, errors).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or Win32Exception or InvalidOperationException or IOException)
-        {
-            snapshot = ex is OperationCanceledException
+            snapshot = run.TimedOut
                 ? "Git status unavailable: timed out"
-                : "Git status unavailable: " + OneLineStatus(ex.Message);
+                : run.ExitCode == 0
+                    ? run.StandardOutput + (run.StdoutCapped ? truncated : string.Empty)
+                    : "Git status unavailable: " + DisplayText.OneLine(run.StandardError + (run.StderrCapped ? truncated : string.Empty));
         }
-        finally
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
-            try
-            {
-                if (!process.HasExited) process.Kill(true);
-            }
-            catch (InvalidOperationException)
-            {
-            }
+            snapshot = "Git status unavailable: " + DisplayText.OneLine(ex.Message);
         }
 
         return "<cn-context kind=\"git\">\n" + HookModels.EscapeContextTags(snapshot.TrimEnd()) + "\n</cn-context>";
-    }
-
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
-    {
-        const int limit = 16_384;
-        var text = new StringBuilder();
-        var buffer = new char[4096];
-        var truncated = false;
-        int read;
-        while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
-        {
-            var keep = Math.Min(read, limit - text.Length);
-            text.Append(buffer, 0, keep);
-            truncated |= keep < read;
-        }
-
-        if (truncated) text.Append("\n[git status truncated]");
-
-        return text.ToString();
     }
 
     /// <param name="callNotExecuted">Receives each call the child's loop commits as not executed; null drops it.</param>

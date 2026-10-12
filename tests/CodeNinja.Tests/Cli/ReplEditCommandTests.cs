@@ -305,8 +305,8 @@ public sealed class ReplEditCommandTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, onExit: exits.Add, width: 80,
             readKey: Keys(CtrlG));
-        using var repl = new Repl(Project, settings, settings.Profiles!["t"], terminal, _ => _client,
-            sessionFolder: Path.Combine(_root, "sessions"), profileName: "t");
+        using var repl = new Repl(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
+            SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t" });
 
         var run = Task.Run(() => repl.RunAsync());
         Assert.True(SpinWait.SpinUntil(() => File.Exists(started), TimeSpan.FromSeconds(20)), "the editor never started");

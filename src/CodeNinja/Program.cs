@@ -80,35 +80,27 @@ public class Program
         {
             return CommandLineBuilder.ParseAndInvoke(rootCommand, args);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ExitFor(ex) is { } exit)
         {
-            return 1;
-        }
-        catch (SettingsValidationException ex)
-        {
-            Console.Error.WriteLine(ex.Message);
-            return 2;
-        }
-        catch (UnsetEnvironmentVariableException ex)
-        {
-            Console.Error.WriteLine(ex.Message);
-            return 2;
-        }
-        catch (KeyNotFoundException ex)
-        {
-            Console.Error.WriteLine(ex.Message);
-            return 2;
-        }
-        catch (Exception ex) when (ex.InnerException is OperationCanceledException)
-        {
-            return 1;
-        }
-        catch (Exception ex) when (ex.InnerException is SettingsValidationException || ex.InnerException is UnsetEnvironmentVariableException || ex.InnerException is KeyNotFoundException)
-        {
-            Console.Error.WriteLine(ex.InnerException.Message);
-            return 2;
+            if (exit.Message is not null) Console.Error.WriteLine(exit.Message);
+            return exit.Code;
         }
     }
+
+    /// <summary>
+    /// The exit of a failure that reaches <see cref="Main(string[], CancellationToken)"/>: a cancellation exits 1; a
+    /// settings error, an unset <c>${VAR}</c> or an unknown profile prints its message and exits 2. The same failure
+    /// wrapped one level deep counts too. Anything else is null and propagates.
+    /// </summary>
+    private static (int Code, string? Message)? ExitFor(Exception ex) => ex switch
+    {
+        OperationCanceledException => (1, null),
+        SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException => (2, ex.Message),
+        { InnerException: OperationCanceledException } => (1, null),
+        { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } =>
+            (2, ex.InnerException.Message),
+        _ => null
+    };
 
     /// <summary>
     /// The ChatGPT sign-in of a new session, and its start check (FR32): a profile with <c>provider.auth: "chatgpt"</c>
@@ -246,7 +238,7 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, deferRepoMap: true, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, jsonLines: jsonLines).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, JsonLines = jsonLines }, cancellationToken: startupCts.Token).ConfigureAwait(false);
 
                         if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token).ConfigureAwait(false))
                         {
@@ -274,7 +266,7 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, profileName: profileName, initialMode: oneShotMode, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, jsonLines: jsonLines).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, JsonLines = jsonLines }, cancellationToken: startupCts.Token).ConfigureAwait(false);
                     }
 
                     await using (repl)
@@ -306,7 +298,7 @@ public class Program
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
                     // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
-                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, clientFactory: ClientFactoryOverride, repoMapFactory: RepoMapFactoryOverride, profileName: profileName, initialMode: request.Mode ?? AgentMode.Ask, cancellationToken: startupCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts, chatGptSignIn: signIn, backgroundLoad: true).ConfigureAwait(false);
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, RepoMapFactory = RepoMapFactoryOverride, ProfileName = profileName, InitialMode = request.Mode ?? AgentMode.Ask, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, BackgroundLoad = true }, cancellationToken: startupCts.Token).ConfigureAwait(false);
                 }
 
                 await using (repl)
@@ -326,7 +318,7 @@ public class Program
             using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, clientFactory: ClientFactoryOverride, profileName: profileName, deferRepoMap: true, cancellationToken: resumeCts.Token, diagnosticsBuffer: request.DiagnosticsBuffer, prompts: prompts).ConfigureAwait(false);
+                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts }, cancellationToken: resumeCts.Token).ConfigureAwait(false);
 
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
                 if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token).ConfigureAwait(false))

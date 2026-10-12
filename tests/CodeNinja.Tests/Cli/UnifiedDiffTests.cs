@@ -264,4 +264,29 @@ public sealed class UnifiedDiffTests
         }
         return lines;
     }
+
+    [Fact]
+    public void ShownLinesKeepPlainTextAndReplaceEveryOtherSpecialCharacter()
+    {
+        // Pure printable ASCII and tab (the fast path), then a mix: a lone CR, a line separator, a zero-width joiner
+        // between emoji (a format character), a C1 control, a lone surrogate and an astral letter.
+        var before = "plain\tascii ~!\r\nkeep\n";
+        var after = "plain\tascii ~!\r\nmix\r\u2028\U0001F468\u200D\U0001F469\u0085\uD800x\U0001D400é\r\n";
+
+        Assert.Equal(
+            ["@@ -1,2 +1,2 @@", " plain\tascii ~!", "-keep", "+mix__\U0001F468_\U0001F469_\uD800x\U0001D400é"],
+            UnifiedDiff.Lines(before, after));
+    }
+
+    [Fact]
+    public void RepeatedLinesShareIdsWithoutChangingTheScript()
+    {
+        var before = string.Concat(Enumerable.Repeat("same\nother\n", 50));
+        var after = before.Replace("other\n", "other\nnew\n", StringComparison.Ordinal);
+
+        var lines = UnifiedDiff.Lines(before, after);
+
+        Assert.Equal(50, lines.Count(l => l == "+new"));
+        Assert.DoesNotContain(lines, l => l.StartsWith('-'));
+    }
 }

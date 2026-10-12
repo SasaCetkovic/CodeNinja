@@ -1,0 +1,272 @@
+using System.Collections.Frozen;
+using CodeNinja.Config;
+using CodeNinja.Tools;
+
+namespace CodeNinja.Cli;
+
+/// <summary>Which argument list the line editor offers after a command word.</summary>
+internal enum SlashArguments
+{
+    None,
+    Profiles,
+    ReasoningValues,
+    Sessions,
+    SettingKeys,
+    McpSubcommands
+}
+
+/// <summary>
+///     A typed slash command: the line as typed (leading and trailing whitespace trimmed), its whitespace-separated words,
+///     and its command word in lower case.
+/// </summary>
+internal readonly record struct CommandInput(string Input, string[] Words, string Command)
+{
+    /// <summary>The text after the command word, trimmed; empty when there is none. A name in it may contain spaces.</summary>
+    public string Argument => Input.Length > Command.Length ? Input.Substring(Command.Length).Trim() : string.Empty;
+}
+
+/// <summary>
+///     One built-in slash command (B9): its name and alias, the description its suggestion shows, its <c>/help</c> lines,
+///     whether it runs while a background start is still loading (it reads nothing that load builds), the argument list
+///     the editor offers, and its handler, which returns whether the session ends.
+/// </summary>
+internal sealed record SlashCommand(
+    string Name,
+    string Description,
+    IReadOnlyList<string> Help,
+    bool RunsBeforeLoad,
+    Func<Repl, CommandInput, CancellationToken, Task<bool>> RunAsync,
+    string? Alias = null,
+    SlashArguments Arguments = SlashArguments.None);
+
+public partial class Repl
+{
+    // Between /reasoning and /help in /help: skills are commands too, but no row of the table.
+    private const string SkillCommandHelp = "  /<skill-name> [text]  Run a skill (Tab after / lists them)";
+
+    private static readonly Task<bool> Continue = Task.FromResult(false);
+
+    /// <summary>
+    ///     The built-in commands, in <c>/help</c> and suggestion order: the one table that the suggestions, the built-in
+    ///     check, the commands that run before the load, the dispatch and <c>/help</c> read.
+    /// </summary>
+    internal static IReadOnlyList<SlashCommand> SlashCommands { get; } =
+    [
+        new("/profile", "Switch model profile for the next turn",
+            ["  /profile <name>       Switch model profile for the next turn"],
+            false, static (repl, input, _) => repl.ProfileCommand(input), Arguments: SlashArguments.Profiles),
+        new("/ask", "Switch to ask mode from the next prompt",
+            ["  /ask                  Switch to ask mode from the next prompt (read-only)"],
+            true, static (repl, input, _) => repl.ModeCommand(AgentMode.Ask, input)),
+        new("/plan", "Switch to plan mode from the next prompt",
+            ["  /plan                 Switch to plan mode from the next prompt (read-only, plans under .agents/plans/)"],
+            true, static (repl, input, _) => repl.ModeCommand(AgentMode.Plan, input)),
+        new("/edit", "Switch to edit mode from the next prompt",
+        [
+            "  /edit                 Switch to edit mode from the next prompt (read and write everything)",
+            "                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode",
+            "                        (Enter/y accepts, n declines, other text becomes the instructions)"
+        ], true, static (repl, input, _) => repl.ModeCommand(AgentMode.Edit, input)),
+        new("/resume", "Resume a saved session",
+            ["  /resume [<id>]        Resume a saved session (the latest one when no id is given)"],
+            false, static (repl, input, ct) => repl.ResumeCommandAsync(input, ct), Arguments: SlashArguments.Sessions),
+        new("/diff", "Show every change since the session started",
+            ["  /diff                 Show every change since the session started (git repositories only)"],
+            false, static (repl, input, ct) => repl.DiffCommandAsync(input, ct)),
+        new("/context", "Show what fills the model's context",
+            ["  /context              Show what fills the model's context and how full it is"],
+            false, static (repl, input, _) => repl.ContextCommand(input)),
+        new("/config", "View and change settings",
+        [
+            "  /config [<key> [<value>|--unset]] [--project|--local]",
+            "                        List the settings, show one, or set or remove one in a settings file (alias /settings)"
+        ], true, static (repl, input, _) => RunSync(() => repl.ConfigCommand(input.Input)), "/settings", SlashArguments.SettingKeys),
+        new("/mcp", "List, add and remove MCP servers",
+        [
+            "  /mcp [list]           List the MCP servers the next start configures, and the file of each",
+            "  /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local]",
+            "  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]",
+            "  /mcp remove <name> [--project|--local]",
+            "                        Add or remove an MCP server in a settings file; applies from the next start"
+        ], true, static (repl, input, _) => RunSync(() => repl.McpServersCommand(input.Input)), Arguments: SlashArguments.McpSubcommands),
+        new("/handoff", "Write a handoff and offer a fresh session",
+        [
+            "  /handoff              Write a handoff file and offer to continue in a fresh session",
+            "                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed"
+        ], false, static (repl, input, ct) => repl.HandoffCommandAsync(input, ct)),
+        new("/reasoning", "Toggle reasoning display",
+            ["  /reasoning on|off     Toggle reasoning display (always stored in transcript)"],
+            true, static (repl, input, _) => repl.ReasoningCommand(input), Arguments: SlashArguments.ReasoningValues),
+        new("/help", "Show the commands",
+            ["  /help                 Show this help message"],
+            true, static (repl, _, _) => RunSync(repl.PrintHelp)),
+        new("/exit", "Exit the session",
+            ["  /exit                 Exit the session"],
+            true, static (_, _, _) => Task.FromResult(true), "/quit")
+    ];
+
+    // Exact lower-case names and aliases, as the dispatch has always compared them (after ToLowerInvariant).
+    private static readonly FrozenDictionary<string, SlashCommand> SlashCommandsByWord = SlashCommands
+        .SelectMany(command => (command.Alias is null ? [command.Name] : new[] { command.Name, command.Alias })
+            .Select(word => KeyValuePair.Create(word, command)))
+        .ToFrozenDictionary(StringComparer.Ordinal);
+
+    // Names and aliases ignoring case, for the built-in check that skills and suggestions use.
+    private static readonly FrozenSet<string> BuiltInWords =
+        SlashCommandsByWord.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The built-in command named by <paramref name="word" /> in lower case (a name or alias); null when none is.</summary>
+    internal static SlashCommand? FindSlashCommand(string word)
+    {
+        return SlashCommandsByWord.GetValueOrDefault(word);
+    }
+
+    /// <summary>Whether <paramref name="word" /> names a built-in command or alias, ignoring case.</summary>
+    internal static bool IsBuiltInSlashCommand(string word)
+    {
+        return BuiltInWords.Contains(word);
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="input" /> is a built-in command that reads nothing the background load builds (no prefix,
+    ///     map, catalog, tools or baseline), so it runs at once while the load is still in progress.
+    /// </summary>
+    private static bool RunsBeforeLoad(string input)
+    {
+        return FindSlashCommand(CommandWord(input).ToLowerInvariant())?.RunsBeforeLoad == true;
+    }
+
+    /// <summary>Runs a built-in command, or reports an unknown one; true when the session ends.</summary>
+    private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
+    {
+        var words = CommandWords(input);
+        var command = new CommandInput(input, words, words[0].ToLowerInvariant());
+
+        if (FindSlashCommand(command.Command) is { } builtIn) return await builtIn.RunAsync(this, command, cancellationToken).ConfigureAwait(false);
+
+        // Unknown command prints /help's list without sending anything to the model (AC)
+        _terminal.WriteLine($"Unknown command: {DisplayText.Safe(words[0])}");
+        PrintHelp();
+
+        return false;
+    }
+
+    private void PrintHelp()
+    {
+        _terminal.WriteLine("Available commands:");
+        foreach (var command in SlashCommands)
+        {
+            if (command.Name == "/help") _terminal.WriteLine(SkillCommandHelp);
+            foreach (var line in command.Help) _terminal.WriteLine(line);
+        }
+
+        _terminal.WriteLine("Keys at the prompt:");
+        _terminal.WriteLine("  Shift+Tab             Rotate the mode ask → plan → edit, keeping the typed text");
+        _terminal.WriteLine("  Ctrl+G                Write the prompt in $VISUAL or $EDITOR, starting from the typed text");
+    }
+
+    private static Task<bool> RunSync(Action command)
+    {
+        command();
+
+        return Continue;
+    }
+
+    private Task<bool> ReasoningCommand(CommandInput input)
+    {
+        var words = input.Words;
+        if (words.Length > 1 && string.Equals(words[1], "on", StringComparison.OrdinalIgnoreCase))
+        {
+            _terminal.ReasoningVisible = true;
+            _terminal.WriteLine("Reasoning display turned ON.");
+        }
+        else if (words.Length > 1 && string.Equals(words[1], "off", StringComparison.OrdinalIgnoreCase))
+        {
+            _terminal.ReasoningVisible = false;
+            _terminal.WriteLine("Reasoning display turned OFF.");
+        }
+        else
+        {
+            _terminal.WriteLine("Usage: /reasoning on|off");
+        }
+
+        return Continue;
+    }
+
+    private Task<bool> ProfileCommand(CommandInput input)
+    {
+        var profileArg = input.Argument;
+        if (string.IsNullOrEmpty(profileArg))
+        {
+            _terminal.WriteLine("Usage: /profile <name>");
+            _terminal.WriteLine($"Current profile: {DisplayText.Safe(CurrentProfileName)} ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)})");
+
+            return Continue;
+        }
+
+        SwitchProfile(profileArg);
+
+        return Continue;
+    }
+
+    private Task<bool> ModeCommand(AgentMode mode, CommandInput input)
+    {
+        HandleModeCommand(mode, input.Words);
+
+        return Continue;
+    }
+
+    private async Task<bool> DiffCommandAsync(CommandInput input, CancellationToken cancellationToken)
+    {
+        if (input.Words.Length > 1)
+        {
+            _terminal.WriteLine("Usage: /diff");
+
+            return false;
+        }
+
+        await ShowDiffAsync(cancellationToken).ConfigureAwait(false);
+
+        return false;
+    }
+
+    private Task<bool> ContextCommand(CommandInput input)
+    {
+        if (input.Words.Length > 1)
+            _terminal.WriteLine("Usage: /context");
+        else
+            ShowContext();
+
+        return Continue;
+    }
+
+    private async Task<bool> HandoffCommandAsync(CommandInput input, CancellationToken cancellationToken)
+    {
+        var words = input.Words;
+        if (words.Length == 3 && string.Equals(words[1], "review", StringComparison.OrdinalIgnoreCase))
+        {
+            ReviewHandoff(words[2]);
+
+            return false;
+        }
+
+        if (words.Length > 1)
+        {
+            _terminal.WriteLine(HandoffUsage);
+
+            return false;
+        }
+
+        await HandoffAsync(cancellationToken).ConfigureAwait(false);
+
+        return false;
+    }
+
+    private async Task<bool> ResumeCommandAsync(CommandInput input, CancellationToken cancellationToken)
+    {
+        var resumeArg = input.Argument;
+        if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken).ConfigureAwait(false)) ShowUnreviewedHandoffs();
+
+        return false;
+    }
+}

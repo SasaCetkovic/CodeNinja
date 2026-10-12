@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Config;
@@ -75,7 +76,7 @@ public sealed class SessionStore : IDisposable
     private static readonly DateTime MissingFileTime = DateTime.FromFileTimeUtc(0);
 
     private readonly Func<SessionHeader>? _headerFactory;
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private bool _disposed;
     private FileStream? _stream;
 
@@ -489,13 +490,10 @@ public sealed class SessionStore : IDisposable
 
     private static LoadedSession Load(string path, FileStream stream)
     {
-        byte[] bytes;
-        using (var memory = new MemoryStream())
-        {
-            stream.Position = 0;
-            stream.CopyTo(memory);
-            bytes = memory.ToArray();
-        }
+        // One read into one buffer; the file is locked, so its length holds.
+        var bytes = new byte[stream.Length];
+        stream.Position = 0;
+        stream.ReadExactly(bytes);
 
         // Split into lines, remembering where each one ends (after its '\n').
         var lines = new List<(int Start, int Length, long End, bool Terminated)>();
@@ -541,7 +539,8 @@ public sealed class SessionStore : IDisposable
             }
 
             var isTail = i == lastContent;
-            JsonDocument doc;
+            var lineBytes = bytes.AsSpan(line.Start, line.Length);
+            LineShape shape;
             try
             {
                 if (!line.Terminated && isTail)
@@ -549,7 +548,7 @@ public sealed class SessionStore : IDisposable
                     // A line without its '\n' was never completely written.
                     break;
 
-                doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
+                shape = Scan(lineBytes);
             }
             catch (JsonException)
             {
@@ -558,92 +557,91 @@ public sealed class SessionStore : IDisposable
                 throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
             }
 
-            using (doc)
-            {
-                var root = doc.RootElement;
-                var type = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("t", out var t) && t.ValueKind == JsonValueKind.String
-                    ? t.GetString()
-                    : null;
+            var type = shape.Type;
 
-                if (header == null)
-                {
-                    if (type != "header") throw new SessionCorruptException(path, lineNumber, "missing header");
-                    header = ReadHeader(path, lineNumber, root);
-                    profileName = header.Profile;
-                    prefix = header.Prefix;
+            if (header == null)
+            {
+                if (type != "header") throw new SessionCorruptException(path, lineNumber, "missing header");
+                using var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
+                header = ReadHeader(path, lineNumber, doc.RootElement);
+                profileName = header.Profile;
+                prefix = header.Prefix;
+                goodEnd = line.End;
+
+                continue;
+            }
+
+            switch (type)
+            {
+                case "event":
+                    if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+                    using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
+                        ReadEvent(path, lineNumber, doc.RootElement, ref profileName, ref prefix, ref mode, ref baselineTree);
+
                     goodEnd = line.End;
 
-                    continue;
-                }
+                    break;
 
-                switch (type)
-                {
-                    case "event":
-                        if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
-                        ReadEvent(path, lineNumber, root, ref profileName, ref prefix, ref mode, ref baselineTree);
+                case "msg":
+                    ChatMessage message;
+                    try
+                    {
+                        // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
+                        if (shape.MessageLength < 0) throw new KeyNotFoundException();
+                        message = JsonSerializer.Deserialize<ChatMessage>(lineBytes.Slice(shape.MessageStart, shape.MessageLength), MessageOptions)
+                                  ?? throw new JsonException("null message");
+                    }
+                    catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
+                    {
+                        throw new SessionCorruptException(path, lineNumber, "unreadable message: " + DisplayText.Safe(ex.Message));
+                    }
+
+                    if (message.Role == ChatRole.User)
+                    {
+                        if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
+                        units.Add(new UserExchangeUnit(message));
                         goodEnd = line.End;
-
-                        break;
-
-                    case "msg":
-                        ChatMessage message;
-                        try
+                    }
+                    else if (message.Role == ChatRole.Assistant)
+                    {
+                        if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
+                        var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
+                        if (calls.Count == 0)
                         {
-                            message = root.GetProperty("msg").Deserialize<ChatMessage>(MessageOptions)
-                                      ?? throw new JsonException("null message");
-                        }
-                        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
-                        {
-                            throw new SessionCorruptException(path, lineNumber, "unreadable message: " + DisplayText.Safe(ex.Message));
-                        }
-
-                        if (message.Role == ChatRole.User)
-                        {
-                            if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
-                            units.Add(new UserExchangeUnit(message));
+                            units.Add(new AssistantExchangeUnit(message));
                             goodEnd = line.End;
-                        }
-                        else if (message.Role == ChatRole.Assistant)
-                        {
-                            if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
-                            var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
-                            if (calls.Count == 0)
-                            {
-                                units.Add(new AssistantExchangeUnit(message));
-                                goodEnd = line.End;
-                            }
-                            else
-                            {
-                                pendingAssistant = message;
-                                pendingResults = new List<ChatMessage>();
-                                pendingCalls = calls;
-                                pendingLine = lineNumber;
-                            }
-                        }
-                        else if (message.Role == ChatRole.Tool)
-                        {
-                            if (pendingAssistant == null) throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
-                            pendingResults!.Add(message);
-                            foreach (var result in message.Contents.OfType<FunctionResultContent>()) pendingCalls!.Remove(result.CallId);
-                            if (pendingCalls!.Count == 0)
-                            {
-                                units.Add(new AssistantExchangeUnit(pendingAssistant, pendingResults));
-                                pendingAssistant = null;
-                                pendingResults = null;
-                                pendingCalls = null;
-                                goodEnd = line.End;
-                            }
                         }
                         else
                         {
-                            throw new SessionCorruptException(path, lineNumber, $"unexpected role '{DisplayText.Safe(message.Role.Value)}'");
+                            pendingAssistant = message;
+                            pendingResults = new List<ChatMessage>();
+                            pendingCalls = calls;
+                            pendingLine = lineNumber;
                         }
+                    }
+                    else if (message.Role == ChatRole.Tool)
+                    {
+                        if (pendingAssistant == null) throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
+                        pendingResults!.Add(message);
+                        foreach (var result in message.Contents.OfType<FunctionResultContent>()) pendingCalls!.Remove(result.CallId);
+                        if (pendingCalls!.Count == 0)
+                        {
+                            units.Add(new AssistantExchangeUnit(pendingAssistant, pendingResults));
+                            pendingAssistant = null;
+                            pendingResults = null;
+                            pendingCalls = null;
+                            goodEnd = line.End;
+                        }
+                    }
+                    else
+                    {
+                        throw new SessionCorruptException(path, lineNumber, $"unexpected role '{DisplayText.Safe(message.Role.Value)}'");
+                    }
 
-                        break;
+                    break;
 
-                    default:
-                        throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(type ?? string.Empty)}'");
-                }
+                default:
+                    throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(type ?? string.Empty)}'");
             }
         }
 
@@ -728,8 +726,61 @@ public sealed class SessionStore : IDisposable
     /// <summary>A SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters, the only baseline ids written or loaded.</summary>
     internal static bool IsTreeId(string? tree)
     {
-        return tree is { Length: 40 or 64 } && tree.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+        return tree is { Length: 40 or 64 } && !tree.AsSpan().ContainsAnyExcept(LowerHex);
     }
+
+    private static readonly SearchValues<char> LowerHex = SearchValues.Create("0123456789abcdef");
+
+    /// <summary>
+    ///     Reads one line's shape without building a document: the string value of its last top-level <c>t</c> (null when
+    ///     that is missing or not a string, or the line is no object) and where its last top-level <c>msg</c> value lies
+    ///     (length -1 when there is none). It validates the whole line as one JSON value, as a document parse would.
+    /// </summary>
+    /// <exception cref="JsonException">The line is not one valid JSON value.</exception>
+    private static LineShape Scan(ReadOnlySpan<byte> line)
+    {
+        var reader = new Utf8JsonReader(line);
+
+        if (!reader.Read()) throw new JsonException("empty line");
+
+        string? type = null;
+        int messageStart = 0, messageLength = -1;
+        if (reader.TokenType == JsonTokenType.StartObject)
+        {
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isType = reader.ValueTextEquals("t"u8);
+                var isMessage = !isType && reader.ValueTextEquals("msg"u8);
+                reader.Read();
+                if (isType)
+                {
+                    type = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                    reader.Skip();
+                }
+                else if (isMessage)
+                {
+                    messageStart = (int)reader.TokenStartIndex;
+                    reader.Skip();
+                    messageLength = (int)reader.BytesConsumed - messageStart;
+                }
+                else
+                {
+                    reader.Skip();
+                }
+            }
+        }
+        else
+        {
+            reader.Skip();
+        }
+
+        // Only whitespace may follow the value; the reader throws on anything else.
+        if (reader.Read()) throw new JsonException("more than one JSON value");
+
+        return new LineShape(type, messageStart, messageLength);
+    }
+
+    private readonly record struct LineShape(string? Type, int MessageStart, int MessageLength);
 
     private static bool IsBlank(byte[] bytes, int start, int length)
     {

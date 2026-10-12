@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using CodeNinja.Config;
 
@@ -46,55 +47,77 @@ public sealed class RepoMapBuilder
         if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
 
         var root = Path.GetFullPath(projectRoot);
-        var parsed = new List<(string Path, ParseResult Result)>();
-        foreach (var path in files.Select(path => Path.GetFullPath(path, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var language = _registry.FindByPath(path);
+        var candidates = files.Select(path => Path.GetFullPath(path, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(path => (Path: path, Language: _registry.FindByPath(path)))
+            .Where(candidate => candidate.Language is not null)
+            .ToArray();
 
-            if (language is null) continue;
+        // Files are read and parsed in parallel (A1); the parser rents its native state per call, and the results keep
+        // the sorted file order, so the map does not depend on scheduling.
+        var results = new ParseResult?[candidates.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, candidates.Length), cancellationToken, async (index, token) =>
+        {
+            var (path, language) = candidates[index];
             string source;
             try
             {
-                source = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
+                source = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Unreadable or vanished files are skipped; parser and native faults still fail the build (DW-43).
-                continue;
+                return;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            parsed.Add((path, _parser.Parse(language, source)));
-            cancellationToken.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
+            results[index] = _parser.Parse(language!, source);
+        }).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var parsed = new List<(string Path, ParseResult Result)>(candidates.Length);
+        for (var i = 0; i < candidates.Length; i++)
+            if (results[i] is { } result)
+                parsed.Add((candidates[i].Path, result));
+
+        // Each file's relative path, once (A6).
+        var relativePaths = new string[parsed.Count];
+        var fileIsTest = new bool[parsed.Count];
+        for (var i = 0; i < parsed.Count; i++)
+        {
+            relativePaths[i] = Path.GetRelativePath(root, parsed[i].Path);
+            fileIsTest[i] = IsTestPath(relativePaths[i]);
         }
 
-        var definitions = parsed.SelectMany(file => SymbolIndex.ProjectDefinitions(file.Path, file.Result.Captures))
-            .OrderBy(d => Path.GetRelativePath(root, d.FilePath), StringComparer.Ordinal)
-            .ThenBy(d => d.DeclarationRange.Start.Offset).ThenBy(d => d.NameRange.Start.Offset)
-            .ThenBy(d => d.Kind, StringComparer.Ordinal).ThenBy(d => d.Name, StringComparer.Ordinal).ToArray();
+        var located = parsed
+            .SelectMany((file, fileIndex) => SymbolIndex.ProjectDefinitions(file.Path, file.Result.Captures)
+                .Select(definition => (Definition: definition, File: fileIndex)))
+            .OrderBy(d => relativePaths[d.File], StringComparer.Ordinal)
+            .ThenBy(d => d.Definition.DeclarationRange.Start.Offset).ThenBy(d => d.Definition.NameRange.Start.Offset)
+            .ThenBy(d => d.Definition.Kind, StringComparer.Ordinal).ThenBy(d => d.Definition.Name, StringComparer.Ordinal).ToArray();
 
-        if (definitions.Length == 0) return RepoMapSnapshot.Empty;
+        if (located.Length == 0) return RepoMapSnapshot.Empty;
 
-        var byName = definitions.Select((d, i) => (Definition: d, Index: i))
-            .GroupBy(d => d.Definition.Name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Select(d => d.Index).ToArray(), StringComparer.Ordinal);
+        var definitions = new SymbolDefinition[located.Length];
+        var fileOf = new int[located.Length];
+        var byFile = new List<(SymbolDefinition Definition, int Index)>?[parsed.Count];
+        var byNameList = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var filesByName = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
+        for (var i = 0; i < located.Length; i++)
+        {
+            var (definition, file) = located[i];
+            definitions[i] = definition;
+            fileOf[i] = file;
+            (byFile[file] ??= []).Add((definition, i));
+            if (!byNameList.TryGetValue(definition.Name, out var indexes)) byNameList[definition.Name] = indexes = [];
+            indexes.Add(i);
+            if (!filesByName.TryGetValue(definition.Name, out var nameFiles)) filesByName[definition.Name] = nameFiles = [];
+            nameFiles.Add(file);
+        }
 
-        var byFile = definitions.Select((d, i) => (Definition: d, Index: i))
-            .GroupBy(d => d.Definition.FilePath, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        var byName = byNameList.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.Ordinal);
 
-        var distinctFileCounts = definitions
-            .GroupBy(d => d.Name, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.Select(d => d.FilePath).Distinct(StringComparer.Ordinal).Count(), StringComparer.Ordinal);
-
-        var fileIsTest = parsed
-            .Select(p => IsTestPath(Path.GetRelativePath(root, p.Path)))
-            .ToArray();
-
-        var defIsTest = definitions
-            .Select(d => IsTestPath(Path.GetRelativePath(root, d.FilePath)))
-            .ToArray();
+        var defIsTest = new bool[definitions.Length];
+        for (var i = 0; i < definitions.Length; i++) defIsTest[i] = fileIsTest[fileOf[i]];
 
         var totalNodes = definitions.Length + parsed.Count;
         var v = new double[totalNodes];
@@ -108,8 +131,8 @@ public sealed class RepoMapBuilder
         for (var i = 0; i < totalNodes; i++)
             v[i] /= sumV;
 
-        var edges = Enumerable.Range(0, totalNodes)
-            .Select(_ => new SortedDictionary<int, double>()).ToArray();
+        // Outgoing edges per node, created on a node's first edge.
+        var edges = new Dictionary<int, double>?[totalNodes];
 
         var resolvedReferences = new double[totalNodes];
         for (var fileIndex = 0; fileIndex < parsed.Count; fileIndex++)
@@ -117,7 +140,9 @@ public sealed class RepoMapBuilder
             cancellationToken.ThrowIfCancellationRequested();
             var file = parsed[fileIndex];
             var sourceMultiplier = fileIsTest[fileIndex] ? 0.1 : 1.0;
-            var local = byFile.GetValueOrDefault(file.Path) ?? [];
+
+            // In definition order, which within a file is declaration-start order.
+            var local = byFile[fileIndex] ?? [];
             var declarationNames = local.Select(d => (d.Definition.Name, d.Definition.NameRange)).ToHashSet();
             foreach (var reference in file.Result.Captures
                          .Where(c => c.CaptureName.StartsWith("reference.", StringComparison.Ordinal))
@@ -130,27 +155,22 @@ public sealed class RepoMapBuilder
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (!byName.TryGetValue(reference.Name, out var targets)) continue;
-                var distinctFileCount = distinctFileCounts[reference.Name];
-                var owner = local.Where(d => d.Definition.DeclarationRange.Start.Offset <= reference.NameRange.Start.Offset
-                                             && d.Definition.DeclarationRange.End.Offset >= reference.NameRange.End.Offset)
-                    .OrderBy(d => d.Definition.DeclarationRange.End.Offset - d.Definition.DeclarationRange.Start.Offset)
-                    .ThenBy(d => d.Index).Select(d => (int?)d.Index).FirstOrDefault();
-
-                var source = owner ?? definitions.Length + fileIndex;
+                var distinctFileCount = filesByName[reference.Name].Count;
+                var source = Owner(local, reference.NameRange) ?? definitions.Length + fileIndex;
                 resolvedReferences[source] += 1.0;
-                var outgoing = edges[source];
+                var outgoing = edges[source] ??= [];
                 foreach (var target in targets)
                 {
                     var targetMultiplier = defIsTest[target] ? 0.1 : 1.0;
                     var weight = 1.0 / (targets.Length * distinctFileCount) * sourceMultiplier * targetMultiplier;
-                    outgoing[target] = outgoing.GetValueOrDefault(target) + weight;
+                    CollectionsMarshal.GetValueRefOrAddDefault(outgoing, target, out _) += weight;
                 }
             }
         }
 
         var ranks = Rank(edges, resolvedReferences, v, cancellationToken);
-        var entries = definitions.Select((definition, index) => new RepoMapEntry(definition,
-                Path.GetRelativePath(root, definition.FilePath).Replace(Path.DirectorySeparatorChar, '/'), ranks[index]))
+        var slashPaths = relativePaths.Select(path => path.Replace(Path.DirectorySeparatorChar, '/')).ToArray();
+        var entries = definitions.Select((definition, index) => new RepoMapEntry(definition, slashPaths[fileOf[index]], ranks[index]))
 
             // Equal ranks have a stable path/location/name order even in symmetric cycles.
             .OrderByDescending(e => Math.Round(e.Rank, 12))
@@ -216,21 +236,71 @@ public sealed class RepoMapBuilder
                || fileName.EndsWith(".spec.jsx", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static double[] Rank(SortedDictionary<int, double>[] edges, double[] resolvedReferences, double[] v,
+    /// <summary>
+    ///     The innermost declaration of <paramref name="local" /> (definitions in index order) that encloses
+    ///     <paramref name="name" />: the shortest one, the lowest index among equals; null when none does (A6).
+    /// </summary>
+    private static int? Owner(List<(SymbolDefinition Definition, int Index)> local, SourceRange name)
+    {
+        int? owner = null;
+        var shortest = int.MaxValue;
+        foreach (var (definition, index) in local)
+        {
+            // Declaration starts only grow from here on, so no later definition can enclose the name.
+            if (definition.DeclarationRange.Start.Offset > name.Start.Offset) break;
+
+            if (definition.DeclarationRange.End.Offset < name.End.Offset) continue;
+            var span = definition.DeclarationRange.End.Offset - definition.DeclarationRange.Start.Offset;
+            if (span >= shortest) continue;
+            shortest = span;
+            owner = index;
+        }
+
+        return owner;
+    }
+
+    private static double[] Rank(Dictionary<int, double>?[] edges, double[] resolvedReferences, double[] v,
         CancellationToken cancellationToken)
     {
         const double damping = 0.85;
         var count = edges.Length;
         var ranks = (double[])v.Clone();
-        var totals = edges.Select(e => e.Values.Sum()).ToArray();
+
+        // Each node's edges in target order, summed in that order, as the sorted per-node maps they replace did.
+        var targets = new int[count][];
+        var weights = new double[count][];
+        var totals = new double[count];
+        for (var source = 0; source < count; source++)
+        {
+            if (edges[source] is not { } outgoing)
+            {
+                targets[source] = [];
+                weights[source] = [];
+
+                continue;
+            }
+
+            targets[source] = outgoing.Keys.ToArray();
+            weights[source] = outgoing.Values.ToArray();
+            Array.Sort(targets[source], weights[source]);
+            var total = 0.0;
+            foreach (var weight in weights[source]) total += weight;
+            totals[source] = total;
+        }
+
         for (var iteration = 0; iteration < 100; iteration++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var dangling = Enumerable.Range(0, count).Where(i => totals[i] == 0).Sum(i => ranks[i]);
+            var dangling = 0.0;
+            var leaked = 0.0;
+            for (var i = 0; i < count; i++)
+                if (totals[i] == 0)
+                    dangling += ranks[i];
 
             // Down-weighted edges carry less than a full reference; the remainder teleports like dangling mass.
-            var leaked = Enumerable.Range(0, count).Where(i => totals[i] > 0)
-                .Sum(i => ranks[i] * Math.Max(0, 1 - totals[i] / resolvedReferences[i]));
+            for (var i = 0; i < count; i++)
+                if (totals[i] > 0)
+                    leaked += ranks[i] * Math.Max(0, 1 - totals[i] / resolvedReferences[i]);
 
             var next = new double[count];
             var teleportDangling = 1 - damping + damping * (dangling + leaked);
@@ -242,11 +312,16 @@ public sealed class RepoMapBuilder
                 cancellationToken.ThrowIfCancellationRequested();
 
                 if (totals[source] == 0) continue;
-                foreach (var (target, weight) in edges[source])
-                    next[target] += damping * ranks[source] * weight / resolvedReferences[source];
+                var sourceTargets = targets[source];
+                var sourceWeights = weights[source];
+                for (var e = 0; e < sourceTargets.Length; e++)
+                    next[sourceTargets[e]] += damping * ranks[source] * sourceWeights[e] / resolvedReferences[source];
             }
 
-            var difference = Enumerable.Range(0, count).Sum(i => Math.Abs(next[i] - ranks[i]));
+            var difference = 0.0;
+            for (var i = 0; i < count; i++)
+                difference += Math.Abs(next[i] - ranks[i]);
+
             ranks = next;
 
             if (difference < 1e-12) break;

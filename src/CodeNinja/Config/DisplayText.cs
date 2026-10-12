@@ -50,7 +50,7 @@ namespace CodeNinja.Config;
 ///     browser callback), network failure messages, the Codex unusable reasons, the store write, delete and lock failures,
 ///     and the <c>warning:</c> lines for an unreadable or corrupt credentials file or a refresh that could not be saved.
 /// </summary>
-internal static class DisplayText
+public static class DisplayText
 {
     /// <summary>
     ///     Makes settings text safe to show; applying it again to its own output changes nothing. Line endings, as
@@ -63,8 +63,11 @@ internal static class DisplayText
     ///     not rule out look-alike names (for example Latin and Cyrillic letters that render the same). The label is lossy,
     ///     so distinct names can share one; it is for output only, and stored names, keys and tool aliases never change.
     /// </summary>
-    internal static string Safe(string name)
+    public static string Safe(string name)
     {
+        // Printable ASCII holds no line ending and no Control or Format character: nothing to replace.
+        if (!name.AsSpan().ContainsAnyExceptInRange(' ', '~')) return name;
+
         var text = name.ReplaceLineEndings(" ");
         var builder = new StringBuilder(text.Length);
         for (var i = 0; i < text.Length;)
@@ -79,5 +82,16 @@ internal static class DisplayText
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    ///     The text on one line: its lines (split at CR and LF) trimmed, blank ones dropped, and the rest joined by one
+    ///     space. Used for exception messages and reasons inside one-line results and status lines.
+    /// </summary>
+    public static string OneLine(string text)
+    {
+        if (!text.AsSpan().ContainsAny('\r', '\n')) return text.Trim();
+
+        return string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 }

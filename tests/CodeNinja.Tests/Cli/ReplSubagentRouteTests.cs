@@ -64,12 +64,12 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
         return new Repl(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) =>
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)
                     return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "parent", userHomeOverride: Home, childRouter: router, jevClient: jevClient);
+            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, ChildRouter = router, JevClient = jevClient });
     }
 
     private static List<JsonElement> Events(string path, string kind) => File.ReadLines(path)

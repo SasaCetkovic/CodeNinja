@@ -97,7 +97,7 @@ public sealed class ReplPlanHandoffTests : IDisposable
         var settings = CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(input, stdout, stderr ?? new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p", initialMode: mode);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = mode });
     }
 
     private static List<JsonElement> Lines(string path) =>
@@ -310,8 +310,8 @@ public sealed class ReplPlanHandoffTests : IDisposable
         var terminal = new ConsoleTerminal(new StringReader(""), stdout, new StringWriter(), onExit: _ => { }, width: 80,
             readKey: Keys(ShiftTab, "go", Enter, ShiftTab, "y", Enter, "/exit", Enter));
         using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p",
-            initialMode: AgentMode.Ask);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p",
+            InitialMode = AgentMode.Ask });
 
         await repl.RunAsync();
 
@@ -349,8 +349,8 @@ public sealed class ReplPlanHandoffTests : IDisposable
             var terminal = new ConsoleTerminal(new StringReader(""), stdout, new StringWriter(), onExit: _ => { }, width: 80,
                 readKey: Keys("go", Enter, "draft", CtrlG, "/exit", Enter));
             using var repl = new Repl(_projectRoot, settings, settings.Profiles!["p"], terminal,
-                p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p",
-                initialMode: AgentMode.Plan);
+                new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p",
+                InitialMode = AgentMode.Plan });
 
             await repl.RunAsync();
 

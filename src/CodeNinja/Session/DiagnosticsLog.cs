@@ -1,21 +1,32 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Config;
 
 namespace CodeNinja.Session;
 
 /// <summary>
 ///     Appends diagnostic events to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>, one camelCase JSON line each:
-///     <c>{ts, session, kind, ...fields}</c>. IO failures are swallowed; diagnostics never break a turn.
+///     <c>{ts, session, kind, ...fields}</c>, where a field never overrides the first three. IO failures are swallowed;
+///     diagnostics never break a turn.
 /// </summary>
-public sealed class DiagnosticsLog : IHookDiagnostics
+/// <remarks>
+///     The file is opened on the first write and kept open until <see cref="Dispose" />; a write after that opens, appends
+///     and closes it again, and a write that finds the file gone creates it again. Every instance for the same file shares one lock, and each line is written at the current end
+///     of the file and flushed, so lines from several instances (each bind of a session makes one) never overwrite or
+///     split each other: .NET does not open a <see cref="FileMode.Append" /> stream with <c>O_APPEND</c> on Unix.
+/// </remarks>
+public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly object _lock = new();
+    private static readonly ConcurrentDictionary<string, Lock> FileLocks = new(ProjectPaths.Comparer);
 
+    private readonly Lock _lock;
     private readonly string _sessionFolder;
     private readonly string _sessionId;
+    private bool _disposed;
+    private FileStream? _stream;
 
     public DiagnosticsLog(string sessionFolder, string sessionId)
     {
@@ -23,39 +34,110 @@ public sealed class DiagnosticsLog : IHookDiagnostics
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         _sessionFolder = sessionFolder;
         _sessionId = sessionId;
+        FilePath = Path.Combine(_sessionFolder, _sessionId + ".log.jsonl");
+        _lock = FileLocks.GetOrAdd(Path.GetFullPath(FilePath), static _ => new Lock());
     }
 
-    public string FilePath => Path.Combine(_sessionFolder, _sessionId + ".log.jsonl");
+    public string FilePath { get; }
+
+    /// <summary>Closes the file; later writes still reach it, opening it for each line.</summary>
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try
+            {
+                _stream?.Dispose();
+            }
+            catch
+            {
+                // Diagnostics never break a turn.
+            }
+
+            _stream = null;
+        }
+    }
 
     public void Write(string kind, object fields)
     {
         try
         {
-            var line = new JsonObject
-            {
-                ["ts"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-                ["session"] = _sessionId,
-                ["kind"] = kind
-            };
-
-            if (JsonSerializer.SerializeToNode(fields, fields?.GetType() ?? typeof(object), JsonOptions) is JsonObject extra)
-                foreach (var (key, value) in extra.ToList())
-                    if (!line.ContainsKey(key))
-                    {
-                        extra.Remove(key);
-                        line[key] = value;
-                    }
-
-            var json = line.ToJsonString(JsonOptions) + "\n";
+            var line = Line(kind, fields);
             lock (_lock)
             {
-                Directory.CreateDirectory(_sessionFolder);
-                File.AppendAllText(FilePath, json);
+                if (_disposed)
+                {
+                    using var once = Open();
+                    Append(once, line.WrittenSpan);
+
+                    return;
+                }
+
+                try
+                {
+                    // A file removed meanwhile (with its folder, say) is created again, as an append per line would.
+                    if (_stream is not null && !File.Exists(FilePath))
+                    {
+                        _stream.Dispose();
+                        _stream = null;
+                    }
+
+                    _stream ??= Open();
+                    Append(_stream, line.WrittenSpan);
+                }
+                catch
+                {
+                    // Reopen on the next write, for example after the folder was removed and created again.
+                    _stream?.Dispose();
+                    _stream = null;
+
+                    throw;
+                }
             }
         }
         catch
         {
             // Diagnostics never break a turn.
         }
+    }
+
+    private ArrayBufferWriter<byte> Line(string kind, object fields)
+    {
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("ts", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+            writer.WriteString("session", _sessionId);
+            writer.WriteString("kind", kind);
+
+            using var extra = JsonSerializer.SerializeToDocument(fields, fields?.GetType() ?? typeof(object), JsonOptions);
+            if (extra.RootElement.ValueKind == JsonValueKind.Object)
+                foreach (var property in extra.RootElement.EnumerateObject())
+                    if (!property.NameEquals("ts") && !property.NameEquals("session") && !property.NameEquals("kind"))
+                        property.WriteTo(writer);
+
+            writer.WriteEndObject();
+        }
+
+        buffer.Write("\n"u8);
+
+        return buffer;
+    }
+
+    private FileStream Open()
+    {
+        Directory.CreateDirectory(_sessionFolder);
+
+        return new FileStream(FilePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+    }
+
+    private static void Append(FileStream stream, ReadOnlySpan<byte> line)
+    {
+        stream.Seek(0, SeekOrigin.End);
+        stream.Write(line);
+        stream.Flush();
     }
 }

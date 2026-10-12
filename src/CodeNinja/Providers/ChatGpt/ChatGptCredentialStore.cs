@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Security;
 using System.Text.Json;
 using CodeNinja.Config;
 
@@ -42,10 +41,15 @@ public sealed class ChatGptCredentialStore
     private const UnixFileMode FolderMode0700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(25);
 
-    public ChatGptCredentialStore(string path)
+    private readonly TimeProvider _time;
+
+    /// <param name="path">The credentials file.</param>
+    /// <param name="time">The clock the lock wait is measured on; <see cref="TimeProvider.System" /> by default.</param>
+    public ChatGptCredentialStore(string path, TimeProvider? time = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         FilePath = Path.GetFullPath(path);
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>The credentials file.</summary>
@@ -73,7 +77,7 @@ public sealed class ChatGptCredentialStore
         {
             return new ChatGptStoreLoad(null, null);
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             return new ChatGptStoreLoad(null, Warning($"cannot read it ({ex.Message})"));
         }
@@ -123,7 +127,7 @@ public sealed class ChatGptCredentialStore
 
             File.Move(temp, FilePath, true);
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             TryDelete(temp);
 
@@ -141,7 +145,7 @@ public sealed class ChatGptCredentialStore
             existed = File.Exists(FilePath);
             if (existed) File.Delete(FilePath);
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             throw new ChatGptStoreException($"cannot delete {FilePath}: {ex.Message}", ex);
         }
@@ -158,7 +162,7 @@ public sealed class ChatGptCredentialStore
     /// <exception cref="ChatGptStoreException">The lock could not be taken in time, or the lock file cannot be created.</exception>
     public async Task<IDisposable> AcquireLockAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow + timeout;
+        var deadline = _time.GetUtcNow() + timeout;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -180,16 +184,16 @@ public sealed class ChatGptCredentialStore
                                              and not PathTooLongException)
             {
                 // Another process (or another sign-in in this one) holds the lock.
-                if (DateTime.UtcNow >= deadline)
+                if (_time.GetUtcNow() >= deadline)
                     throw new ChatGptStoreException($"cannot lock {LockPath}: another CodeNinja process holds it", ex,
                         true);
             }
-            catch (Exception ex) when (IsFileSystemFailure(ex))
+            catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
             {
                 throw new ChatGptStoreException($"cannot lock {LockPath}: {ex.Message}", ex);
             }
 
-            await Task.Delay(LockRetryDelay, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(LockRetryDelay, _time, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -301,13 +305,8 @@ public sealed class ChatGptCredentialStore
         {
             File.Delete(path);
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
         }
-    }
-
-    private static bool IsFileSystemFailure(Exception ex)
-    {
-        return ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
     }
 }

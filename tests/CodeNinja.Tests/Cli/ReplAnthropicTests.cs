@@ -51,9 +51,9 @@ public sealed class ReplAnthropicTests : IDisposable
         var settings = CreateSettings();
         return new Repl(Project, settings, settings.Profiles!["claude"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
-            sessionFolder: Sessions, profileName: "claude",
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg);
+            new ReplOptions { SessionFolder = Sessions, ProfileName = "claude",
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });
     }
 
     private string Stream(string name) => AnthropicFixtures.Read(name, Project);
@@ -263,9 +263,9 @@ public sealed class ReplAnthropicDefaultProviderTests : IDisposable
         var stderr = new StringWriter();
         var repl = new Repl(Project, settings, BuiltIn(name),
             new ConsoleTerminal(new StringReader("go\n/exit\n"), new StringWriter(), stderr),
-            sessionFolder: Path.Combine(_root, "sessions"), profileName: name,
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "xdg"));
+            new ReplOptions { SessionFolder = Path.Combine(_root, "sessions"), ProfileName = name,
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "xdg") });
 
         Assert.Equal(0, await repl.RunAsync());
         Assert.DoesNotContain("Error", stderr.ToString());

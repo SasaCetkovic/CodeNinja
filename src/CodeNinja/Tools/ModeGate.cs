@@ -35,8 +35,8 @@ public sealed class ModeGate
         _planScope = PlanScope.Select(GlobToRegex).ToList();
         var ownScope = (editScope ?? DefaultEditScope).ToArray();
         _editScope = ownScope.Select(GlobToRegex).ToList();
-        WriteScopes = new[] { (IReadOnlyList<string>)ownScope }
-            .Concat((inheritedScopes ?? []).Select(s => (IReadOnlyList<string>)s.ToArray())).ToArray();
+        IReadOnlyList<string>[] writeScopes = [ownScope, .. (inheritedScopes ?? []).Select(s => (IReadOnlyList<string>)s.ToArray())];
+        WriteScopes = writeScopes;
 
         _inheritedScopes = WriteScopes.Select(s => (IReadOnlyList<Regex>)s.Select(GlobToRegex).ToArray()).ToArray();
         DelegationDepth = delegationDepth;
@@ -160,7 +160,7 @@ public sealed class ModeGate
 
     private static string Describe(string? value, string argName)
     {
-        return string.IsNullOrEmpty(value) ? $"(empty {argName})" : OneLine(value);
+        return string.IsNullOrEmpty(value) ? $"(empty {argName})" : DisplayText.OneLine(value);
     }
 
     private bool InScope(string? value, IReadOnlyList<Regex> scope)
@@ -187,15 +187,7 @@ public sealed class ModeGate
             return null;
         }
 
-        var relative = Path.GetRelativePath(ProjectRoot, full);
-
-        if (relative == ".") return string.Empty;
-        if (Path.IsPathRooted(relative) || relative == ".." ||
-            relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
-            relative.StartsWith("../", StringComparison.Ordinal))
-            return null;
-
-        return relative.Replace(Path.DirectorySeparatorChar, '/');
+        return ProjectPaths.TryRelative(ProjectRoot, full);
     }
 
     private static IReadOnlyList<string> PathArgs(AIFunction function)
@@ -252,10 +244,5 @@ public sealed class ModeGate
         pattern.Append('$');
 
         return new Regex(pattern.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline);
-    }
-
-    private static string OneLine(string text)
-    {
-        return string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }
 }

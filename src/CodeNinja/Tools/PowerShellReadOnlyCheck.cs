@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace CodeNinja.Tools;
@@ -46,7 +47,7 @@ public static class PowerShellReadOnlyCheck
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        if (command.Any(RejectedAnywhere) || HasStopParsing(command)) return null;
+        if (command.AsSpan().ContainsAny(RejectedAnywhere) || HasStopParsing(command)) return null;
 
         var tokens = new List<string>();
         var current = new StringBuilder();
@@ -134,12 +135,11 @@ public static class PowerShellReadOnlyCheck
     }
 
     /// <summary>
-    ///     The backtick (PowerShell's escape), every line break PowerShell knows, and the curly quotes it reads as quotes.
+    ///     The backtick (PowerShell's escape), every line break PowerShell knows, and the curly quotes it reads as quotes
+    ///     (U+2018 to U+201E).
     /// </summary>
-    private static bool RejectedAnywhere(char c)
-    {
-        return c is '`' or '\r' or '\n' or '\u0085' or '\u2028' or '\u2029' or >= '\u2018' and <= '\u201E';
-    }
+    private static readonly SearchValues<char> RejectedAnywhere =
+        SearchValues.Create("`\r\n\u0085\u2028\u2029\u2018\u2019\u201A\u201B\u201C\u201D\u201E");
 
     /// <summary>
     ///     Whether the command holds <c>--%</c>, quoted or not: after that stop-parsing token quotes are literal and a

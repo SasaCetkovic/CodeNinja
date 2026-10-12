@@ -111,10 +111,10 @@ public sealed class ReplResumeTests : IDisposable
         settings ??= CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles![profile],
             terminal ?? new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: sessionFolder ?? _sessionFolder,
-            profileName: profile,
-            prompts: prompts);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = sessionFolder ?? _sessionFolder,
+            ProfileName = profile,
+            Prompts = prompts });
     }
 
     /// <summary>A prompt library over a temporary user folder and this project's prompt folder.</summary>
@@ -158,15 +158,15 @@ public sealed class ReplResumeTests : IDisposable
         int calls = 0;
         return new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
-            sessionFolder: _sessionFolder,
-            profileName: "ds",
-            sessionClientFactory: (p, ids) =>
+            new ReplOptions { SessionFolder = _sessionFolder,
+            ProfileName = "ds",
+            SessionClientFactory = (p, ids) =>
             {
                 if (++calls == failOnCall) throw new InvalidOperationException("factory boom");
                 var client = new TrackedClient(new ChatCompletionsClient(new HttpClient(handler), p, sessionCallIds: ids));
                 created.Add(client);
                 return client;
-            });
+            } });
     }
 
     private static string Model(string body)
@@ -713,8 +713,8 @@ public sealed class ReplResumeTests : IDisposable
         var stdout = new StringWriter();
         using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, new StringWriter()),
-            sessionFolder: _sessionFolder, profileName: "ds",
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids, handlers.Dequeue())))
+            new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handlers.Dequeue()) }))
         {
             Assert.Equal(0, await repl.RunAsync());
             Assert.Contains("Switched to profile 'other'", stdout.ToString());
@@ -735,7 +735,7 @@ public sealed class ReplResumeTests : IDisposable
         var stderr = new StringWriter();
         using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("/profile other\n/exit\n"), stdout, stderr),
-            sessionFolder: _sessionFolder, profileName: "ds");
+            new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds" });
 
         Assert.Same(repl.SessionCallIds, repl.Client.GetService<ChatCompletionsClient>()!.SessionCallIds);
 
@@ -754,9 +754,9 @@ public sealed class ReplResumeTests : IDisposable
         var settings = CreateSettings();
         Assert.Throws<ArgumentException>(() => new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter()),
-            clientFactory: p => new ChatCompletionsClient(new HttpClient(), p),
-            sessionFolder: _sessionFolder,
-            sessionClientFactory: (p, ids) => Repl.CreateDefaultClient(p, ids)));
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p),
+            SessionFolder = _sessionFolder,
+            SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids) }));
     }
 
     [Fact]
@@ -770,13 +770,13 @@ public sealed class ReplResumeTests : IDisposable
         var settings = CreateSettings();
         using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("read it\n/profile other\nread again\n/exit\n"), new StringWriter(), new StringWriter()),
-            sessionFolder: _sessionFolder, profileName: "ds",
-            sessionClientFactory: (p, ids) =>
+            new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
+            SessionClientFactory = (p, ids) =>
             {
                 var client = (ChatCompletionsClient)Repl.CreateDefaultClient(p, ids, handler);
                 clients.Add(client);
                 return client;
-            });
+            } });
 
         Assert.Equal(0, await repl.RunAsync());
 
@@ -806,13 +806,13 @@ public sealed class ReplResumeTests : IDisposable
         var stderr = new StringWriter();
         using var repl = new Repl(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("read again\n/exit\n"), new StringWriter(), stderr),
-            sessionFolder: _sessionFolder, profileName: "ds",
-            sessionClientFactory: (p, ids) =>
+            new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
+            SessionClientFactory = (p, ids) =>
             {
                 var client = (ChatCompletionsClient)Repl.CreateDefaultClient(p, ids, handler);
                 clients.Add(client);
                 return client;
-            });
+            } });
 
         var setBefore = repl.SessionCallIds;
         Assert.True(repl.Resume(id, null), stderr.ToString());

@@ -224,22 +224,55 @@ public record SamplingSettings(
 
 /// <summary>
 ///     Tool execution settings. <c>Shell</c> (<c>tools.shell</c>, a <see cref="Shells" /> value) picks the session's one shell
-///     tool; null is the platform default.
+///     tool; null is the platform default. A null number is unset: a lower layer, and in the end the <c>Default*</c>
+///     constant, applies.
 /// </summary>
 public record ToolSettings(
     [property: JsonPropertyName("maxResultChars")]
-    int MaxResultChars = 10000,
+    int? MaxResultChars = null,
     [property: JsonPropertyName("maxIterations")]
-    int MaxIterations = 40,
+    int? MaxIterations = null,
     [property: JsonPropertyName("timeoutSeconds")]
-    int TimeoutSeconds = 120,
+    int? TimeoutSeconds = null,
     [property: JsonPropertyName("bash")]
     BashToolSettings? Bash = null,
     [property: JsonPropertyName("shell")]
     string? Shell = null,
     [property: JsonPropertyName("powershell")]
     PowerShellToolSettings? PowerShell = null
-);
+)
+{
+    /// <summary><c>tools.maxResultChars</c> when unset.</summary>
+    public const int DefaultMaxResultChars = 10000;
+
+    /// <summary><c>tools.maxIterations</c> when unset.</summary>
+    public const int DefaultMaxIterations = 40;
+
+    /// <summary><c>tools.timeoutSeconds</c> when unset.</summary>
+    public const int DefaultTimeoutSeconds = 120;
+
+    /// <summary>The effective result cap: <see cref="MaxResultChars" />, else <see cref="DefaultMaxResultChars" />.</summary>
+    [JsonIgnore]
+    public int EffectiveMaxResultChars => MaxResultChars ?? DefaultMaxResultChars;
+
+    /// <summary>The effective iteration limit: a positive <see cref="MaxIterations" />, else <see cref="DefaultMaxIterations" />.</summary>
+    [JsonIgnore]
+    public int EffectiveMaxIterations => MaxIterations is > 0 and var value ? value : DefaultMaxIterations;
+
+    /// <summary>The effective per-call timeout: a positive <see cref="TimeoutSeconds" />, else <see cref="DefaultTimeoutSeconds" />.</summary>
+    [JsonIgnore]
+    public int EffectiveTimeoutSeconds => TimeoutSeconds is > 0 and var value ? value : DefaultTimeoutSeconds;
+}
+
+/// <summary>The keys the shell tools' settings (<c>tools.bash</c>, <c>tools.powershell</c>) share.</summary>
+public interface IShellToolSettings
+{
+    /// <summary>The per-call timeout cap in seconds.</summary>
+    int? Timeout { get; }
+
+    /// <summary>The command prefixes the shell may run in ask and plan modes.</summary>
+    IReadOnlyList<string>? ReadOnlyPrefixes { get; }
+}
 
 /// <summary>
 ///     Settings of the <c>Bash</c> tool (<c>tools.bash.*</c>).
@@ -249,7 +282,7 @@ public record BashToolSettings(
     int? Timeout = null,
     [property: JsonPropertyName("readOnlyPrefixes")]
     IReadOnlyList<string>? ReadOnlyPrefixes = null
-)
+) : IShellToolSettings
 {
     /// <summary>
     ///     Per-call timeout cap in seconds when <c>tools.bash.timeout</c> is unset (Claude Code's 10 min max).
@@ -279,7 +312,7 @@ public record PowerShellToolSettings(
     int? Timeout = null,
     [property: JsonPropertyName("readOnlyPrefixes")]
     IReadOnlyList<string>? ReadOnlyPrefixes = null
-)
+) : IShellToolSettings
 {
     /// <summary>
     ///     Per-call timeout cap in seconds when <c>tools.powershell.timeout</c> is unset.

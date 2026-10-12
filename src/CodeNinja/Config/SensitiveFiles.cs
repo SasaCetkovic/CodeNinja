@@ -28,12 +28,6 @@ public sealed class SensitiveFiles
     /// <summary>Env templates exempt from the default <c>.env*</c> only; a pattern a user or project adds still applies.</summary>
     public static readonly IReadOnlyList<string> TemplateExceptions = [".env.example", ".env.sample", ".env.template"];
 
-    private static readonly bool IgnoreCase = OperatingSystem.IsWindows();
-
-    private static readonly StringComparison PathComparison = IgnoreCase
-        ? StringComparison.OrdinalIgnoreCase
-        : StringComparison.Ordinal;
-
     private readonly string[] _extraNamePatterns;
     private readonly string[] _extraPathPatterns;
 
@@ -116,12 +110,12 @@ public sealed class SensitiveFiles
 
     private static bool IsTemplate(string name)
     {
-        return TemplateExceptions.Any(template => string.Equals(template, name, PathComparison));
+        return TemplateExceptions.Any(template => string.Equals(template, name, ProjectPaths.Comparison));
     }
 
     private static bool Matches(string pattern, string text)
     {
-        return FileSystemName.MatchesSimpleExpression(pattern, text, IgnoreCase);
+        return FileSystemName.MatchesSimpleExpression(pattern, text, ProjectPaths.IgnoreCase);
     }
 
     /// <summary>The path below the root with <c>/</c> separators, or null for the root itself and paths outside it.</summary>
@@ -129,7 +123,7 @@ public sealed class SensitiveFiles
     {
         var prefix = Path.EndsInDirectorySeparator(_root) ? _root : _root + Path.DirectorySeparatorChar;
 
-        if (full.Length <= prefix.Length || !full.StartsWith(prefix, PathComparison)) return null;
+        if (full.Length <= prefix.Length || !full.StartsWith(prefix, ProjectPaths.Comparison)) return null;
         var relative = full[prefix.Length..];
         if (Path.DirectorySeparatorChar != '/') relative = relative.Replace(Path.DirectorySeparatorChar, '/');
         if (Path.AltDirectorySeparatorChar != '/' && Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar)

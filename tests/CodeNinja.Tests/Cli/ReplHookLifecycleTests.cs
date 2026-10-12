@@ -125,12 +125,11 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), stdout, stderr ?? new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            initialMode: mode,
-            hookExecutor: hookExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            InitialMode = mode,
+            HookExecutor = hookExecutor });
     }
 
     private static string MessageText(JsonElement message)
@@ -424,11 +423,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            hookExecutor: mockExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            HookExecutor = mockExecutor });
 
         int exitCode = await repl.RunOneShotAsync("forbidden");
         Assert.Equal(1, exitCode);
@@ -633,11 +631,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            hookExecutor: mockExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            HookExecutor = mockExecutor });
 
         int exitCode = await repl.RunOneShotAsync("Do work");
         Assert.Equal(0, exitCode);
@@ -784,11 +781,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            hookExecutor: mockExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            HookExecutor = mockExecutor });
 
         int exitCode = await repl.RunOneShotAsync("hello oneshot");
         Assert.Equal(0, exitCode);
@@ -895,11 +891,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            hookExecutor: mockExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            HookExecutor = mockExecutor });
 
         int exitCode = await repl.RunOneShotAsync("Do work");
         Assert.Equal(0, exitCode);
@@ -1093,11 +1088,10 @@ public sealed class ReplHookLifecycleTests : IDisposable
             settings,
             settings.Profiles!["p"],
             terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p),
-            sessionFolder: _sessionFolder,
-            profileName: "p",
-            hookExecutor: mockExecutor
-        );
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
+            SessionFolder = _sessionFolder,
+            ProfileName = "p",
+            HookExecutor = mockExecutor });
 
         int exitCode = await repl.RunOneShotAsync("Do work");
         Assert.Equal(0, exitCode);

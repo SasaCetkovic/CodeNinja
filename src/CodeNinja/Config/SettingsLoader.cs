@@ -1,6 +1,12 @@
+using System.Collections.Frozen;
+using System.Text;
 using System.Text.Json;
 
 namespace CodeNinja.Config;
+
+/// <summary>A settings file as one read gave it: its validated settings, its text and its root element.</summary>
+/// <param name="Raw">The root object; the default element when the reader did not keep it.</param>
+public sealed record SettingsFile(Settings Settings, string Text, JsonElement Raw);
 
 /// <summary>
 ///     Loads and merges layered settings files with XDG path resolution, strict validation, and AD-13 merge rules.
@@ -15,13 +21,14 @@ public static class SettingsLoader
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        TypeInfoResolver = SettingsJsonContext.Resolver
     };
 
-    private static readonly HashSet<string> McpServerKeys = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> McpServerKeys = new[]
     {
         "command", "url", "type", "access", "args", "env", "headers", "readOnlyHint", "tools"
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     ///     Loads the resolved settings for a project repository.
@@ -323,7 +330,7 @@ public static class SettingsLoader
                         continue;
                     }
 
-                    ValidateMcpServerObject(filePath, key, server.Value);
+                    ValidateObject(filePath, key, server.Value, McpServerRules, true);
                     McpServerSettings definition;
                     try
                     {
@@ -385,11 +392,30 @@ public static class SettingsLoader
     /// </summary>
     public static Settings LoadAndValidateSettingsFile(string filePath)
     {
+        return ReadSettingsFile(filePath, false).Settings;
+    }
+
+    /// <summary>
+    ///     Reads a settings file once and validates it as <see cref="LoadAndValidateSettingsFile" /> does, keeping the text
+    ///     and the root element that were validated, so a change can apply to exactly that text (A13).
+    /// </summary>
+    /// <exception cref="SettingsValidationException">The file is not valid settings.</exception>
+    public static SettingsFile LoadSettingsFile(string filePath)
+    {
+        return ReadSettingsFile(filePath, true);
+    }
+
+    private static SettingsFile ReadSettingsFile(string filePath, bool keepRaw)
+    {
         var jsonText = File.ReadAllText(filePath);
+
+        // One UTF-8 copy serves both the validating parse and the deserializer, so the deserializer's error positions
+        // stay those of the whole text.
+        var utf8 = Encoding.UTF8.GetBytes(jsonText);
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(jsonText);
+            doc = JsonDocument.Parse(utf8);
         }
         catch (JsonException ex)
         {
@@ -400,13 +426,12 @@ public static class SettingsLoader
         {
             if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new SettingsValidationException(filePath, "root", "Root must be a JSON object");
 
-            ValidateRootElement(filePath, doc.RootElement);
+            ValidateObject(filePath, null, doc.RootElement, RootRules);
 
+            Settings settings;
             try
             {
-                var settings = JsonSerializer.Deserialize<Settings>(jsonText, JsonOptions) ?? new Settings();
-
-                return WithUnsetKeysNormalized(settings, doc.RootElement);
+                settings = JsonSerializer.Deserialize<Settings>(utf8, JsonOptions) ?? new Settings();
             }
             catch (JsonException ex)
             {
@@ -414,732 +439,448 @@ public static class SettingsLoader
 
                 throw new SettingsValidationException(filePath, key, ex.Message);
             }
+
+            return new SettingsFile(WithUnsetKeysNormalized(settings, doc.RootElement), jsonText,
+                keepRaw ? doc.RootElement.Clone() : default);
         }
     }
 
+    /// <summary>
+    ///     Record defaults would make a file that sets one key of a section override the section's other keys with their
+    ///     defaults. Keys the file does not set become null, so lower layers (ultimately the built-in defaults) win. Jev point
+    ///     groups and decision points deserialize to null when absent; their inner keys are merged by presence in
+    ///     <c>MergeJev</c>.
+    /// </summary>
     private static Settings WithUnsetKeysNormalized(Settings settings, JsonElement root)
     {
-        settings = WithUnsetToolKeysZeroed(settings, root);
-        settings = WithUnsetHookKeysNormalized(settings, root);
-        settings = WithUnsetClaudeKeysNormalized(settings, root);
-        settings = WithUnsetJevKeysNormalized(settings, root);
-        settings = WithUnsetSearchKeysNormalized(settings, root);
-        settings = WithUnsetCodeIntelKeysNormalized(settings, root);
+        if (settings.Hooks is { } hooks && PresentKeys(root, "hooks") is { } hookKeys)
+            settings = settings with
+            {
+                Hooks = hooks with
+                {
+                    AskDefault = hookKeys.Contains("askDefault") ? hooks.AskDefault : null,
+                    MaxStopContinuations = hookKeys.Contains("maxStopContinuations") ? hooks.MaxStopContinuations : null
+                }
+            };
+
+        if (settings.Claude is { } claude && PresentKeys(root, "claude") is { } claudeKeys)
+            settings = settings with
+            {
+                Claude = new ClaudeSettings(
+                    claudeKeys.Contains("hooks") ? claude.Hooks : null,
+                    claudeKeys.Contains("skills") ? claude.Skills : null,
+                    claudeKeys.Contains("agents") ? claude.Agents : null)
+            };
+
+        if (settings.Jev is { } jev && PresentKeys(root, "jev") is { } jevKeys)
+            settings = settings with
+            {
+                Jev = jev with
+                {
+                    Timeout = jevKeys.Contains("timeout") ? jev.Timeout : null,
+                    Preview = jevKeys.Contains("preview") ? jev.Preview : null,
+                    Model = jevKeys.Contains("model") ? jev.Model : null,
+                    ApiKey = jevKeys.Contains("apiKey") ? jev.ApiKey : null
+                }
+            };
+
+        if (settings.Search is { } search && PresentKeys(root, "search", true) is { } searchKeys)
+            settings = settings with
+            {
+                Search = search with { RespectIgnore = searchKeys.Contains("respectIgnore") ? search.RespectIgnore : null }
+            };
+
+        if (settings.CodeIntel is { } codeIntel && PresentKeys(root, "codeIntel", true) is { } codeIntelKeys)
+            settings = settings with
+            {
+                CodeIntel = new CodeIntelSettings(codeIntelKeys.Contains("repoMapTokens") ? codeIntel.RepoMapTokens : null)
+            };
 
         return settings;
     }
 
-    private static Settings WithUnsetSearchKeysNormalized(Settings settings, JsonElement root)
-    {
-        if (settings.Search == null) return settings;
-
-        JsonElement? searchElement = null;
-        foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "search", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
-                searchElement = property.Value;
-
-        if (searchElement == null) return settings;
-
-        var hasRespectIgnore = false;
-        foreach (var property in searchElement.Value.EnumerateObject())
-            if (string.Equals(property.Name, "respectIgnore", StringComparison.OrdinalIgnoreCase))
-            {
-                hasRespectIgnore = true;
-
-                break;
-            }
-
-        return settings with
-        {
-            Search = settings.Search with { RespectIgnore = hasRespectIgnore ? settings.Search.RespectIgnore : null }
-        };
-    }
-
-    private static Settings WithUnsetCodeIntelKeysNormalized(Settings settings, JsonElement root)
-    {
-        if (settings.CodeIntel == null) return settings;
-
-        JsonElement? codeIntelElement = null;
-        foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "codeIntel", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
-                codeIntelElement = property.Value;
-
-        if (codeIntelElement == null) return settings;
-
-        var hasRepoMapTokens = false;
-        foreach (var property in codeIntelElement.Value.EnumerateObject())
-            if (string.Equals(property.Name, "repoMapTokens", StringComparison.OrdinalIgnoreCase))
-            {
-                hasRepoMapTokens = true;
-
-                break;
-            }
-
-        return settings with
-        {
-            CodeIntel = new CodeIntelSettings(
-                hasRepoMapTokens ? settings.CodeIntel.RepoMapTokens : null
-            )
-        };
-    }
-
     /// <summary>
-    ///     Record defaults would make a file that sets one <c>tools.*</c> key override the others with their defaults.
-    ///     Keys the file does not set become 0, the merge's "unset" sentinel, so lower layers (ultimately the defaults) win.
+    ///     The key names, ignoring case, that <paramref name="root" /> sets in its <paramref name="section" /> object (the
+    ///     section name matched ignoring case too); null when the file has no such object. When the name appears more than
+    ///     once, the names of every such object count, or with <paramref name="lastOnly" /> those of the last one.
     /// </summary>
-    private static Settings WithUnsetToolKeysZeroed(Settings settings, JsonElement root)
+    private static HashSet<string>? PresentKeys(JsonElement root, string section, bool lastOnly = false)
     {
-        if (settings.Tools == null) return settings;
-
-        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? present = null;
         foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "tools", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
-                foreach (var toolProperty in property.Value.EnumerateObject())
-                    present.Add(toolProperty.Name);
-
-        var tools = settings.Tools;
-
-        return settings with
-        {
-            Tools = new ToolSettings(
-                present.Contains("maxResultChars") ? tools.MaxResultChars : 0,
-                present.Contains("maxIterations") ? tools.MaxIterations : 0,
-                present.Contains("timeoutSeconds") ? tools.TimeoutSeconds : 0,
-                tools.Bash,
-                tools.Shell,
-                tools.PowerShell)
-        };
-    }
-
-    private static Settings WithUnsetHookKeysNormalized(Settings settings, JsonElement root)
-    {
-        if (settings.Hooks == null) return settings;
-
-        var hasHooks = false;
-        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "hooks", StringComparison.OrdinalIgnoreCase) &&
+            if (string.Equals(property.Name, section, StringComparison.OrdinalIgnoreCase) &&
                 property.Value.ValueKind == JsonValueKind.Object)
             {
-                hasHooks = true;
-                foreach (var hookProp in property.Value.EnumerateObject()) present.Add(hookProp.Name);
+                if (present is null || lastOnly) present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var key in property.Value.EnumerateObject()) present.Add(key.Name);
             }
 
-        if (!hasHooks) return settings;
-
-        var hooks = settings.Hooks;
-
-        return settings with
-        {
-            Hooks = hooks with
-            {
-                AskDefault = present.Contains("askDefault") ? hooks.AskDefault : null,
-                MaxStopContinuations = present.Contains("maxStopContinuations") ? hooks.MaxStopContinuations : null
-            }
-        };
+        return present;
     }
 
-    private static Settings WithUnsetClaudeKeysNormalized(Settings settings, JsonElement root)
+    // ----- Validation -----
+    //
+    // Each object is checked against a rule table: a key's rule is found by its name in lowercase (invariant), its error
+    // path is "<parent>.<name>" (the name as written; MCP names as DisplayText.Safe shows them), and any other name fails as
+    // "Unknown key '<name>'". Root sections use their canonical spelling as the parent, nested objects the path as written.
+    // Tables are declared leaf first, since a static field is initialized in textual order.
+
+    /// <summary>Checks the value of one key; <c>key</c> is its path as error messages show it.</summary>
+    private delegate void Rule(string filePath, string key, JsonElement value);
+
+    private static readonly Rule StringValue = (f, k, v) => CheckValueKind(f, k, v, JsonValueKind.String);
+    private static readonly Rule NumberValue = (f, k, v) => CheckValueKind(f, k, v, JsonValueKind.Number);
+    private static readonly Rule BooleanValue = CheckBooleanValue;
+    private static readonly Rule StringArray = CheckStringArray;
+
+    private static readonly Rule NonEmptyStrings = (f, k, v) =>
     {
-        if (settings.Claude == null) return settings;
+        if (v.ValueKind != JsonValueKind.Array ||
+            v.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(f, k, item))))
+            throw new SettingsValidationException(f, k, $"Expected an array of non-empty strings for key '{k}'");
+    };
 
-        var hasClaude = false;
-        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "claude", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
-            {
-                hasClaude = true;
-                foreach (var claudeProp in property.Value.EnumerateObject()) present.Add(claudeProp.Name);
-            }
+    private static readonly FrozenDictionary<string, Rule> ShellToolRules = Rules(
+        ("timeout", PositiveInt(" (seconds)")),
+        ("readonlyprefixes", NonEmptyStrings));
 
-        if (!hasClaude) return settings;
-
-        var claude = settings.Claude;
-
-        return settings with
+    private static readonly FrozenDictionary<string, Rule> ToolsRules = Rules(
+        ("maxresultchars", PositiveInt("")),
+        ("maxiterations", NumberValue),
+        ("timeoutseconds", NumberValue),
+        ("bash", Object(ShellToolRules)),
+        ("powershell", Object(ShellToolRules)),
+        ("shell", (f, k, v) =>
         {
-            Claude = new ClaudeSettings(
-                present.Contains("hooks") ? claude.Hooks : null,
-                present.Contains("skills") ? claude.Skills : null,
-                present.Contains("agents") ? claude.Agents : null
-            )
-        };
-    }
+            if (v.ValueKind != JsonValueKind.String || ReadString(f, k, v) is not (Shells.Bash or Shells.PowerShell))
+                throw new SettingsValidationException(f, k, $"Expected '{Shells.Bash}' or '{Shells.PowerShell}' for key '{k}'");
+        }));
 
-    /// <summary>
-    ///     Record defaults would make a file that sets one <c>jev.*</c> key override the others with their defaults.
-    ///     Scalar keys the file does not set become null so lower layers (ultimately the built-in defaults) win.
-    ///     Point groups and decision points deserialize to null when absent; their inner keys are merged by presence in
-    ///     <c>MergeJev</c> and <c>MergeJevPoint</c>.
-    /// </summary>
-    private static Settings WithUnsetJevKeysNormalized(Settings settings, JsonElement root)
-    {
-        if (settings.Jev == null) return settings;
-
-        var hasJev = false;
-        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var property in root.EnumerateObject())
-            if (string.Equals(property.Name, "jev", StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
-            {
-                hasJev = true;
-                foreach (var jevProp in property.Value.EnumerateObject()) present.Add(jevProp.Name);
-            }
-
-        if (!hasJev) return settings;
-
-        var jev = settings.Jev;
-
-        return settings with
+    private static readonly FrozenDictionary<string, Rule> SearchRules = Rules(
+        ("respectignore", BooleanValue),
+        ("sensitivefiles", (f, k, v) =>
         {
-            Jev = jev with
-            {
-                Timeout = present.Contains("timeout") ? jev.Timeout : null,
-                Preview = present.Contains("preview") ? jev.Preview : null,
-                Model = present.Contains("model") ? jev.Model : null,
-                ApiKey = present.Contains("apiKey") ? jev.ApiKey : null
-            }
-        };
-    }
+            NonEmptyStrings(f, k, v);
 
-    private static void ValidateRootElement(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "root", element))
-        {
-            var propName = property.Name;
-            switch (propName.ToLowerInvariant())
-            {
-                case "defaultprofile":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.String);
+            if (v.EnumerateArray().Any(item => item.GetString()!.StartsWith('!')))
+                throw new SettingsValidationException(f, k, $"A pattern in '{k}' starts with '!'; patterns can only be added, never removed");
+        }));
 
-                    break;
-                case "profiles":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateProfilesObject(filePath, property.Value);
+    private static readonly FrozenDictionary<string, Rule> ClaudeRules = Rules(
+        ("hooks", BooleanValue),
+        ("skills", BooleanValue),
+        ("agents", BooleanValue));
 
-                    break;
-                case "providers":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateProvidersObject(filePath, property.Value);
+    private static readonly FrozenDictionary<string, Rule> ContextRules = Rules(
+        ("warnpercent", IntRange(1, 100)),
+        ("handoffpercent", IntRange(1, 100)),
+        ("maxhandoffs", IntRange(0, 100)));
 
-                    break;
-                case "tools":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateToolsObject(filePath, property.Value);
-
-                    break;
-                case "hooks":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateHooksObject(filePath, property.Value);
-
-                    break;
-                case "jev":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateJevObject(filePath, property.Value);
-
-                    break;
-                case "mcp":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateMcpObject(filePath, property.Value);
-
-                    break;
-                case "codeintel":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateCodeIntelObject(filePath, property.Value);
-
-                    break;
-                case "search":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateSearchObject(filePath, property.Value);
-
-                    break;
-                case "claude":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateClaudeObject(filePath, property.Value);
-
-                    break;
-                case "context":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateContextObject(filePath, property.Value);
-
-                    break;
-                case "handoff":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateHandoffObject(filePath, property.Value);
-
-                    break;
-                case "agents":
-                    CheckValueKind(filePath, propName, property.Value, JsonValueKind.Object);
-                    ValidateAgentsObject(filePath, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, propName, $"Unknown key '{propName}'");
-            }
-        }
-    }
-
-    private static void ValidateToolsObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "tools", element))
-        {
-            var key = $"tools.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "maxresultchars":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var maxResultChars) ||
-                        maxResultChars <= 0)
-                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer for key '{key}'");
-
-                    break;
-                case "maxiterations":
-                case "timeoutseconds":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
-
-                    break;
-                case "bash":
-                case "powershell":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    ValidateShellToolObject(filePath, key, property.Value);
-
-                    break;
-                case "shell":
-                    if (property.Value.ValueKind != JsonValueKind.String ||
-                        ReadString(filePath, key, property.Value) is not (Shells.Bash or Shells.PowerShell))
-                        throw new SettingsValidationException(filePath, key,
-                            $"Expected '{Shells.Bash}' or '{Shells.PowerShell}' for key '{key}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    /// <summary>
-    ///     <c>tools.bash</c> and <c>tools.powershell</c>: a positive <c>timeout</c> in seconds and <c>readOnlyPrefixes</c>.
-    /// </summary>
-    private static void ValidateShellToolObject(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, parentKey, element))
-        {
-            var key = $"{parentKey}.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "timeout":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var timeout) ||
-                        timeout <= 0)
-                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
-
-                    break;
-                case "readonlyprefixes":
-                    if (property.Value.ValueKind != JsonValueKind.Array ||
-                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
-                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateSearchObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "search", element))
-        {
-            var key = $"search.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "respectignore":
-                    CheckBooleanValue(filePath, key, property.Value);
-
-                    break;
-                case "sensitivefiles":
-                    if (property.Value.ValueKind != JsonValueKind.Array ||
-                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
-                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
-
-                    if (property.Value.EnumerateArray().Any(item => item.GetString()!.StartsWith('!')))
-                        throw new SettingsValidationException(filePath, key,
-                            $"A pattern in '{key}' starts with '!'; patterns can only be added, never removed");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateClaudeObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "claude", element))
-        {
-            var key = $"claude.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "hooks":
-                case "skills":
-                case "agents":
-                    CheckBooleanValue(filePath, key, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateContextObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "context", element))
-        {
-            var key = $"context.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "warnpercent":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var warnPercent) ||
-                        warnPercent < 1 || warnPercent > 100)
-                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
-
-                    break;
-                case "handoffpercent":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var handoffPercent) ||
-                        handoffPercent < 1 || handoffPercent > 100)
-                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 1 to 100 for key '{key}'");
-
-                    break;
-                case "maxhandoffs":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var maxHandoffs) ||
-                        maxHandoffs < 0 || maxHandoffs > 100)
-                        throw new SettingsValidationException(filePath, key, $"Expected an integer from 0 to 100 for key '{key}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateHandoffObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "handoff", element))
-        {
-            var key = $"handoff.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "testcommands":
-                    if (property.Value.ValueKind != JsonValueKind.Array ||
-                        property.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(filePath, key, item))))
-                        throw new SettingsValidationException(filePath, key, $"Expected an array of non-empty strings for key '{key}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
+    private static readonly FrozenDictionary<string, Rule> HandoffRules = Rules(("testcommands", NonEmptyStrings));
 
     /// <summary>
     ///     <c>agents.runners</c>: an object whose values are each one of <see cref="AgentsSettings.RunnerValues" />, matched
     ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
     ///     discovered later.
     /// </summary>
-    private static void ValidateAgentsObject(string filePath, JsonElement element)
+    private static readonly FrozenDictionary<string, Rule> AgentsRules = Rules(("runners", (f, k, v) =>
     {
-        foreach (var property in Properties(filePath, "agents", element))
+        CheckValueKind(f, k, v, JsonValueKind.Object);
+        foreach (var entry in Properties(f, k, v))
         {
-            var key = $"agents.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "runners":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    foreach (var entry in Properties(filePath, key, property.Value))
-                    {
-                        var entryKey = $"{key}.{entry.Name}";
-                        if (entry.Value.ValueKind != JsonValueKind.String ||
-                            !AgentsSettings.RunnerValues.Contains(ReadString(filePath, entryKey, entry.Value)))
-                            throw new SettingsValidationException(filePath, entryKey,
-                                $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
-                    }
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
+            var entryKey = $"{k}.{entry.Name}";
+            if (entry.Value.ValueKind != JsonValueKind.String ||
+                !AgentsSettings.RunnerValues.Contains(ReadString(f, entryKey, entry.Value)))
+                throw new SettingsValidationException(f, entryKey,
+                    $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
         }
-    }
+    }));
 
-    private static void ValidateCodeIntelObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "codeIntel", element))
+    private static readonly FrozenDictionary<string, Rule> CodeIntelRules = Rules(("repomaptokens", NumberValue));
+
+    private static readonly FrozenDictionary<string, Rule> JevPointRules = Rules(
+        ("threshold", (f, k, v) =>
         {
-            var key = $"codeIntel.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetDouble(out var threshold) ||
+                double.IsNaN(threshold) || threshold < 0 || threshold > 1)
+                throw new SettingsValidationException(f, k, $"Expected a number in [0, 1] for key '{k}'");
+        }),
+        ("enabled", BooleanValue));
+
+    private static readonly Rule JevPoint = Object(JevPointRules);
+
+    private static readonly FrozenDictionary<string, Rule> JevRules = Rules(
+        ("timeout", PositiveInt(" (seconds)")),
+        ("enabled", BooleanValue),
+        ("preview", BooleanValue),
+        ("model", StringValue),
+        ("apikey", StringValue),
+        ("search", JevGroup("rerank")),
+        ("subagent", JevGroup("route")),
+        ("skill", JevGroup("hint")),
+        ("hook", JevGroup("askBrake")));
+
+    private static readonly FrozenDictionary<string, Rule> McpToolsRules = Rules(
+        ("allow", StringArray),
+        ("deny", StringArray));
+
+    private static readonly Rule McpNamedStrings = (f, k, v) =>
+    {
+        CheckValueKind(f, k, v, JsonValueKind.Object);
+        foreach (var entry in Properties(f, k, v)) CheckValueKind(f, $"{k}.{DisplayText.Safe(entry.Name)}", entry.Value, JsonValueKind.String);
+    };
+
+    private static readonly FrozenDictionary<string, Rule> McpServerRules = Rules(
+        ("command", StringValue),
+        ("url", StringValue),
+        ("type", StringValue),
+        ("access", StringValue),
+        ("args", StringArray),
+        ("env", McpNamedStrings),
+        ("headers", McpNamedStrings),
+        ("readonlyhint", BooleanValue),
+        ("tools", Object(McpToolsRules, true)));
+
+    private static readonly Rule McpServer = Object(McpServerRules, true);
+
+    private static readonly FrozenDictionary<string, Rule> McpRules = Rules(
+        ("connecttimeout", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Number);
+
+            if (!v.TryGetInt32(out var timeout) || timeout <= 0)
+                throw new SettingsValidationException(f, k, "Must be a positive integer number of seconds");
+        }),
+        ("servers", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+
+            // Case-only name clashes within one servers object are rejected (as for .mcp.json): they would
+            // otherwise survive as two servers or collapse into one depending on whether a lower layer has mcp.
+            var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var server in Properties(f, k, v))
             {
-                case "repomaptokens":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateJevObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "jev", element))
-        {
-            var key = $"jev.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "timeout":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var timeout) ||
-                        timeout <= 0)
-                        throw new SettingsValidationException(filePath, key, $"Expected a positive integer (seconds) for key '{key}'");
-
-                    break;
-                case "enabled":
-                case "preview":
-                    CheckBooleanValue(filePath, key, property.Value);
-
-                    break;
-                case "model":
-                case "apikey":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
-
-                    break;
-                case "search":
-                    ValidateJevGroupObject(filePath, key, property.Value, "rerank");
-
-                    break;
-                case "subagent":
-                    ValidateJevGroupObject(filePath, key, property.Value, "route");
-
-                    break;
-                case "skill":
-                    ValidateJevGroupObject(filePath, key, property.Value, "hint");
-
-                    break;
-                case "hook":
-                    ValidateJevGroupObject(filePath, key, property.Value, "askbrake");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateJevGroupObject(string filePath, string groupKey, JsonElement element, string pointName)
-    {
-        CheckValueKind(filePath, groupKey, element, JsonValueKind.Object);
-        foreach (var property in Properties(filePath, groupKey, element))
-        {
-            var key = $"{groupKey}.{property.Name}";
-
-            if (!string.Equals(property.Name, pointName, StringComparison.OrdinalIgnoreCase)) throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-
-            CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-            ValidateJevPointObject(filePath, key, property.Value);
-        }
-    }
-
-    private static void ValidateJevPointObject(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, parentKey, element))
-        {
-            var key = $"{parentKey}.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "threshold":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetDouble(out var threshold) ||
-                        double.IsNaN(threshold) || threshold < 0 || threshold > 1)
-                        throw new SettingsValidationException(filePath, key, $"Expected a number in [0, 1] for key '{key}'");
-
-                    break;
-                case "enabled":
-                    CheckBooleanValue(filePath, key, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateMcpObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "mcp", element))
-        {
-            var label = DisplayText.Safe(property.Name);
-            var key = $"mcp.{label}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "connecttimeout":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
-
-                    if (!property.Value.TryGetInt32(out var timeout) || timeout <= 0)
-                        throw new SettingsValidationException(filePath, key, "Must be a positive integer number of seconds");
-
-                    break;
-                case "servers":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-
-                    // Case-only name clashes within one servers object are rejected (as for .mcp.json): they would
-                    // otherwise survive as two servers or collapse into one depending on whether a lower layer has mcp.
-                    var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var server in Properties(filePath, key, property.Value))
-                    {
-                        if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
-                        {
-                            var name = DisplayText.Safe(server.Name);
-
-                            throw new SettingsValidationException(filePath, $"{key}.{name}",
-                                $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
-                        }
-
-                        var serverKey = $"{key}.{DisplayText.Safe(server.Name)}";
-                        CheckValueKind(filePath, serverKey, server.Value, JsonValueKind.Object);
-                        ValidateMcpServerObject(filePath, serverKey, server.Value);
-                    }
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
-            }
-        }
-    }
-
-    private static void ValidateMcpServerObject(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, parentKey, element))
-        {
-            var label = DisplayText.Safe(property.Name);
-            var key = $"{parentKey}.{label}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "command":
-                case "url":
-                case "type":
-                case "access":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
-
-                    break;
-                case "args":
-                    CheckStringArray(filePath, key, property.Value);
-
-                    break;
-                case "env":
-                case "headers":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    foreach (var envVar in Properties(filePath, key, property.Value)) CheckValueKind(filePath, $"{key}.{DisplayText.Safe(envVar.Name)}", envVar.Value, JsonValueKind.String);
-
-                    break;
-                case "readonlyhint":
-                    CheckBooleanValue(filePath, key, property.Value);
-
-                    break;
-                case "tools":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Object);
-                    ValidateMcpToolsObject(filePath, key, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
-            }
-        }
-    }
-
-    private static void ValidateMcpToolsObject(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, parentKey, element))
-        {
-            var label = DisplayText.Safe(property.Name);
-            var key = $"{parentKey}.{label}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "allow":
-                case "deny":
-                    CheckStringArray(filePath, key, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
-            }
-        }
-    }
-
-    private static void ValidateHookMatcherEntries(string filePath, string parentKey, JsonElement array)
-    {
-        var index = 0;
-        foreach (var entry in array.EnumerateArray())
-        {
-            var entryKey = $"{parentKey}[{index}]";
-            CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
-            foreach (var property in Properties(filePath, entryKey, entry))
-            {
-                var key = $"{entryKey}.{property.Name}";
-                switch (property.Name.ToLowerInvariant())
+                if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
                 {
-                    case "matcher":
-                        CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
+                    var name = DisplayText.Safe(server.Name);
 
-                        break;
-                    case "hooks":
-                        CheckValueKind(filePath, key, property.Value, JsonValueKind.Array);
-                        ValidateHookCommandEntries(filePath, key, property.Value);
-
-                        break;
-                    default:
-                        throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
+                    throw new SettingsValidationException(f, $"{k}.{name}",
+                        $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
                 }
-            }
 
-            index++;
+                McpServer(f, $"{k}.{DisplayText.Safe(server.Name)}", server.Value);
+            }
+        }));
+
+    private static readonly FrozenDictionary<string, Rule> HookCommandRules = Rules(
+        ("type", StringValue),
+        ("command", StringValue),
+        ("timeout", NumberValue));
+
+    private static readonly FrozenDictionary<string, Rule> HookMatcherRules = Rules(
+        ("matcher", StringValue),
+        ("hooks", Entries(HookCommandRules)));
+
+    private static readonly Rule HookEvent = Entries(HookMatcherRules);
+
+    private static readonly FrozenDictionary<string, Rule> HooksRules = Rules(
+        ("askdefault", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.String);
+            var askDefault = ReadString(f, k, v);
+
+            if (!string.Equals(askDefault, "allow", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(askDefault, "deny", StringComparison.OrdinalIgnoreCase))
+                throw new SettingsValidationException(f, k, $"'{askDefault}' is not supported; askDefault must be 'allow' or 'deny'");
+        }),
+        ("maxstopcontinuations", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Number);
+
+            if (!v.TryGetInt32(out var maxStop) || maxStop < 0) throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+        }),
+        ("sessionstart", HookEvent),
+        ("userpromptsubmit", HookEvent),
+        ("pretooluse", HookEvent),
+        ("posttooluse", HookEvent),
+        ("stop", HookEvent),
+        ("subagentstop", HookEvent));
+
+    private static readonly FrozenDictionary<string, Rule> ProviderRules = Rules(
+        ("endpoint", StringValue),
+        ("apikey", StringValue),
+        ("auth", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.String);
+            var auth = ReadString(f, k, v);
+
+            if (auth != ProviderSettings.ChatGptAuth)
+                throw new SettingsValidationException(f, k, $"'{auth}' is not supported; auth must be '{ProviderSettings.ChatGptAuth}'");
+        }));
+
+    private static readonly FrozenDictionary<string, Rule> SamplingRules = Rules(
+        ("temperature", NumberValue),
+        ("topp", NumberValue),
+        ("topk", NumberValue));
+
+    private static readonly FrozenDictionary<string, Rule> ProfileRules = Rules(
+        ("modelid", StringValue),
+        ("reasoningeffort", StringValue),
+        ("promptvariant", StringValue),
+        ("apikey", StringValue),
+        ("editformat", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.String);
+            var editFormat = ReadString(f, k, v);
+
+            if (editFormat != EditFormats.SearchReplace) throw new SettingsValidationException(f, k, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
+        }),
+        ("protocol", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.String);
+            var protocol = ReadString(f, k, v);
+
+            // Blank means chat-completions (ProtocolClientSupport.ProtocolOf); any other value is one of the list as
+            // written, apart from case.
+            if (!string.IsNullOrWhiteSpace(protocol) && !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
+                throw new SettingsValidationException(f, k, $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
+        }),
+        ("provider", Object(ProviderRules)),
+        ("sampling", Object(SamplingRules)),
+        ("extras", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            CheckExtrasText(f, k, v);
+        }),
+        ("contextwindow", PositiveInt(" (tokens)")),
+        ("looplimit", PositiveInt("")));
+
+    private static readonly FrozenDictionary<string, Rule> ProvidersRules = Rules(("maxrepairs", (f, k, v) =>
+    {
+        if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var maxRepairs) || maxRepairs < 0)
+            throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+    }));
+
+    private static readonly FrozenDictionary<string, Rule> RootRules = Rules(
+        ("defaultprofile", StringValue),
+        ("profiles", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            ValidateProfilesObject(f, v);
+        }),
+        ("providers", Section("providers", ProvidersRules)),
+        ("tools", Section("tools", ToolsRules)),
+        ("hooks", Section("hooks", HooksRules)),
+        ("jev", Section("jev", JevRules)),
+        ("mcp", Section("mcp", McpRules, true)),
+        ("codeintel", Section("codeIntel", CodeIntelRules)),
+        ("search", Section("search", SearchRules)),
+        ("claude", Section("claude", ClaudeRules)),
+        ("context", Section("context", ContextRules)),
+        ("handoff", Section("handoff", HandoffRules)),
+        ("agents", Section("agents", AgentsRules)));
+
+    /// <summary>
+    ///     Checks every key of the object <paramref name="element" /> against <paramref name="rules" />, in document order;
+    ///     a key without a rule is unknown. <paramref name="parentKey" /> is null for the root, whose keys are their own path.
+    ///     <paramref name="safeNames" /> shows key names through <see cref="DisplayText.Safe" /> in paths and messages.
+    /// </summary>
+    private static void ValidateObject(string filePath, string? parentKey, JsonElement element,
+        FrozenDictionary<string, Rule> rules, bool safeNames = false)
+    {
+        foreach (var property in Properties(filePath, parentKey ?? "root", element))
+        {
+            var label = safeNames ? DisplayText.Safe(property.Name) : property.Name;
+            var key = parentKey is null ? label : $"{parentKey}.{label}";
+
+            if (!rules.TryGetValue(property.Name.ToLowerInvariant(), out var rule))
+                throw new SettingsValidationException(filePath, key, $"Unknown key '{label}'");
+
+            rule(filePath, key, property.Value);
         }
     }
 
-    private static void ValidateHookCommandEntries(string filePath, string parentKey, JsonElement array)
+    /// <summary>A rule table; names are given in lowercase.</summary>
+    private static FrozenDictionary<string, Rule> Rules(params (string Name, Rule Rule)[] rules)
     {
-        var index = 0;
-        foreach (var entry in array.EnumerateArray())
+        return rules.ToFrozenDictionary(rule => rule.Name, rule => rule.Rule, StringComparer.Ordinal);
+    }
+
+    /// <summary>A root section: an object whose keys' paths start with its canonical <paramref name="name" />.</summary>
+    private static Rule Section(string name, FrozenDictionary<string, Rule> rules, bool safeNames = false)
+    {
+        return (f, k, v) =>
         {
-            var entryKey = $"{parentKey}[{index}]";
-            CheckValueKind(filePath, entryKey, entry, JsonValueKind.Object);
-            foreach (var property in Properties(filePath, entryKey, entry))
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            ValidateObject(f, name, v, rules, safeNames);
+        };
+    }
+
+    /// <summary>A nested object, its keys' paths starting with its own path as written.</summary>
+    private static Rule Object(FrozenDictionary<string, Rule> rules, bool safeNames = false)
+    {
+        return (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            ValidateObject(f, k, v, rules, safeNames);
+        };
+    }
+
+    /// <summary>An array of objects, each checked against <paramref name="rules" /> at <c>&lt;key&gt;[&lt;index&gt;]</c>.</summary>
+    private static Rule Entries(FrozenDictionary<string, Rule> rules)
+    {
+        return (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Array);
+            var index = 0;
+            foreach (var entry in v.EnumerateArray())
             {
-                var key = $"{entryKey}.{property.Name}";
-                switch (property.Name.ToLowerInvariant())
-                {
-                    case "type":
-                    case "command":
-                        CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
-
-                        break;
-                    case "timeout":
-                        CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
-
-                        break;
-                    default:
-                        throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-                }
+                var entryKey = $"{k}[{index}]";
+                CheckValueKind(f, entryKey, entry, JsonValueKind.Object);
+                ValidateObject(f, entryKey, entry, rules);
+                index++;
             }
+        };
+    }
 
-            index++;
-        }
+    /// <summary>
+    ///     A Jev point group (<c>jev.search</c>, ...): an object whose only key is <paramref name="point" />, matched
+    ///     ignoring case, holding the point's settings.
+    /// </summary>
+    private static Rule JevGroup(string point)
+    {
+        return (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            foreach (var property in Properties(f, k, v))
+            {
+                var key = $"{k}.{property.Name}";
+
+                if (!string.Equals(property.Name, point, StringComparison.OrdinalIgnoreCase)) throw new SettingsValidationException(f, key, $"Unknown key '{property.Name}'");
+
+                JevPoint(f, key, property.Value);
+            }
+        };
+    }
+
+    /// <summary>A positive 32-bit integer; <paramref name="unit" /> (such as <c> (seconds)</c>) names its unit in the message.</summary>
+    private static Rule PositiveInt(string unit)
+    {
+        return (f, k, v) =>
+        {
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var value) || value <= 0)
+                throw new SettingsValidationException(f, k, $"Expected a positive integer{unit} for key '{k}'");
+        };
+    }
+
+    /// <summary>A 32-bit integer from <paramref name="min" /> to <paramref name="max" />.</summary>
+    private static Rule IntRange(int min, int max)
+    {
+        return (f, k, v) =>
+        {
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var value) || value < min || value > max)
+                throw new SettingsValidationException(f, k, $"Expected an integer from {min} to {max} for key '{k}'");
+        };
     }
 
     private static void CheckStringArray(string filePath, string key, JsonElement value)
@@ -1147,44 +888,6 @@ public static class SettingsLoader
         if (value.ValueKind != JsonValueKind.Array ||
             value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
             throw new SettingsValidationException(filePath, key, $"Expected an array of strings for key '{key}'");
-    }
-
-    private static void ValidateHooksObject(string filePath, JsonElement element)
-    {
-        foreach (var property in Properties(filePath, "hooks", element))
-        {
-            var key = $"hooks.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "askdefault":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.String);
-                    var askVal = ReadString(filePath, key, property.Value);
-
-                    if (!string.Equals(askVal, "allow", StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(askVal, "deny", StringComparison.OrdinalIgnoreCase))
-                        throw new SettingsValidationException(filePath, key, $"'{askVal}' is not supported; askDefault must be 'allow' or 'deny'");
-
-                    break;
-                case "maxstopcontinuations":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Number);
-
-                    if (!property.Value.TryGetInt32(out var maxStopVal) || maxStopVal < 0) throw new SettingsValidationException(filePath, key, $"Expected a non-negative integer for key '{key}'");
-
-                    break;
-                case "sessionstart":
-                case "userpromptsubmit":
-                case "pretooluse":
-                case "posttooluse":
-                case "stop":
-                case "subagentstop":
-                    CheckValueKind(filePath, key, property.Value, JsonValueKind.Array);
-                    ValidateHookMatcherEntries(filePath, key, property.Value);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
     }
 
     private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
@@ -1205,99 +908,8 @@ public static class SettingsLoader
 
             if (profileProp.Value.ValueKind != JsonValueKind.Object) throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");
 
-            foreach (var field in Properties(filePath, $"profiles.{profileName}", profileProp.Value))
-            {
-                var key = $"profiles.{profileName}.{field.Name}";
-                switch (field.Name.ToLowerInvariant())
-                {
-                    case "modelid":
-                    case "reasoningeffort":
-                    case "promptvariant":
-                    case "apikey":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
-
-                        break;
-                    case "editformat":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
-                        var editFormat = ReadString(filePath, key, field.Value);
-
-                        if (editFormat != EditFormats.SearchReplace) throw new SettingsValidationException(filePath, key, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
-
-                        break;
-                    case "protocol":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.String);
-                        var protocol = ReadString(filePath, key, field.Value);
-
-                        // Blank means chat-completions (ProtocolClientSupport.ProtocolOf); any other value is one of the
-                        // list as written, apart from case.
-                        if (!string.IsNullOrWhiteSpace(protocol) &&
-                            !Profile.Protocols.Contains(protocol, StringComparer.OrdinalIgnoreCase))
-                            throw new SettingsValidationException(filePath, key,
-                                $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
-
-                        break;
-                    case "provider":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
-                        ValidateProviderDetails(filePath, key, field.Value);
-
-                        break;
-                    case "sampling":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
-                        ValidateSamplingDetails(filePath, key, field.Value);
-
-                        break;
-                    case "extras":
-                        CheckValueKind(filePath, key, field.Value, JsonValueKind.Object);
-                        CheckExtrasText(filePath, key, field.Value);
-
-                        break;
-                    case "contextwindow":
-                        if (field.Value.ValueKind != JsonValueKind.Number ||
-                            !field.Value.TryGetInt32(out var contextWindow) ||
-                            contextWindow <= 0)
-                            throw new SettingsValidationException(filePath, key, $"Expected a positive integer (tokens) for key '{key}'");
-
-                        break;
-                    case "looplimit":
-                        if (field.Value.ValueKind != JsonValueKind.Number ||
-                            !field.Value.TryGetInt32(out var loopLimit) ||
-                            loopLimit <= 0)
-                            throw new SettingsValidationException(filePath, key, $"Expected a positive integer for key '{key}'");
-
-                        break;
-                    default:
-                        throw new SettingsValidationException(filePath, key, $"Unknown key '{field.Name}'");
-                }
-            }
-
+            ValidateObject(filePath, $"profiles.{profileName}", profileProp.Value, ProfileRules);
             ValidateProviderAuth(filePath, profileName, profileProp.Value);
-        }
-    }
-
-    private static void ValidateProviderDetails(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var prop in Properties(filePath, parentKey, element))
-        {
-            var key = $"{parentKey}.{prop.Name}";
-            switch (prop.Name.ToLowerInvariant())
-            {
-                case "endpoint":
-                case "apikey":
-                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.String);
-
-                    break;
-                case "auth":
-                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.String);
-                    var auth = ReadString(filePath, key, prop.Value);
-
-                    if (auth != ProviderSettings.ChatGptAuth)
-                        throw new SettingsValidationException(filePath, key,
-                            $"'{auth}' is not supported; auth must be '{ProviderSettings.ChatGptAuth}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{prop.Name}'");
-            }
         }
     }
 
@@ -1359,45 +971,6 @@ public static class SettingsLoader
         if (profileApiKey || providerApiKey)
             throw new SettingsValidationException(filePath, key,
                 $"auth '{ProviderSettings.ChatGptAuth}' replaces the API key; remove '{(providerApiKey ? "provider.apiKey" : "apiKey")}' from the profile");
-    }
-
-    private static void ValidateSamplingDetails(string filePath, string parentKey, JsonElement element)
-    {
-        foreach (var prop in Properties(filePath, parentKey, element))
-        {
-            var key = $"{parentKey}.{prop.Name}";
-            switch (prop.Name.ToLowerInvariant())
-            {
-                case "temperature":
-                case "topp":
-                case "topk":
-                    CheckValueKind(filePath, key, prop.Value, JsonValueKind.Number);
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{prop.Name}'");
-            }
-        }
-    }
-
-    private static void ValidateProvidersObject(string filePath, JsonElement providersElement)
-    {
-        foreach (var property in Properties(filePath, "providers", providersElement))
-        {
-            var key = $"providers.{property.Name}";
-            switch (property.Name.ToLowerInvariant())
-            {
-                case "maxrepairs":
-                    if (property.Value.ValueKind != JsonValueKind.Number ||
-                        !property.Value.TryGetInt32(out var maxRepairs) ||
-                        maxRepairs < 0)
-                        throw new SettingsValidationException(filePath, key, $"Expected a non-negative integer for key '{key}'");
-
-                    break;
-                default:
-                    throw new SettingsValidationException(filePath, key, $"Unknown key '{property.Name}'");
-            }
-        }
     }
 
     private static void CheckBooleanValue(string filePath, string key, JsonElement value)
@@ -1495,60 +1068,70 @@ public static class SettingsLoader
     /// </summary>
     public static Settings MergeSettings(Settings lower, Settings higher)
     {
-        // 1. defaultProfile: higher wins if non-null
-        var defaultProfile = higher.DefaultProfile ?? lower.DefaultProfile;
-
-        // 2. Profiles: a profile replaces as a whole by name (AD-13)
-        var profiles = MergeProfiles(lower.Profiles, higher.Profiles);
-
-        // 3. Providers: object merge (a non-null higher value wins)
-        var providers = MergeProviders(lower.Providers, higher.Providers);
-
-        // 4. Tools: object merge
-        var tools = MergeTools(lower.Tools, higher.Tools);
-
-        // 5. Hooks: concatenate in precedence order (higher first, then lower)
-        var hooks = MergeHooksInternal(lower.Hooks, higher.Hooks);
-
-        // 6. Jev: object merge
-        var jev = MergeJev(lower.Jev, higher.Jev);
-
-        // 7. Mcp: object merge
-        var mcp = MergeMcp(lower.Mcp, higher.Mcp);
-
-        // 8. CodeIntel: object merge
-        var codeIntel = MergeCodeIntel(lower.CodeIntel, higher.CodeIntel);
-
-        // 9. Search: object merge
-        var search = MergeSearch(lower.Search, higher.Search);
-
-        // 10. Claude: object merge
-        var claude = MergeClaude(lower.Claude, higher.Claude);
-
-        // 11. Context: object merge
-        var context = MergeContext(lower.Context, higher.Context);
-
-        // 12. Handoff: object merge (testCommands is a list, so a higher layer's replaces the lower one)
-        var handoff = MergeHandoff(lower.Handoff, higher.Handoff);
-
-        // 13. Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning
-        var agents = MergeAgents(lower.Agents, higher.Agents);
-
         return new Settings(
-            defaultProfile,
-            profiles,
-            providers,
-            tools,
-            hooks,
-            jev,
-            mcp,
-            codeIntel,
-            search,
-            claude,
-            context,
-            handoff,
-            agents
+            // defaultProfile: higher wins if non-null
+            higher.DefaultProfile ?? lower.DefaultProfile,
+
+            // Profiles: a profile replaces as a whole by name (AD-13)
+            MergeProfiles(lower.Profiles, higher.Profiles),
+
+            // Every other section is an object that merges key by key, a non-null higher value winning, except where noted.
+            MergeObjects(lower.Providers, higher.Providers, (l, h) => new ProvidersSettings(h.MaxRepairs ?? l.MaxRepairs)),
+            MergeObjects(lower.Tools, higher.Tools, (l, h) => new ToolSettings(
+                Set(h.MaxResultChars) ?? l.MaxResultChars,
+                Set(h.MaxIterations) ?? l.MaxIterations,
+                Set(h.TimeoutSeconds) ?? l.TimeoutSeconds,
+                MergeShellTool(l.Bash, h.Bash, (timeout, prefixes) => new BashToolSettings(timeout, prefixes)),
+                h.Shell ?? l.Shell,
+                MergeShellTool(l.PowerShell, h.PowerShell, (timeout, prefixes) => new PowerShellToolSettings(timeout, prefixes)))),
+
+            // Hooks: lists concatenate in precedence order (higher first, then lower)
+            MergeHooksInternal(lower.Hooks, higher.Hooks),
+            MergeJev(lower.Jev, higher.Jev),
+            MergeMcp(lower.Mcp, higher.Mcp),
+            MergeObjects(lower.CodeIntel, higher.CodeIntel, (l, h) => new CodeIntelSettings(h.RepoMapTokens ?? l.RepoMapTokens)),
+            MergeObjects(lower.Search, higher.Search, (l, h) => new SearchSettings(
+                h.RespectIgnore ?? l.RespectIgnore,
+                UnionPatterns(l.SensitiveFiles, h.SensitiveFiles))),
+            MergeObjects(lower.Claude, higher.Claude, (l, h) => new ClaudeSettings(
+                h.Hooks ?? l.Hooks,
+                h.Skills ?? l.Skills,
+                h.Agents ?? l.Agents)),
+            MergeObjects(lower.Context, higher.Context, (l, h) => new ContextSettings(
+                h.WarnPercent ?? l.WarnPercent,
+                h.HandoffPercent ?? l.HandoffPercent,
+                h.MaxHandoffs ?? l.MaxHandoffs)),
+
+            // Handoff: testCommands is a list, so a higher layer's replaces the lower one
+            MergeObjects(lower.Handoff, higher.Handoff, (l, h) => new HandoffSettings(h.TestCommands ?? l.TestCommands)),
+
+            // Agents: runners merge entry by entry, names matched ordinally, a higher layer's entry winning
+            MergeObjects(lower.Agents, higher.Agents, (l, h) =>
+            {
+                if (l.Runners == null || h.Runners == null) return new AgentsSettings(h.Runners ?? l.Runners);
+
+                var runners = new Dictionary<string, string>(l.Runners, StringComparer.Ordinal);
+                foreach (var (name, runner) in h.Runners) runners[name] = runner;
+
+                return new AgentsSettings(runners);
+            })
         );
+    }
+
+    /// <summary>The higher layer's object over the lower one: either alone as it is, both through <paramref name="merge" />.</summary>
+    private static T? MergeObjects<T>(T? lower, T? higher, Func<T, T, T> merge) where T : class
+    {
+        if (lower == null) return higher;
+        if (higher == null) return lower;
+
+        return merge(lower, higher);
+    }
+
+    /// <summary><c>tools.bash</c> and <c>tools.powershell</c>, which have the same keys.</summary>
+    private static T? MergeShellTool<T>(T? lower, T? higher, Func<int?, IReadOnlyList<string>?, T> create)
+        where T : class, IShellToolSettings
+    {
+        return MergeObjects(lower, higher, (l, h) => create(h.Timeout ?? l.Timeout, h.ReadOnlyPrefixes ?? l.ReadOnlyPrefixes));
     }
 
     private static Dictionary<string, Profile>? MergeProfiles(Dictionary<string, Profile>? lower, Dictionary<string, Profile>? higher)
@@ -1589,57 +1172,13 @@ public static class SettingsLoader
         return result;
     }
 
-    private static ProvidersSettings? MergeProviders(ProvidersSettings? lower, ProvidersSettings? higher)
+    /// <summary>
+    ///     A tool number a layer sets: a <c>0</c> there (which <c>tools.maxIterations</c> and <c>tools.timeoutSeconds</c>
+    ///     allow) counts as unset, so the lower layer's value applies.
+    /// </summary>
+    private static int? Set(int? value)
     {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new ProvidersSettings(higher.MaxRepairs ?? lower.MaxRepairs);
-    }
-
-    private static ToolSettings? MergeTools(ToolSettings? lower, ToolSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new ToolSettings(
-            higher.MaxResultChars != 0 ? higher.MaxResultChars : lower.MaxResultChars,
-            higher.MaxIterations != 0 ? higher.MaxIterations : lower.MaxIterations,
-            higher.TimeoutSeconds != 0 ? higher.TimeoutSeconds : lower.TimeoutSeconds,
-            MergeBashTool(lower.Bash, higher.Bash),
-            higher.Shell ?? lower.Shell,
-            MergePowerShellTool(lower.PowerShell, higher.PowerShell));
-    }
-
-    private static BashToolSettings? MergeBashTool(BashToolSettings? lower, BashToolSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new BashToolSettings(
-            higher.Timeout ?? lower.Timeout,
-            higher.ReadOnlyPrefixes ?? lower.ReadOnlyPrefixes);
-    }
-
-    private static PowerShellToolSettings? MergePowerShellTool(PowerShellToolSettings? lower, PowerShellToolSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new PowerShellToolSettings(
-            higher.Timeout ?? lower.Timeout,
-            higher.ReadOnlyPrefixes ?? lower.ReadOnlyPrefixes);
-    }
-
-    private static SearchSettings? MergeSearch(SearchSettings? lower, SearchSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new SearchSettings(
-            higher.RespectIgnore ?? lower.RespectIgnore,
-            UnionPatterns(lower.SensitiveFiles, higher.SensitiveFiles)
-        );
+        return value is 0 ? null : value;
     }
 
     /// <summary>
@@ -1653,123 +1192,41 @@ public static class SettingsLoader
         return (lower ?? []).Concat(higher ?? []).Distinct(StringComparer.Ordinal).ToList();
     }
 
-    private static ClaudeSettings? MergeClaude(ClaudeSettings? lower, ClaudeSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new ClaudeSettings(
-            higher.Hooks ?? lower.Hooks,
-            higher.Skills ?? lower.Skills,
-            higher.Agents ?? lower.Agents
-        );
-    }
-
-    private static ContextSettings? MergeContext(ContextSettings? lower, ContextSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new ContextSettings(
-            higher.WarnPercent ?? lower.WarnPercent,
-            higher.HandoffPercent ?? lower.HandoffPercent,
-            higher.MaxHandoffs ?? lower.MaxHandoffs);
-    }
-
-    private static HandoffSettings? MergeHandoff(HandoffSettings? lower, HandoffSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new HandoffSettings(higher.TestCommands ?? lower.TestCommands);
-    }
-
-    private static AgentsSettings? MergeAgents(AgentsSettings? lower, AgentsSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-        if (lower.Runners == null || higher.Runners == null) return new AgentsSettings(higher.Runners ?? lower.Runners);
-
-        var runners = new Dictionary<string, string>(lower.Runners, StringComparer.Ordinal);
-        foreach (var (name, runner) in higher.Runners) runners[name] = runner;
-
-        return new AgentsSettings(runners);
-    }
-
-    private static CodeIntelSettings? MergeCodeIntel(CodeIntelSettings? lower, CodeIntelSettings? higher)
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new CodeIntelSettings(
-            higher.RepoMapTokens ?? lower.RepoMapTokens
-        );
-    }
-
     private static JevSettings? MergeJev(JevSettings? lower, JevSettings? higher)
     {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new JevSettings(
-            Enabled: higher.Enabled ?? lower.Enabled,
-            Timeout: higher.Timeout ?? lower.Timeout,
-            Preview: higher.Preview ?? lower.Preview,
-            Model: higher.Model ?? lower.Model,
-            ApiKey: higher.ApiKey ?? lower.ApiKey,
-            Search: MergeJevGroup(lower.Search, higher.Search,
-                (l, h) => new JevSearchSettings(MergeJevPoint(l.Rerank, h.Rerank))),
-            Subagent: MergeJevGroup(lower.Subagent, higher.Subagent,
-                (l, h) => new JevSubagentSettings(MergeJevPoint(l.Route, h.Route))),
-            Skill: MergeJevGroup(lower.Skill, higher.Skill,
-                (l, h) => new JevSkillSettings(MergeJevPoint(l.Hint, h.Hint))),
-            Hook: MergeJevGroup(lower.Hook, higher.Hook,
-                (l, h) => new JevHookSettings(MergeJevPoint(l.AskBrake, h.AskBrake)))
-        );
-    }
-
-    private static T? MergeJevGroup<T>(T? lower, T? higher, Func<T, T, T> merge) where T : class
-    {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return merge(lower, higher);
+        return MergeObjects(lower, higher, (l, h) => new JevSettings(
+            Enabled: h.Enabled ?? l.Enabled,
+            Timeout: h.Timeout ?? l.Timeout,
+            Preview: h.Preview ?? l.Preview,
+            Model: h.Model ?? l.Model,
+            ApiKey: h.ApiKey ?? l.ApiKey,
+            Search: MergeObjects(l.Search, h.Search, (lg, hg) => new JevSearchSettings(MergeJevPoint(lg.Rerank, hg.Rerank))),
+            Subagent: MergeObjects(l.Subagent, h.Subagent, (lg, hg) => new JevSubagentSettings(MergeJevPoint(lg.Route, hg.Route))),
+            Skill: MergeObjects(l.Skill, h.Skill, (lg, hg) => new JevSkillSettings(MergeJevPoint(lg.Hint, hg.Hint))),
+            Hook: MergeObjects(l.Hook, h.Hook, (lg, hg) => new JevHookSettings(MergeJevPoint(lg.AskBrake, hg.AskBrake)))));
     }
 
     private static JevDecisionPointSettings? MergeJevPoint(JevDecisionPointSettings? lower, JevDecisionPointSettings? higher)
     {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new JevDecisionPointSettings(
-            higher.Threshold ?? lower.Threshold,
-            higher.Enabled ?? lower.Enabled);
+        return MergeObjects(lower, higher, (l, h) => new JevDecisionPointSettings(h.Threshold ?? l.Threshold, h.Enabled ?? l.Enabled));
     }
 
     private static McpSettings? MergeMcp(McpSettings? lower, McpSettings? higher)
     {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-        var servers = MergeDictionary(lower.Servers, higher.Servers);
-
-        return new McpSettings(servers, higher.ConnectTimeout ?? lower.ConnectTimeout);
+        return MergeObjects(lower, higher, (l, h) => new McpSettings(MergeDictionary(l.Servers, h.Servers), h.ConnectTimeout ?? l.ConnectTimeout));
     }
 
     private static HookSettings? MergeHooksInternal(HookSettings? lower, HookSettings? higher)
     {
-        if (lower == null) return higher;
-        if (higher == null) return lower;
-
-        return new HookSettings(
-            !string.IsNullOrEmpty(higher.AskDefault) ? higher.AskDefault : lower.AskDefault,
-            higher.MaxStopContinuations ?? lower.MaxStopContinuations,
-            ConcatHookLists(higher.SessionStart, lower.SessionStart),
-            ConcatHookLists(higher.UserPromptSubmit, lower.UserPromptSubmit),
-            ConcatHookLists(higher.PreToolUse, lower.PreToolUse),
-            ConcatHookLists(higher.PostToolUse, lower.PostToolUse),
-            ConcatHookLists(higher.Stop, lower.Stop),
-            ConcatHookLists(higher.SubagentStop, lower.SubagentStop)
-        );
+        return MergeObjects(lower, higher, (l, h) => new HookSettings(
+            !string.IsNullOrEmpty(h.AskDefault) ? h.AskDefault : l.AskDefault,
+            h.MaxStopContinuations ?? l.MaxStopContinuations,
+            ConcatHookLists(h.SessionStart, l.SessionStart),
+            ConcatHookLists(h.UserPromptSubmit, l.UserPromptSubmit),
+            ConcatHookLists(h.PreToolUse, l.PreToolUse),
+            ConcatHookLists(h.PostToolUse, l.PostToolUse),
+            ConcatHookLists(h.Stop, l.Stop),
+            ConcatHookLists(h.SubagentStop, l.SubagentStop)));
     }
 
     private static List<HookMatcherEntry>? ConcatHookLists(List<HookMatcherEntry>? higher, List<HookMatcherEntry>? lower)

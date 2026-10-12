@@ -150,7 +150,7 @@ public sealed class ContextWarningLatch
 /// </summary>
 public sealed class PromptTokenTracker
 {
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private long? _first;
     private long? _last;
 

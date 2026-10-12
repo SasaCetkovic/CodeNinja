@@ -503,9 +503,7 @@ public partial class Repl
                 ? Path.Combine(folder, name)
                 : Path.Combine(_projectRoot, name));
 
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-            return string.Equals(Path.GetDirectoryName(full), Path.TrimEndingDirectorySeparator(folder), comparison)
+            return string.Equals(Path.GetDirectoryName(full), Path.TrimEndingDirectorySeparator(folder), ProjectPaths.Comparison)
                    && full.EndsWith(".md", StringComparison.Ordinal)
                    && File.Exists(full)
                 ? full

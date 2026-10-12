@@ -23,7 +23,7 @@ public static class FunctionInvocation
         return new FunctionInvokingChatClient(inner)
         {
             AllowConcurrentInvocation = true,
-            MaximumIterationsPerRequest = settings.MaxIterations > 0 ? settings.MaxIterations : new ToolSettings().MaxIterations,
+            MaximumIterationsPerRequest = settings.EffectiveMaxIterations,
             FunctionInvoker = invoker.InvokeAsync,
             AdditionalTools = additionalTools?.ToList()
         };

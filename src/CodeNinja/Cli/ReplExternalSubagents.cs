@@ -39,38 +39,12 @@ public partial class Repl
 
         var parent = Session;
         var parentStore = _store;
-        var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
-                          ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
+        using var childScope = BeginChild(parent, parentStore, runner, CurrentProfile, _prefixParts, null, [], mode,
+            "agent-runner", new { runner, executable, mode = mode.ToWire(), model, effort }, cancellationToken);
 
-        using var childStore = AllocateChild(parent.SessionId, runner, _prefixParts, spawnCallId);
-        parentStore.AppendChildSpawnedEvent(childStore.SessionId, spawnCallId);
-        var child = new Session.Session(_projectRoot, CurrentProfile, childStore.SessionId, childStore);
-        childStore.AppendModeEvent(mode.ToWire());
-        var diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
-        diagnostics.Write("agent-runner", new { runner, executable, mode = mode.ToWire(), model, effort });
-        var hooks = new HookRunner(_settings, _hookExecutor, diagnostics,
-            new JevAskBrake(_jevDecisions.WithDiagnostics(diagnostics), _sensitiveFiles));
-
-        var jsonLines = JsonLines;
-
-        var toolCount = 0;
-        var outcome = "failed";
-
-        // Identifies this child's count line, which each call rewrites in place on a terminal that can.
-        var countLine = new object();
-        try
+        var child = childScope.Child;
+        return await RunChildScopeAsync(childScope, description, $"runner '{runner}'", runner, async () =>
         {
-            ChildStatus(child.SessionId, $"started: {DisplayText.Safe(description)} (runner '{runner}')");
-            jsonLines?.SubagentStart(child.SessionId, spawnCallId, description, runner);
-
-            void ToolCall()
-            {
-                lock (countLine)
-                {
-                    ChildProgress(child.SessionId, countLine, ToolCalls(Interlocked.Increment(ref toolCount)));
-                }
-            }
-
             ExternalRunRequest Request(string text, string? resumeId)
             {
                 return new ExternalRunRequest(runner, executable, text,
@@ -78,61 +52,47 @@ public partial class Repl
                     string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim(), resumeId);
             }
 
-            child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt)));
-            var result = await ExternalRunner.RunAsync(Request(prompt, null), ToolCall, cancellationToken).ConfigureAwait(false);
-            var continuations = 0;
-            var maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
-            while (true)
+            // Each answer is committed as the child's assistant message before its SubagentStop hooks run.
+            async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
             {
-                if (!result.Succeeded) return "error: child failed: " + OneLineStatus(result.Text);
-                child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, result.Text)));
-                var stopResult = await hooks.RunHooksAsync("SubagentStop", new HookContext(
-                        parent.SessionId, parentStore.FilePath, _projectRoot,
-                        mode.ToPermissionMode(), StopHookActive: continuations > 0,
-                        AgentId: child.SessionId, AgentTranscriptPath: childStore.FilePath, AgentType: type.Name),
-                    cancellationToken).ConfigureAwait(false);
-
-                if (!stopResult.IsBlocked) break;
-                if (continuations >= maxStopContinuations || result.SessionId is null)
-                {
-                    diagnostics.Write("hook", new
-                    {
-                        @event = "SubagentStop",
-                        outcome = result.SessionId is null ? "no_resume_id" : "cap_reached",
-                        reason = result.SessionId is null ? $"The {runner} run reported no session to resume" : "Max stop continuations reached",
-                        continuations, maxStopContinuations
-                    });
-
-                    break;
-                }
-
-                continuations++;
-                var reason = !string.IsNullOrWhiteSpace(stopResult.Reason) ? stopResult.Reason : "SubagentStop hook continuation";
-
-                // The CLI does not read CodeNinja's context blocks, so hook context is plain text after the reason.
-                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
-                    reason += "\n\nAdditional context from a hook:\n" + stopResult.AdditionalContext.Trim();
-
-                child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
-                result = await ExternalRunner.RunAsync(Request(reason, result.SessionId), ToolCall, cancellationToken)
+                var run = await ExternalRunner.RunAsync(Request(text, resumeId), () => CountChildCall(childScope), cancellationToken)
                     .ConfigureAwait(false);
+                if (run.Succeeded) child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
+
+                return run;
             }
 
+            child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt)));
+            var result = await RunAsync(prompt, null).ConfigureAwait(false);
+            result = await RunStopHookLoopAsync(result, childScope.Hooks, childScope.Diagnostics, "SubagentStop",
+                stopHookActive => new HookContext(
+                    parent.SessionId, parentStore.FilePath, _projectRoot,
+                    mode.ToPermissionMode(), StopHookActive: stopHookActive,
+                    AgentId: child.SessionId, AgentTranscriptPath: childScope.Store.FilePath, AgentType: type.Name),
+                current => !current.Succeeded,
+                current => current.SessionId is null
+                    ? ("no_resume_id", $"The {runner} run reported no session to resume")
+                    : null,
+                async (current, stopResult) =>
+                {
+                    var reason = !string.IsNullOrWhiteSpace(stopResult.Reason) ? stopResult.Reason : "SubagentStop hook continuation";
+
+                    // The CLI does not read CodeNinja's context blocks, so hook context is plain text after the reason.
+                    if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                        reason += "\n\nAdditional context from a hook:\n" + stopResult.AdditionalContext.Trim();
+
+                    child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
+
+                    return await RunAsync(reason, current.SessionId).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            if (!result.Succeeded) return "error: child failed: " + DisplayText.OneLine(result.Text);
+
             cancellationToken.ThrowIfCancellationRequested();
-            outcome = "completed";
+            childScope.Outcome = "completed";
 
             return result.Text;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            outcome = "cancelled";
-
-            throw;
-        }
-        finally
-        {
-            ChildStatus(child.SessionId, $"{outcome} ({ToolCalls(Volatile.Read(ref toolCount))})", countLine);
-            jsonLines?.SubagentFinish(child.SessionId, outcome, Volatile.Read(ref toolCount));
-        }
+        }, null, cancellationToken).ConfigureAwait(false);
     }
 }

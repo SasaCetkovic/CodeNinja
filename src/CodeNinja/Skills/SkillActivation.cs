@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Skills;
@@ -16,8 +16,6 @@ public sealed class SkillActivation
 
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
-    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly Func<SkillCatalog> _catalog;
     private readonly Func<int> _maxResultChars;
@@ -61,11 +59,11 @@ public sealed class SkillActivation
             }
 
             if (identityState?.Loaded == true || LoadedIdentities(history).Contains(name))
-                return $"Skill already loaded: {JsonSerializer.Serialize(name, Json)}";
+                return $"Skill already loaded: {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
 
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
 
-            if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, Json)}";
+            if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
             var text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken).ConfigureAwait(false);
             var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
@@ -81,8 +79,8 @@ public sealed class SkillActivation
                 {
                 }
 
-            return SuccessPrefix + JsonSerializer.Serialize(skill.Name, Json) + "\nBase directory: " +
-                   JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), Json) + "\n\n" + body;
+            return SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
+                   JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), JsonText.Relaxed) + "\n\n" + body;
         }
         catch (OperationCanceledException)
         {
@@ -159,28 +157,10 @@ public sealed class SkillActivation
 
     private static string Body(string text)
     {
-        var position = 0;
+        var split = Frontmatter.Split(text);
+        _ = SkillCatalog.HeaderOf(split);
 
-        string? ReadLine()
-        {
-            if (position >= text.Length) return null;
-            var end = text.IndexOf('\n', position);
-            if (end < 0) end = text.Length;
-            var line = text[position..end];
-            position = end < text.Length ? end + 1 : end;
-
-            return line.EndsWith('\r') ? line[..^1] : line;
-        }
-
-        if (ReadLine()?.TrimStart('\uFEFF') != "---") throw new FormatException("missing YAML frontmatter");
-        string? line;
-        while ((line = ReadLine()) is not null && line != "---")
-        {
-        }
-
-        if (line is null) throw new FormatException("missing frontmatter closing delimiter");
-
-        return text[position..];
+        return text[(int)split.BodyStart..];
     }
 
     private static FunctionCallContent? BatchKey(FunctionInvocationContext? context)

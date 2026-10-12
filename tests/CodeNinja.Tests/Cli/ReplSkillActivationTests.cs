@@ -39,9 +39,9 @@ public sealed class ReplSkillActivationTests : IDisposable
         }, Tools: new(MaxResultChars: max), Hooks: hooks);
         return new Repl(Project, settings, settings.Profiles!["test"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: profile => new ChatCompletionsClient(new HttpClient(handler), profile),
-            sessionFolder: Sessions, initialMode: mode, hookExecutor: executor, repoMap: RepoMapSnapshot.Empty,
-            deferRepoMap: defer, repoMapFactory: (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), userHomeOverride: Home);
+            new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
+            SessionFolder = Sessions, InitialMode = mode, HookExecutor = executor, RepoMap = RepoMapSnapshot.Empty,
+            DeferRepoMap = defer, RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home });
     }
 
     private sealed record Call(string Name, object Arguments);

@@ -46,10 +46,10 @@ public sealed class ReplSkillCatalogTests : IDisposable
         settings ??= Settings();
         return new Repl(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
-            clientFactory: factory ?? (profile => new ChatCompletionsClient(new HttpClient(handler), profile)),
-            sessionFolder: Sessions, profileName: "first", initialMode: AgentMode.Edit,
-            repoMap: map ?? RepoMapSnapshot.Empty, deferRepoMap: defer,
-            repoMapFactory: (_, _, _) => Task.FromResult(map ?? RepoMapSnapshot.Empty), userHomeOverride: Home);
+            new ReplOptions { ClientFactory = factory ?? (profile => new ChatCompletionsClient(new HttpClient(handler), profile)),
+            SessionFolder = Sessions, ProfileName = "first", InitialMode = AgentMode.Edit,
+            RepoMap = map ?? RepoMapSnapshot.Empty, DeferRepoMap = defer,
+            RepoMapFactory = (_, _, _) => Task.FromResult(map ?? RepoMapSnapshot.Empty), UserHomeOverride = Home });
     }
 
     private sealed class Handler : HttpMessageHandler

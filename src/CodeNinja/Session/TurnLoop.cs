@@ -128,12 +128,13 @@ public class TurnLoop
             if (leadingUnit != null) _session.CommitUnit(leadingUnit);
 
             // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)
-            var requestMessages = new List<ChatMessage>(1 + _session.Transcript.Count)
+            var transcript = _session.Transcript;
+            var requestMessages = new List<ChatMessage>(1 + transcript.Count)
             {
                 stablePrefix
             };
 
-            requestMessages.AddRange(_session.Transcript);
+            requestMessages.AddRange(transcript);
 
             var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, options, linkedCts.Token);
 
@@ -150,10 +151,13 @@ public class TurnLoop
                     continue;
                 }
 
-                var results = update.Contents?.OfType<FunctionResultContent>().ToList() ?? [];
-                if (update.Role == ChatRole.Tool || results.Count > 0)
+                // Most updates are text tokens: the role is checked first and nothing is materialized.
+                if (update.Role == ChatRole.Tool || HasFunctionResult(update))
                 {
-                    foreach (var frc in results) round.Results[frc.CallId] = frc;
+                    if (update.Contents is { } contents)
+                        foreach (var content in contents)
+                            if (content is FunctionResultContent frc)
+                                round.Results[frc.CallId] = frc;
 
                     // Round boundary: every call of the current assistant message has its result.
                     if (round.AllCallsAnswered)
@@ -205,6 +209,16 @@ public class TurnLoop
         {
             if (_toolInvoker != null) _toolInvoker.PlanWritten -= onPlanWritten;
         }
+    }
+
+    private static bool HasFunctionResult(ChatResponseUpdate update)
+    {
+        if (update.Contents is not { } contents) return false;
+        foreach (var content in contents)
+            if (content is FunctionResultContent)
+                return true;
+
+        return false;
     }
 
     private static bool TryGetDiscardReason(ChatResponseUpdate update, out string reason)

@@ -96,9 +96,9 @@ public sealed class ReplSkillHintTests : IDisposable
             ? new OneShotTerminal(new StringWriter(), new StringWriter())
             : new ConsoleTerminal(new StringReader(input), new StringWriter(), new StringWriter());
         return new Repl(Project, settings, settings.Profiles!["p"], terminal,
-            clientFactory: profile => new ChatCompletionsClient(new HttpClient(handler), profile),
-            sessionFolder: Sessions, profileName: "p", initialMode: mode, hookExecutor: hooks,
-            userHomeOverride: Home, xdgConfigHomeOverride: Xdg, jevClient: jev);
+            new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
+            SessionFolder = Sessions, ProfileName = "p", InitialMode = mode, HookExecutor = hooks,
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev });
     }
 
     private static RecordingJevClient Jev(double choiceConfidence, double fits)

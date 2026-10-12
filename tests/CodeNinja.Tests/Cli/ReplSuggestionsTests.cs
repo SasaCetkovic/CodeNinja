@@ -358,4 +358,60 @@ public sealed class ReplSuggestionsTests : IDisposable
         source.BeginPrompt();
         Assert.Equal([".ignore", "kept.txt"], Items(At(source, "@")));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("a")]
+    [InlineData("src/")]
+    [InlineData("b/c")]
+    public void FileMatches_AreTheFirst200OfTheFullThreeKeyOrder(string query)
+    {
+        // A5: the bounded selection must equal sorting every match and taking the first 200.
+        var random = new Random(7);
+        var segments = new[] { "a", "ab", "b", "bc", "c", "src", "Src", "x y" };
+        var relative = Enumerable.Range(0, 3000)
+            .Select(_ => string.Join('/', Enumerable.Range(0, random.Next(1, 5)).Select(_ => segments[random.Next(segments.Length)]))
+                         + "/f" + random.Next(1000).ToString(CultureInfo.InvariantCulture) + ".cs")
+            .Distinct(StringComparer.Ordinal).ToList();
+        var absolute = relative.Select(r => Path.Combine(Project, r.Replace('/', Path.DirectorySeparatorChar))).ToList();
+        var source = Create(files: _ => Task.FromResult(absolute));
+
+        var expected = relative
+            .Select(path => (Path: path, Hit: ReferenceMatch(path, query)))
+            .Where(m => m.Hit is not null)
+            .OrderByDescending(m => m.Hit!.Value).ThenBy(m => m.Path.Length).ThenBy(m => m.Path, StringComparer.Ordinal)
+            .Take(200)
+            .Select(m => m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)
+            .ToArray();
+
+        Assert.True(expected.Length > 0);
+        Assert.Equal(expected, Items(At(source, "@" + query)));
+    }
+
+    /// <summary>The documented match rule, independently: a substring (segment start or not), else segment-start pieces.</summary>
+    private static bool? ReferenceMatch(string path, string query)
+    {
+        var at = path.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        if (at >= 0)
+        {
+            for (; at >= 0; at = query.Length == 0 || at + 1 > path.Length ? -1 : path.IndexOf(query, at + 1, StringComparison.OrdinalIgnoreCase))
+                if (at == 0 || path[at - 1] == '/')
+                    return true;
+
+            return false;
+        }
+
+        var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (pieces.Length < 2) return null;
+        var from = 0;
+        foreach (var piece in pieces)
+        {
+            var found = path.IndexOf(piece, from, StringComparison.OrdinalIgnoreCase);
+            while (found >= 0 && found != 0 && path[found - 1] != '/') found = path.IndexOf(piece, found + 1, StringComparison.OrdinalIgnoreCase);
+            if (found < 0) return null;
+            from = found + piece.Length;
+        }
+
+        return true;
+    }
 }

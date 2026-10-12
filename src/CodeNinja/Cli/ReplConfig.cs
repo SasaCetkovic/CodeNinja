@@ -32,7 +32,7 @@ public partial class Repl
     /// </returns>
     internal static bool TryParseConfigArguments(string input, out ConfigArguments arguments)
     {
-        var words = Regex.Matches(input, @"\S+").Skip(1).ToArray();
+        var words = NonSpaceRun().Matches(input).Skip(1).ToArray();
 
         static bool IsFlag(Match word)
         {
@@ -178,4 +178,7 @@ public partial class Repl
 
     /// <summary>The words after the command word: the key, the value text as typed, the target file and <c>--unset</c>.</summary>
     internal readonly record struct ConfigArguments(string? Key, string? Value, SettingsLayer Target, bool Unset);
+
+    [GeneratedRegex(@"\S+")]
+    private static partial Regex NonSpaceRun();
 }

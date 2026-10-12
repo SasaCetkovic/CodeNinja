@@ -64,12 +64,8 @@ public sealed record HookAgentIdentity(
 /// <summary>
 ///     Helper utilities for hook context and formatting.
 /// </summary>
-public static class HookModels
+public static partial class HookModels
 {
-    private static readonly Regex ContextTagPattern = new(
-        "<(/?)(cn-context)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     /// <summary>
     ///     Formats hook additional context into a &lt;cn-context kind="hook"&gt; block.
     ///     One trailing newline of the content is dropped so no blank line precedes the closing tag.
@@ -100,8 +96,11 @@ public static class HookModels
     {
         ArgumentNullException.ThrowIfNull(content);
 
-        return ContextTagPattern.Replace(content, m => "<\\" + m.Groups[1].Value + m.Groups[2].Value);
+        return ContextTagPattern().Replace(content, m => "<\\" + m.Groups[1].Value + m.Groups[2].Value);
     }
+
+    [GeneratedRegex("<(/?)(cn-context)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ContextTagPattern();
 }
 
 /// <summary>
@@ -148,6 +147,13 @@ public record HookStdinPayload(
 );
 
 /// <summary>
+///     Source-generated serialization metadata for <see cref="HookStdinPayload" />. Its <c>object?</c> members hold
+///     runtime types (JSON elements and nodes, strings) that a reflection resolver combined with this context handles.
+/// </summary>
+[JsonSerializable(typeof(HookStdinPayload))]
+internal sealed partial class HookJsonContext : JsonSerializerContext;
+
+/// <summary>
 ///     Raw output from executing a hook subprocess.
 /// </summary>
 public record HookProcessOutput(
@@ -175,7 +181,26 @@ public record HookResult(
     TimeSpan Duration,
     string? Stderr,
     string? Stdout
-);
+)
+{
+    /// <summary>
+    ///     A non-blocking error with <paramref name="reason" />: outcome <c>timeout</c> when <paramref name="output" /> timed
+    ///     out, else <c>error</c>, with no decision, context or input change.
+    /// </summary>
+    public static HookResult Failed(string command, HookProcessOutput output, string? reason)
+    {
+        return new HookResult(command, output.ExitCode, null, reason, null, null, true, output.TimedOut,
+            output.TimedOut ? "timeout" : "error", output.Duration, output.Stderr, output.Stdout);
+    }
+
+    /// <summary>A run that completed and was read: a decision, context or input change, under <paramref name="outcome" />.</summary>
+    public static HookResult Completed(string command, HookProcessOutput output, string outcome, HookDecision? decision = null,
+        string? reason = null, string? additionalContext = null, JsonElement? updatedInput = null)
+    {
+        return new HookResult(command, output.ExitCode, decision, reason, additionalContext, updatedInput, false, false,
+            outcome, output.Duration, output.Stderr, output.Stdout);
+    }
+}
 
 /// <summary>
 ///     Merged decision and context across parallel matching hooks for an event.

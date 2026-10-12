@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 
@@ -31,8 +30,6 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     private const string EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
 
     public static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high"];
-
-    private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
     {
@@ -139,7 +136,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     /// </summary>
     private static string BuildState(ChildRouteRequest request, int budgetBytes)
     {
-        var task = WhitespaceRun.Replace(request.Prompt ?? string.Empty, " ").Trim();
+        var task = JevText.Collapse(request.Prompt);
 
         string Serialize(string t)
         {
@@ -148,7 +145,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
         bool Fits(string state)
         {
-            return Encoding.UTF8.GetByteCount(state) <= budgetBytes;
+            return JevText.FitsUtf8(state, budgetBytes);
         }
 
         var full = Serialize(task);

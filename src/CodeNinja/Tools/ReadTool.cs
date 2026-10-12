@@ -39,13 +39,9 @@ public static class ReadTool
 
     public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if (!Path.IsPathFullyQualified(filePath)) return "error: file_path must be an absolute path";
-
-        if (Directory.Exists(filePath)) return $"error: {filePath} is a directory";
-
-        if (!File.Exists(filePath)) return $"error: file not found: {filePath}";
+        if ((error ?? ToolArgs.ExistingFileError(filePath)) is { } failure) return failure;
 
         var offset = Math.Max(1, ToolArgs.GetInt(args, "offset") ?? 1);
         var limit = ToolArgs.GetInt(args, "limit") ?? DefaultLimit;

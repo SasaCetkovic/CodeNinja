@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -14,11 +14,6 @@ namespace CodeNinja.Tools;
 /// </summary>
 internal static class ShellProcess
 {
-    /// <summary>
-    ///     In-memory capture limit; further output is still drained (so the process never blocks) but discarded.
-    /// </summary>
-    private const int MaxCapturedChars = 1_000_000;
-
     private const string CappedMarker = "[output capped: further output discarded]";
 
     /// <summary>
@@ -40,13 +35,6 @@ internal static class ShellProcess
                                    "additionalProperties": false
                                  }
                                  """;
-
-    /// <summary>
-    ///     How long to keep reading output after the shell exits; a backgrounded grandchild may hold the pipe open forever.
-    /// </summary>
-    private static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(1);
-
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     /// <summary>
     ///     The description's timeout sentences for a tool capped at <paramref name="capSeconds" />.
@@ -72,8 +60,8 @@ internal static class ShellProcess
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            StandardOutputEncoding = Utf8NoBom,
-            StandardErrorEncoding = Utf8NoBom
+            StandardOutputEncoding = ProcessRunner.Utf8NoBom,
+            StandardErrorEncoding = ProcessRunner.Utf8NoBom
         };
     }
 
@@ -91,106 +79,30 @@ internal static class ShellProcess
 
         if (effectiveMs <= 0) return "error: timeout must be greater than 0";
 
-        using var process = new Process { StartInfo = startInfo };
-        process.Start();
-        process.StandardInput.Close();
+        // Stdout and stderr together, capped at ProcessRunner.DefaultMaxCapturedChars; the rest is drained and discarded.
+        var run = await ProcessRunner.RunAsync(startInfo,
+            new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true), cancellationToken).ConfigureAwait(false);
 
-        var output = new Capture();
-        var readers = Task.WhenAll(
-            PumpAsync(process.StandardOutput, output),
-            PumpAsync(process.StandardError, output));
+        var text = run.StdoutCapped
+            ? run.StandardOutput.Length == 0 || run.StandardOutput.EndsWith('\n')
+                ? run.StandardOutput + CappedMarker
+                : run.StandardOutput + "\n" + CappedMarker
+            : run.StandardOutput;
 
-        // Kill synchronously inside Cancel() so the tree is gone before the invoker reports "error: cancelled".
-        using var cancelRegistration = cancellationToken.Register(() => KillTree(process));
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(effectiveMs));
-
-        try
+        if (run.TimedOut)
         {
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            KillTree(process);
-            await DrainAsync(readers).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var partial = Snapshot(output);
             var seconds = (effectiveMs / 1000.0).ToString(CultureInfo.InvariantCulture);
 
-            return partial.Length == 0
+            return text.Length == 0
                 ? $"error: timed out after {seconds}s"
-                : $"error: timed out after {seconds}s\n{partial}";
+                : $"error: timed out after {seconds}s\n{text}";
         }
 
-        await DrainAsync(readers).ConfigureAwait(false);
-
-        var text = Snapshot(output);
-        var exit = $"exit code: {process.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+        var exit = $"exit code: {run.ExitCode!.Value.ToString(CultureInfo.InvariantCulture)}";
 
         if (text.Length == 0) return exit;
 
         return text.EndsWith('\n') ? text + exit : text + "\n" + exit;
-    }
-
-    private static async Task PumpAsync(StreamReader reader, Capture output)
-    {
-        var buffer = new char[4096];
-        int read;
-        while ((read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
-            lock (output)
-            {
-                var room = MaxCapturedChars - output.Text.Length;
-                output.Text.Append(buffer, 0, Math.Min(read, Math.Max(room, 0)));
-                if (read > room) output.Capped = true;
-            }
-    }
-
-    /// <summary>
-    ///     Waits for the output readers at most <see cref="ReaderGrace" />; readers still running are abandoned.
-    /// </summary>
-    private static async Task DrainAsync(Task readers)
-    {
-        try
-        {
-            await readers.WaitAsync(ReaderGrace).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            _ = readers.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-        }
-        catch (Exception)
-        {
-            // A reader failing (e.g. the stream closed under it) only loses output it could not read.
-        }
-    }
-
-    /// <summary>
-    ///     The captured text, followed by <see cref="CappedMarker" /> on its own line when output was discarded.
-    /// </summary>
-    private static string Snapshot(Capture output)
-    {
-        lock (output)
-        {
-            var text = output.Text.ToString();
-
-            if (!output.Capped) return text;
-
-            return text.Length == 0 || text.EndsWith('\n') ? text + CappedMarker : text + "\n" + CappedMarker;
-        }
-    }
-
-    private static void KillTree(Process process)
-    {
-        try
-        {
-            process.Kill(true);
-        }
-        catch (Exception)
-        {
-            // Already exited (or exiting): nothing left to kill.
-        }
     }
 
     private static double? GetDouble(AIFunctionArguments args, string name)
@@ -209,12 +121,5 @@ internal static class ShellProcess
             string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var ps) => ps,
             _ => null
         };
-    }
-
-    private sealed class Capture
-    {
-        public StringBuilder Text { get; } = new();
-
-        public bool Capped { get; set; }
     }
 }

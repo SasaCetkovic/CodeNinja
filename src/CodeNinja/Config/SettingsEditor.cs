@@ -1,5 +1,3 @@
-using System.Security;
-using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -59,7 +57,9 @@ public sealed class SettingsEditException(string message) : Exception(message);
 public sealed partial class SettingsEditor
 {
     private const string None = "(none)";
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    // The settings as the serializer's defaults write them, from the source-generated metadata.
+    private static readonly JsonSerializerOptions MergedOptions = new() { TypeInfoResolver = SettingsJsonContext.Resolver };
 
     // Hand-edited files stay readable: characters such as '<', '&' and non-ASCII letters are written as they are.
     private static readonly JsonSerializerOptions WriteOptions = new()
@@ -68,8 +68,6 @@ public sealed partial class SettingsEditor
         IndentSize = 2,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
-
-    private static readonly JsonSerializerOptions CompactOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly string _projectRoot;
     private readonly string? _userHomeOverride;
@@ -245,14 +243,14 @@ public sealed partial class SettingsEditor
         if (File.Exists(path))
             try
             {
-                SettingsLoader.LoadAndValidateSettingsFile(path);
-                current = File.ReadAllText(path);
+                // One read: the change applies to exactly the text that was validated (A13).
+                current = SettingsLoader.LoadSettingsFile(path).Text;
             }
             catch (SettingsValidationException ex)
             {
                 throw new SettingsEditException($"cannot {verb} {subject}: {ex.Message}");
             }
-            catch (Exception ex) when (IsFileSystemFailure(ex))
+            catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
             {
                 throw new SettingsEditException(
                     $"cannot {verb} {subject}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
@@ -351,20 +349,14 @@ public sealed partial class SettingsEditor
         var target = ResolveLink(path);
         var directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
         var createdDirectory = !Directory.Exists(directory);
-        var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+        var temp = AtomicFile.TempPathBeside(target);
         var published = false;
         try
         {
             Directory.CreateDirectory(directory);
 
             // Owner-only until it takes the target's mode: the file may hold literal apiKey values.
-            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var stream = new FileStream(temp, options))
-            {
-                stream.Write(Utf8NoBom.GetBytes(text));
-                stream.Flush(true);
-            }
+            AtomicFile.WriteNew(temp, AtomicFile.Utf8NoBom.GetBytes(text), true);
 
             Settings written;
             try
@@ -378,11 +370,10 @@ public sealed partial class SettingsEditor
 
             check?.Invoke(written);
 
-            if (!OperatingSystem.IsWindows() && File.Exists(target)) File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
-            File.Move(temp, target, true);
+            AtomicFile.Replace(temp, target);
             published = true;
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             throw new SettingsEditException(
                 $"cannot {verb} {subject}: cannot write '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
@@ -391,20 +382,14 @@ public sealed partial class SettingsEditor
         {
             if (!published)
             {
-                try
-                {
-                    File.Delete(temp);
-                }
-                catch (Exception ex) when (IsFileSystemFailure(ex))
-                {
-                }
+                AtomicFile.TryDelete(temp);
 
                 if (createdDirectory)
                     try
                     {
                         Directory.Delete(directory);
                     }
-                    catch (Exception ex) when (IsFileSystemFailure(ex))
+                    catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
                     {
                     }
             }
@@ -417,7 +402,7 @@ public sealed partial class SettingsEditor
         {
             return File.ResolveLinkTarget(path, true)?.FullName ?? path;
         }
-        catch (Exception ex) when (IsFileSystemFailure(ex))
+        catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
             return path;
         }
@@ -473,15 +458,14 @@ public sealed partial class SettingsEditor
             if (!File.Exists(path)) continue;
             try
             {
-                var settings = SettingsLoader.LoadAndValidateSettingsFile(path);
-                using var document = JsonDocument.Parse(File.ReadAllText(path));
-                layers.Add(new Layer(kind, path, settings, document.RootElement.Clone()));
+                var file = SettingsLoader.LoadSettingsFile(path);
+                layers.Add(new Layer(kind, path, file.Settings, file.Raw));
             }
             catch (SettingsValidationException ex)
             {
                 throw new SettingsEditException(ex.Message);
             }
-            catch (Exception ex) when (IsFileSystemFailure(ex) || ex is JsonException)
+            catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex) || ex is JsonException)
             {
                 throw new SettingsEditException($"cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
             }
@@ -510,7 +494,7 @@ public sealed partial class SettingsEditor
     /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
-        return JsonSerializer.SerializeToElement(settings with { Profiles = null });
+        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, MergedOptions);
     }
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
@@ -561,22 +545,16 @@ public sealed partial class SettingsEditor
 
     private static string Text(JsonElement value)
     {
-        return JsonSerializer.Serialize(value, CompactOptions);
+        return JsonSerializer.Serialize(value, JsonText.Relaxed);
     }
 
     private static string Text(JsonNode value)
     {
-        return value.ToJsonString(CompactOptions);
-    }
-
-    private static bool IsFileSystemFailure(Exception ex)
-    {
-        return ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
+        return value.ToJsonString(JsonText.Relaxed);
     }
 
     private static IReadOnlyList<SettingsKey> BuildCatalog()
     {
-        var tools = new ToolSettings();
         var hooks = new HookSettings();
         var jev = new JevSettings();
         var search = new SearchSettings();
@@ -585,9 +563,9 @@ public sealed partial class SettingsEditor
         {
             new("defaultProfile", false, None),
             new("providers.maxRepairs", false, Json(ProvidersSettings.DefaultMaxRepairs)),
-            new("tools.maxResultChars", false, Json(tools.MaxResultChars)),
-            new("tools.maxIterations", false, Json(tools.MaxIterations)),
-            new("tools.timeoutSeconds", false, Json(tools.TimeoutSeconds)),
+            new("tools.maxResultChars", false, Json(ToolSettings.DefaultMaxResultChars)),
+            new("tools.maxIterations", false, Json(ToolSettings.DefaultMaxIterations)),
+            new("tools.timeoutSeconds", false, Json(ToolSettings.DefaultTimeoutSeconds)),
             new("tools.shell", false, Json(Shells.PlatformDefault(OperatingSystem.IsWindows()))),
             new("tools.bash.timeout", false, Json(BashToolSettings.DefaultTimeoutSeconds)),
             new("tools.bash.readOnlyPrefixes", false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
@@ -628,7 +606,7 @@ public sealed partial class SettingsEditor
 
     private static string Json<T>(T value)
     {
-        return JsonSerializer.Serialize(value, CompactOptions);
+        return JsonSerializer.Serialize(value, JsonText.Relaxed);
     }
 
     private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);

@@ -1,7 +1,4 @@
 using System.Net.Http.Headers;
-using System.Net.ServerSentEvents;
-using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
@@ -15,7 +12,7 @@ namespace CodeNinja.Providers;
 ///     Streams request the final usage chunk and surface it as one trailing <see cref="UsageContent" /> (AD-5); the
 ///     <c>streamUsage: false</c> extras flag turns that off. Non-success responses throw with the status and body excerpt.
 /// </summary>
-public class ChatCompletionsClient : IChatClient
+public class ChatCompletionsClient : ProtocolChatClient
 {
     /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
     public const string StreamUsageExtra = "streamUsage";
@@ -25,12 +22,6 @@ public class ChatCompletionsClient : IChatClient
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    private readonly bool _disposeHttpClient;
-
-    private readonly HttpClient _httpClient;
-    private readonly TimeSpan _initialBackoff;
-    private readonly int _maxRetries;
-    private readonly string _originProvider;
     private readonly Profile _profile;
 
     public ChatCompletionsClient(
@@ -41,17 +32,9 @@ public class ChatCompletionsClient : IChatClient
         TimeSpan? initialBackoff = null,
         ISet<string>? sessionCallIds = null,
         bool disposeHttpClient = false)
+        : base(httpClient, profile, provider, maxRetries, initialBackoff, sessionCallIds, disposeHttpClient)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _profile = profile ?? throw new ArgumentNullException(nameof(profile));
-        Provider = ProtocolClientSupport.ResolveProvider(profile, provider);
-        _originProvider = ProtocolClientSupport.ResolveOriginProvider(profile, Provider);
-        ModelId = profile.ModelId ?? "default";
-        Protocol = ProtocolClientSupport.ProtocolOf(profile);
-        _maxRetries = maxRetries >= 0 ? maxRetries : 3;
-        _initialBackoff = initialBackoff ?? TimeSpan.FromMilliseconds(50);
-        SessionCallIds = sessionCallIds ?? new HashSet<string>(StringComparer.Ordinal);
-        _disposeHttpClient = disposeHttpClient;
+        _profile = profile;
 
         Uri? endpointUri = null;
         if (!string.IsNullOrWhiteSpace(profile.Provider?.Endpoint)) Uri.TryCreate(profile.Provider.Endpoint, UriKind.Absolute, out endpointUri);
@@ -59,350 +42,18 @@ public class ChatCompletionsClient : IChatClient
         Metadata = new ChatClientMetadata(Provider, endpointUri, ModelId);
     }
 
-    public ChatClientMetadata Metadata { get; }
-    public string Provider { get; }
-
-    public string ModelId { get; }
-
-    public string Protocol { get; }
-
-    public ISet<string> SessionCallIds { get; }
-
-    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation]
-        CancellationToken cancellationToken = default)
+    private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
+        string effectiveModelId, string origin)
     {
-        ArgumentNullException.ThrowIfNull(chatMessages);
-
-        var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = $"{_originProvider}|{effectiveModelId}|{Protocol}";
-
-        HttpResponseMessage? response = null;
-        var attempt = 0;
-        var attemptMessageId = $"msg_{Guid.NewGuid():N}";
-
-        while (true)
-        {
-            attempt++;
-            attemptMessageId = $"msg_{Guid.NewGuid():N}";
-
-            using var request = CreateHttpRequestMessage(chatMessages, options, effectiveModelId, true);
-
-            HttpResponseMessage res;
-            try
-            {
-                res = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            }
-            catch (HttpRequestException) when (attempt <= _maxRetries)
-            {
-                await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt), cancellationToken).ConfigureAwait(false);
-
-                continue;
-            }
-
-            if (ProtocolClientSupport.IsTransientStatusCode(res.StatusCode))
-            {
-                if (attempt <= _maxRetries)
-                {
-                    var retryAfter = res.Headers.RetryAfter;
-                    res.Dispose();
-                    await Task.Delay(ProtocolClientSupport.GetBackoff(_initialBackoff, attempt, retryAfter), cancellationToken).ConfigureAwait(false);
-
-                    continue;
-                }
-
-                // Retries exhausted.
-                await ProtocolClientSupport.ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
-            }
-
-            if (!res.IsSuccessStatusCode) await ProtocolClientSupport.ThrowForStatusAsync(res, cancellationToken).ConfigureAwait(false);
-
-            response = res;
-
-            break;
-        }
-
-        using (response)
-        await using (var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var parser = SseParser.Create(stream);
-            var sseEventReceived = false;
-            var terminalSignalReceived = false;
-            var toolAccumulator = new ToolCallAccumulator();
-            UsageDetails? usage = null;
-
-            var enumerator = parser.EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-            try
-            {
-                while (true)
-                {
-                    bool moveNext;
-                    try
-                    {
-                        moveNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (sseEventReceived && ex is not OperationCanceledException)
-                    {
-                        if (terminalSignalReceived) break;
-
-                        throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
-                    }
-
-                    if (!moveNext) break;
-
-                    var item = enumerator.Current;
-                    sseEventReceived = true;
-
-                    var data = item.Data;
-
-                    if (string.Equals(item.EventType, "error", StringComparison.OrdinalIgnoreCase)) throw new TurnFailureException($"SSE stream error event received: {data}");
-
-                    if (string.IsNullOrWhiteSpace(data)) continue;
-
-                    if (string.Equals(data.Trim(), "[DONE]", StringComparison.Ordinal))
-                    {
-                        terminalSignalReceived = true;
-
-                        break;
-                    }
-
-                    JsonDocument doc;
-                    try
-                    {
-                        doc = JsonDocument.Parse(data);
-                    }
-                    catch (JsonException ex)
-                    {
-                        if (terminalSignalReceived) continue;
-
-                        throw new TurnFailureException($"SSE stream carried a malformed JSON chunk: {ex.Message}", ex);
-                    }
-
-                    using (doc)
-                    {
-                        var root = doc.RootElement;
-
-                        if (root.TryGetProperty("error", out var errorProp)) throw new TurnFailureException($"SSE server returned error: {errorProp}");
-
-                        // Token usage arrives on a chunk of its own (empty choices) with stream_options.include_usage.
-                        if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object) usage = ParseUsage(usageProp);
-
-                        if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) continue;
-
-                        var choice = choices[0];
-                        ChatFinishReason? chunkFinishReason = null;
-                        if (choice.TryGetProperty("finish_reason", out var frProp) && frProp.ValueKind == JsonValueKind.String) chunkFinishReason = ParseFinishReason(frProp.GetString());
-
-                        if (chunkFinishReason != null) terminalSignalReceived = true;
-
-                        if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
-                        {
-                            if (chunkFinishReason != null)
-                                yield return new ChatResponseUpdate
-                                {
-                                    Role = ChatRole.Assistant,
-                                    MessageId = attemptMessageId,
-                                    ModelId = effectiveModelId,
-                                    FinishReason = chunkFinishReason,
-                                    AdditionalProperties = new AdditionalPropertiesDictionary
-                                    {
-                                        ["cn.origin"] = origin
-                                    }
-                                };
-
-                            continue;
-                        }
-
-                        if (chunkFinishReason == null && delta.TryGetProperty("finish_reason", out var dfrProp) && dfrProp.ValueKind == JsonValueKind.String)
-                        {
-                            chunkFinishReason = ParseFinishReason(dfrProp.GetString());
-                            if (chunkFinishReason != null) terminalSignalReceived = true;
-                        }
-
-                        // Check for reasoning_content (or reasoning)
-                        string? reasoningDelta = null;
-                        if (delta.TryGetProperty("reasoning_content", out var rcProp) && rcProp.ValueKind == JsonValueKind.String)
-                            reasoningDelta = rcProp.GetString();
-                        else if (delta.TryGetProperty("reasoning", out var rProp) && rProp.ValueKind == JsonValueKind.String) reasoningDelta = rProp.GetString();
-
-                        // Check for content
-                        string? contentDelta = null;
-                        if (delta.TryGetProperty("content", out var cProp) && cProp.ValueKind == JsonValueKind.String) contentDelta = cProp.GetString();
-
-                        // Accumulate tool calls in memory (never emit partial tool calls during active streaming)
-                        if (delta.TryGetProperty("tool_calls", out var tcProp) && tcProp.ValueKind == JsonValueKind.Array)
-                            foreach (var tcElem in tcProp.EnumerateArray())
-                                try
-                                {
-                                    toolAccumulator.AddDelta(tcElem);
-                                }
-                                catch (InvalidDataException ex)
-                                {
-                                    throw new TurnFailureException($"SSE stream carried an invalid tool call delta: {ex.Message}", ex);
-                                }
-
-                        var updateContents = new List<AIContent>();
-                        if (!string.IsNullOrEmpty(reasoningDelta)) updateContents.Add(new TextReasoningContent(reasoningDelta));
-                        if (!string.IsNullOrEmpty(contentDelta)) updateContents.Add(new TextContent(contentDelta));
-
-                        if (updateContents.Count > 0 || chunkFinishReason != null)
-                            yield return new ChatResponseUpdate
-                            {
-                                Contents = updateContents,
-                                Role = ChatRole.Assistant,
-                                MessageId = attemptMessageId,
-                                ModelId = effectiveModelId,
-                                FinishReason = chunkFinishReason,
-                                AdditionalProperties = new AdditionalPropertiesDictionary
-                                {
-                                    ["cn.origin"] = origin
-                                }
-                            };
-                    }
-                }
-            }
-            finally
-            {
-                await enumerator.DisposeAsync().ConfigureAwait(false);
-            }
-
-            // A clean EOF without [DONE] or a finish_reason means the response was truncated; never commit it as success.
-            if (!terminalSignalReceived) throw new TurnFailureException("SSE stream ended without a terminal signal ([DONE] or finish_reason).");
-
-            // Emit tool calls only at the end of the stream as complete FunctionCallContent items (R3)
-            if (toolAccumulator.HasCalls)
-            {
-                var completedCalls = toolAccumulator.GetFunctionCalls(SessionCallIds);
-
-                if (completedCalls.Count > 0)
-                    yield return new ChatResponseUpdate
-                    {
-                        Contents = completedCalls.Cast<AIContent>().ToList(),
-                        Role = ChatRole.Assistant,
-                        MessageId = attemptMessageId,
-                        ModelId = effectiveModelId,
-                        AdditionalProperties = new AdditionalPropertiesDictionary
-                        {
-                            ["cn.origin"] = origin
-                        }
-                    };
-            }
-
-            // Token usage last, as MEAI UsageContent; nothing above this client sees the wire field names.
-            if (usage != null)
-                yield return new ChatResponseUpdate
-                {
-                    Contents = [new UsageContent(usage)],
-                    Role = ChatRole.Assistant,
-                    MessageId = attemptMessageId,
-                    ModelId = effectiveModelId,
-                    AdditionalProperties = new AdditionalPropertiesDictionary
-                    {
-                        ["cn.origin"] = origin
-                    }
-                };
-        }
+        return JsonSerializer.SerializeToUtf8Bytes(BuildRequestPayload(chatMessages, options, effectiveModelId, true), JsonOptions);
     }
 
-    public async Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        CancellationToken cancellationToken = default)
+    private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(chatMessages);
-
-        var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in GetStreamingResponseAsync(chatMessages, options, cancellationToken).ConfigureAwait(false)) updates.Add(update);
-
-        var allContents = new List<AIContent>();
-        var reasoningBuilder = new StringBuilder();
-        var textBuilder = new StringBuilder();
-        var toolCalls = new List<FunctionCallContent>();
-
-        string? messageId = null;
-        var effectiveModelId = options?.ModelId ?? ModelId;
-        var origin = $"{_originProvider}|{effectiveModelId}|{Protocol}";
-        ChatFinishReason? finishReason = null;
-        UsageDetails? usage = null;
-
-        foreach (var update in updates)
-        {
-            if (update.Contents != null)
-                foreach (var content in update.Contents)
-                    if (content is UsageContent uc)
-
-                        // Usage belongs to the response, never to the assistant message (one per stream).
-                        usage = uc.Details;
-                    else if (content is TextReasoningContent rc && !string.IsNullOrEmpty(rc.Text))
-                        reasoningBuilder.Append(rc.Text);
-                    else if (content is TextContent tc && !string.IsNullOrEmpty(tc.Text))
-                        textBuilder.Append(tc.Text);
-                    else if (content is FunctionCallContent fcc)
-                        toolCalls.Add(fcc);
-                    else if (content != null) allContents.Add(content);
-
-            if (update.MessageId != null) messageId = update.MessageId;
-            if (update.ModelId != null) effectiveModelId = update.ModelId;
-            if (update.FinishReason != null) finishReason = update.FinishReason;
-        }
-
-        if (reasoningBuilder.Length > 0) allContents.Add(new TextReasoningContent(reasoningBuilder.ToString()));
-        if (textBuilder.Length > 0) allContents.Add(new TextContent(textBuilder.ToString()));
-        allContents.AddRange(toolCalls);
-
-        var assistantMessage = new ChatMessage(ChatRole.Assistant, allContents)
-        {
-            MessageId = messageId,
-            AdditionalProperties = new AdditionalPropertiesDictionary
-            {
-                ["cn.origin"] = origin
-            }
-        };
-
-        var response = new ChatResponse(assistantMessage)
-        {
-            ModelId = effectiveModelId,
-            FinishReason = finishReason,
-            Usage = usage,
-            AdditionalProperties = new AdditionalPropertiesDictionary
-            {
-                ["cn.origin"] = origin
-            }
-        };
-
-        return response;
-    }
-
-    public object? GetService(Type serviceType, object? serviceKey = null)
-    {
-        if (serviceType == typeof(ChatCompletionsClient) || serviceType == typeof(IChatClient)) return this;
-
-        if (serviceType == typeof(ChatClientMetadata)) return Metadata;
-
-        if (serviceType == typeof(HttpClient)) return _httpClient;
-
-        return null;
-    }
-
-    public void Dispose()
-    {
-        if (_disposeHttpClient) _httpClient.Dispose();
-        GC.SuppressFinalize(this);
-    }
-
-    private HttpRequestMessage CreateHttpRequestMessage(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options,
-        string effectiveModelId,
-        bool isStreaming)
-    {
-        var requestUri = GetRequestUri();
-        var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
+        var request = new HttpRequestMessage(HttpMethod.Post, GetRequestUri());
 
         // Accept header for streaming
-        if (isStreaming) request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
         // Authorization header
         var apiKey = _profile.ApiKey ?? _profile.Provider?.ApiKey;
@@ -411,12 +62,15 @@ public class ChatCompletionsClient : IChatClient
         // Header extras (session-affinity, x-*, header:*)
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile);
 
-        // Request JSON payload
-        var payload = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming);
-        var jsonBody = JsonSerializer.Serialize(payload, JsonOptions);
-        request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+        request.Content = ProtocolClientSupport.JsonContent(body);
 
-        return request;
+        // Provider error texts are quoted as they are: this protocol never cut the key out of them.
+        return ValueTask.FromResult(new PreparedRequest(request, null));
+    }
+
+    private protected override ProtocolStreamState CreateStreamState(string? secret)
+    {
+        return new StreamState();
     }
 
     private Dictionary<string, object?> BuildRequestPayload(
@@ -675,7 +329,7 @@ public class ChatCompletionsClient : IChatClient
             return false;
         }
 
-        var currentOrigin = $"{_originProvider}|{targetModelId}|{Protocol}";
+        var currentOrigin = $"{OriginProvider}|{targetModelId}|{Protocol}";
 
         return !string.Equals(originStr, currentOrigin, StringComparison.OrdinalIgnoreCase);
     }
@@ -692,9 +346,9 @@ public class ChatCompletionsClient : IChatClient
             return new Uri(trimmed + "/chat/completions", UriKind.RelativeOrAbsolute);
         }
 
-        if (_httpClient.BaseAddress != null)
+        if (HttpClient.BaseAddress != null)
         {
-            var baseUriStr = _httpClient.BaseAddress.AbsoluteUri.TrimEnd('/');
+            var baseUriStr = HttpClient.BaseAddress.AbsoluteUri.TrimEnd('/');
 
             if (baseUriStr.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return new Uri(baseUriStr, UriKind.Absolute);
 
@@ -812,5 +466,96 @@ public class ChatCompletionsClient : IChatClient
         result = 0;
 
         return false;
+    }
+
+    /// <summary>
+    ///     Reads chat-completions chunks: reasoning and text deltas stream as they arrive, together with a chunk's finish
+    ///     reason; tool-call deltas accumulate; usage arrives on a chunk of its own. A <c>finish_reason</c> or
+    ///     <c>[DONE]</c> is the terminal signal, and only <c>[DONE]</c> ends the read, so a usage chunk after the finish
+    ///     reason is still read; after the terminal signal a malformed chunk or a broken connection ends the stream
+    ///     quietly.
+    /// </summary>
+    private sealed class StreamState() : ProtocolStreamState(null)
+    {
+        public override string UnterminatedMessage => "SSE stream ended without a terminal signal ([DONE] or finish_reason).";
+
+        public override StreamStep Handle(SseEvent item)
+        {
+            if (string.Equals(item.EventType, "error", StringComparison.OrdinalIgnoreCase))
+                throw new TurnFailureException($"SSE stream error event received: {item.Text}");
+
+            if (item.IsBlank) return StreamStep.None;
+
+            if (item.IsDone)
+            {
+                Terminal = true;
+
+                return new StreamStep(null, null, true);
+            }
+
+            JsonDocument doc;
+            try
+            {
+                doc = item.Json();
+            }
+            catch (JsonException ex)
+            {
+                if (Terminal) return StreamStep.None;
+
+                throw new TurnFailureException($"SSE stream carried a malformed JSON chunk: {ex.Message}", ex);
+            }
+
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("error", out var errorProp)) throw new TurnFailureException($"SSE server returned error: {errorProp}");
+
+            // Token usage arrives on a chunk of its own (empty choices) with stream_options.include_usage.
+            if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object) Usage = ParseUsage(usageProp);
+
+            if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+                return StreamStep.None;
+
+            var choice = choices[0];
+            ChatFinishReason? chunkFinishReason = null;
+            if (choice.TryGetProperty("finish_reason", out var frProp) && frProp.ValueKind == JsonValueKind.String) chunkFinishReason = ParseFinishReason(frProp.GetString());
+
+            if (chunkFinishReason != null) Terminal = true;
+
+            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object) return new StreamStep(null, chunkFinishReason);
+
+            if (chunkFinishReason == null && delta.TryGetProperty("finish_reason", out var dfrProp) && dfrProp.ValueKind == JsonValueKind.String)
+            {
+                chunkFinishReason = ParseFinishReason(dfrProp.GetString());
+                if (chunkFinishReason != null) Terminal = true;
+            }
+
+            // Check for reasoning_content (or reasoning)
+            string? reasoningDelta = null;
+            if (delta.TryGetProperty("reasoning_content", out var rcProp) && rcProp.ValueKind == JsonValueKind.String)
+                reasoningDelta = rcProp.GetString();
+            else if (delta.TryGetProperty("reasoning", out var rProp) && rProp.ValueKind == JsonValueKind.String) reasoningDelta = rProp.GetString();
+
+            // Check for content
+            string? contentDelta = null;
+            if (delta.TryGetProperty("content", out var cProp) && cProp.ValueKind == JsonValueKind.String) contentDelta = cProp.GetString();
+
+            // Accumulate tool calls in memory (never emit partial tool calls during active streaming)
+            if (delta.TryGetProperty("tool_calls", out var tcProp) && tcProp.ValueKind == JsonValueKind.Array)
+                foreach (var tcElem in tcProp.EnumerateArray())
+                    try
+                    {
+                        Calls.AddDelta(tcElem);
+                    }
+                    catch (InvalidDataException ex)
+                    {
+                        throw new TurnFailureException($"SSE stream carried an invalid tool call delta: {ex.Message}", ex);
+                    }
+
+            var updateContents = new List<AIContent>();
+            if (!string.IsNullOrEmpty(reasoningDelta)) updateContents.Add(new TextReasoningContent(reasoningDelta));
+            if (!string.IsNullOrEmpty(contentDelta)) updateContents.Add(new TextContent(contentDelta));
+
+            return new StreamStep(updateContents, chunkFinishReason);
+        }
     }
 }

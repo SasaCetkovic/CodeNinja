@@ -119,6 +119,29 @@ public sealed class RepositoryFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task LinkScope_LeavesOutFilesBelowNestedLinks_AtAnyDepth()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        Write("real/a.txt");
+        Write("real/sub/b.txt");
+        Write("real/sub/deep/c.txt");
+        Write("real/sub/deep/d.txt");
+        Write("real/z.txt");
+        Write("other/linked.txt");
+        Write("other/more/linked2.txt");
+        Directory.CreateSymbolicLink(P("real/nested"), P("other"));
+        Directory.CreateSymbolicLink(P("real/sub/deep/inner"), P("other"));
+        File.CreateSymbolicLink(P("real/sub/file-link.txt"), P("other/linked.txt"));
+        Directory.CreateSymbolicLink(P("alias"), P("real"));
+
+        var files = await RepositoryFiles.DiscoverAsync(_root, "alias", CancellationToken.None);
+
+        Assert.Equal(
+            [P("alias/a.txt"), P("alias/sub/b.txt"), P("alias/sub/deep/c.txt"), P("alias/sub/deep/d.txt"), P("alias/z.txt")],
+            files);
+    }
+
+    [Fact]
     public async Task CancellationPropagates()
     {
         using var cancelled = new CancellationTokenSource();

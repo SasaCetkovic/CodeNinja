@@ -1,7 +1,5 @@
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
@@ -35,10 +33,6 @@ public sealed class AgentTypeCatalog
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    // Output is model-facing text, not HTML: keep non-ASCII and markup characters readable.
-    private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    private static readonly Regex Frontmatter = new("\\A\\uFEFF?---\\r?\\n(?<header>[\\s\\S]*?)^---(?:\\r?\\n|\\z)", RegexOptions.Multiline | RegexOptions.CultureInvariant);
-
     private static readonly AgentTypeDefinition Reviewer = new("reviewer",
         "Independently review a change for correctness, risks and missing verification.",
         "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
@@ -59,7 +53,7 @@ public sealed class AgentTypeCatalog
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
         DefaultRunner = defaultRunner;
         Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
-            $"- {JsonSerializer.Serialize(e.Name, Json)}: {JsonSerializer.Serialize(e.Description, Json)}" +
+            $"- {JsonSerializer.Serialize(e.Name, JsonText.Relaxed)}: {JsonSerializer.Serialize(e.Description, JsonText.Relaxed)}" +
             (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
 
         if (defaultRunner is not null)
@@ -142,7 +136,15 @@ public sealed class AgentTypeCatalog
             : null;
 
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
-        foreach (var root in roots) Visit(root, entries, settings, runners, warning);
+        foreach (var root in roots)
+            DefinitionFiles.Walk(root, "agent root is not a directory",
+                path => Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase),
+                path =>
+                {
+                    var definition = Read(path, settings, runners, warning);
+                    entries.TryAdd(definition.Name, definition);
+                },
+                (path, reason) => Warn(warning, path, reason));
         entries.TryAdd(Reviewer.Name, Reviewer);
         resolveExecutable ??= ExternalRunner.DefaultResolver;
         foreach (var runnerType in RunnerTypes)
@@ -188,64 +190,16 @@ public sealed class AgentTypeCatalog
         return forced == AgentsSettings.CodeNinjaRunner ? null : forced;
     }
 
-    private static void Visit(string root, Dictionary<string, AgentTypeDefinition> entries,
-        Settings? settings, Dictionary<string, string>? runners, Action<string>? warning)
-    {
-        string[] paths;
-        try
-        {
-            var attributes = File.GetAttributes(root);
-
-            if ((attributes & FileAttributes.ReparsePoint) != 0) return;
-
-            if ((attributes & FileAttributes.Directory) == 0) throw new IOException("agent root is not a directory");
-            paths = Directory.GetFileSystemEntries(root).Order(StringComparer.Ordinal).ToArray();
-        }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
-        {
-            return;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Warn(warning, root, ex.Message);
-
-            return;
-        }
-
-        foreach (var path in paths)
-            try
-            {
-                var attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    if ((attributes & FileAttributes.ReparsePoint) == 0) Visit(path, entries, settings, runners, warning);
-                }
-                else if (Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase))
-                {
-                    var definition = Read(path, settings, runners, warning);
-                    entries.TryAdd(definition.Name, definition);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlException or FormatException or DecoderFallbackException)
-            {
-                Warn(warning, path, ex.Message);
-            }
-    }
-
     private static AgentTypeDefinition Read(string path, Settings? settings, Dictionary<string, string>? runners,
         Action<string>? warning)
     {
         // Avoid opening empty files and special files such as named pipes.
         if (new FileInfo(path).Length == 0) throw new FormatException("empty agent definition");
         var source = File.ReadAllText(path, Utf8);
-        var match = Frontmatter.Match(source);
+        var split = Frontmatter.Split(source);
 
-        if (!match.Success) throw new FormatException("missing or unclosed YAML frontmatter");
-        var yaml = new YamlStream();
-        yaml.Load(new StringReader(match.Groups["header"].Value));
-
-        if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode is not YamlMappingNode mapping)
-            throw new FormatException("frontmatter must be a YAML mapping");
+        if (split.Status != FrontmatterStatus.Found) throw new FormatException("missing or unclosed YAML frontmatter");
+        var mapping = Frontmatter.Mapping(split.Header);
 
         string Scalar(YamlNode node, string key)
         {
@@ -352,7 +306,7 @@ public sealed class AgentTypeCatalog
             model = canonical;
         }
 
-        return new AgentTypeDefinition(name, description, source[match.Length..], Path.GetFullPath(path), tools, model,
+        return new AgentTypeDefinition(name, description, source[(int)split.BodyStart..], Path.GetFullPath(path), tools, model,
             mode, permissionMode, writeScope, context, skills, effort, effective);
     }
 

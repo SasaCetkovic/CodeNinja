@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
@@ -6,13 +7,14 @@ namespace CodeNinja.Session;
 
 /// <summary>
 ///     Holds the append-only transcript (List&lt;ChatMessage&gt;) and is the only component that writes to it.
-///     Commits one exchange unit at a time (AD-2).
+///     Commits one exchange unit at a time (AD-2). Readers get an immutable snapshot that a commit swaps for a new one,
+///     so a read copies nothing (A11).
 /// </summary>
 public class Session
 {
-    private readonly List<ExchangeUnit> _exchangeUnits = new();
-    private readonly object _lock = new();
-    private readonly List<ChatMessage> _transcript = new();
+    private readonly AppendOnlyList<ExchangeUnit> _exchangeUnits = new();
+    private readonly Lock _lock = new();
+    private readonly AppendOnlyList<ChatMessage> _transcript = new();
     private bool _repoMapAdopted;
 
     /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
@@ -40,32 +42,14 @@ public class Session
     public SessionStore? Store { get; }
 
     /// <summary>
-    ///     Gets a thread-safe snapshot of all committed messages in the transcript.
+    ///     Gets a thread-safe, immutable snapshot of all committed messages in the transcript.
     /// </summary>
-    public IReadOnlyList<ChatMessage> Transcript
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _transcript.ToArray();
-            }
-        }
-    }
+    public IReadOnlyList<ChatMessage> Transcript => _transcript.Snapshot;
 
     /// <summary>
-    ///     Gets a thread-safe snapshot of all committed exchange units.
+    ///     Gets a thread-safe, immutable snapshot of all committed exchange units.
     /// </summary>
-    public IReadOnlyList<ExchangeUnit> ExchangeUnits
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _exchangeUnits.ToArray();
-            }
-        }
-    }
+    public IReadOnlyList<ExchangeUnit> ExchangeUnits => _exchangeUnits.Snapshot;
 
     /// <summary>
     ///     Replaces the placeholder map a deferred start gave this session with the one built for it, once; the map is
@@ -93,8 +77,8 @@ public class Session
         lock (_lock)
         {
             Store?.AppendUnit(unit);
-            _exchangeUnits.Add(unit);
-            _transcript.AddRange(unit.Messages);
+            _exchangeUnits.Append([unit]);
+            _transcript.Append(unit.Messages);
         }
     }
 
@@ -108,8 +92,8 @@ public class Session
         {
             foreach (var unit in units)
             {
-                _exchangeUnits.Add(unit);
-                _transcript.AddRange(unit.Messages);
+                _exchangeUnits.Append([unit]);
+                _transcript.Append(unit.Messages);
             }
         }
     }
@@ -135,28 +119,58 @@ public class Session
     /// </summary>
     public IReadOnlyList<ChatMessage> ForkSnapshot()
     {
-        lock (_lock)
+        var transcript = _transcript.Snapshot;
+        var snapshot = new List<ChatMessage>(transcript.Count);
+        foreach (var msg in transcript)
         {
-            var snapshot = new List<ChatMessage>(_transcript.Count);
-            foreach (var msg in _transcript)
+            var clone = new ChatMessage(msg.Role, msg.Contents.ToList())
             {
-                var clone = new ChatMessage(msg.Role, msg.Contents.ToList())
-                {
-                    MessageId = msg.MessageId,
-                    AuthorName = msg.AuthorName,
-                    CreatedAt = msg.CreatedAt
-                };
+                MessageId = msg.MessageId,
+                AuthorName = msg.AuthorName,
+                CreatedAt = msg.CreatedAt
+            };
 
-                if (msg.AdditionalProperties != null)
-                {
-                    clone.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                    foreach (var prop in msg.AdditionalProperties) clone.AdditionalProperties[prop.Key] = prop.Value;
-                }
-
-                snapshot.Add(clone);
+            if (msg.AdditionalProperties != null)
+            {
+                clone.AdditionalProperties ??= new AdditionalPropertiesDictionary();
+                foreach (var prop in msg.AdditionalProperties) clone.AdditionalProperties[prop.Key] = prop.Value;
             }
 
-            return snapshot;
+            snapshot.Add(clone);
         }
+
+        return snapshot;
+    }
+}
+
+/// <summary>
+///     An append-only list read through snapshots that never change: each append (made under the owner's lock) publishes
+///     a read-only view of the items so far. Items go into spare room of the backing array, beyond every earlier view, or
+///     into a new array when it is full, so an earlier view never sees a later item.
+/// </summary>
+internal sealed class AppendOnlyList<T>
+{
+    private static readonly ReadOnlyCollection<T> Empty = new([]);
+
+    private T[] _items = [];
+    private int _count;
+    private ReadOnlyCollection<T> _snapshot = Empty;
+
+    public IReadOnlyList<T> Snapshot => Volatile.Read(ref _snapshot);
+
+    /// <summary>Appends <paramref name="items" />; the caller serializes appends.</summary>
+    public void Append(IReadOnlyList<T> items)
+    {
+        if (items.Count == 0) return;
+        if (_count + items.Count > _items.Length)
+        {
+            var larger = new T[Math.Max(_count + items.Count, Math.Max(16, _items.Length * 2))];
+            Array.Copy(_items, larger, _count);
+            _items = larger;
+        }
+
+        for (var i = 0; i < items.Count; i++) _items[_count + i] = items[i];
+        _count += items.Count;
+        Volatile.Write(ref _snapshot, new ReadOnlyCollection<T>(new ArraySegment<T>(_items, 0, _count)));
     }
 }

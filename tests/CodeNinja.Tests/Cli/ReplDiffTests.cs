@@ -109,9 +109,9 @@ public sealed class ReplDiffTests : IDisposable
     {
         var settings = CreateSettings(hooks);
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
-        return new Repl(Project, settings, settings.Profiles!["p"], terminal, clients, sessionFolder: Sessions,
-            profileName: "p", initialMode: mode, deferRepoMap: deferRepoMap,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"));
+        return new Repl(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
+            ProfileName = "p", InitialMode = mode, DeferRepoMap = deferRepoMap,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
 
     private Repl CreateRepl(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,

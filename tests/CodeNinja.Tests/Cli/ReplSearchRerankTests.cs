@@ -61,9 +61,9 @@ public sealed class ReplSearchRerankTests : IDisposable
             Jev: new JevSettings(ApiKey: "${" + unset + "}", Enabled: true));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
+            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home);
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });
 
         Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
 
@@ -103,9 +103,9 @@ public sealed class ReplSearchRerankTests : IDisposable
             Jev: new JevSettings());
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
+            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home, jevClient: client);
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
 
         Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
 
@@ -211,9 +211,9 @@ public sealed class ReplSearchRerankTests : IDisposable
             Jev: new JevSettings(ApiKey: "", Enabled: true));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
+            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home, jevClient: client);
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
 
         Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
 
@@ -264,12 +264,12 @@ public sealed class ReplSearchRerankTests : IDisposable
         var parent = new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done"));
         var queue = new Queue<Handler>([parent, child]);
         return new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            sessionClientFactory: (profile, ids) =>
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)
                     return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "p", userHomeOverride: Home, jevClient: jev);
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = jev });
     }
 
     private static string ChildSearchResult(Handler child)

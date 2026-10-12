@@ -14,10 +14,6 @@ public sealed class SearchEngine
     private const int FilesPerBatch = 256;
     private const int MaxCommandLineCharacters = 30_000;
 
-    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase
-        : StringComparer.Ordinal;
-
     private readonly string _projectRoot;
     private readonly ISearchRanker _ranker;
     private readonly bool _respectIgnoreDefault;
@@ -75,7 +71,7 @@ public sealed class SearchEngine
         var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken).ConfigureAwait(false);
 
         // Text wins when a symbol and text match share the same normalized file and line.
-        var byFile = new Dictionary<string, Dictionary<int, SearchHit>>(PathComparer);
+        var byFile = new Dictionary<string, Dictionary<int, SearchHit>>(ProjectPaths.Comparer);
         foreach (var hit in textHits.Concat(symbolHits))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -259,7 +255,7 @@ public sealed class SearchEngine
     private static List<MatchRecord> ParseMatches(string output, CancellationToken cancellationToken)
     {
         var matches = new List<MatchRecord>();
-        var binaryPaths = new HashSet<string>(PathComparer);
+        var binaryPaths = new HashSet<string>(ProjectPaths.Comparer);
         using var reader = new StringReader(output);
         while (reader.ReadLine() is { } line)
         {

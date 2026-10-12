@@ -22,7 +22,8 @@ namespace CodeNinja.Cli;
 public static class DisplayWidth
 {
     // Every W and F range of Unicode 16 EastAsianWidth.txt, adjacent ranges merged: first, last, first, last, …
-    private static readonly int[] Wide =
+    // A span over constant data: no array is allocated.
+    private static ReadOnlySpan<int> Wide =>
     [
         0x1100, 0x115F, 0x231A, 0x231B, 0x2329, 0x232A, 0x23E9, 0x23EC,
         0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615,
@@ -88,6 +89,13 @@ public static class DisplayWidth
     {
         var columns = 0;
         for (var i = 0; i < text.Length;)
+        {
+            // A run of printable ASCII takes one column per character.
+            var run = text[i..].IndexOfAnyExceptInRange(' ', '~');
+            if (run < 0) return columns + text.Length - i;
+
+            columns += run;
+            i += run;
             if (Rune.DecodeFromUtf16(text[i..], out var rune, out var consumed) == OperationStatus.Done)
             {
                 columns += Of(rune.Value);
@@ -98,6 +106,7 @@ public static class DisplayWidth
                 columns += Of(text[i]);
                 i++;
             }
+        }
 
         return columns;
     }
@@ -122,6 +131,20 @@ public static class DisplayWidth
         var used = 0;
         while (length < text.Length)
         {
+            // Within a run of printable ASCII every character is a cluster of one column, except perhaps the last one,
+            // which a following combining mark, joiner or variation selector may extend.
+            var run = text[length..].IndexOfAnyExceptInRange(' ', '~');
+            var single = run < 0 ? text.Length - length : run - 1;
+            if (single > 0)
+            {
+                var fit = Math.Clamp(columns - used, 0, single);
+                length += fit;
+                used += fit;
+
+                if (fit < single) break;
+                continue;
+            }
+
             var cluster = ClusterLength(text[length..]);
             used += Of(text.Slice(length, cluster));
 
@@ -134,17 +157,19 @@ public static class DisplayWidth
 
     private static bool IsWide(int scalar)
     {
-        if (scalar < Wide[0]) return false;
+        var wide = Wide;
+
+        if (scalar < wide[0]) return false;
 
         var low = 0;
-        var high = Wide.Length / 2 - 1;
+        var high = wide.Length / 2 - 1;
         while (low <= high)
         {
             var middle = (low + high) / 2;
 
-            if (scalar < Wide[2 * middle])
+            if (scalar < wide[2 * middle])
                 high = middle - 1;
-            else if (scalar > Wide[2 * middle + 1])
+            else if (scalar > wide[2 * middle + 1])
                 low = middle + 1;
             else
                 return true;

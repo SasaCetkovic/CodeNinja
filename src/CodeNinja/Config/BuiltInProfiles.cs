@@ -250,7 +250,8 @@ public static class BuiltInProfiles
             // Null, so the merged defaultProfile is set only when a settings file or --profile chose one.
             null,
             GetBuiltInProfiles(),
-            Tools: new ToolSettings(),
+            Tools: new ToolSettings(ToolSettings.DefaultMaxResultChars, ToolSettings.DefaultMaxIterations,
+                ToolSettings.DefaultTimeoutSeconds),
             Hooks: new HookSettings(),
             Jev: new JevSettings(),
             Search: new SearchSettings(),

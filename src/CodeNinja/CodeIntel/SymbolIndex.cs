@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using CodeNinja.Config;
 
 namespace CodeNinja.CodeIntel;
 
@@ -26,8 +27,7 @@ public sealed class SymbolIndex
     /// <summary>Last-write times this close to the stat time are not trusted for caching ("racy git").</summary>
     public static readonly TimeSpan RacyWindow = TimeSpan.FromSeconds(2);
 
-    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(ProjectPaths.Comparer);
 
     private readonly CodeParser _parser;
     private readonly LanguageRegistry _registry;
@@ -116,22 +116,33 @@ public sealed class SymbolIndex
         }
     }
 
-    /// <summary>Extracts definitions from every supplied file, skipping files that cannot be read.</summary>
+    /// <summary>
+    ///     Extracts definitions from every supplied file, skipping files that cannot be read. Files are read and parsed in
+    ///     parallel; the definitions come in path order, each file's in source order.
+    /// </summary>
     public async Task<IReadOnlyList<SymbolDefinition>> BuildAsync(IEnumerable<string> files, CancellationToken cancellationToken)
     {
-        var definitions = new List<SymbolDefinition>();
-        foreach (var path in files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        var paths = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+        if (paths.Length == 0) return new List<SymbolDefinition>();
+
+        var perFile = new IReadOnlyList<SymbolDefinition>?[paths.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, paths.Length), cancellationToken, async (index, token) =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                definitions.AddRange(await ReadFileAsync(path, cancellationToken).ConfigureAwait(false));
+                perFile[index] = await ReadFileAsync(paths[index], token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // A disappearing or unreadable file must not discard healthy definitions; parser faults still throw.
             }
-        }
+        }).ConfigureAwait(false);
+
+        var definitions = new List<SymbolDefinition>();
+        foreach (var fileDefinitions in perFile)
+            if (fileDefinitions is not null)
+                definitions.AddRange(fileDefinitions);
 
         return definitions;
     }

@@ -27,7 +27,7 @@ public sealed record McpStderrDiagnostic(string Server)
 }
 
 /// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
-public sealed class McpConnections : IAsyncDisposable
+public sealed partial class McpConnections : IAsyncDisposable
 {
     private static readonly TimeSpan ShutdownGrace = TimeSpan.FromMilliseconds(250);
     private readonly Connected[] _connections;
@@ -208,9 +208,10 @@ public sealed class McpConnections : IAsyncDisposable
 
                 // SDK session cleanup sends an uncancelable DELETE. Closing its owned HttpClient on
                 // startup cancellation also aborts cleanup, keeping failure/cancellation within budget.
-                // The callback can run on the CancelAfter timer thread, so disposal failures must not escape.
+                // The callback can run on the CancelAfter timer thread: it starts the disposal without blocking that
+                // thread, and disposal failures never escape.
                 if (transport is IAsyncDisposable httpTransport)
-                    abortHttp = budget.Token.Register(() => DisposeSafelyAsync(httpTransport).GetAwaiter().GetResult());
+                    abortHttp = budget.Token.UnsafeRegister(static state => _ = DisposeSafelyAsync((IAsyncDisposable)state!), httpTransport);
             }
             else
             {
@@ -263,9 +264,12 @@ public sealed class McpConnections : IAsyncDisposable
 
     private static string Expand(string value)
     {
-        return Regex.Replace(value, @"\$\{([^}]+)\}", match =>
+        return EnvironmentReference().Replace(value, match =>
             Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(DisplayText.Safe(match.Groups[1].Value)));
     }
+
+    [GeneratedRegex(@"\$\{([^}]+)\}")]
+    private static partial Regex EnvironmentReference();
 
     // JsonNode canonicalization rejects duplicate object keys. Validate recursively while failures
     // are still isolated to this server; MCP must not depend on the Tools canonicalizer.

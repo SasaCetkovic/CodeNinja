@@ -92,7 +92,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -118,7 +118,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -142,7 +142,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -175,7 +175,7 @@ public sealed class ReplTests : IDisposable
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -206,7 +206,7 @@ public sealed class ReplTests : IDisposable
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settingsWithKimi, settingsWithKimi.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -254,7 +254,7 @@ public sealed class ReplTests : IDisposable
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -286,8 +286,8 @@ public sealed class ReplTests : IDisposable
         var client = new MockChatClient();
 
         using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal,
-            p => p.ModelId == "kimi-k3" ? throw new InvalidOperationException("factory boom") : client,
-            sessionFolder: _sessionFolder);
+            new ReplOptions { ClientFactory = p => p.ModelId == "kimi-k3" ? throw new InvalidOperationException("factory boom") : client,
+            SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -311,8 +311,8 @@ public sealed class ReplTests : IDisposable
         var client = new MockChatClient();
 
         string path;
-        using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["Kimi K3"], terminal, p => client,
-            sessionFolder: _sessionFolder, profileName: "kimi k3"))
+        using (var repl = new Repl(_projectRoot, settings, settings.Profiles!["Kimi K3"], terminal, new ReplOptions { ClientFactory = p => client,
+            SessionFolder = _sessionFolder, ProfileName = "kimi k3" }))
         {
             Assert.Equal(0, await repl.RunAsync());
             path = repl.SessionFilePath;
@@ -352,7 +352,7 @@ public sealed class ReplTests : IDisposable
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles[first], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles[first], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -390,7 +390,7 @@ public sealed class ReplTests : IDisposable
         var terminal = new ConsoleTerminal(inReader, outWriter, errWriter);
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles["nomodel"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles["nomodel"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -413,7 +413,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -442,7 +442,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);
@@ -462,7 +462,7 @@ public sealed class ReplTests : IDisposable
             using var outWriter = new StringWriter();
             var terminal = new ConsoleTerminal(inReader, outWriter);
             var settings = CreateTestSettings();
-            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient(), sessionFolder: _sessionFolder);
+            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => new MockChatClient(), SessionFolder = _sessionFolder });
 
             int exitCode = await repl.RunAsync();
             Assert.Equal(0, exitCode);
@@ -474,7 +474,7 @@ public sealed class ReplTests : IDisposable
             using var outWriter = new StringWriter();
             var terminal = new ConsoleTerminal(inReader, outWriter);
             var settings = CreateTestSettings();
-            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => new MockChatClient(), sessionFolder: _sessionFolder);
+            using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => new MockChatClient(), SessionFolder = _sessionFolder });
 
             int exitCode = await repl.RunAsync();
             Assert.Equal(0, exitCode);
@@ -493,7 +493,7 @@ public sealed class ReplTests : IDisposable
         var settings = CreateTestSettings();
         var client = new MockChatClient();
 
-        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, p => client, sessionFolder: _sessionFolder);
+        using var repl = new Repl(_projectRoot, settings, settings.Profiles!["test-profile-1"], terminal, new ReplOptions { ClientFactory = p => client, SessionFolder = _sessionFolder });
         int exitCode = await repl.RunAsync();
 
         Assert.Equal(0, exitCode);

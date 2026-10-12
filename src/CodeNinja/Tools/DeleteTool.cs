@@ -32,9 +32,9 @@ public static class DeleteTool
 
     public static Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if (!Path.IsPathFullyQualified(filePath)) return Task.FromResult("error: file_path must be an absolute path");
+        if (error is not null) return Task.FromResult(error);
 
         // Not FileSystemInfo.Exists: that follows a symbolic link, and a dangling link must still be removable.
         var info = new FileInfo(filePath);

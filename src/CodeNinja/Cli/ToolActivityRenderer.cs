@@ -38,7 +38,7 @@ public sealed class ToolActivityRenderer
 
     // AIJsonUtilities.DefaultOptions indents; an argument shown on one line needs compact JSON.
     private static readonly JsonSerializerOptions CompactJson = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly string _projectRoot;
 
     private readonly ITerminal _terminal;

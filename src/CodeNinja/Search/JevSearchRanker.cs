@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
+using CodeNinja.Config;
 using CodeNinja.Jev;
 
 namespace CodeNinja.Search;
@@ -42,8 +42,6 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
     private const string RelevantTrue = "At least one listed hit is what the query is looking for.";
     private const string RelevantFalse = "None of the listed hits is what the query is looking for.";
-
-    private static readonly Regex WhitespaceRun = new(@"\s+", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     private readonly string _projectRoot;
 
@@ -133,12 +131,12 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     private string Location(SearchHit hit)
     {
         var path = Path.GetFullPath(hit.FilePath);
-        var relative = Path.GetRelativePath(_projectRoot, path);
-        var outside = Path.IsPathRooted(relative) || relative == ".."
-                                                  || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                                                  || relative.StartsWith("../", StringComparison.Ordinal);
-
-        var at = outside ? path : relative.Replace(Path.DirectorySeparatorChar, '/');
+        var at = ProjectPaths.TryRelative(_projectRoot, path) switch
+        {
+            null => path,
+            "" => ".",
+            var relative => relative
+        };
 
         return at + ":" + hit.LineNumber.ToString(CultureInfo.InvariantCulture);
     }
@@ -146,7 +144,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     /// <summary>Collapses whitespace runs, trims, and caps at <paramref name="cap" /> chars with an ellipsis, never splitting a surrogate pair.</summary>
     public static string Snippet(string? text, int cap)
     {
-        var collapsed = WhitespaceRun.Replace(text ?? string.Empty, " ").Trim();
+        var collapsed = JevText.Collapse(text);
 
         if (collapsed.Length <= cap) return collapsed;
 

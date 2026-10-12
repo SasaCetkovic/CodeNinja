@@ -624,8 +624,8 @@ public sealed class CommandLineOneShotTests : IDisposable
             settings,
             settings.Profiles!["mock"],
             terminal,
-            clientFactory: _ => client,
-            sessionFolder: SessionFolder);
+            new ReplOptions { ClientFactory = _ => client,
+            SessionFolder = SessionFolder });
 
         int exitCode = await repl.RunOneShotAsync("find the answer");
 

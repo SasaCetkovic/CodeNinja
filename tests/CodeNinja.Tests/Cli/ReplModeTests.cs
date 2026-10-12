@@ -81,7 +81,7 @@ public sealed class ReplModeTests : IDisposable
         settings ??= CreateSettings();
         return new Repl(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, profileName: "p", initialMode: mode);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = mode });
     }
 
     private static List<JsonElement> Lines(string path) =>

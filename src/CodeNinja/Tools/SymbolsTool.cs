@@ -61,13 +61,12 @@ public sealed class SymbolsTool
             cancellationToken.ThrowIfCancellationRequested();
             if (args.ContainsKey("file_path"))
             {
-                var path = ToolArgs.GetString(args, "file_path") ?? string.Empty;
+                var path = ToolArgs.AbsoluteFilePath(args, out var error);
 
-                if (!Path.IsPathFullyQualified(path)) return "error: file_path must be an absolute path";
+                if (error is not null) return error;
                 path = Path.GetFullPath(path);
 
-                if (Directory.Exists(path)) return $"error: {path} is a directory";
-                if (!File.Exists(path)) return $"error: file not found: {path}";
+                if (ToolArgs.ExistingFileError(path) is { } missing) return missing;
                 if (!_index.SupportsPath(path)) return $"Unsupported source file: {path}";
 
                 var outline = await _index.ReadFileAsync(path, cancellationToken).ConfigureAwait(false);

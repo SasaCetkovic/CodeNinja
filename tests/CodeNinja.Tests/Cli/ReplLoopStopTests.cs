@@ -104,9 +104,9 @@ public sealed class ReplLoopStopTests : IDisposable
     {
         settings ??= CreateSettings();
         return new Repl(Project, settings, settings.Profiles![profileName], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions,
-            profileName: profileName, initialMode: mode,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"));
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
+            ProfileName = profileName, InitialMode = mode,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
 
     private static string[] Lines(StringWriter writer) =>
@@ -273,12 +273,12 @@ public sealed class ReplLoopStopTests : IDisposable
         var child = new ScriptedHandler(ReadCall("k1"), ReadCall("k2"), ReadCall("k3"), [Content("child done")]);
         var handlers = new Queue<ScriptedHandler>([parent, child]);
         using var repl = new Repl(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
-            sessionClientFactory: (profile, ids) =>
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            sessionFolder: Sessions, profileName: "none", userHomeOverride: Path.Combine(_root, "home"),
-            xdgConfigHomeOverride: Path.Combine(_root, "config"));
+            SessionFolder = Sessions, ProfileName = "none", UserHomeOverride = Path.Combine(_root, "home"),
+            XdgConfigHomeOverride = Path.Combine(_root, "config") });
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 

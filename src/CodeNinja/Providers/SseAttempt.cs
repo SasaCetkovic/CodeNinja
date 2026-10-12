@@ -3,13 +3,13 @@ using System.Net.ServerSentEvents;
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     One sent request whose response headers arrived: the response, its SSE events and the attempt's id. Shared by
-///     <see cref="ResponsesClient" /> and <see cref="AnthropicMessagesClient" />, whose retry loops read the first event
-///     through <see cref="ReadFirstEventAsync" /> before they hand the stream over.
+///     One sent request whose response headers arrived: the response, its SSE events and the attempt's id. The shared
+///     retry loop (<see cref="ProtocolClientSupport.OpenAsync" />) reads the first event through
+///     <see cref="ReadFirstEventAsync" /> before it hands the stream over to the protocol client.
 /// </summary>
 internal sealed class SseAttempt(HttpResponseMessage response, string messageId, string? secret) : IAsyncDisposable
 {
-    private IAsyncEnumerator<SseItem<string>>? _events;
+    private IAsyncEnumerator<SseItem<SseEvent>>? _events;
     private Stream? _stream;
 
     public string MessageId { get; } = messageId;
@@ -19,7 +19,7 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
 
     public bool HasFirstEvent { get; private set; }
 
-    public IAsyncEnumerator<SseItem<string>> Events =>
+    public IAsyncEnumerator<SseItem<SseEvent>> Events =>
         _events ?? throw new InvalidOperationException("The stream has not been opened.");
 
     public async ValueTask DisposeAsync()
@@ -44,7 +44,7 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
     public async Task ReadFirstEventAsync(CancellationToken cancellationToken)
     {
         _stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        _events = SseParser.Create(_stream).EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
+        _events = SseParser.Create(_stream, SseEvent.Parse).EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
         HasFirstEvent = await _events.MoveNextAsync().ConfigureAwait(false);
     }
 }

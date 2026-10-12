@@ -250,6 +250,9 @@ These three are the only values. They match in any case, and nothing is trimmed.
 space, is a settings error that names the file and the key `profiles.<name>.protocol` and lists the three values;
 CodeNinja exits with code 2 before any request is sent, and `codeninja profiles` fails the same way.
 
+On `chat-completions`, as on the other two, a network error, a 429, a 500-504 or a connection that drops before the
+first streamed event is retried only until the response starts; a failure after that ends the turn.
+
 Moonshot, for example, serves Kimi K3 on all three, so one key gives three profiles:
 
 ```json
@@ -942,6 +945,12 @@ A command's exit code decides how its result is read:
   error that does not block. The command contributes no decision, context or input change, and the event goes on as
   if it had not run.
 
+CodeNinja keeps at most the first 1,000,000 characters of a command's stdout and of its stderr; the rest is read and
+discarded, so a command that floods its output still completes (cut JSON on stdout reads like any other output that is
+not a JSON object). Once the command exits, or is killed at its timeout, CodeNinja reads its remaining output for at
+most one more second: a background process it started that keeps stdout or stderr open does not hold up the event, and
+a timeout is reported within about a second of `timeout`.
+
 Every run that is not cancelled is logged as a `hook` line in the session diagnostics log (`<sessionId>.log.jsonl`
 in the session folder, or the child's `<agent_id>.log.jsonl` for a sub-agent's hooks), with `event`, `command`,
 `durationMs`, `outcome` (`success`, `allow`, `ask`, `blocked`, `error` or `timeout`), `exitCode`, `reason` and
@@ -1382,7 +1391,9 @@ blank or a relative path), as `<sessionId>.spill/<callId>.txt`, or
 `<sessionId>.spill/<callId>-<uuid>.txt` when that name is taken. CodeNinja does not delete spill files. When the
 output cannot be saved, the line ends `full output could not be saved: <reason>]` instead. `Bash` and `PowerShell` keep
 at most the first 1,000,000 characters of their output and append `[output capped: further output discarded]`, so
-their spill file is not the complete output.
+their spill file is not the complete output. `Grep` does the same with the search backend's output: it reads at most
+1,000,000 characters, stops the search there, and its result (the hits in those characters, a hit cut at the cap left
+out) ends with the same line. `Glob` and `Search` read their whole output.
 
 The rule applies to the output a tool itself returns, including an `error:` result the tool returns, MCP tool results
 and the final answer an `Agent` child returns. Messages CodeNinja produces itself are never cut: invalid arguments,

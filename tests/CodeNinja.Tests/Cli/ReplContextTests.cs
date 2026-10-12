@@ -169,9 +169,10 @@ public sealed class ReplContextTests : IDisposable
 
     private Repl CreateRepl(Func<Profile, IChatClient> clients, TextReader input, Settings settings,
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null) =>
-        new(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200), clients,
-            sessionFolder: Sessions, profileName: "p", initialMode: mode, hookExecutor: hooks,
-            userHomeOverride: Home, xdgConfigHomeOverride: Config);
+        new(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200),
+            new ReplOptions { ClientFactory = clients,
+            SessionFolder = Sessions, ProfileName = "p", InitialMode = mode, HookExecutor = hooks,
+            UserHomeOverride = Home, XdgConfigHomeOverride = Config });
 
     private Repl CreateRepl(HttpMessageHandler handler, string input, Settings? settings = null, AgentMode mode = AgentMode.Ask,
         IHookProcessExecutor? hooks = null) =>
@@ -757,8 +758,8 @@ public sealed class ReplContextTests : IDisposable
         var handler = new CancellingHandler(() => terminal!.HandleCancelKey());
         terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), _stdout, _stderr, width: 200);
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
-            userHomeOverride: Home, xdgConfigHomeOverride: Config);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
+            UserHomeOverride = Home, XdgConfigHomeOverride = Config });
         Assert.Equal(0, await repl.RunAsync());
 
         Assert.Equal(1, handler.Requests);
@@ -816,8 +817,8 @@ public sealed class ReplContextTests : IDisposable
         var stderr = new StringWriter();
         var handler = new Handler(Answer("answer", 140_000));
         using var repl = new Repl(Project, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
-            userHomeOverride: Home, xdgConfigHomeOverride: Config);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
+            UserHomeOverride = Home, XdgConfigHomeOverride = Config });
 
         Assert.Equal(0, await repl.RunOneShotAsync("hi"));
         Assert.Single(handler.Bodies);

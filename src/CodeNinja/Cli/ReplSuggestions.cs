@@ -85,23 +85,9 @@ public sealed class ReplSuggestions : ISuggestionSource
         _effectiveSettings = effectiveSettings ?? (() => _settings);
     }
 
-    /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order.</summary>
+    /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order (<see cref="Repl.SlashCommands" />).</summary>
     public static IReadOnlyList<Suggestion> Commands { get; } =
-    [
-        new("/profile", "Switch model profile for the next turn"),
-        new("/ask", "Switch to ask mode from the next prompt"),
-        new("/plan", "Switch to plan mode from the next prompt"),
-        new("/edit", "Switch to edit mode from the next prompt"),
-        new("/resume", "Resume a saved session"),
-        new("/diff", "Show every change since the session started"),
-        new("/context", "Show what fills the model's context"),
-        new("/config", "View and change settings"),
-        new("/mcp", "List, add and remove MCP servers"),
-        new("/handoff", "Write a handoff and offer a fresh session"),
-        new("/reasoning", "Toggle reasoning display"),
-        new("/help", "Show the commands"),
-        new("/exit", "Exit the session")
-    ];
+        Repl.SlashCommands.Select(command => new Suggestion(command.Name, command.Description)).ToArray();
 
     public void BeginPrompt()
     {
@@ -155,9 +141,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// </summary>
     public static bool IsBuiltInCommand(string word)
     {
-        return string.Equals(word, "/quit", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(word, "/settings", StringComparison.OrdinalIgnoreCase) ||
-               Commands.Any(c => string.Equals(c.Item, word, StringComparison.OrdinalIgnoreCase));
+        return Repl.IsBuiltInSlashCommand(word);
     }
 
     private static SuggestionList? List(int start, int end, IReadOnlyList<Suggestion> items, bool appendSpace)
@@ -182,15 +166,16 @@ public sealed class ReplSuggestions : ISuggestionSource
             .Select(skill => new Suggestion("/" + skill.Name, skill.Description)));
     }
 
+    /// <summary>The argument list of the command word <paramref name="command" /> (in lower case); null when it takes none.</summary>
     private Func<IReadOnlyList<Suggestion>>? ArgumentItems(string command)
     {
-        return command switch
+        return Repl.FindSlashCommand(command)?.Arguments switch
         {
-            "/profile" => () => _profiles ??= ProfileItems(),
-            "/reasoning" => () => ReasoningValues,
-            "/resume" => () => _sessions ??= SessionItems(),
-            "/config" or "/settings" => () => _settingKeys ??= SettingItems(),
-            "/mcp" => () => McpSubcommands,
+            SlashArguments.Profiles => () => _profiles ??= ProfileItems(),
+            SlashArguments.ReasoningValues => () => ReasoningValues,
+            SlashArguments.Sessions => () => _sessions ??= SessionItems(),
+            SlashArguments.SettingKeys => () => _settingKeys ??= SettingItems(),
+            SlashArguments.McpSubcommands => () => McpSubcommands,
             _ => null
         };
     }
@@ -256,15 +241,42 @@ public sealed class ReplSuggestions : ISuggestionSource
         if (query.StartsWith("./", StringComparison.Ordinal)) query = query[2..];
         var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
-        return files
-            .Select(path => (Path: path, SegmentStart: Match(path, query, pieces)))
-            .Where(m => m.SegmentStart is not null)
-            .OrderByDescending(m => m.SegmentStart!.Value)
-            .ThenBy(m => m.Path.Length)
-            .ThenBy(m => m.Path, StringComparer.Ordinal)
-            .Take(MaxFileSuggestions)
-            .Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path))
-            .ToArray();
+        // The best MaxFileSuggestions matches, kept in a heap whose root is the worst kept one, so a keystroke over a
+        // large repository never sorts every match (A5).
+        var best = new PriorityQueue<FileMatch, FileMatch>(MaxFileSuggestions + 1, FileMatchWorstFirst.Instance);
+        foreach (var path in files)
+        {
+            if (Match(path, query, pieces) is not { } segmentStart) continue;
+            var match = new FileMatch(path, segmentStart);
+            if (best.Count < MaxFileSuggestions)
+                best.Enqueue(match, match);
+            else if (FileMatchWorstFirst.Instance.Compare(match, best.Peek()) > 0)
+                best.DequeueEnqueue(match, match);
+        }
+
+        var kept = new FileMatch[best.Count];
+        for (var i = kept.Length - 1; i >= 0; i--) kept[i] = best.Dequeue();
+
+        return kept.Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)).ToArray();
+    }
+
+    private readonly record struct FileMatch(string Path, bool SegmentStart);
+
+    /// <summary>
+    ///     The suggestion order reversed: a segment-start match before any other, then the shorter path, then ordinal
+    ///     order. A larger value is a better match, so the heap's root is the worst one kept.
+    /// </summary>
+    private sealed class FileMatchWorstFirst : IComparer<FileMatch>
+    {
+        public static readonly FileMatchWorstFirst Instance = new();
+
+        public int Compare(FileMatch x, FileMatch y)
+        {
+            if (x.SegmentStart != y.SegmentStart) return x.SegmentStart ? 1 : -1;
+            if (x.Path.Length != y.Path.Length) return y.Path.Length.CompareTo(x.Path.Length);
+
+            return string.CompareOrdinal(y.Path, x.Path);
+        }
     }
 
     /// <summary>Null when <paramref name="path" /> does not match; otherwise whether a match starts a path segment.</summary>

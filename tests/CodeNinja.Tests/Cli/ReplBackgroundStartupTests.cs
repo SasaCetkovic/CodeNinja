@@ -119,9 +119,9 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return new Repl(Project, settings, settings.Profiles!["first"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions,
-            profileName: "first", initialMode: AgentMode.Edit, repoMapFactory: factory,
-            userHomeOverride: Home, xdgConfigHomeOverride: Path.Combine(_root, "config"), backgroundLoad: backgroundLoad);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
+            ProfileName = "first", InitialMode = AgentMode.Edit, RepoMapFactory = factory,
+            UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad });
     }
 
     private string WriteFile(string relative, string text)
@@ -280,6 +280,55 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Equal(stderr, _stderr.ToString());
         Assert.Empty(handler.Bodies);
         Assert.False(File.Exists(Path.Combine(Sessions, repl.Session.SessionId + ".jsonl")));
+    }
+
+    // Which built-ins run while the background load is held is table data (B9); this pins the set the REPL has always had.
+    [Theory]
+    [InlineData("/ask")]
+    [InlineData("/plan")]
+    [InlineData("/edit")]
+    [InlineData("/config")]
+    [InlineData("/settings")]
+    [InlineData("/mcp")]
+    [InlineData("/reasoning off")]
+    [InlineData("/help")]
+    [InlineData("/exit")]
+    [InlineData("/quit")]
+    public async Task CommandThatReadsNothingTheLoadBuilds_RunsBeforeIt(string command)
+    {
+        var factory = new BlockingMapFactory();
+        var handler = new Handler();
+        using var repl = CreateRepl(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
+
+        // A command that waited for the held load would never return.
+        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
+
+        Assert.False(factory.Released);
+        Assert.DoesNotContain(Loading, _stderr.ToString());
+        Assert.DoesNotContain("Unknown command", _stdout.ToString());
+        Assert.Empty(handler.Bodies);
+    }
+
+    [Theory]
+    [InlineData("/profile second")]
+    [InlineData("/resume")]
+    [InlineData("/diff")]
+    [InlineData("/context")]
+    [InlineData("/handoff")]
+    public async Task CommandThatReadsWhatTheLoadBuilds_WaitsForIt(string command)
+    {
+        var factory = new BlockingMapFactory();
+        var handler = new Handler();
+        using var cts = new CancellationTokenSource();
+        using var repl = CreateRepl(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
+        var run = repl.RunAsync(cts.Token);
+
+        await WaitForLoadingLine(run);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        Assert.False(factory.Released);
+        Assert.Empty(handler.Bodies);
     }
 
     [Fact]

@@ -46,13 +46,8 @@ public sealed record CodexAuthStatus(
 ///     Reads the Codex CLI's <c>$CODEX_HOME/auth.json</c> (and the store setting in its <c>config.toml</c>) read-only:
 ///     nothing here ever writes, renames, changes the mode of or deletes a Codex file, and the OS keyring is never read.
 /// </summary>
-public static class CodexAuthReader
+public static partial class CodexAuthReader
 {
-    // A top-level `cli_auth_credentials_store = "<mode>"` line (before any [table] header); quotes are optional.
-    private static readonly Regex StoreLine = new(
-        """^\s*cli_auth_credentials_store\s*=\s*(?:"(?<v>[^"]*)"|'(?<v>[^']*)'|(?<v>[A-Za-z0-9_-]+))\s*(?:#.*)?$""",
-        RegexOptions.CultureInvariant);
-
     /// <summary>Classifies the sign-in in <paramref name="codexHome" />.</summary>
     public static CodexAuthStatus Read(string codexHome)
     {
@@ -151,7 +146,7 @@ public static class CodexAuthReader
             var line = raw.TrimEnd('\r').Trim();
 
             if (line.StartsWith('[')) break;
-            var match = StoreLine.Match(line);
+            var match = StoreLine().Match(line);
 
             if (match.Success) return match.Groups["v"].Value.Trim().ToLowerInvariant();
         }
@@ -163,4 +158,9 @@ public static class CodexAuthReader
     {
         return new CodexAuthStatus(CodexAuthState.Unusable, authPath, reason);
     }
+
+    // A top-level `cli_auth_credentials_store = "<mode>"` line (before any [table] header); quotes are optional.
+    [GeneratedRegex("""^\s*cli_auth_credentials_store\s*=\s*(?:"(?<v>[^"]*)"|'(?<v>[^']*)'|(?<v>[A-Za-z0-9_-]+))\s*(?:#.*)?$""",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex StoreLine();
 }

@@ -65,7 +65,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
     private Repl CreateRepl(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
         new(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: _sessionFolder, initialMode: mode);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, InitialMode = mode });
 
     [Fact]
     public async Task UnknownTool_RetriedThenAnswered_PrintsRetryAndLogsDiagnostic()

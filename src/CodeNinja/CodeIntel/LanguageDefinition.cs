@@ -5,6 +5,8 @@ namespace CodeNinja.CodeIntel;
 /// <summary>A language registration is data, including the assembly containing its embedded query.</summary>
 public sealed class LanguageDefinition
 {
+    private readonly Lazy<string> _tagsQuery;
+
     public LanguageDefinition(string name, string grammarName, IEnumerable<string> extensions,
         string queryResourceName, Assembly? queryAssembly = null)
     {
@@ -27,6 +29,9 @@ public sealed class LanguageDefinition
 
         QueryResourceName = queryResourceName;
         QueryAssembly = queryAssembly ?? typeof(LanguageDefinition).Assembly;
+
+        // Read once (A1); a failed read is not cached, so every call reports it again.
+        _tagsQuery = new Lazy<string>(ReadTagsQuery, LazyThreadSafetyMode.PublicationOnly);
     }
 
     public string Name { get; }
@@ -35,7 +40,13 @@ public sealed class LanguageDefinition
     public string QueryResourceName { get; }
     public Assembly QueryAssembly { get; }
 
+    /// <summary>The embedded tags query text, read from the assembly on first use.</summary>
     public string LoadTagsQuery()
+    {
+        return _tagsQuery.Value;
+    }
+
+    private string ReadTagsQuery()
     {
         using var stream = QueryAssembly.GetManifestResourceStream(QueryResourceName)
                            ?? throw new InvalidOperationException($"Embedded tags query '{QueryResourceName}' for '{Name}' was not found in '{QueryAssembly.GetName().Name}'.");

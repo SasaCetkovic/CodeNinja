@@ -54,7 +54,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     // The background startup load: the deferred parts built off the critical path, adopted under _loadLock exactly once.
     // Null when the REPL started synchronously or as a resume placeholder.
     private readonly CancellationTokenSource? _loadCts;
-    private readonly object _loadLock = new();
+    private readonly Lock _loadLock = new();
     private readonly Task? _loadTask;
     private readonly int _maxRepairs;
     private readonly McpConnections _mcpConnections;
@@ -118,150 +118,38 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private SkillCatalog _skillCatalog = SkillCatalog.Empty;
     private SessionStore _store;
 
-    /// <param name="clientFactory">
-    ///     Legacy provider-client factory. Its clients do not receive <see cref="SessionCallIds" />.
-    ///     The REPL owns every client it returns and disposes it when replaced or when the REPL is disposed (a client
-    ///     reference-equal to the one in use is never disposed early). Cannot be combined with <paramref name="sessionClientFactory" />.
-    /// </param>
-    /// <param name="sessionClientFactory">
-    ///     Session-aware provider-client factory, called with the profile and the session's
-    ///     call-id set (<see cref="SessionCallIds" />). The REPL owns and disposes the clients it returns, as for
-    ///     <paramref name="clientFactory" />. When neither factory is given, <see cref="CreateDefaultClient" /> is used, which
-    ///     also receives the session call-id set.
-    /// </param>
-    /// <param name="repoMap">An existing immutable root snapshot to share without discovery or parsing.</param>
-    /// <param name="deferRepoMap">For CLI resume placeholders only: ResumeAsync builds the map and catalog for the adopted session.</param>
-    /// <param name="backgroundLoad">
-    ///     For the interactive new-session start: the map, the catalogs and the <c>/diff</c>
-    ///     baseline are built on a background task started right after construction, and adopted before the first turn or
-    ///     anything else that reads them. None of the map, the catalogs or the baseline is built synchronously (MCP connection,
-    ///     tools, provider client and hook runner still are), and the load's warnings are logged, never printed.
-    /// </param>
-    /// <param name="repoMapFactory">Optional map-builder seam; invoked once at root startup and once per resume.</param>
+    /// <summary>
+    ///     Builds a REPL synchronously. This constructor is a test seam: it blocks on the MCP connections, the repository
+    ///     map and the <c>/diff</c> baseline (sync-over-async), which is harmless where no synchronization context waits on
+    ///     it. Production code uses <see cref="CreateAsync" />, which connects and builds them without blocking.
+    /// </summary>
+    /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
     /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
-    /// <param name="userHomeOverride">Optional hermetic user home for instruction and skill discovery.</param>
-    /// <param name="xdgConfigHomeOverride">Optional XDG configuration directory for native user skills.</param>
-    /// <param name="childRouter">Optional child router for subagent profile/effort routing.</param>
-    /// <param name="mcpConnections">Optional pre-connected MCP connections (DW-65).</param>
-    /// <param name="jevClient">
-    ///     Optional Jev client (test seam): when set, every Jev decision point uses it instead of the
-    ///     client built from <c>jev.apiKey</c>. <c>jev.enabled</c> still gates it: decisions fall back with <c>disabled</c>
-    ///     unless <c>_settings.Jev.Enabled</c> is <c>true</c>.
-    /// </param>
-    /// <param name="prompts">
-    ///     The prompt library every prefix build resolves the variant through, read fresh each time.
-    ///     Null means <see cref="PromptLibrary.BuiltIn" />: the shipped text only, so no prompt folder is read.
-    /// </param>
-    /// <param name="chatGptSignIn">
-    ///     The one ChatGPT sign-in of this REPL: its default clients sign their requests with it,
-    ///     and resume, <c>/profile</c>, child resolution and the sub-agent route candidates check it
-    ///     (<see cref="SignInProblem(Profile)" />). Null means <see cref="ChatGptSignIn.CreateDefault" />, made when the first
-    ///     profile that needs it is used, with its warnings on the terminal's error output.
-    /// </param>
-    /// <param name="displayReads">
-    ///     The budget given to every tool invoker this REPL builds. The session's invoker reads
-    ///     Write/Edit targets within it for the live diff; a child's invoker is unobserved, so it makes no display reads.
-    ///     Null means <see cref="DisplayReadBudget.Shared" />.
-    /// </param>
-    /// <param name="jsonLines">
-    ///     The one-shot run's <c>--output-format jsonl</c> event stream, the same instance the
-    ///     terminal forwards response text to; null in text mode and in the REPL.
-    /// </param>
-    public Repl(
-        string projectRoot,
-        Settings settings,
-        Profile initialProfile,
-        ITerminal terminal,
-        Func<Profile, IChatClient>? clientFactory = null,
-        string? sessionFolder = null,
-        string? profileName = null,
-        AgentMode initialMode = AgentMode.Ask,
-        IHookProcessExecutor? hookExecutor = null,
-        HookRunner? hookRunner = null,
-        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null,
-        RepoMapSnapshot? repoMap = null,
-        bool deferRepoMap = false,
-        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
-        CancellationToken cancellationToken = default,
-        BufferedHookDiagnostics? diagnosticsBuffer = null,
-        string? userHomeOverride = null,
-        string? xdgConfigHomeOverride = null,
-        IChildRouter? childRouter = null,
-        McpConnections? mcpConnections = null,
-        IJevClient? jevClient = null,
-        PromptLibrary? prompts = null,
-        ChatGptSignIn? chatGptSignIn = null,
-        bool backgroundLoad = false,
-        DisplayReadBudget? displayReads = null,
-        JsonLinesOutput? jsonLines = null,
-        Func<string, string?>? resolveExecutable = null)
-        : this(
-            projectRoot,
-            settings,
-            initialProfile,
-            terminal,
-            clientFactory,
-            sessionFolder,
-            profileName,
-            initialMode,
-            hookExecutor,
-            hookRunner,
-            sessionClientFactory,
-            repoMap,
-            deferRepoMap,
-            backgroundLoad,
-            repoMapFactory,
-            cancellationToken,
-            diagnosticsBuffer,
-            userHomeOverride,
-            xdgConfigHomeOverride,
-            childRouter,
-            mcpConnections,
-            null,
-            null,
-            mcpConnections == null,
-            jevClient,
-            prompts,
-            chatGptSignIn,
-            displayReads,
-            jsonLines,
-            resolveExecutable)
+    public Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null,
+        CancellationToken cancellationToken = default)
+        : this(projectRoot, settings, initialProfile, terminal, options ?? ReplOptions.Default, cancellationToken, null)
     {
     }
 
-    internal Repl(
-        string projectRoot,
-        Settings settings,
-        Profile initialProfile,
-        ITerminal terminal,
-        Func<Profile, IChatClient>? clientFactory,
-        string? sessionFolder,
-        string? profileName,
-        AgentMode initialMode,
-        IHookProcessExecutor? hookExecutor,
-        HookRunner? hookRunner,
-        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory,
-        RepoMapSnapshot? repoMap,
-        bool deferRepoMap,
-        bool backgroundLoad,
-        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory,
-        CancellationToken cancellationToken,
-        BufferedHookDiagnostics? diagnosticsBuffer,
-        string? userHomeOverride,
-        string? xdgConfigHomeOverride,
-        IChildRouter? childRouter,
-        McpConnections? mcpConnections,
-        McpDiagnosticRouter? mcpDiagnostics,
-        Exception? repoMapFailure,
-        bool ownsMcpConnections,
-        IJevClient? jevClient,
-        PromptLibrary? prompts,
-        ChatGptSignIn? chatGptSignIn,
-        DisplayReadBudget? displayReads,
-        JsonLinesOutput? jsonLines,
-        Func<string, string?>? resolveExecutable = null)
+    /// <param name="startup">
+    ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure and
+    ///     whether the REPL owns the connections; null for the synchronous constructor.
+    /// </param>
+    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options,
+        CancellationToken cancellationToken, AsyncStartup? startup)
     {
-        if (clientFactory != null && sessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(clientFactory)} or {nameof(sessionClientFactory)}, not both.", nameof(sessionClientFactory));
+        var clientFactory = options.ClientFactory;
+        var sessionClientFactory = options.SessionClientFactory;
+        var mcpConnections = options.McpConnections;
+        var jsonLines = options.JsonLines;
+        var chatGptSignIn = options.ChatGptSignIn;
+        var initialMode = options.InitialMode;
+        var deferRepoMap = options.DeferRepoMap;
+        var backgroundLoad = options.BackgroundLoad;
+        var repoMap = options.RepoMap;
+        var repoMapFailure = startup?.RepoMapFailure;
+
+        if (clientFactory != null && sessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
 
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -270,28 +158,28 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _toolActivity = new ToolActivityRenderer(_terminal, _projectRoot);
 
         // DW-153: a given name is stored as its settings key, like the switch line and resume.
-        CurrentProfileName = profileName != null ? CanonicalProfileName(profileName) : FindProfileName(initialProfile);
-        _hookExecutor = hookExecutor;
-        _customHookRunner = hookRunner;
-        _earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
-        _mcpDiagnostics = mcpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
+        CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
+        _hookExecutor = options.HookExecutor;
+        _customHookRunner = options.HookRunner;
+        _earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
+        _mcpDiagnostics = startup?.McpDiagnostics ?? new McpDiagnosticRouter(_earlyDiagnostics);
 
         // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12, hook.askBrake FR7) log through the
         // router, which buffers until a session log binds.
-        _jevDecisions = jevClient != null
+        _jevDecisions = options.JevClient is { } jevClient
             ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
             : JevDecisions.Create(_settings, _mcpDiagnostics);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
-        _childRouter = childRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
+        _childRouter = options.ChildRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
         _skillHinter = new JevSkillHinter(_jevDecisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
         _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
-        _userHomeOverride = userHomeOverride;
-        _xdgConfigHomeOverride = xdgConfigHomeOverride;
-        _prompts = prompts ?? PromptLibrary.BuiltIn;
-        _displayReads = displayReads;
-        _resolveExecutable = resolveExecutable ?? ExternalRunner.DefaultResolver;
+        _userHomeOverride = options.UserHomeOverride;
+        _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
+        _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
+        _displayReads = options.DisplayReads;
+        _resolveExecutable = options.ResolveExecutable ?? ExternalRunner.DefaultResolver;
 
         // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
         if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines)) throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
@@ -307,8 +195,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
                              : (p, ids) => CreateDefaultClient(p, ids,
                                  chatGptSignIn: ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
 
-        _sessionFolder = sessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
-        _ownsMcpConnections = ownsMcpConnections;
+        _sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
+        _ownsMcpConnections = startup?.OwnsMcpConnections ?? mcpConnections == null;
 
         _mcpConnections = mcpConnections ?? McpConnections.ConnectAsync(_projectRoot, _settings.Mcp,
             _terminal.WriteError, _mcpDiagnostics, cancellationToken).GetAwaiter().GetResult();
@@ -322,7 +210,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
             var skillTool = SkillToolFactory.Create(
                 () => _skillCatalog,
-                () => _toolSettings.MaxResultChars,
+                () => _toolSettings.EffectiveMaxResultChars,
                 message => SkillWarningSink(_diagnostics)(message),
                 () => Session?.Transcript ?? [],
                 SkillToolFactory.Description(_shellTool));
@@ -340,7 +228,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             Mode = initialMode;
 
-            _repoMapFactory = repoMapFactory ?? BuildRepoMapAsync;
+            _repoMapFactory = options.RepoMapFactory ?? BuildRepoMapAsync;
 
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
             var (snapshot, failure) = repoMap is not null ? (repoMap, repoMapFailure)
@@ -488,6 +376,25 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await DisposeCoreAsync(true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Disposes the current provider client, then the session store (releasing the file lock).
+    /// </summary>
+    public void Dispose()
+    {
+        // Only the background load and the owned MCP connections can make this wait, as they always did here.
+        DisposeCoreAsync(false).AsTask().GetAwaiter().GetResult();
+    }
+
+    /// <summary>
+    ///     The one disposal body: waits for a background load (it never faults; a cancelled one is observed here, so no
+    ///     exception goes unobserved), then disposes the provider client (asynchronously when <paramref name="asynchronous" />
+    ///     and it can), the session store, owned MCP connections and the diagnostics log.
+    /// </summary>
+    private async ValueTask DisposeCoreAsync(bool asynchronous)
+    {
         if (!BeginDispose()) return;
         if (_loadTask is not null)
         {
@@ -504,7 +411,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
         try
         {
-            if (_provider is IAsyncDisposable asyncProvider)
+            if (asynchronous && _provider is IAsyncDisposable asyncProvider)
                 await asyncProvider.DisposeAsync().ConfigureAwait(false);
             else
                 _provider.Dispose();
@@ -518,45 +425,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             finally
             {
                 if (_ownsMcpConnections) await _mcpConnections.DisposeAsync().ConfigureAwait(false);
-            }
-        }
-
-        GC.SuppressFinalize(this);
-    }
-
-    /// <summary>
-    ///     Disposes the current provider client, then the session store (releasing the file lock).
-    /// </summary>
-    public void Dispose()
-    {
-        if (!BeginDispose()) return;
-        if (_loadTask is not null)
-        {
-            // The task never faults; a cancelled one is observed here, so no exception goes unobserved.
-            try
-            {
-                _loadTask.GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            _loadCts!.Dispose();
-        }
-
-        try
-        {
-            _provider.Dispose();
-        }
-        finally
-        {
-            try
-            {
-                _store.Dispose();
-            }
-            finally
-            {
-                if (_ownsMcpConnections) _mcpConnections.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                _diagnostics?.Dispose();
             }
         }
 
@@ -628,50 +497,27 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     /// <summary>
     ///     Asynchronously creates and initializes a <see cref="Repl" /> instance, establishing MCP connections
-    ///     and composing tools without synchronous constructor blocking (DW-65). <paramref name="prompts" /> is as for the
-    ///     constructor: null means the shipped prompt text only. <paramref name="chatGptSignIn" /> and
-    ///     <paramref name="jsonLines" /> are as for the constructor too.
+    ///     and composing tools without synchronous constructor blocking (DW-65). <paramref name="options" /> are as for the
+    ///     constructor: for example, null <see cref="ReplOptions.Prompts" /> means the shipped prompt text only.
     /// </summary>
-    public static async Task<Repl> CreateAsync(
-        string projectRoot,
-        Settings settings,
-        Profile initialProfile,
-        ITerminal terminal,
-        Func<Profile, IChatClient>? clientFactory = null,
-        string? sessionFolder = null,
-        string? profileName = null,
-        AgentMode initialMode = AgentMode.Ask,
-        IHookProcessExecutor? hookExecutor = null,
-        HookRunner? hookRunner = null,
-        Func<Profile, ISet<string>, IChatClient>? sessionClientFactory = null,
-        RepoMapSnapshot? repoMap = null,
-        bool deferRepoMap = false,
-        Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
-        CancellationToken cancellationToken = default,
-        BufferedHookDiagnostics? diagnosticsBuffer = null,
-        string? userHomeOverride = null,
-        string? xdgConfigHomeOverride = null,
-        IChildRouter? childRouter = null,
-        McpConnections? mcpConnections = null,
-        IJevClient? jevClient = null,
-        PromptLibrary? prompts = null,
-        ChatGptSignIn? chatGptSignIn = null,
-        bool backgroundLoad = false,
-        JsonLinesOutput? jsonLines = null)
+    /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
+    public static async Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal,
+        ReplOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(initialProfile);
         ArgumentNullException.ThrowIfNull(terminal);
+        options ??= ReplOptions.Default;
 
-        if (clientFactory != null && sessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(clientFactory)} or {nameof(sessionClientFactory)}, not both.", nameof(sessionClientFactory));
+        if (options.ClientFactory != null && options.SessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var earlyDiagnostics = diagnosticsBuffer ?? new BufferedHookDiagnostics();
+        var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         var mcpDiagnostics = new McpDiagnosticRouter(earlyDiagnostics);
 
-        var connections = mcpConnections;
+        var connections = options.McpConnections;
         var ownsConnections = false;
 
         if (connections is null)
@@ -690,11 +536,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var snapshot = repoMap;
+            var snapshot = options.RepoMap;
             Exception? repoMapFailure = null;
-            if (snapshot is null && !deferRepoMap && !backgroundLoad)
+            if (snapshot is null && !options.DeferRepoMap && !options.BackgroundLoad)
             {
-                var mapFactory = repoMapFactory ?? ((root, tokens, ct) => RepoMapHelper.BuildAsync(root, tokens, ct));
+                var mapFactory = options.RepoMapFactory ?? ((root, tokens, ct) => RepoMapHelper.BuildAsync(root, tokens, ct));
                 (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
                     mapFactory,
                     projectRoot,
@@ -705,36 +551,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            return new Repl(
-                projectRoot,
-                settings,
-                initialProfile,
-                terminal,
-                clientFactory,
-                sessionFolder,
-                profileName,
-                initialMode,
-                hookExecutor,
-                hookRunner,
-                sessionClientFactory,
-                snapshot,
-                deferRepoMap,
-                backgroundLoad,
-                repoMapFactory,
-                cancellationToken,
-                earlyDiagnostics,
-                userHomeOverride,
-                xdgConfigHomeOverride,
-                childRouter,
-                connections,
-                mcpDiagnostics,
-                repoMapFailure,
-                ownsConnections,
-                jevClient,
-                prompts,
-                chatGptSignIn,
-                null,
-                jsonLines);
+            return new Repl(projectRoot, settings, initialProfile, terminal,
+                options with { RepoMap = snapshot, DiagnosticsBuffer = earlyDiagnostics, McpConnections = connections },
+                cancellationToken, new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections));
         }
         catch (Exception ex)
         {
@@ -870,16 +689,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    ///     Whether <paramref name="input" /> is a built-in command that reads nothing the background load builds (no prefix,
-    ///     map, catalog, tools or baseline), so it runs at once while the load is still in progress.
-    /// </summary>
-    private static bool RunsBeforeLoad(string input)
-    {
-        return CommandWord(input).ToLowerInvariant() is "/exit" or "/quit" or "/help" or "/reasoning" or "/ask" or "/plan"
-            or "/edit" or "/config" or "/settings" or "/mcp";
-    }
-
-    /// <summary>
     ///     The command word of <paramref name="input" />: its text up to the first whitespace character
     ///     (<see cref="char.IsWhiteSpace(char)" />, e.g. a space, tab or line break), so a pasted <c>/command</c> followed by
     ///     a line break names the command alone.
@@ -964,7 +773,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         var word = CommandWord(input);
         var command = word.ToLowerInvariant();
 
-        if (command.Length < 2 || ReplSuggestions.IsBuiltInCommand(command)) return false;
+        if (command.Length < 2 || IsBuiltInSlashCommand(command)) return false;
 
         var skill = command[1..];
 
@@ -985,7 +794,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     private async Task<AssistantExchangeUnit?> ActivateSkillAsync(string name, CancellationToken cancellationToken)
     {
-        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.MaxResultChars, SkillWarningSink(_diagnostics));
+        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.EffectiveMaxResultChars, SkillWarningSink(_diagnostics));
         var result = await activation.ActivateAsync(name, null, Session.Transcript, cancellationToken).ConfigureAwait(false);
         if (result.StartsWith("error:", StringComparison.Ordinal))
         {
@@ -1159,66 +968,48 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return contextBlocks;
     }
 
+    /// <summary>
+    ///     The root session's <c>Stop</c> hooks after a successful turn (AD-8), each blocking one continuing the turn with its
+    ///     reason as the prompt. The result carries the latest plan path any of those turns wrote.
+    /// </summary>
     private async Task<TurnResult> HandleStopHooksAsync(
         TurnResult initialResult,
         CancellationToken cancellationToken)
     {
         if (!initialResult.IsSuccess || initialResult.IsCancelled) return initialResult;
 
-        var currentResult = initialResult;
         var planPath = initialResult.PlanPath;
-        var maxStopContinuations = _settings.Hooks?.MaxStopContinuations ?? 3;
-        var continuations = 0;
-        var stopHookActive = false;
-
-        while (true)
-        {
-            var stopContext = new HookContext(
+        var result = await RunStopHookLoopAsync(initialResult, HookRunner, _diagnostics, "Stop",
+            stopHookActive => new HookContext(
                 Session.SessionId,
                 _store.FilePath,
                 _projectRoot,
                 Mode.ToPermissionMode(),
-                StopHookActive: stopHookActive
-            );
-
-            var stopResult = await HookRunner.RunHooksAsync("Stop", stopContext, cancellationToken).ConfigureAwait(false);
-
-            if (!stopResult.IsBlocked) return currentResult with { PlanPath = planPath };
-
-            if (continuations >= maxStopContinuations)
+                StopHookActive: stopHookActive),
+            current => !current.IsSuccess || current.IsCancelled,
+            null,
+            async (_, stopResult) =>
             {
-                _diagnostics?.Write("hook", new
-                {
-                    @event = "Stop",
-                    outcome = "cap_reached",
-                    reason = "Max stop continuations reached",
-                    continuations,
-                    maxStopContinuations
-                });
+                // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
+                var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
+                    ? HookModels.EscapeContextTags(stopResult.Reason)
+                    : "Stop hook continuation";
 
-                return currentResult with { PlanPath = planPath };
-            }
+                var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
 
-            continuations++;
-            stopHookActive = true;
+                // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
+                // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
+                var contextBlocks = BeginTurn().ToList();
+                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext)) contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
 
-            // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
-            var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                ? HookModels.EscapeContextTags(stopResult.Reason)
-                : "Stop hook continuation";
+                if (continued.PlanPath != null) planPath = continued.PlanPath;
 
-            var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
+                return continued;
+            },
+            cancellationToken).ConfigureAwait(false);
 
-            // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
-            // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
-            var contextBlocks = BeginTurn().ToList();
-            if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext)) contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
-            currentResult = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
-
-            if (currentResult.PlanPath != null) planPath = currentResult.PlanPath;
-
-            if (!currentResult.IsSuccess || currentResult.IsCancelled) return currentResult with { PlanPath = planPath };
-        }
+        return result with { PlanPath = planPath };
     }
 
     /// <summary>
@@ -1486,138 +1277,6 @@ public partial class Repl : IDisposable, IAsyncDisposable
         if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent) _contextWarning.Rearm();
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
-    }
-
-    private async Task<bool> HandleSlashCommandAsync(string input, CancellationToken cancellationToken = default)
-    {
-        var parts = CommandWords(input);
-        var command = parts[0].ToLowerInvariant();
-
-        switch (command)
-        {
-            case "/exit":
-            case "/quit":
-                return true;
-
-            case "/help":
-                PrintHelp();
-
-                return false;
-
-            case "/reasoning":
-                if (parts.Length > 1 && string.Equals(parts[1], "on", StringComparison.OrdinalIgnoreCase))
-                {
-                    _terminal.ReasoningVisible = true;
-                    _terminal.WriteLine("Reasoning display turned ON.");
-                }
-                else if (parts.Length > 1 && string.Equals(parts[1], "off", StringComparison.OrdinalIgnoreCase))
-                {
-                    _terminal.ReasoningVisible = false;
-                    _terminal.WriteLine("Reasoning display turned OFF.");
-                }
-                else
-                {
-                    _terminal.WriteLine("Usage: /reasoning on|off");
-                }
-
-                return false;
-
-            case "/profile":
-                var profileArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
-                if (string.IsNullOrEmpty(profileArg))
-                {
-                    _terminal.WriteLine("Usage: /profile <name>");
-                    _terminal.WriteLine($"Current profile: {DisplayText.Safe(CurrentProfileName)} ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)})");
-
-                    return false;
-                }
-
-                SwitchProfile(profileArg);
-
-                return false;
-
-            case "/ask":
-                HandleModeCommand(AgentMode.Ask, parts);
-
-                return false;
-
-            case "/plan":
-                HandleModeCommand(AgentMode.Plan, parts);
-
-                return false;
-
-            case "/edit":
-                HandleModeCommand(AgentMode.Edit, parts);
-
-                return false;
-
-            case "/diff":
-                if (parts.Length > 1)
-                {
-                    _terminal.WriteLine("Usage: /diff");
-
-                    return false;
-                }
-
-                await ShowDiffAsync(cancellationToken).ConfigureAwait(false);
-
-                return false;
-
-            case "/context":
-                if (parts.Length > 1)
-                {
-                    _terminal.WriteLine("Usage: /context");
-
-                    return false;
-                }
-
-                ShowContext();
-
-                return false;
-
-            case "/config":
-            case "/settings":
-                ConfigCommand(input);
-
-                return false;
-
-            case "/mcp":
-                McpServersCommand(input);
-
-                return false;
-
-            case "/handoff":
-                if (parts.Length == 3 && string.Equals(parts[1], "review", StringComparison.OrdinalIgnoreCase))
-                {
-                    ReviewHandoff(parts[2]);
-
-                    return false;
-                }
-
-                if (parts.Length > 1)
-                {
-                    _terminal.WriteLine(HandoffUsage);
-
-                    return false;
-                }
-
-                await HandoffAsync(cancellationToken).ConfigureAwait(false);
-
-                return false;
-
-            case "/resume":
-                var resumeArg = input.Length > command.Length ? input.Substring(command.Length).Trim() : string.Empty;
-                if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken).ConfigureAwait(false)) ShowUnreviewedHandoffs();
-
-                return false;
-
-            default:
-                // Unknown command prints /help's list without sending anything to the model (AC)
-                _terminal.WriteLine($"Unknown command: {DisplayText.Safe(parts[0])}");
-                PrintHelp();
-
-                return false;
-        }
     }
 
     /// <summary>
@@ -1966,6 +1625,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     {
         var previousStore = _store;
         var previousProvider = _provider;
+        var previousDiagnostics = _diagnostics;
         _store = store;
         Session = session;
         SessionCallIds = callIds;
@@ -1983,6 +1643,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _mcpDiagnostics.Bind(_diagnostics);
         previousStore.Dispose();
         if (!ReferenceEquals(previousProvider, _provider)) previousProvider.Dispose();
+
+        // A late write to the old log (a straggling hook or MCP stderr line) still reaches its file.
+        if (!ReferenceEquals(previousDiagnostics, _diagnostics)) previousDiagnostics?.Dispose();
     }
 
     private PrefixHashes CurrentPrefixHashes()
@@ -2117,35 +1780,8 @@ public partial class Repl : IDisposable, IAsyncDisposable
         return _settings.DefaultProfile ?? profile.ModelId ?? "default";
     }
 
-    private void PrintHelp()
-    {
-        _terminal.WriteLine("Available commands:");
-        _terminal.WriteLine("  /profile <name>       Switch model profile for the next turn");
-        _terminal.WriteLine("  /ask                  Switch to ask mode from the next prompt (read-only)");
-        _terminal.WriteLine("  /plan                 Switch to plan mode from the next prompt (read-only, plans under .agents/plans/)");
-        _terminal.WriteLine("  /edit                 Switch to edit mode from the next prompt (read and write everything)");
-        _terminal.WriteLine("                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode");
-        _terminal.WriteLine("                        (Enter/y accepts, n declines, other text becomes the instructions)");
-        _terminal.WriteLine("  /resume [<id>]        Resume a saved session (the latest one when no id is given)");
-        _terminal.WriteLine("  /diff                 Show every change since the session started (git repositories only)");
-        _terminal.WriteLine("  /context              Show what fills the model's context and how full it is");
-        _terminal.WriteLine("  /config [<key> [<value>|--unset]] [--project|--local]");
-        _terminal.WriteLine("                        List the settings, show one, or set or remove one in a settings file (alias /settings)");
-        _terminal.WriteLine("  /mcp [list]           List the MCP servers the next start configures, and the file of each");
-        _terminal.WriteLine("  /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local]");
-        _terminal.WriteLine("  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]");
-        _terminal.WriteLine("  /mcp remove <name> [--project|--local]");
-        _terminal.WriteLine("                        Add or remove an MCP server in a settings file; applies from the next start");
-        _terminal.WriteLine("  /handoff              Write a handoff file and offer to continue in a fresh session");
-        _terminal.WriteLine("                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed");
-        _terminal.WriteLine("  /reasoning on|off     Toggle reasoning display (always stored in transcript)");
-        _terminal.WriteLine("  /<skill-name> [text]  Run a skill (Tab after / lists them)");
-        _terminal.WriteLine("  /help                 Show this help message");
-        _terminal.WriteLine("  /exit                 Exit the session");
-        _terminal.WriteLine("Keys at the prompt:");
-        _terminal.WriteLine("  Shift+Tab             Rotate the mode ask → plan → edit, keeping the typed text");
-        _terminal.WriteLine("  Ctrl+G                Write the prompt in $VISUAL or $EDITOR, starting from the typed text");
-    }
+    /// <summary>What <see cref="CreateAsync" /> prepares before it constructs the REPL.</summary>
+    private sealed record AsyncStartup(McpDiagnosticRouter McpDiagnostics, Exception? RepoMapFailure, bool OwnsMcpConnections);
 
     /// <summary>What <see cref="BindSession" /> builds for one session, before any field holds it.</summary>
     private sealed record BoundSession(
@@ -2157,7 +1793,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
     {
-        private readonly object _lock = new();
+        private readonly Lock _lock = new();
 
         // Servers whose stderr presence is already recorded, per session log. A log is identified by
         // its file path because each bind creates a new DiagnosticsLog instance for the same file.

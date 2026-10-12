@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using CodeNinja.Config;
 using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
@@ -219,10 +220,11 @@ public static class WorkingTreeSnapshots
         while (start < diffText.Length)
         {
             var newline = diffText.IndexOf('\n', start);
-            var line = newline < 0 ? diffText[start..] : diffText[start..newline];
+            var line = newline < 0 ? diffText.AsSpan(start) : diffText.AsSpan(start, newline - start);
 
-            // With its '\n' back, a trailing '\r' is part of the line break the line rule leaves out.
-            lines.Add(UnifiedDiff.Shown(line + "\n"));
+            // As with its '\n' back: a trailing '\r' is part of the line break the line rule leaves out.
+            if (line.EndsWith('\r')) line = line[..^1];
+            lines.Add(UnifiedDiff.Shown(string.Empty, line));
 
             if (newline < 0) break;
             start = newline + 1;
@@ -366,14 +368,9 @@ public static class WorkingTreeSnapshots
     private static async Task<GitRun> RunGitAsync(string projectRoot, string command, IReadOnlyList<string> arguments,
         IReadOnlyDictionary<string, string>? environment, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
         var start = new ProcessStartInfo("git")
         {
             WorkingDirectory = projectRoot,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             StandardOutputEncoding = Utf8,
             StandardErrorEncoding = Utf8
         };
@@ -383,41 +380,20 @@ public static class WorkingTreeSnapshots
             foreach (var (name, value) in environment)
                 start.Environment[name] = value;
 
-        using var process = new Process { StartInfo = start };
         try
         {
-            process.Start();
-            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
-            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
-            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-            var output = await stdout.ConfigureAwait(false);
-            var errors = await stderr.ConfigureAwait(false);
+            // A diff is read whole: /diff pages it, and the snapshot steps need every byte.
+            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken)
+                .ConfigureAwait(false);
 
-            return new GitRun(process.ExitCode, output, errors);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            return new GitRun(-1, string.Empty, string.Empty,
-                $"git {command} timed out after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s");
+            return run.TimedOut
+                ? new GitRun(-1, string.Empty, string.Empty,
+                    $"git {command} timed out after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s")
+                : new GitRun(run.ExitCode!.Value, run.StandardOutput, run.StandardError);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
             return new GitRun(-1, string.Empty, string.Empty, "cannot run git: " + FirstLine(ex.Message));
-        }
-        finally
-        {
-            try
-            {
-                if (!process.HasExited) process.Kill(true);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
-            {
-                // Never started, or already gone.
-            }
         }
     }
 

@@ -34,6 +34,8 @@ public sealed class DisplayWidthTests
     public void WidthIsTheSumOfTheScalarWidths(string text, int columns) =>
         Assert.Equal(columns, DisplayWidth.Of(text));
 
+    private delegate ReadOnlySpan<int> SpanGetter();
+
     [Fact]
     public void ALoneSurrogateTakesOneColumn()
     {
@@ -57,8 +59,9 @@ public sealed class DisplayWidthTests
     [Fact]
     public void TheWideTableIsSortedDisjointRangesOfTheExpectedSize()
     {
-        var field = typeof(DisplayWidth).GetField("Wide", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        int[] wide = Assert.IsType<int[]>(field!.GetValue(null));
+        // The table is a span over constant data; reflection reaches its getter through a span-returning delegate.
+        var getter = typeof(DisplayWidth).GetProperty("Wide", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetMethod!;
+        int[] wide = getter.CreateDelegate<SpanGetter>()().ToArray();
         Assert.Equal(0, wide.Length % 2);
         int covered = 0;
         for (int i = 0; i < wide.Length; i += 2)
@@ -122,5 +125,59 @@ public sealed class DisplayWidthTests
         Assert.Equal(2, DisplayWidth.ClusterLength("e\u0301x"));
         Assert.Equal(2, DisplayWidth.ClusterLength("\U0001F600x"));
         Assert.Equal(1, DisplayWidth.ClusterLength("\uD83Dx"));
+    }
+
+    [Fact]
+    public void AsciiFastPathsAgreeWithTheScalarAndClusterRules()
+    {
+        string[] texts =
+        [
+            "", "plain ascii", "e\u0301e\u0301 accents", "abc\u0301", "a\u200Db", "1\uFE0F\u20E3 keycap",
+            "wide 漢字 text", "tab\there", "mix 😀 é\u0302 end", "\uD800lone", "ascii then 漢", "\u0600a prepend",
+            "x\r\ny", "  leading", "trailing  "
+        ];
+
+        foreach (var text in texts)
+        {
+            Assert.Equal(ReferenceWidth(text), DisplayWidth.Of(text));
+            for (var columns = -1; columns <= ReferenceWidth(text) + 1; columns++)
+                Assert.True(ReferencePrefix(text, columns) == DisplayWidth.PrefixLength(text, columns),
+                    $"'{text}' at {columns} columns");
+        }
+    }
+
+    // The rules without fast paths: a sum over scalars, and whole clusters while they fit.
+    private static int ReferenceWidth(string text)
+    {
+        var columns = 0;
+        for (var i = 0; i < text.Length;)
+            if (System.Text.Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out var consumed) == System.Buffers.OperationStatus.Done)
+            {
+                columns += DisplayWidth.Of(rune.Value);
+                i += consumed;
+            }
+            else
+            {
+                columns += DisplayWidth.Of(text[i]);
+                i++;
+            }
+
+        return columns;
+    }
+
+    private static int ReferencePrefix(string text, int columns)
+    {
+        var length = 0;
+        var used = 0;
+        while (length < text.Length)
+        {
+            var cluster = Math.Max(1, System.Globalization.StringInfo.GetNextTextElementLength(text.AsSpan(length)));
+            used += ReferenceWidth(text.Substring(length, cluster));
+
+            if (used > columns) break;
+            length += cluster;
+        }
+
+        return length;
     }
 }

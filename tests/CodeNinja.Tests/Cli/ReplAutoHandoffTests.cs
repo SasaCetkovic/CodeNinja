@@ -182,10 +182,10 @@ public sealed class ReplAutoHandoffTests : IDisposable
     {
         settings ??= CreateSettings();
         return new Repl(Project, settings, settings.Profiles!["p"], terminal,
-            p => new ChatCompletionsClient(new HttpClient(handler), p), sessionFolder: Sessions, profileName: "p",
-            initialMode: AgentMode.Edit, hookExecutor: hookExecutor,
-            userHomeOverride: Path.Combine(_root, "home"), xdgConfigHomeOverride: Path.Combine(_root, "config"),
-            jsonLines: jsonLines);
+            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
+            InitialMode = AgentMode.Edit, HookExecutor = hookExecutor,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
+            JsonLines = jsonLines });
     }
 
     private Repl CreateRepl(ScriptedHandler handler, TextReader input, Settings? settings = null) =>

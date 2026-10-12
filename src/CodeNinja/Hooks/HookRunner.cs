@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 
@@ -11,6 +13,22 @@ namespace CodeNinja.Hooks;
 /// </summary>
 public class HookRunner
 {
+    private const RegexOptions MatcherOptions = RegexOptions.IgnoreCase | RegexOptions.Singleline;
+
+    private static readonly TimeSpan MatcherTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    ///     The stdin payload's options: source-generated metadata for <see cref="HookStdinPayload" />, and reflection for
+    ///     the runtime types its <c>object?</c> members hold.
+    /// </summary>
+    private static readonly JsonSerializerOptions StdinOptions = new()
+    {
+        TypeInfoResolver = JsonTypeInfoResolver.Combine(HookJsonContext.Default, new DefaultJsonTypeInfoResolver())
+    };
+
+    /// <summary>Each configured matcher compiled once (A12); null when the pattern is not a valid regex.</summary>
+    private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> Matchers = new();
+
     private readonly JevAskBrake? _askBrake;
     private readonly IHookDiagnostics? _diagnostics;
     private readonly IHookProcessExecutor _executor;
@@ -75,7 +93,7 @@ public class HookRunner
 
         var matchingCommands = new List<HookCommandEntry>();
         foreach (var entry in matchers)
-            if (ignoreMatcher || IsMatcherMatch(entry.Matcher, target))
+            if (ignoreMatcher || IsMatcherMatch(entry, target))
                 if (entry.Hooks != null)
                     foreach (var hook in entry.Hooks)
                         if (!string.IsNullOrWhiteSpace(hook.Command))
@@ -84,20 +102,29 @@ public class HookRunner
         return matchingCommands;
     }
 
-    private static bool IsMatcherMatch(string? matcher, string? target)
+    /// <summary>
+    ///     A blank or <c>*</c> matcher matches everything; otherwise <c>^(matcher)$</c>, ignoring case, must match the whole
+    ///     target within one second. A matcher that is no valid regex, or a match that times out, compares the target with
+    ///     the matcher text, ignoring case.
+    /// </summary>
+    private static bool IsMatcherMatch(HookMatcherEntry entry, string? target)
     {
+        var matcher = entry.Matcher;
         if (string.IsNullOrWhiteSpace(matcher) || matcher == "*") return true;
 
         if (target is null) return false;
 
+        var pattern = Matchers.GetValue(entry, static e => new CompiledMatcher(e.Matcher!)).Pattern;
         try
         {
-            return Regex.IsMatch(target, $"^({matcher})$", RegexOptions.IgnoreCase | RegexOptions.Singleline, TimeSpan.FromSeconds(1));
+            if (pattern is not null) return pattern.IsMatch(target);
         }
         catch
         {
-            return string.Equals(target, matcher, StringComparison.OrdinalIgnoreCase);
+            // A match that timed out: fall through to the plain comparison.
         }
+
+        return string.Equals(target, matcher, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -124,7 +151,7 @@ public class HookRunner
 
         try
         {
-            var node = JsonSerializer.SerializeToNode(payload) as JsonObject ?? new JsonObject();
+            var node = JsonSerializer.SerializeToNode(payload, StdinOptions) as JsonObject ?? new JsonObject();
             if (context.ExtraFields != null)
                 foreach (var (k, v) in context.ExtraFields)
                     if (!node.ContainsKey(k))
@@ -150,7 +177,7 @@ public class HookRunner
                 AgentType: context.AgentType
             );
 
-            return JsonSerializer.Serialize(safePayload);
+            return JsonSerializer.Serialize(safePayload, StdinOptions);
         }
     }
 
@@ -305,20 +332,8 @@ public class HookRunner
         }
         catch (Exception ex)
         {
-            var result = new HookResult(
-                hook.Command ?? string.Empty,
-                -1,
-                null,
-                ex.Message,
-                null,
-                null,
-                true,
-                false,
-                "error",
-                TimeSpan.Zero,
-                ex.Message,
-                string.Empty
-            );
+            var result = HookResult.Failed(hook.Command ?? string.Empty,
+                new HookProcessOutput(-1, string.Empty, ex.Message, false, TimeSpan.Zero), ex.Message);
 
             LogDiagnostic(eventName, hook, result, null);
 
@@ -334,21 +349,7 @@ public class HookRunner
         var command = hook.Command ?? string.Empty;
 
         // 1. Timeout -> non-blocking error, tree killed
-        if (output.TimedOut)
-            return new HookResult(
-                command,
-                output.ExitCode,
-                null,
-                output.Stderr,
-                null,
-                null,
-                true,
-                true,
-                "timeout",
-                output.Duration,
-                output.Stderr,
-                output.Stdout
-            );
+        if (output.TimedOut) return HookResult.Failed(command, output, output.Stderr);
 
         // 2. Exit Code 2 -> Block decision (deny) with stderr as reason
         if (output.ExitCode == 2)
@@ -357,20 +358,7 @@ public class HookRunner
                 ? output.Stderr.Trim()
                 : "Hook execution blocked";
 
-            return new HookResult(
-                command,
-                output.ExitCode,
-                HookDecision.Deny,
-                reason,
-                null,
-                null,
-                false,
-                false,
-                "blocked",
-                output.Duration,
-                output.Stderr,
-                output.Stdout
-            );
+            return HookResult.Completed(command, output, "blocked", HookDecision.Deny, reason);
         }
 
         // 3. Exit Code 0 -> Success; parse JSON stdout or fallback to plain-text additionalContext
@@ -490,20 +478,7 @@ public class HookRunner
                         _ => "success"
                     };
 
-                    return new HookResult(
-                        command,
-                        output.ExitCode,
-                        decision,
-                        reason,
-                        additionalContext,
-                        updatedInput,
-                        false,
-                        false,
-                        outcome,
-                        output.Duration,
-                        output.Stderr,
-                        output.Stdout
-                    );
+                    return HookResult.Completed(command, output, outcome, decision, reason, additionalContext, updatedInput);
                 }
                 else
                 {
@@ -516,20 +491,7 @@ public class HookRunner
 
                     // For other events (tools, stop), plain text stdout is ignored
 
-                    return new HookResult(
-                        command,
-                        output.ExitCode,
-                        null,
-                        null,
-                        additionalContext,
-                        null,
-                        false,
-                        false,
-                        "success",
-                        output.Duration,
-                        output.Stderr,
-                        output.Stdout
-                    );
+                    return HookResult.Completed(command, output, "success", additionalContext: additionalContext);
                 }
             }
         }
@@ -539,20 +501,7 @@ public class HookRunner
             ? output.Stderr.Trim()
             : $"Hook exited with code {output.ExitCode}";
 
-        return new HookResult(
-            command,
-            output.ExitCode,
-            null,
-            errReason,
-            null,
-            null,
-            true,
-            false,
-            "error",
-            output.Duration,
-            output.Stderr,
-            output.Stdout
-        );
+        return HookResult.Failed(command, output, errReason);
     }
 
     private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, HookProcessOutput? output)
@@ -645,7 +594,7 @@ public class HookRunner
                 }
                 else
                 {
-                    if (!JsonElementsEqual(updatedInput.Value, r.UpdatedInput.Value)) hasConflict = true;
+                    if (!JsonElement.DeepEquals(updatedInput.Value, r.UpdatedInput.Value)) hasConflict = true;
                 }
             }
 
@@ -676,21 +625,6 @@ public class HookRunner
         };
     }
 
-    private static bool JsonElementsEqual(JsonElement a, JsonElement b)
-    {
-        try
-        {
-            var nodeA = JsonNode.Parse(a.GetRawText());
-            var nodeB = JsonNode.Parse(b.GetRawText());
-
-            return JsonNode.DeepEquals(nodeA, nodeB);
-        }
-        catch
-        {
-            return a.GetRawText() == b.GetRawText();
-        }
-    }
-
     private static bool TryGetPropertyCaseInsensitive(JsonElement element, string propertyName, out JsonElement value)
     {
         if (element.ValueKind == JsonValueKind.Object)
@@ -705,5 +639,23 @@ public class HookRunner
         value = default;
 
         return false;
+    }
+
+    /// <summary>A matcher's regex; null when its text is not a valid pattern (an entry's matcher never changes).</summary>
+    private sealed class CompiledMatcher
+    {
+        public CompiledMatcher(string text)
+        {
+            try
+            {
+                Pattern = new Regex($"^({text})$", MatcherOptions, MatcherTimeout);
+            }
+            catch
+            {
+                Pattern = null;
+            }
+        }
+
+        public Regex? Pattern { get; }
     }
 }
