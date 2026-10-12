@@ -14,6 +14,7 @@ public sealed class ReplLogoTests : IDisposable
     private const string SessionLine = "CodeNinja interactive session started (tm).";
 
     private static readonly string Logo = string.Join('\n',
+        $"{Environment.NewLine}{Environment.NewLine}",
         @"  ___|           |       \  |_)      _)",
         @" |      _ \   _` |  _ \   \ | | __ \  |  _` |",
         @" |     (   | (   |  __/ |\  | | |   | | (   |",
