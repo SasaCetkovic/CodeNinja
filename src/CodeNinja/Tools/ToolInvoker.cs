@@ -163,7 +163,7 @@ public sealed class ToolInvoker
         var finished = false;
         try
         {
-            result = await InvokeCoreAsync(context, report, cancellationToken).ConfigureAwait(false);
+            result = await InvokeCoreAsync(context, report, cancellationToken);
             if (context.Function is ToolFunction { InvocationCompleted: { } completed }) completed(context, result);
             finished = true;
         }
@@ -313,7 +313,7 @@ public sealed class ToolInvoker
         try
         {
             // 0. Write/exec calls of one assistant message run one at a time, in call order (AD-6); read calls pass straight through.
-            turn = await Sequencer.EnterAsync(context, cancellationToken).ConfigureAwait(false);
+            turn = await Sequencer.EnterAsync(context, cancellationToken);
 
             var function = context.Function;
             var arguments = context.Arguments ?? new AIFunctionArguments();
@@ -350,7 +350,7 @@ public sealed class ToolInvoker
             {
                 var preContext = ToolHookContext(function.Name, arguments);
 
-                preResult = await HookRunner.RunHooksAsync("PreToolUse", preContext, cancellationToken).ConfigureAwait(false);
+                preResult = await HookRunner.RunHooksAsync("PreToolUse", preContext, cancellationToken);
 
                 if (preResult.IsBlocked)
                 {
@@ -395,7 +395,7 @@ public sealed class ToolInvoker
                     !(function.Name == DeleteTool.Name && IsLink(target)))
                 {
                     var (read, before) = await _displayReads.TryReadTextAsync(target, true, cancellationToken)
-                        .ConfigureAwait(false);
+                        ;
 
                     if (read)
                     {
@@ -406,20 +406,20 @@ public sealed class ToolInvoker
             }
 
             // 4. Invoke with timeout.
-            var output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken).ConfigureAwait(false);
+            var output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken);
             var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
             if (succeeded && report?.TargetPath is { } changed)
             {
                 // A deleted file reads as missing and diffs as all of its lines removed.
                 var deleted = function.Name == DeleteTool.Name;
                 var (read, after) = await _displayReads.TryReadTextAsync(changed, deleted, cancellationToken)
-                    .ConfigureAwait(false);
+                    ;
 
                 if (read && (after != null || (deleted && report.Before != null))) report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
             }
 
             var syntaxFeedback = succeeded
-                ? await CheckSyntaxAsync(function, arguments).ConfigureAwait(false)
+                ? await CheckSyntaxAsync(function, arguments)
                 : string.Empty;
 
             // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
@@ -434,7 +434,7 @@ public sealed class ToolInvoker
                 {
                     var postContext = ToolHookContext(function.Name, arguments) with { ToolResponse = output };
 
-                    postResult = await HookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken).ConfigureAwait(false);
+                    postResult = await HookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -520,7 +520,7 @@ public sealed class ToolInvoker
         {
             if (!_syntaxChecker.SupportsPath(filePath)) return string.Empty;
             filePath = Path.GetFullPath(filePath);
-            var diagnostics = await _syntaxChecker.CheckAsync(filePath).ConfigureAwait(false);
+            var diagnostics = await _syntaxChecker.CheckAsync(filePath);
 
             if (diagnostics.Count == 0) return string.Empty;
 
@@ -544,7 +544,7 @@ public sealed class ToolInvoker
     {
         // Managed tools own their cancellation cleanup; wait for it before releasing session resources.
         if (function is ToolFunction { ManagesOwnTimeout: true })
-            return ResultToString(await function.InvokeAsync(arguments, cancellationToken).ConfigureAwait(false));
+            return ResultToString(await function.InvokeAsync(arguments, cancellationToken));
 
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
@@ -553,7 +553,7 @@ public sealed class ToolInvoker
         try
         {
             // WaitAsync also bounds tools that ignore their token.
-            var result = await invocation.WaitAsync(callCts.Token).ConfigureAwait(false);
+            var result = await invocation.WaitAsync(callCts.Token);
 
             return ResultToString(result);
         }

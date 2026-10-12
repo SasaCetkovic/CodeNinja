@@ -23,10 +23,10 @@ public static class RepoMapHelper
 
         if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
         var root = Path.GetFullPath(projectRoot);
-        var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken).ConfigureAwait(false);
+        var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken).ConfigureAwait(false);
+        return await new RepoMapBuilder().BuildAsync(root, files, tokenBudget, cancellationToken);
     }
 
     /// <summary>
@@ -46,7 +46,7 @@ public static class RepoMapHelper
         factory ??= BuildAsync;
         try
         {
-            var snapshot = await factory(projectRoot, tokenBudget, cancellationToken).ConfigureAwait(false);
+            var snapshot = await factory(projectRoot, tokenBudget, cancellationToken);
 
             return (snapshot ?? RepoMapSnapshot.Empty, null);
         }

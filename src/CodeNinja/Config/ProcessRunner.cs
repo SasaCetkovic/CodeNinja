@@ -109,17 +109,17 @@ public static class ProcessRunner
         var timedOut = false;
         try
         {
-            await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException)
         {
             KillTree(process);
-            await DrainAsync(pending).ConfigureAwait(false);
+            await DrainAsync(pending);
             cancellationToken.ThrowIfCancellationRequested();
             timedOut = true;
         }
 
-        if (!timedOut) await DrainAsync(pending).ConfigureAwait(false);
+        if (!timedOut) await DrainAsync(pending);
         run.CallbackFailure?.Throw();
 
         return new ProcessRunResult(
@@ -151,8 +151,8 @@ public static class ProcessRunner
             if (input is { Length: > 0 } bytes)
             {
                 var stream = process.StandardInput.BaseStream;
-                await stream.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
-                await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                await stream.WriteAsync(bytes, CancellationToken.None);
+                await stream.FlushAsync(CancellationToken.None);
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -179,7 +179,7 @@ public static class ProcessRunner
     {
         try
         {
-            await pending.WaitAsync(ReaderGrace).ConfigureAwait(false);
+            await pending.WaitAsync(ReaderGrace);
         }
         catch (TimeoutException)
         {
@@ -203,20 +203,20 @@ public static class ProcessRunner
             {
                 var buffer = new char[4096];
                 int read;
-                while ((read = await reader.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false)) > 0)
+                while ((read = await reader.ReadAsync(buffer.AsMemory(), CancellationToken.None)) > 0)
                     Keep(capture, buffer.AsSpan(0, read), false, killWhenCapped);
 
                 return;
             }
 
-            while (await reader.ReadLineAsync(CancellationToken.None).ConfigureAwait(false) is { } line)
+            while (await reader.ReadLineAsync(CancellationToken.None) is { } line)
             {
                 Keep(capture, line, true, killWhenCapped);
 
                 if (CallbackFailure is not null) continue;
                 try
                 {
-                    await onLine(line).ConfigureAwait(false);
+                    await onLine(line);
                 }
                 catch (Exception ex)
                 {

@@ -138,7 +138,7 @@ public class TurnLoop
 
             var streamingResponse = _chatClient.GetStreamingResponseAsync(requestMessages, options, linkedCts.Token);
 
-            await foreach (var update in streamingResponse.WithCancellation(linkedCts.Token).ConfigureAwait(false))
+            await foreach (var update in streamingResponse.WithCancellation(linkedCts.Token))
             {
                 // A rejected attempt: keep what was printed, announce the retry, and drop the round uncommitted.
                 if (TryGetDiscardReason(update, out var reason))

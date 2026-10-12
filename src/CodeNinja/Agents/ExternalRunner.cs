@@ -193,7 +193,7 @@ public static class ExternalRunner
                     }
 
                     return ValueTask.CompletedTask;
-                }), cancellationToken).ConfigureAwait(false);
+                }), cancellationToken);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException && !callbackFailed)
         {

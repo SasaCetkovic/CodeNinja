@@ -36,7 +36,7 @@ public partial class Repl
             return;
         }
 
-        var written = await WriteHandoffAsync(true, false, cancellationToken).ConfigureAwait(false);
+        var written = await WriteHandoffAsync(true, false, cancellationToken);
 
         if (written.Path is not { } path || written.Relative is not { } relative) return;
 
@@ -47,7 +47,7 @@ public partial class Repl
             await StartFreshSessionAsync(relative, fileText,
                 sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} " +
                                                  $"(profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). Your next prompt carries the handoff."),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
     }
 
     /// <summary>
@@ -62,13 +62,13 @@ public partial class Repl
         var facts = Handoff.ExtractFacts(Session.Transcript, _projectRoot,
             _settings.Handoff?.TestCommands ?? HandoffSettings.DefaultTestCommands, ReadSpill);
 
-        var filesChanged = await FilesChangedFactAsync(cancellationToken).ConfigureAwait(false);
+        var filesChanged = await FilesChangedFactAsync(cancellationToken);
 
         if (filesChanged == null) return HandoffWritten.WasCancelled;
 
         var notes = skipNotes
             ? new HandoffNotes(null, Handoff.NotesTooFull, false)
-            : await RequestHandoffNotesAsync(cancellationToken).ConfigureAwait(false);
+            : await RequestHandoffNotesAsync(cancellationToken);
 
         if (notes.Cancelled) return HandoffWritten.WasCancelled;
 
@@ -108,7 +108,7 @@ public partial class Repl
     private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines,
         CancellationToken cancellationToken)
     {
-        var written = await WriteHandoffAsync(false, skipNotes, cancellationToken).ConfigureAwait(false);
+        var written = await WriteHandoffAsync(false, skipNotes, cancellationToken);
 
         if (written.Cancelled) return new AutoHandoffOutcome(false, null, true);
         if (written.Relative is not { } relative || written.Content is not { } content) return new AutoHandoffOutcome(false, written.Failure ?? "cannot write handoff", false);
@@ -120,7 +120,7 @@ public partial class Repl
                 jsonLines.Handoff(relative, from, to);
             else
                 _terminal.WriteError($"handoff: wrote {DisplayText.Safe(relative)}; continuing in session {to}");
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
 
         return new AutoHandoffOutcome(failure == null, failure, false);
     }
@@ -138,12 +138,12 @@ public partial class Repl
         {
             using (_terminal.RegisterTurnCancellation(cts))
             {
-                var check = await WorkingTreeSnapshots.CheckAsync(_projectRoot, cts.Token).ConfigureAwait(false);
+                var check = await WorkingTreeSnapshots.CheckAsync(_projectRoot, cts.Token);
                 result = check.Status != SnapshotStatus.Ok
                     ? check
                     : _store.BaselineTree is { } baseline
                         ? await WorkingTreeSnapshots.ChangedFilesAsync(_projectRoot, _sessionFolder, baseline, cts.Token)
-                            .ConfigureAwait(false)
+                            
                         : null;
             }
         }
@@ -202,7 +202,7 @@ public partial class Repl
             .Build();
 
         var turnLoop = new TurnLoop(Session, client, _terminal, Tools);
-        var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken).ConfigureAwait(false);
+        var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken);
 
         if (result.IsCancelled) return new HandoffNotes(null, null, true);
         if (!result.IsSuccess)
@@ -298,7 +298,7 @@ public partial class Repl
     private async Task<string?> StartFreshSessionAsync(string relative, string fileText, Action<string> announce,
         CancellationToken cancellationToken)
     {
-        var baselineTree = await CaptureBaselineAsync(cancellationToken).ConfigureAwait(false);
+        var baselineTree = await CaptureBaselineAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         var previousId = Session.SessionId;
@@ -368,7 +368,7 @@ public partial class Repl
         announce(sessionId);
 
         _sessionStartExecuted = false;
-        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+        await EnsureSessionStartAsync("startup", cancellationToken);
 
         return null;
 

@@ -45,7 +45,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false)) updates.Add(update);
+        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken)) updates.Add(update);
 
         return updates.ToChatResponse();
     }
@@ -81,7 +81,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                 ChatResponseUpdate current;
                 try
                 {
-                    if (!await enumerator.MoveNextAsync().ConfigureAwait(false)) break;
+                    if (!await enumerator.MoveNextAsync()) break;
 
                     current = enumerator.Current;
                 }
@@ -103,7 +103,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         }
         finally
         {
-            await enumerator.DisposeAsync().ConfigureAwait(false);
+            await enumerator.DisposeAsync();
         }
 
         Report(new ProviderCallRecord(

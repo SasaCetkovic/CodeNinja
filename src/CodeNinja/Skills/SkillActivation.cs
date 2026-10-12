@@ -41,7 +41,7 @@ public sealed class SkillActivation
             {
                 var batch = _batches.GetValue(key, _ => new BatchState());
                 identityState = batch.Identities.GetOrAdd(name, _ => new IdentityState());
-                await identityState.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                await identityState.Gate.WaitAsync(cancellationToken);
                 var pending = _pending.GetValue(call, _ => new PendingCall());
                 lock (pending)
                 {
@@ -64,7 +64,7 @@ public sealed class SkillActivation
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
 
             if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
-            var text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken).ConfigureAwait(false);
+            var text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken);
             var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
             var max = _maxResultChars();

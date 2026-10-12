@@ -257,7 +257,7 @@ public class HookRunner
 
         var merged = MergeResults(results);
 
-        return await ApplyAskBrakeAsync(eventName, context, results, merged, cancellationToken).ConfigureAwait(false);
+        return await ApplyAskBrakeAsync(eventName, context, results, merged, cancellationToken);
     }
 
     /// <summary>
@@ -286,7 +286,7 @@ public class HookRunner
                 // Judge the input that would actually run: a hook's updatedInput replaces the original arguments.
                 new AskBrakeInput(context.ToolName, FirstAskReason(results),
                     merged.UpdatedInput.HasValue ? merged.UpdatedInput.Value : context.ToolInput),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

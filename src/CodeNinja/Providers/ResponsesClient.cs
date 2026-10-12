@@ -91,7 +91,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     /// </summary>
     private protected override async ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {
-        var access = _access is null ? null : await _access(cancellationToken).ConfigureAwait(false);
+        var access = _access is null ? null : await _access(cancellationToken);
         var secret = access is not null ? access.AccessToken : _profile.ApiKey ?? _profile.Provider?.ApiKey;
 
         return new PreparedRequest(CreateHttpRequestMessage(body, access, secret), secret);

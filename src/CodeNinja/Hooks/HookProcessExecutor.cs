@@ -57,7 +57,7 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             run = await ProcessRunner.RunAsync(psi,
                 new ProcessRunOptions(TimeSpan.FromSeconds(effectiveTimeout),
                     StandardInput: string.IsNullOrEmpty(stdinPayload) ? null : ProcessRunner.Utf8NoBom.GetBytes(stdinPayload)),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

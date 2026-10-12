@@ -60,7 +60,7 @@ public sealed class SearchTool
         try
         {
             var ranking = await _engine.SearchAsync(query, ToolArgs.GetString(args, "path"),
-                ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault, cancellationToken).ConfigureAwait(false);
+                ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault, cancellationToken);
 
             // The withheld line comes first, before "no relevant hits" and before "No matches found" (Story 9.2).
             var notice = ranking?.Withheld is > 0 ? SensitiveFiles.WithheldNotice(ranking.Withheld) + "\n" : string.Empty;

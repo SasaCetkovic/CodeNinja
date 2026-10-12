@@ -300,18 +300,18 @@ internal static class ProtocolClientSupport
             var messageId = $"msg_{Guid.NewGuid():N}";
 
             // A ChatGptSignInException fails the turn with its own message; signing in is not something a retry fixes.
-            var (request, secret) = await prepareRequest(cancellationToken).ConfigureAwait(false);
+            var (request, secret) = await prepareRequest(cancellationToken);
             using (request)
             {
                 HttpResponseMessage response;
                 try
                 {
                     response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                        .ConfigureAwait(false);
+                        ;
                 }
                 catch (HttpRequestException) when (attempt <= maxRetries)
                 {
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken);
 
                     continue;
                 }
@@ -320,19 +320,19 @@ internal static class ProtocolClientSupport
                 {
                     var retryAfter = response.Headers.RetryAfter;
                     response.Dispose();
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, retryAfter, time), time, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, retryAfter, time), time, cancellationToken);
 
                     continue;
                 }
 
                 // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
                 if (!response.IsSuccessStatusCode)
-                    await ThrowForStatusAsync(response, cancellationToken, secret, failureHint(response.StatusCode)).ConfigureAwait(false);
+                    await ThrowForStatusAsync(response, cancellationToken, secret, failureHint(response.StatusCode));
 
                 var opened = new SseAttempt(response, messageId, secret);
                 try
                 {
-                    await opened.ReadFirstEventAsync(cancellationToken).ConfigureAwait(false);
+                    await opened.ReadFirstEventAsync(cancellationToken);
 
                     return opened;
                 }
@@ -340,12 +340,12 @@ internal static class ProtocolClientSupport
                                            !cancellationToken.IsCancellationRequested)
                 {
                     // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
-                    await opened.DisposeAsync().ConfigureAwait(false);
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken).ConfigureAwait(false);
+                    await opened.DisposeAsync();
+                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken);
                 }
                 catch
                 {
-                    await opened.DisposeAsync().ConfigureAwait(false);
+                    await opened.DisposeAsync();
 
                     throw;
                 }
@@ -369,7 +369,7 @@ internal static class ProtocolClientSupport
         ChatFinishReason? finishReason = null;
         UsageDetails? usage = null;
 
-        await foreach (var update in updates.ConfigureAwait(false))
+        await foreach (var update in updates)
         {
             foreach (var content in update.Contents)
                 switch (content)
@@ -467,7 +467,7 @@ internal static class ProtocolClientSupport
             string body;
             try
             {
-                body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                body = await response.Content.ReadAsStringAsync(cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -71,7 +71,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         _listener.Stop();
         try
         {
-            await _acceptLoop.ConfigureAwait(false);
+            await _acceptLoop;
         }
         catch (Exception)
         {
@@ -129,7 +129,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 TcpClient client;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                    client = await _listener.AcceptTcpClientAsync(_stop.Token);
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException)
                 {
@@ -144,7 +144,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         {
             try
             {
-                await Task.WhenAll(handlers).ConfigureAwait(false);
+                await Task.WhenAll(handlers);
             }
             catch (Exception)
             {
@@ -165,10 +165,10 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
             try
             {
                 var stream = client.GetStream();
-                var target = await ReadRequestTargetAsync(stream, readTimeout.Token).ConfigureAwait(false);
+                var target = await ReadRequestTargetAsync(stream, readTimeout.Token);
                 if (target is null)
                 {
-                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "Bad request", writeTimeout.Token).ConfigureAwait(false);
+                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "Bad request", writeTimeout.Token);
 
                     return;
                 }
@@ -177,7 +177,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 var path = queryStart < 0 ? target : target[..queryStart];
                 if (!string.Equals(path, CallbackPath, StringComparison.Ordinal))
                 {
-                    await WriteAsync(stream, 404, "Not Found", "text/plain", "Not found", writeTimeout.Token).ConfigureAwait(false);
+                    await WriteAsync(stream, 404, "Not Found", "text/plain", "Not found", writeTimeout.Token);
 
                     return;
                 }
@@ -185,7 +185,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 var query = ParseQuery(queryStart < 0 ? string.Empty : target[(queryStart + 1)..]);
                 if (!query.TryGetValue("state", out var state) || !string.Equals(state, _state, StringComparison.Ordinal))
                 {
-                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "State mismatch", writeTimeout.Token).ConfigureAwait(false);
+                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "State mismatch", writeTimeout.Token);
 
                     return;
                 }
@@ -194,7 +194,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 {
                     _result.TrySetResult(new OAuthCallbackResult(null, error, query.GetValueOrDefault("error_description")));
                     await WriteAsync(stream, 400, "Bad Request", "text/html; charset=utf-8", ErrorPage, writeTimeout.Token)
-                        .ConfigureAwait(false);
+                        ;
 
                     return;
                 }
@@ -202,13 +202,13 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 if (!query.TryGetValue("code", out var code) || string.IsNullOrEmpty(code))
                 {
                     await WriteAsync(stream, 400, "Bad Request", "text/plain", "Missing authorization code", writeTimeout.Token)
-                        .ConfigureAwait(false);
+                        ;
 
                     return;
                 }
 
                 _result.TrySetResult(new OAuthCallbackResult(code, null, null));
-                await WriteAsync(stream, 200, "OK", "text/html; charset=utf-8", SuccessPage, writeTimeout.Token).ConfigureAwait(false);
+                await WriteAsync(stream, 200, "OK", "text/html; charset=utf-8", SuccessPage, writeTimeout.Token);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException
                                            or ObjectDisposedException)
@@ -225,7 +225,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         var length = 0;
         while (length < buffer.Length)
         {
-            var read = await stream.ReadAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+            var read = await stream.ReadAsync(buffer.AsMemory(length), cancellationToken);
 
             if (read == 0) break;
             length += read;
@@ -277,8 +277,8 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         var head = $"HTTP/1.1 {status} {reason}\r\nContent-Type: {contentType}\r\nContent-Length: {content.Length}\r\n" +
                    "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
 
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cancellationToken).ConfigureAwait(false);
-        await stream.WriteAsync(content, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cancellationToken);
+        await stream.WriteAsync(content, cancellationToken);
+        await stream.FlushAsync(cancellationToken);
     }
 }

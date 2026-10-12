@@ -64,11 +64,11 @@ public sealed class SearchEngine
         }
 
         var effectiveRespectIgnore = respectIgnore ?? _respectIgnoreDefault;
-        var eligibleFiles = await RepositoryFiles.DiscoverAsync(_projectRoot, searchPath, cancellationToken).ConfigureAwait(false);
+        var eligibleFiles = await RepositoryFiles.DiscoverAsync(_projectRoot, searchPath, cancellationToken);
         var textHits = await SearchTextAsync(query, searchPath, effectiveRespectIgnore, eligibleFiles,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
 
-        var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken).ConfigureAwait(false);
+        var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken);
 
         // Text wins when a symbol and text match share the same normalized file and line.
         var byFile = new Dictionary<string, Dictionary<int, SearchHit>>(ProjectPaths.Comparer);
@@ -91,7 +91,7 @@ public sealed class SearchEngine
             .Take(MaxShortlistEntries)
             .ToList();
 
-        var ranking = await _ranker.RankAsync(query, candidates, cancellationToken).ConfigureAwait(false);
+        var ranking = await _ranker.RankAsync(query, candidates, cancellationToken);
 
         return (ranking ?? new SearchRankingResult([])) with { Withheld = withheld };
     }
@@ -111,7 +111,7 @@ public sealed class SearchEngine
         {
             var argv = MatchArguments(query, false);
             argv.AddRange(["--", scope]);
-            var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken).ConfigureAwait(false);
+            var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             AddTextResult(result, hits, Directory.Exists(scope), cancellationToken);
 
             return hits;
@@ -121,7 +121,7 @@ public sealed class SearchEngine
         // already admitted by discovery, batching them to keep the command line bounded.
         if (eligibleFiles.Count == 0)
         {
-            await MatchNamesAsync(query, string.Empty, cancellationToken).ConfigureAwait(false);
+            await MatchNamesAsync(query, string.Empty, cancellationToken);
 
             return hits;
         }
@@ -134,7 +134,7 @@ public sealed class SearchEngine
             cancellationToken.ThrowIfCancellationRequested();
             var argv = new List<string>(baseArguments);
             argv.AddRange(batch);
-            var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken).ConfigureAwait(false);
+            var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             var records = ParseMatches(result.StandardOutput, cancellationToken);
             if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result)) error ??= result.FirstErrorLine;
             hits.AddRange(records.Select(record => new SearchHit(Path.GetFullPath(record.Path),
@@ -214,7 +214,7 @@ public sealed class SearchEngine
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                definitions.AddRange(await _symbolIndex.ReadFileAsync(file, cancellationToken).ConfigureAwait(false));
+                definitions.AddRange(await _symbolIndex.ReadFileAsync(file, cancellationToken));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CodeParserException)
             {
@@ -227,7 +227,7 @@ public sealed class SearchEngine
         // Match all names in one backend invocation so regex dialect and case sensitivity agree
         // with text retrieval and no per-definition backtracking timeout can accumulate.
         var names = string.Join('\n', definitions.Select(definition => definition.Name)) + "\n";
-        var matches = await MatchNamesAsync(query, names, cancellationToken).ConfigureAwait(false);
+        var matches = await MatchNamesAsync(query, names, cancellationToken);
         var hits = new List<SearchHit>();
         foreach (var match in matches)
         {
@@ -245,7 +245,7 @@ public sealed class SearchEngine
     {
         var argv = MatchArguments(query, true);
         argv.AddRange(["--", "-"]);
-        var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, names).ConfigureAwait(false);
+        var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, names);
 
         if (result.ExitCode >= 2) throw new SearchException(result.FirstErrorLine);
 

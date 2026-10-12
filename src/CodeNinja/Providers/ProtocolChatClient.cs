@@ -81,7 +81,7 @@ public abstract class ProtocolChatClient : IChatClient
         var body = BuildRequestBody(chatMessages, options, effectiveModelId, origin);
 
         await using var attempt = await ProtocolClientSupport.OpenAsync(HttpClient, ct => PrepareRequestAsync(body, ct),
-            IsTransient, FailureHint, _maxRetries, _initialBackoff, cancellationToken).ConfigureAwait(false);
+            IsTransient, FailureHint, _maxRetries, _initialBackoff, cancellationToken);
         var state = CreateStreamState(attempt.Secret);
 
         // One stamp per stream: every update of the attempt carries the same origin.
@@ -116,7 +116,7 @@ public abstract class ProtocolChatClient : IChatClient
 
             try
             {
-                hasEvent = await attempt.Events.MoveNextAsync().ConfigureAwait(false);
+                hasEvent = await attempt.Events.MoveNextAsync();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -156,7 +156,7 @@ public abstract class ProtocolChatClient : IChatClient
         var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
 
         return await ProtocolClientSupport.CollectAsync(GetStreamingResponseAsync(chatMessages, options, cancellationToken),
-            effectiveModelId, origin).ConfigureAwait(false);
+            effectiveModelId, origin);
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)

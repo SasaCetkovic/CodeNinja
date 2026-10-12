@@ -142,7 +142,7 @@ public partial class Repl
         var words = CommandWords(input);
         var command = new CommandInput(input, words, words[0].ToLowerInvariant());
 
-        if (FindSlashCommand(command.Command) is { } builtIn) return await builtIn.RunAsync(this, command, cancellationToken).ConfigureAwait(false);
+        if (FindSlashCommand(command.Command) is { } builtIn) return await builtIn.RunAsync(this, command, cancellationToken);
 
         // Unknown command prints /help's list without sending anything to the model (AC)
         _terminal.WriteLine($"Unknown command: {DisplayText.Safe(words[0])}");
@@ -225,7 +225,7 @@ public partial class Repl
             return false;
         }
 
-        await ShowDiffAsync(cancellationToken).ConfigureAwait(false);
+        await ShowDiffAsync(cancellationToken);
 
         return false;
     }
@@ -257,7 +257,7 @@ public partial class Repl
             return false;
         }
 
-        await HandoffAsync(cancellationToken).ConfigureAwait(false);
+        await HandoffAsync(cancellationToken);
 
         return false;
     }
@@ -265,7 +265,7 @@ public partial class Repl
     private async Task<bool> ResumeCommandAsync(CommandInput input, CancellationToken cancellationToken)
     {
         var resumeArg = input.Argument;
-        if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken).ConfigureAwait(false)) ShowUnreviewedHandoffs();
+        if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken)) ShowUnreviewedHandoffs();
 
         return false;
     }

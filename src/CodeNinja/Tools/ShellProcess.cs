@@ -81,7 +81,7 @@ internal static class ShellProcess
 
         // Stdout and stderr together, capped at ProcessRunner.DefaultMaxCapturedChars; the rest is drained and discarded.
         var run = await ProcessRunner.RunAsync(startInfo,
-            new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true), cancellationToken).ConfigureAwait(false);
+            new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true), cancellationToken);
 
         var text = run.StdoutCapped
             ? run.StandardOutput.Length == 0 || run.StandardOutput.EndsWith('\n')

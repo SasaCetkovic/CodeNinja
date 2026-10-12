@@ -39,7 +39,7 @@ public partial class Repl
         var continuations = 0;
         while (!settled(result))
         {
-            var stopResult = await hooks.RunHooksAsync(hookEvent, context(continuations > 0), cancellationToken).ConfigureAwait(false);
+            var stopResult = await hooks.RunHooksAsync(hookEvent, context(continuations > 0), cancellationToken);
 
             if (!stopResult.IsBlocked) break;
 
@@ -60,7 +60,7 @@ public partial class Repl
             }
 
             continuations++;
-            result = await continueAsync(result, stopResult).ConfigureAwait(false);
+            result = await continueAsync(result, stopResult);
         }
 
         return result;

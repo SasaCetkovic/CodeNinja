@@ -47,7 +47,7 @@ public static class WriteTool
         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
         // Not cancellable: a cancel mid-write could leave the file truncated.
-        await File.WriteAllTextAsync(filePath, content, Utf8NoBom, CancellationToken.None).ConfigureAwait(false);
+        await File.WriteAllTextAsync(filePath, content, Utf8NoBom, CancellationToken.None);
 
         return existed
             ? $"The file {filePath} has been updated successfully."

@@ -105,7 +105,7 @@ public sealed class ChatGptSignIn
     /// </exception>
     public async Task<ChatGptAccess> GetAccessAsync(CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken);
         try
         {
             // A Codex token in hand that is not close to expiry is used as it is; once it is, the whole order is
@@ -114,7 +114,7 @@ public sealed class ChatGptSignIn
                              && codexExpiry - _time.GetUtcNow() > RefreshWindow)
                 return new ChatGptAccess(codexToken, _codex.AccountId, ChatGptSource.Codex);
 
-            if (await GetOwnCoreAsync(cancellationToken).ConfigureAwait(false) is { } own) return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
+            if (await GetOwnCoreAsync(cancellationToken) is { } own) return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
 
             return GetCodexCore();
         }
@@ -131,10 +131,10 @@ public sealed class ChatGptSignIn
     /// <exception cref="ChatGptSignInException">The refresh failed for good, or failed while the token has expired.</exception>
     public async Task<ChatGptCredentials?> GetOwnAsync(CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken);
         try
         {
-            return await GetOwnCoreAsync(cancellationToken).ConfigureAwait(false);
+            return await GetOwnCoreAsync(cancellationToken);
         }
         finally
         {
@@ -193,7 +193,7 @@ public sealed class ChatGptSignIn
         if (_own is null) return null;
 
         if (!NeedsRefresh(_own, _time.GetUtcNow())) return _own;
-        _own = await RefreshAsync(_own, cancellationToken).ConfigureAwait(false);
+        _own = await RefreshAsync(_own, cancellationToken);
 
         return _own;
     }
@@ -207,7 +207,7 @@ public sealed class ChatGptSignIn
         IDisposable fileLock;
         try
         {
-            fileLock = await Store.AcquireLockAsync(LockTimeout, cancellationToken).ConfigureAwait(false);
+            fileLock = await Store.AcquireLockAsync(LockTimeout, cancellationToken);
         }
         catch (ChatGptStoreException ex)
         {
@@ -226,7 +226,7 @@ public sealed class ChatGptSignIn
             ChatGptTokenResponse tokens;
             try
             {
-                tokens = await _oauth.RefreshAsync(current.RefreshToken, cancellationToken).ConfigureAwait(false);
+                tokens = await _oauth.RefreshAsync(current.RefreshToken, cancellationToken);
             }
             catch (ChatGptOAuthException ex) when (ex.IsPermanent)
             {

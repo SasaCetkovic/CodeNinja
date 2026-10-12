@@ -74,7 +74,7 @@ public partial class Repl
             ChildStatus(id, $"started: {DisplayText.Safe(description)} ({startedBy})");
             JsonLines?.SubagentStart(id, scope.SpawnCallId, description, jsonLabel);
 
-            return await body().ConfigureAwait(false);
+            return await body();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

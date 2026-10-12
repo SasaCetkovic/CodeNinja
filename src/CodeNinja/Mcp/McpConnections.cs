@@ -49,7 +49,7 @@ public sealed partial class McpConnections : IAsyncDisposable
 
                     try
                     {
-                        var result = await c.Client.CallToolAsync(t.Name, arguments, cancellationToken: ct).ConfigureAwait(false);
+                        var result = await c.Client.CallToolAsync(t.Name, arguments, cancellationToken: ct);
 
                         return McpResultFormatter.Format(result);
                     }
@@ -134,13 +134,13 @@ public sealed partial class McpConnections : IAsyncDisposable
         Connected?[] connected;
         try
         {
-            connected = await Task.WhenAll(tasks).ConfigureAwait(false);
+            connected = await Task.WhenAll(tasks);
         }
         catch
         {
             foreach (var task in tasks.Where(t => t.IsCompletedSuccessfully))
                 if (task.Result is { } owned)
-                    await ReleaseAsync(owned, true).ConfigureAwait(false);
+                    await ReleaseAsync(owned, true);
 
             throw;
         }
@@ -153,7 +153,7 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
         catch
         {
-            foreach (var owned in connected.OfType<Connected>()) await ReleaseAsync(owned, true).ConfigureAwait(false);
+            foreach (var owned in connected.OfType<Connected>()) await ReleaseAsync(owned, true);
 
             throw;
         }
@@ -225,9 +225,9 @@ public sealed partial class McpConnections : IAsyncDisposable
                 Capabilities = new ClientCapabilities(), InitializationTimeout = timeout
 
                 // ProtocolVersion stays unset to preserve the SDK discovery/initialize fallback.
-            }, cancellationToken: budget.Token).ConfigureAwait(false);
+            }, cancellationToken: budget.Token);
 
-            var tools = await client.ListToolsAsync(cancellationToken: budget.Token).ConfigureAwait(false);
+            var tools = await client.ListToolsAsync(cancellationToken: budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             var filtered = tools.Where(t =>
                 (settings.Tools?.Allow is null || settings.Tools.Allow.Contains(t.Name, StringComparer.Ordinal)) &&
@@ -244,8 +244,8 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            if (client is not null) await ReleaseClientAsync(client, ownedTransport, budget.IsCancellationRequested).ConfigureAwait(false);
-            else if (ownedTransport is not null) await DisposeSafelyAsync(ownedTransport).ConfigureAwait(false);
+            if (client is not null) await ReleaseClientAsync(client, ownedTransport, budget.IsCancellationRequested);
+            else if (ownedTransport is not null) await DisposeSafelyAsync(ownedTransport);
 
             cancellationToken.ThrowIfCancellationRequested();
             var reason = ex is MissingVariableException variable ? $"missing environment variable '{variable.Variable}'"
@@ -299,30 +299,30 @@ public sealed partial class McpConnections : IAsyncDisposable
     private async ValueTask ReleaseOwnedAsync(bool abort)
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        await Task.WhenAll(_connections.Select(c => ReleaseAsync(c, abort))).ConfigureAwait(false);
+        await Task.WhenAll(_connections.Select(c => ReleaseAsync(c, abort)));
     }
 
     private static async Task ReleaseAsync(Connected owned, bool abort = false)
     {
-        await ReleaseClientAsync(owned.Client, owned.Transport, abort).ConfigureAwait(false);
+        await ReleaseClientAsync(owned.Client, owned.Transport, abort);
     }
 
     private static async Task ReleaseClientAsync(McpClient client, IAsyncDisposable? transport, bool abort)
     {
-        if (abort && transport is not null) await DisposeSafelyAsync(transport).ConfigureAwait(false);
+        if (abort && transport is not null) await DisposeSafelyAsync(transport);
         var cleanup = DisposeSafelyAsync(client);
-        if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(ShutdownGrace)).ConfigureAwait(false) != cleanup)
-            await DisposeSafelyAsync(transport).ConfigureAwait(false);
+        if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(ShutdownGrace)) != cleanup)
+            await DisposeSafelyAsync(transport);
 
-        await cleanup.ConfigureAwait(false);
-        if (transport is not null) await DisposeSafelyAsync(transport).ConfigureAwait(false);
+        await cleanup;
+        if (transport is not null) await DisposeSafelyAsync(transport);
     }
 
     private static async Task DisposeSafelyAsync(IAsyncDisposable owned)
     {
         try
         {
-            await owned.DisposeAsync().ConfigureAwait(false);
+            await owned.DisposeAsync();
         }
         catch
         {

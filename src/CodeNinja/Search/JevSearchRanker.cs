@@ -200,7 +200,7 @@ public sealed class JevSearchRanker : ISearchRanker
         }
 
         var decision = await _decisions.RunAsync(_point, new SearchRerankInput(query ?? string.Empty, hits), cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         return Map(hits, decision.Value);
     }

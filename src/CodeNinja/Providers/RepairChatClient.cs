@@ -69,7 +69,7 @@ public sealed class RepairChatClient : DelegatingChatClient
     {
         var updates = new List<ChatResponseUpdate>();
         var discardedHere = new HashSet<string>(StringComparer.Ordinal);
-        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken).ConfigureAwait(false))
+        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken))
         {
             if (IsDiscardMarker(update, out var discardedId))
             {
@@ -115,7 +115,7 @@ public sealed class RepairChatClient : DelegatingChatClient
             var toolCallsFinish = false;
             object? origin = null;
 
-            await foreach (var update in base.GetStreamingResponseAsync(request, options, cancellationToken).ConfigureAwait(false))
+            await foreach (var update in base.GetStreamingResponseAsync(request, options, cancellationToken))
             {
                 messageId ??= update.MessageId;
                 if (update.FinishReason != null)

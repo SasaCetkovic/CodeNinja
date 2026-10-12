@@ -69,7 +69,7 @@ public sealed class SymbolsTool
                 if (ToolArgs.ExistingFileError(path) is { } missing) return missing;
                 if (!_index.SupportsPath(path)) return $"Unsupported source file: {path}";
 
-                var outline = await _index.ReadFileAsync(path, cancellationToken).ConfigureAwait(false);
+                var outline = await _index.ReadFileAsync(path, cancellationToken);
 
                 return outline.Count == 0
                     ? $"No definitions found in {path}"
@@ -83,14 +83,14 @@ public sealed class SymbolsTool
             List<string> files;
             try
             {
-                files = await RepositoryFiles.DiscoverAsync(_projectRoot, null, cancellationToken).ConfigureAwait(false);
+                files = await RepositoryFiles.DiscoverAsync(_projectRoot, null, cancellationToken);
             }
             catch (SearchException ex)
             {
                 return $"error: repository discovery failed: {ex.Message}";
             }
 
-            var definitions = await _index.BuildAsync(files, cancellationToken).ConfigureAwait(false);
+            var definitions = await _index.BuildAsync(files, cancellationToken);
             var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
 
             return matches.Length == 0

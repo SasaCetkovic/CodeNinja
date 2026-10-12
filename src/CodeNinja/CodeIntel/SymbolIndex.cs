@@ -97,7 +97,7 @@ public sealed class SymbolIndex
             if (stamp is not null && _cache.TryGetValue(key, out var cached) && cached.Stamp == stamp)
                 return cached.Definitions;
 
-            var source = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
+            var source = await File.ReadAllTextAsync(filePath, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var definitions = Extract(filePath, source);
             cancellationToken.ThrowIfCancellationRequested();
@@ -131,13 +131,13 @@ public sealed class SymbolIndex
         {
             try
             {
-                perFile[index] = await ReadFileAsync(paths[index], token).ConfigureAwait(false);
+                perFile[index] = await ReadFileAsync(paths[index], token);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // A disappearing or unreadable file must not discard healthy definitions; parser faults still throw.
             }
-        }).ConfigureAwait(false);
+        });
 
         var definitions = new List<SymbolDefinition>();
         foreach (var fileDefinitions in perFile)

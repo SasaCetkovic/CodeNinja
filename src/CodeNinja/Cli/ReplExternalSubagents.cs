@@ -56,14 +56,14 @@ public partial class Repl
             async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
             {
                 var run = await ExternalRunner.RunAsync(Request(text, resumeId), () => CountChildCall(childScope), cancellationToken)
-                    .ConfigureAwait(false);
+                    ;
                 if (run.Succeeded) child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
 
                 return run;
             }
 
             child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt)));
-            var result = await RunAsync(prompt, null).ConfigureAwait(false);
+            var result = await RunAsync(prompt, null);
             result = await RunStopHookLoopAsync(result, childScope.Hooks, childScope.Diagnostics, "SubagentStop",
                 stopHookActive => new HookContext(
                     parent.SessionId, parentStore.FilePath, _projectRoot,
@@ -83,9 +83,9 @@ public partial class Repl
 
                     child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
 
-                    return await RunAsync(reason, current.SessionId).ConfigureAwait(false);
+                    return await RunAsync(reason, current.SessionId);
                 },
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
 
             if (!result.Succeeded) return "error: child failed: " + DisplayText.OneLine(result.Text);
 
@@ -93,6 +93,6 @@ public partial class Repl
             childScope.Outcome = "completed";
 
             return result.Text;
-        }, null, cancellationToken).ConfigureAwait(false);
+        }, null, cancellationToken);
     }
 }

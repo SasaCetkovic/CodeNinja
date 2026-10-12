@@ -55,7 +55,7 @@ public sealed class PowerShellTool
         try
         {
             return await ShellProcess.RunAsync(startInfo, args, _capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
         }
         catch (Win32Exception ex)
         {

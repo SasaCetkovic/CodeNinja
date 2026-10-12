@@ -212,7 +212,7 @@ public sealed class ChatGptOAuth
         ]);
 
         using var document = await PostAsync("the token exchange", "/oauth/token", content, false, cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         var tokens = ReadTokens(document.Root);
         if (tokens.IdToken is null || tokens.AccessToken is null || tokens.RefreshToken is null)
@@ -235,7 +235,7 @@ public sealed class ChatGptOAuth
     {
         var content = JsonContent(writer => writer.WriteString("client_id", ClientId));
         using var document = await PostAsync("the device code request", "/api/accounts/deviceauth/usercode", content,
-            false, cancellationToken).ConfigureAwait(false);
+            false, cancellationToken);
 
         var root = document.Root;
         var deviceAuthId = ChatGptJwt.NonBlankString(root, "device_auth_id");
@@ -262,12 +262,12 @@ public sealed class ChatGptOAuth
         });
 
         using var request = new HttpRequestMessage(HttpMethod.Post, _issuer + "/api/accounts/deviceauth/token") { Content = content };
-        using var response = await SendAsync("the device code poll", request, cancellationToken).ConfigureAwait(false);
+        using var response = await SendAsync("the device code poll", request, cancellationToken);
 
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound) return null;
 
         using var document = await ReadAsync("the device code poll", response, false, cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         var authorizationCode = ChatGptJwt.NonBlankString(document.Root, "authorization_code");
         var codeVerifier = ChatGptJwt.NonBlankString(document.Root, "code_verifier");
@@ -294,13 +294,13 @@ public sealed class ChatGptOAuth
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (await PollDeviceCodeAsync(deviceCode, cancellationToken).ConfigureAwait(false) is { } authorization) return authorization;
+            if (await PollDeviceCodeAsync(deviceCode, cancellationToken) is { } authorization) return authorization;
 
             var remaining = deadline - time.GetUtcNow();
 
             if (remaining <= TimeSpan.Zero) throw new ChatGptDeviceCodeTimeoutException(timeout);
 
-            await delay(deviceCode.Interval < remaining ? deviceCode.Interval : remaining, cancellationToken).ConfigureAwait(false);
+            await delay(deviceCode.Interval < remaining ? deviceCode.Interval : remaining, cancellationToken);
         }
     }
 
@@ -320,7 +320,7 @@ public sealed class ChatGptOAuth
         });
 
         using var document = await PostAsync("the token refresh", "/oauth/token", content, true, cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         var tokens = ReadTokens(document.Root);
 
@@ -386,9 +386,9 @@ public sealed class ChatGptOAuth
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, _issuer + path) { Content = content };
-        using var response = await SendAsync(what, request, cancellationToken).ConfigureAwait(false);
+        using var response = await SendAsync(what, request, cancellationToken);
 
-        return await ReadAsync(what, response, refresh, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync(what, response, refresh, cancellationToken);
     }
 
     private async Task<HttpResponseMessage> SendAsync(string what, HttpRequestMessage request, CancellationToken cancellationToken)
@@ -397,7 +397,7 @@ public sealed class ChatGptOAuth
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
+            return await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -417,7 +417,7 @@ public sealed class ChatGptOAuth
         string text;
         try
         {
-            text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            text = await response.Content.ReadAsStringAsync(cancellationToken);
         }
         catch (HttpRequestException ex)
         {

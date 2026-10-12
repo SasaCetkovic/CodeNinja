@@ -162,9 +162,9 @@ public sealed class GrepTool
 
         var result = respectIgnore && !string.IsNullOrEmpty(glob)
             ? await SearchListedFilesAsync(argv, glob, ToolArgs.GetString(args, "type"),
-                mode is not ("content" or "count"), cancellationToken).ConfigureAwait(false)
+                mode is not ("content" or "count"), cancellationToken)
             : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: MaxOutputChars)
-                .ConfigureAwait(false);
+                ;
 
         // A capped run may end inside a record: line-based output keeps its whole lines, and the NUL-terminated paths
         // of the files mode drop a piece without its NUL.
@@ -390,7 +390,7 @@ public sealed class GrepTool
         listArgv.Add("--");
         listArgv.Add(searchPath);
 
-        var listing = await GlobTool.RunAsync(listArgv, true, _projectRoot, cancellationToken, type).ConfigureAwait(false);
+        var listing = await GlobTool.RunAsync(listArgv, true, _projectRoot, cancellationToken, type);
 
         if (listing.ExitCode >= 2 && listing.StandardOutput.Length == 0) return listing;
 
@@ -406,7 +406,7 @@ public sealed class GrepTool
             var batchArgv = argv.Take(argv.Count - 1).ToList();
             batchArgv.AddRange(files.Skip(start).Take(FilesPerBatch));
             var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken,
-                maxOutputChars: Math.Max(room, 0)).ConfigureAwait(false);
+                maxOutputChars: Math.Max(room, 0));
 
             capped = batch.OutputCapped;
             var text = nulTerminated || capped ? batch.StandardOutput : batch.StandardOutput.TrimEnd('\n', '\r');

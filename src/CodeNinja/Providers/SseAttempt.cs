@@ -26,13 +26,13 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
     {
         try
         {
-            if (_events != null) await _events.DisposeAsync().ConfigureAwait(false);
+            if (_events != null) await _events.DisposeAsync();
         }
         finally
         {
             try
             {
-                if (_stream != null) await _stream.DisposeAsync().ConfigureAwait(false);
+                if (_stream != null) await _stream.DisposeAsync();
             }
             finally
             {
@@ -43,8 +43,8 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
 
     public async Task ReadFirstEventAsync(CancellationToken cancellationToken)
     {
-        _stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        _stream = await response.Content.ReadAsStreamAsync(cancellationToken);
         _events = SseParser.Create(_stream, SseEvent.Parse).EnumerateAsync(cancellationToken).GetAsyncEnumerator(cancellationToken);
-        HasFirstEvent = await _events.MoveNextAsync().ConfigureAwait(false);
+        HasFirstEvent = await _events.MoveNextAsync();
     }
 }

@@ -193,7 +193,7 @@ public sealed class ChatGptCredentialStore
                 throw new ChatGptStoreException($"cannot lock {LockPath}: {ex.Message}", ex);
             }
 
-            await Task.Delay(LockRetryDelay, _time, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(LockRetryDelay, _time, cancellationToken);
         }
     }
 

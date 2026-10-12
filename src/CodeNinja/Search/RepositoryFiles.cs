@@ -43,7 +43,7 @@ public static class RepositoryFiles
 
         // Ordinary discovery never follows links. Explicit link scopes need their lexical alias paths listed.
         var argv = BuildArguments(discoveryRoot, HasLinkAncestor(target, discoveryRoot, false));
-        var listing = await RipgrepRunner.RunAsync(argv, root, cancellationToken).ConfigureAwait(false);
+        var listing = await RipgrepRunner.RunAsync(argv, root, cancellationToken);
         if (listing.ExitCode >= 2)
         {
             for (var current = target;

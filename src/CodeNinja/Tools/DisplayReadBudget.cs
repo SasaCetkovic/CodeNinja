@@ -93,7 +93,7 @@ public sealed class DisplayReadBudget
 
         try
         {
-            return await read.WaitAsync(Timeout, cancellationToken).ConfigureAwait(false);
+            return await read.WaitAsync(Timeout, cancellationToken);
         }
         catch
         {

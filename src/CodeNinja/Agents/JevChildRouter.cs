@@ -229,7 +229,7 @@ public sealed class JevChildRouter : IChildRouter
         }
 
         var decision = await _decisions.RunAsync(_point, new SubagentRouteInput(request, candidates), cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         return decision.Value ?? new ChildRouteOpinion();
     }

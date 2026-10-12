@@ -103,7 +103,7 @@ public static class RipgrepRunner
         ProcessRunResult run;
         try
         {
-            run = await ProcessRunner.RunAsync(psi, options, cancellationToken).ConfigureAwait(false);
+            run = await ProcessRunner.RunAsync(psi, options, cancellationToken);
         }
         catch (Win32Exception)
         {

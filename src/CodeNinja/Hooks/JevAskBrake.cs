@@ -303,7 +303,7 @@ public sealed class JevAskBrake
     public async Task<string?> DenyReasonAsync(AskBrakeInput input, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var decision = await _decisions.RunAsync(_point, input, cancellationToken).ConfigureAwait(false);
+        var decision = await _decisions.RunAsync(_point, input, cancellationToken);
 
         return !decision.FallbackUsed && decision.Value ? AskBrakePoint.DenyReason(input.HookReason) : null;
     }

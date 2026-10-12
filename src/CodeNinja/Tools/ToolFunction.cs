@@ -77,7 +77,7 @@ public sealed class ToolFunction : AIFunction
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        return await _handler(arguments, cancellationToken).ConfigureAwait(false);
+        return await _handler(arguments, cancellationToken);
     }
 
     /// <summary>

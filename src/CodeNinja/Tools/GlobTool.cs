@@ -69,7 +69,7 @@ public sealed class GlobTool
     public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var argv = BuildArguments(args);
-        var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken).ConfigureAwait(false);
+        var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken);
 
         // Filtered here rather than in RunAsync, whose unfiltered listing Grep's listed-file search also uses.
         var (output, withheld) = SearchPaths.WithoutSensitivePaths(result.StandardOutput, _sensitiveFiles);
@@ -85,7 +85,7 @@ public sealed class GlobTool
     internal static async Task<RipgrepResult> RunAsync(
         List<string> argv, bool respectIgnore, string projectRoot, CancellationToken cancellationToken, string? type = null)
     {
-        var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken).ConfigureAwait(false);
+        var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
 
         if ((!respectIgnore && string.IsNullOrEmpty(type)) || result.StandardOutput.Length == 0) return result;
 
@@ -101,7 +101,7 @@ public sealed class GlobTool
 
         listArgv.Add("--");
         listArgv.Add(argv[^1]);
-        var listing = await RipgrepRunner.RunAsync(listArgv, projectRoot, cancellationToken).ConfigureAwait(false);
+        var listing = await RipgrepRunner.RunAsync(listArgv, projectRoot, cancellationToken);
         var allowed = new HashSet<string>(SearchPaths.SplitNul(listing.StandardOutput), StringComparer.Ordinal);
         var kept = string.Concat(SearchPaths.SplitNul(result.StandardOutput).Where(allowed.Contains).Select(path => path + "\0"));
 

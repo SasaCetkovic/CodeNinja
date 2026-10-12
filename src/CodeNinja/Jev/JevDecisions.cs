@@ -216,7 +216,7 @@ public sealed class JevDecisions
             timeoutCts.CancelAfter(Timeout);
             try
             {
-                result = await _client.AskAsync(request.State, request.Questions, timeoutCts.Token).ConfigureAwait(false);
+                result = await _client.AskAsync(request.State, request.Questions, timeoutCts.Token);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

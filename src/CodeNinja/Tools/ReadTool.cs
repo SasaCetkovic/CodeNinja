@@ -50,7 +50,7 @@ public static class ReadTool
         var sb = new StringBuilder();
         var lineNumber = 0;
         var emitted = 0;
-        await foreach (var line in File.ReadLinesAsync(filePath, cancellationToken).ConfigureAwait(false))
+        await foreach (var line in File.ReadLinesAsync(filePath, cancellationToken))
         {
             lineNumber++;
 

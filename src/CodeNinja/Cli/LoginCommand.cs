@@ -54,7 +54,7 @@ public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrows
             wait.CancelAfter(ExitTimeout);
             try
             {
-                await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+                await process.WaitForExitAsync(wait.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -176,7 +176,7 @@ internal static class LoginCommand
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(actionToken, builderToken);
 
-        return await run(linked.Token).ConfigureAwait(false);
+        return await run(linked.Token);
     }
 
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,
@@ -197,7 +197,7 @@ internal static class LoginCommand
             var ownFailed = false;
             try
             {
-                own = await signIn.GetOwnAsync(cancellationToken).ConfigureAwait(false);
+                own = await signIn.GetOwnAsync(cancellationToken);
             }
             catch (ChatGptSignInException ex)
             {
@@ -240,7 +240,7 @@ internal static class LoginCommand
             }
 
             // 3. A new sign-in.
-            var tokens = await NewSignInAsync(device, environment, oauth, stderr, cancellationToken).ConfigureAwait(false);
+            var tokens = await NewSignInAsync(device, environment, oauth, stderr, cancellationToken);
 
             if (tokens is null) return 1;
 
@@ -298,22 +298,22 @@ internal static class LoginCommand
             }
             else
             {
-                var browser = await BrowserSignInAsync(environment, oauth, stderr, cancellationToken).ConfigureAwait(false);
+                var browser = await BrowserSignInAsync(environment, oauth, stderr, cancellationToken);
 
                 if (browser.Tokens is not null || browser.Failed) return browser.Tokens;
             }
         }
 
-        var deviceCode = await oauth.RequestDeviceCodeAsync(cancellationToken).ConfigureAwait(false);
+        var deviceCode = await oauth.RequestDeviceCodeAsync(cancellationToken);
         Write(stderr, $"To sign in, open {oauth.DeviceVerificationUrl} and enter {deviceCode.UserCode} " +
                       $"(waiting up to {Duration(environment.DeviceTimeout)})");
 
         var delay = environment.PollDelay ?? ((span, token) => Task.Delay(span, environment.Time, token));
         var authorization = await oauth.WaitForDeviceAuthorizationAsync(deviceCode, environment.Time, delay,
-            environment.DeviceTimeout, cancellationToken).ConfigureAwait(false);
+            environment.DeviceTimeout, cancellationToken);
 
         return await oauth.ExchangeCodeAsync(authorization.AuthorizationCode, oauth.DeviceRedirectUri,
-            authorization.CodeVerifier, cancellationToken).ConfigureAwait(false);
+            authorization.CodeVerifier, cancellationToken);
     }
 
     /// <summary>Tokens; or neither tokens nor a failure to fall back to the device flow; or a failure already printed.</summary>
@@ -335,11 +335,11 @@ internal static class LoginCommand
             return default;
         }
 
-        await using (listener.ConfigureAwait(false))
+        await using (listener)
         {
             var redirectUri = ChatGptOAuth.CallbackRedirectUri(listener.Port);
             var url = oauth.BuildAuthorizeUrl(redirectUri, pkce.Challenge, state);
-            if (await environment.BrowserLauncher.LaunchAsync(url, cancellationToken).ConfigureAwait(false) is { } failure)
+            if (await environment.BrowserLauncher.LaunchAsync(url, cancellationToken) is { } failure)
             {
                 Write(stderr, $"Cannot open a browser ({failure}); {DeviceFallback}");
 
@@ -355,7 +355,7 @@ internal static class LoginCommand
                 timeout.CancelAfter(environment.BrowserTimeout);
                 try
                 {
-                    result = await listener.WaitAsync(timeout.Token).ConfigureAwait(false);
+                    result = await listener.WaitAsync(timeout.Token);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
@@ -375,7 +375,7 @@ internal static class LoginCommand
             }
 
             var tokens = await oauth.ExchangeCodeAsync(result.Code!, redirectUri, pkce.Verifier, cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
             return new BrowserOutcome(tokens, false);
         }
@@ -434,7 +434,7 @@ internal static class LoginCommand
                 // refresh either, so the file is then deleted without it.
                 try
                 {
-                    fileLock = await store.AcquireLockAsync(environment.LogoutLockTimeout, cancellationToken).ConfigureAwait(false);
+                    fileLock = await store.AcquireLockAsync(environment.LogoutLockTimeout, cancellationToken);
                 }
                 catch (ChatGptStoreException ex) when (ex.LockBusy)
                 {

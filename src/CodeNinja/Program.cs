@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja;
 
-public class Program
+public static class Program
 {
     public static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
     public static Func<bool>? IsInputRedirectedOverride { get; set; }
@@ -46,19 +46,19 @@ public class Program
     /// </summary>
     public static Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactoryOverride { get; set; }
 
-    private static bool IsInputRedirected() =>
-        IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
+    private static bool IsInputRedirected() => IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
 
-    private static ITerminal CreateInteractiveTerminal() =>
-        TerminalFactoryOverride?.Invoke() ?? new ConsoleTerminal();
+    private static ITerminal CreateInteractiveTerminal() => TerminalFactoryOverride?.Invoke() ?? new ConsoleTerminal();
 
     /// <summary>
     /// Whether the REPL can run: an attached terminal override counts as interactive; otherwise stdout must not be redirected.
     /// </summary>
-    private static bool CanRunInteractive() =>
-        TerminalFactoryOverride != null || !Console.IsOutputRedirected;
+    private static bool CanRunInteractive() => TerminalFactoryOverride != null || !Console.IsOutputRedirected;
 
-    public static int Main(string[] args) => Main(args, default);
+    public static int Main(string[] args)
+    {
+        return Main(args, default);
+    }
 
 #pragma warning disable CS0028 // Overload has wrong signature to be an entry point, intentional
     public static int Main(string[] args, CancellationToken cancellationToken = default)
@@ -127,8 +127,7 @@ public class Program
     /// stderr.
     /// </summary>
     /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
-    private static bool TryGetStartProfile(CliRequest request, Settings settings, SessionSignIn session,
-        ref string profileName, out Profile profile)
+    private static bool TryGetStartProfile(CliRequest request, Settings settings, SessionSignIn session, ref string profileName, out Profile profile)
     {
         if (request.ProfileName != null || settings.DefaultProfile != null)
         {
@@ -164,8 +163,7 @@ public class Program
         public ChatGptSignIn Get() => _signIn ??= ChatGptSignIn.CreateDefault(line => Write(DisplayText.Safe(line)));
     }
 
-    private static int Run(CliRequest request) =>
-        RunAsync(request).GetAwaiter().GetResult();
+    private static int Run(CliRequest request) => RunAsync(request).GetAwaiter().GetResult();
 
     private static async Task<int> RunAsync(CliRequest request)
     {
@@ -178,7 +176,7 @@ public class Program
             var checkResult = envChecker.CheckEnvironment();
             if (!checkResult.Success)
             {
-                Console.Error.WriteLine(checkResult.ErrorMessage);
+                await Console.Error.WriteLineAsync(checkResult.ErrorMessage);
                 return checkResult.ExitCode;
             }
 
@@ -190,18 +188,17 @@ public class Program
             // DW-160: use the settings key, so a differently cased defaultProfile is named as configured in errors.
             // With no profile chosen, a resume holds the default name as a placeholder until it binds the session's own,
             // and a new session picks one in TryGetStartProfile.
-            string profileName = ProfileResolver.CanonicalProfileName(
-                settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
+            var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
 
-            bool isOneShot = request.Prompt != null;
-            string? prompt = request.Prompt;
+            var isOneShot = request.Prompt != null;
+            var prompt = request.Prompt;
 
             if (!isOneShot && IsInputRedirected())
             {
-                string stdinContent = Console.In.ReadToEnd();
+                var stdinContent = await Console.In.ReadToEndAsync(cancellationToken);
                 if (string.IsNullOrWhiteSpace(stdinContent))
                 {
-                    Console.Error.WriteLine("Prompt cannot be empty.");
+                    await Console.Error.WriteLineAsync("Prompt cannot be empty.");
                     return 2;
                 }
                 isOneShot = true;
@@ -209,10 +206,10 @@ public class Program
             }
 
             // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
-            bool jsonl = request.OutputFormat == OutputFormat.Jsonl;
+            var jsonl = request.OutputFormat == OutputFormat.Jsonl;
             if (jsonl && !isOneShot)
             {
-                Console.Error.WriteLine("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+                await Console.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
                 return 2;
             }
 
@@ -220,36 +217,36 @@ public class Program
             {
                 if (string.IsNullOrWhiteSpace(prompt))
                 {
-                    Console.Error.WriteLine("Prompt cannot be empty.");
+                    await Console.Error.WriteLineAsync("Prompt cannot be empty.");
                     return 2;
                 }
 
                 // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
-                AgentMode oneShotMode = request.Mode ?? AgentMode.Ask;
+                var oneShotMode = request.Mode ?? AgentMode.Ask;
 
                 if (request.Resume)
                 {
-                    Profile resumeProfile = request.Profile
-                        ?? settings.Profiles?.GetValueOrDefault(profileName)
-                        ?? new Profile();
+                    var resumeProfile = request.Profile
+                                        ?? settings.Profiles?.GetValueOrDefault(profileName)
+                                        ?? new Profile();
                     var jsonLines = jsonl ? new JsonLinesOutput(Console.Out) : null;
                     using var terminal = new OneShotTerminal(jsonLines: jsonLines);
                     Repl repl;
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, JsonLines = jsonLines }, cancellationToken: startupCts.Token).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
 
-                        if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token).ConfigureAwait(false))
+                        if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
                         {
-                            await repl.DisposeAsync().ConfigureAwait(false);
+                            await repl.DisposeAsync();
                             return 2;
                         }
                     }
 
                     await using (repl)
                     {
-                        return await repl.RunOneShotAsync(prompt, cancellationToken).ConfigureAwait(false);
+                        return await repl.RunOneShotAsync(prompt, cancellationToken);
                     }
                 }
                 else
@@ -266,12 +263,12 @@ public class Program
                     using (var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                     using (terminal.RegisterTurnCancellation(startupCts))
                     {
-                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, JsonLines = jsonLines }, cancellationToken: startupCts.Token).ConfigureAwait(false);
+                        repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, InitialMode = oneShotMode, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
                     }
 
                     await using (repl)
                     {
-                        return await repl.RunOneShotAsync(prompt, cancellationToken).ConfigureAwait(false);
+                        return await repl.RunOneShotAsync(prompt, cancellationToken);
                     }
                 }
             }
@@ -290,7 +287,7 @@ public class Program
                 // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                 prompts.Resolve(effectiveProfile.PromptVariant);
                 if (!TryGetSignIn(effectiveProfile, profileName, signInSession, out var signIn)) return 2;
-                ITerminal terminal = CreateInteractiveTerminal();
+                var terminal = CreateInteractiveTerminal();
                 using var terminalScope = terminal as IDisposable;
                 signInSession.Write = terminal.WriteError;
                 Repl repl;
@@ -298,32 +295,32 @@ public class Program
                 using (terminal.RegisterTurnCancellation(startupCts))
                 {
                     // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
-                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, RepoMapFactory = RepoMapFactoryOverride, ProfileName = profileName, InitialMode = request.Mode ?? AgentMode.Ask, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, BackgroundLoad = true }, cancellationToken: startupCts.Token).ConfigureAwait(false);
+                    repl = await Repl.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ClientFactory = ClientFactoryOverride, RepoMapFactory = RepoMapFactoryOverride, ProfileName = profileName, InitialMode = request.Mode ?? AgentMode.Ask, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, BackgroundLoad = true }, cancellationToken: startupCts.Token);
                 }
 
                 await using (repl)
                 {
-                    return await repl.RunAsync(cancellationToken).ConfigureAwait(false);
+                    return await repl.RunAsync(cancellationToken);
                 }
             }
 
             // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
             // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
-            Profile initialProfile = request.Profile
-                ?? settings.Profiles?.GetValueOrDefault(profileName)
-                ?? new Profile();
-            ITerminal resumeTerminal = CreateInteractiveTerminal();
+            var initialProfile = request.Profile
+                                 ?? settings.Profiles?.GetValueOrDefault(profileName)
+                                 ?? new Profile();
+            var resumeTerminal = CreateInteractiveTerminal();
             using var resumeTerminalScope = resumeTerminal as IDisposable;
             Repl resumeRepl;
             using (var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (resumeTerminal.RegisterTurnCancellation(resumeCts))
             {
-                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts }, cancellationToken: resumeCts.Token).ConfigureAwait(false);
+                resumeRepl = await Repl.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, new ReplOptions { ClientFactory = ClientFactoryOverride, ProfileName = profileName, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts }, cancellationToken: resumeCts.Token);
 
                 // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token).ConfigureAwait(false))
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
                 {
-                    await resumeRepl.DisposeAsync().ConfigureAwait(false);
+                    await resumeRepl.DisposeAsync();
                     return 2;
                 }
             }
@@ -335,7 +332,7 @@ public class Program
                     return 0;
                 }
 
-                return await resumeRepl.RunAsync(cancellationToken).ConfigureAwait(false);
+                return await resumeRepl.RunAsync(cancellationToken);
             }
         }
         catch (OperationCanceledException)

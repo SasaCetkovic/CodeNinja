@@ -44,7 +44,7 @@ public sealed class WriteSequencer
         if (k < 0)
         {
             // The call is not in the trailing assistant message: one at a time, order not guaranteed.
-            if (!await _fallback.WaitAsync(waitTimeout, cancellationToken).ConfigureAwait(false))
+            if (!await _fallback.WaitAsync(waitTimeout, cancellationToken))
                 throw new TimeoutException(
                     $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for fallback lock.");
 
@@ -61,7 +61,7 @@ public sealed class WriteSequencer
                 if (IsSequenced(batch[j].Name, tools))
                     try
                     {
-                        await Done(batch[j]).Task.WaitAsync(waitTimeout, cancellationToken).ConfigureAwait(false);
+                        await Done(batch[j]).Task.WaitAsync(waitTimeout, cancellationToken);
                     }
                     catch (TimeoutException ex)
                     {

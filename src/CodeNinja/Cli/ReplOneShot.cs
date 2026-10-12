@@ -26,7 +26,7 @@ public partial class Repl
 
         var jsonLines = JsonLines;
 
-        if (jsonLines == null) return await RunOneShotCoreAsync(trimmedPrompt, null, null, cancellationToken).ConfigureAwait(false);
+        if (jsonLines == null) return await RunOneShotCoreAsync(trimmedPrompt, null, null, cancellationToken);
 
         jsonLines.Start(Session.SessionId, CurrentProfileName, Mode);
         Action<ToolCallStarted> onStarted = call => jsonLines.ToolCallStarted(call);
@@ -47,7 +47,7 @@ public partial class Repl
 
         try
         {
-            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, FollowToolInvoker, cancellationToken).ConfigureAwait(false);
+            return await RunOneShotCoreAsync(trimmedPrompt, jsonLines, FollowToolInvoker, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -75,9 +75,9 @@ public partial class Repl
     private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, JsonLinesOutput? jsonLines, Action? onSessionSwitched,
         CancellationToken cancellationToken)
     {
-        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+        await EnsureSessionStartAsync("startup", cancellationToken);
 
-        var promptHookResult = await RunUserPromptSubmitHookAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
+        var promptHookResult = await RunUserPromptSubmitHookAsync(trimmedPrompt, cancellationToken);
         if (promptHookResult.IsBlocked)
         {
             jsonLines?.Error(PromptBlockReason(promptHookResult), false);
@@ -85,7 +85,7 @@ public partial class Repl
             return 1;
         }
 
-        var skillHint = await SkillHintAsync(trimmedPrompt, cancellationToken).ConfigureAwait(false);
+        var skillHint = await SkillHintAsync(trimmedPrompt, cancellationToken);
         var prompt = trimmedPrompt;
         var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
@@ -100,9 +100,9 @@ public partial class Repl
             while (true)
             {
                 var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
-                result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+                result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
 
-                result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
+                result = await HandleStopHooksAsync(result, cancellationToken);
 
                 var tooLong = !result.IsSuccess && !result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error);
 
@@ -129,7 +129,7 @@ public partial class Repl
 
                 // The notes request carries the same transcript, so it is skipped when the context is already full.
                 var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), jsonLines, cancellationToken)
-                    .ConfigureAwait(false);
+                    ;
 
                 if (outcome.Cancelled)
                 {

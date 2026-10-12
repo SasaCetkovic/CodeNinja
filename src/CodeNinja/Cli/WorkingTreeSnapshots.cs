@@ -92,7 +92,7 @@ public static class WorkingTreeSnapshots
     public static async Task<SnapshotResult> CheckAsync(string projectRoot, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        var (status, _) = await LocateAsync(projectRoot, GitTimeout, cancellationToken).ConfigureAwait(false);
+        var (status, _) = await LocateAsync(projectRoot, GitTimeout, cancellationToken);
 
         return status.Status == SnapshotStatus.Ok ? SnapshotResult.Ok(string.Empty) : status;
     }
@@ -109,12 +109,12 @@ public static class WorkingTreeSnapshots
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var store = ObjectStorePath(sessionFolder);
         var timeout = gitTimeout ?? GitTimeout;
-        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken).ConfigureAwait(false);
+        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
 
         return await WithSnapshotAsync(projectRoot, store, repository, (_, tree) => Task.FromResult(SnapshotResult.Ok(tree)),
-            timeout, cancellationToken).ConfigureAwait(false);
+            timeout, cancellationToken);
     }
 
     /// <summary>
@@ -139,7 +139,7 @@ public static class WorkingTreeSnapshots
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
         var timeout = gitTimeout ?? GitTimeout;
-        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken).ConfigureAwait(false);
+        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
 
@@ -150,10 +150,10 @@ public static class WorkingTreeSnapshots
                     "--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
                     baselineTree, current
                 ],
-                environment, timeout, cancellationToken).ConfigureAwait(false);
+                environment, timeout, cancellationToken);
 
             return run.ExitCode == 0 ? SnapshotResult.Ok(run.Stdout) : FailureOf(run, "diff");
-        }, timeout, cancellationToken).ConfigureAwait(false);
+        }, timeout, cancellationToken);
     }
 
     /// <summary>
@@ -176,7 +176,7 @@ public static class WorkingTreeSnapshots
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
         var timeout = gitTimeout ?? GitTimeout;
-        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken).ConfigureAwait(false);
+        var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
 
@@ -184,7 +184,7 @@ public static class WorkingTreeSnapshots
         {
             var run = await RunGitAsync(projectRoot, "diff",
                 ["--no-pager", "diff", "--name-status", "--no-renames", "-z", baselineTree, current],
-                environment, timeout, cancellationToken).ConfigureAwait(false);
+                environment, timeout, cancellationToken);
 
             if (run.ExitCode != 0) return FailureOf(run, "diff");
 
@@ -198,7 +198,7 @@ public static class WorkingTreeSnapshots
             }
 
             return SnapshotResult.Ok(string.Join('\n', lines));
-        }, timeout, cancellationToken).ConfigureAwait(false);
+        }, timeout, cancellationToken);
     }
 
     /// <summary>A path as shown in a file list: as it is, or C-quoted when it holds a control character, <c>"</c> or <c>\</c>.</summary>
@@ -243,7 +243,7 @@ public static class WorkingTreeSnapshots
     {
         var run = await RunGitAsync(projectRoot, "rev-parse",
             ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects"],
-            null, timeout, cancellationToken).ConfigureAwait(false);
+            null, timeout, cancellationToken);
 
         if (run.Failure != null) return (SnapshotResult.Failed(run.Failure), null);
         if (run.ExitCode != 0) return (SnapshotResult.NotGit, null);
@@ -289,13 +289,13 @@ public static class WorkingTreeSnapshots
             // a stale index) fails the snapshot.
             var add = await RunGitAsync(projectRoot, "add", [.. SnapshotConfig, "add", "-A", "--ignore-errors"], environment,
                     timeout, cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
             if (add.Failure != null || add.ExitCode is not (0 or 1)) return FailureOf(add, "add");
 
             var write = await RunGitAsync(projectRoot, "write-tree", [.. SnapshotConfig, "write-tree"], environment,
                     timeout, cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
             if (write.ExitCode != 0) return FailureOf(write, "write-tree");
 
@@ -303,7 +303,7 @@ public static class WorkingTreeSnapshots
 
             if (!IsTreeId(tree)) return SnapshotResult.Failed("unexpected git write-tree output");
 
-            return await then(environment, tree).ConfigureAwait(false);
+            return await then(environment, tree);
         }
         finally
         {
@@ -384,7 +384,7 @@ public static class WorkingTreeSnapshots
         {
             // A diff is read whole: /diff pages it, and the snapshot steps need every byte.
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
             return run.TimedOut
                 ? new GitRun(-1, string.Empty, string.Empty,

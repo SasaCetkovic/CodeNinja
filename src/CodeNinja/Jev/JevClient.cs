@@ -89,7 +89,7 @@ public sealed class JevClient : IJevClient
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken)
-            .ConfigureAwait(false);
+            ;
 
         if (!response.IsSuccessStatusCode)
         {
@@ -98,7 +98,7 @@ public sealed class JevClient : IJevClient
             throw new JevException($"Jev request failed with HTTP {status}.", status);
         }
 
-        var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
 
         return Parse(text, questions);
     }

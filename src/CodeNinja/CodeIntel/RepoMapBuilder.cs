@@ -61,7 +61,7 @@ public sealed class RepoMapBuilder
             string source;
             try
             {
-                source = await File.ReadAllTextAsync(path, token).ConfigureAwait(false);
+                source = await File.ReadAllTextAsync(path, token);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -71,7 +71,7 @@ public sealed class RepoMapBuilder
 
             token.ThrowIfCancellationRequested();
             results[index] = _parser.Parse(language!, source);
-        }).ConfigureAwait(false);
+        });
         cancellationToken.ThrowIfCancellationRequested();
 
         var parsed = new List<(string Path, ParseResult Result)>(candidates.Length);

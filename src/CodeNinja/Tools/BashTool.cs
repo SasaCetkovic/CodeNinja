@@ -41,6 +41,6 @@ public sealed class BashTool
         startInfo.ArgumentList.Add(ToolArgs.GetString(args, "command") ?? string.Empty);
 
         return await ShellProcess.RunAsync(startInfo, args, _capSeconds, BashToolSettings.DefaultCallTimeoutMs, cancellationToken)
-            .ConfigureAwait(false);
+            ;
     }
 }

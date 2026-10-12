@@ -125,8 +125,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
     /// <param name="cancellationToken">Cancellation for root map discovery, reads and graph computation.</param>
-    public Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null, CancellationToken cancellationToken = default)
         : this(projectRoot, settings, initialProfile, terminal, options ?? ReplOptions.Default, cancellationToken, null)
     {
     }
@@ -135,8 +134,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure and
     ///     whether the REPL owns the connections; null for the synchronous constructor.
     /// </param>
-    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options,
-        CancellationToken cancellationToken, AsyncStartup? startup)
+    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup? startup)
     {
         var clientFactory = options.ClientFactory;
         var sessionClientFactory = options.SessionClientFactory;
@@ -376,7 +374,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await DisposeCoreAsync(true).ConfigureAwait(false);
+        await DisposeCoreAsync(true);
     }
 
     /// <summary>
@@ -400,7 +398,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             try
             {
-                await _loadTask.ConfigureAwait(false);
+                await _loadTask;
             }
             catch (OperationCanceledException)
             {
@@ -412,7 +410,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         try
         {
             if (asynchronous && _provider is IAsyncDisposable asyncProvider)
-                await asyncProvider.DisposeAsync().ConfigureAwait(false);
+                await asyncProvider.DisposeAsync();
             else
                 _provider.Dispose();
         }
@@ -424,7 +422,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
             finally
             {
-                if (_ownsMcpConnections) await _mcpConnections.DisposeAsync().ConfigureAwait(false);
+                if (_ownsMcpConnections) await _mcpConnections.DisposeAsync();
                 _diagnostics?.Dispose();
             }
         }
@@ -527,7 +525,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 settings.Mcp,
                 terminal.WriteError,
                 mcpDiagnostics,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
 
             ownsConnections = true;
         }
@@ -546,7 +544,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                     projectRoot,
                     settings.CodeIntel?.RepoMapTokens ?? 4096,
                     terminal,
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -562,7 +560,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 {
                     await (ex is OperationCanceledException || cancellationToken.IsCancellationRequested
                         ? connections.AbortAsync()
-                        : connections.DisposeAsync()).ConfigureAwait(false);
+                        : connections.DisposeAsync());
                 }
                 catch
                 {
@@ -581,7 +579,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         ShowUnreviewedHandoffs();
         _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");
 
-        await EnsureSessionStartAsync("startup", cancellationToken).ConfigureAwait(false);
+        await EnsureSessionStartAsync("startup", cancellationToken);
 
         // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it
         // answered has finished.
@@ -616,7 +614,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
 
             // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
             // every command that reads them wait for the load here, not before ReadLine.
-            if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed)) await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed)) await EnsureLoadedAsync(cancellationToken);
 
             var prompt = trimmed;
             string? skillName = null;
@@ -624,7 +622,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             {
                 if (!TryParseSkillCommand(trimmed, out skillName, out var skillPrompt))
                 {
-                    var shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken).ConfigureAwait(false);
+                    var shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken);
 
                     if (shouldExit) break;
 
@@ -635,7 +633,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             }
 
             // UserPromptSubmit hook
-            var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
+            var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
 
             if (promptHookResult.IsBlocked) continue;
 
@@ -643,27 +641,27 @@ public partial class Repl : IDisposable, IAsyncDisposable
             AssistantExchangeUnit? skillUnit = null;
             if (skillName != null)
             {
-                skillUnit = await ActivateSkillAsync(skillName, cancellationToken).ConfigureAwait(false);
+                skillUnit = await ActivateSkillAsync(skillName, cancellationToken);
 
                 if (skillUnit == null) continue;
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var skillHint = await SkillHintAsync(prompt, cancellationToken).ConfigureAwait(false);
+            var skillHint = await SkillHintAsync(prompt, cancellationToken);
             var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
 
             if (skillUnit != null) ShowSkillCall(skillUnit);
             var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-            var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit).ConfigureAwait(false);
+            var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
 
             // Post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null).
             while (true)
             {
-                result = await HandleStopHooksAsync(result, cancellationToken).ConfigureAwait(false);
+                result = await HandleStopHooksAsync(result, cancellationToken);
 
                 if (!result.IsSuccess || result.PlanPath is not { } plan) break;
 
-                var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken).ConfigureAwait(false);
+                var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken);
                 if (command != null && TryParseSkillCommand(command, out _, out _))
                 {
                     pending = command;
@@ -671,7 +669,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                     break;
                 }
 
-                if (command != null && await HandleSlashCommandAsync(command, cancellationToken).ConfigureAwait(false)) return 0;
+                if (command != null && await HandleSlashCommandAsync(command, cancellationToken)) return 0;
 
                 if (editResult == null) break;
                 result = editResult;
@@ -714,7 +712,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         if (_loadTask is null || _loadTask.IsCompleted) return;
 
         _terminal.WriteError("loading repository map…");
-        await _loadTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _loadTask.WaitAsync(cancellationToken);
     }
 
     /// <summary>
@@ -729,9 +727,9 @@ public partial class Repl : IDisposable, IAsyncDisposable
         {
             // The map warning text is dropped: the failure itself is logged once below.
             var parts = await BuildDeferredPartsAsync(CurrentProfile, Tools, _ => { }, cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
-            var baseline = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).ConfigureAwait(false);
+            var baseline = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             lock (_loadLock)
             {
@@ -795,7 +793,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     private async Task<AssistantExchangeUnit?> ActivateSkillAsync(string name, CancellationToken cancellationToken)
     {
         var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.EffectiveMaxResultChars, SkillWarningSink(_diagnostics));
-        var result = await activation.ActivateAsync(name, null, Session.Transcript, cancellationToken).ConfigureAwait(false);
+        var result = await activation.ActivateAsync(name, null, Session.Transcript, cancellationToken);
         if (result.StartsWith("error:", StringComparison.Ordinal))
         {
             _terminal.WriteError(DisplayText.Safe(result));
@@ -899,7 +897,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 Source: source
             );
 
-            var result = await HookRunner.RunHooksAsync("SessionStart", context, cancellationToken).ConfigureAwait(false);
+            var result = await HookRunner.RunHooksAsync("SessionStart", context, cancellationToken);
             if (!string.IsNullOrWhiteSpace(result.AdditionalContext)) _pendingSessionStartContext = HookModels.FormatHookContextBlock(result.AdditionalContext);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -922,7 +920,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             Prompt: prompt
         );
 
-        var promptHookResult = await HookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken).ConfigureAwait(false);
+        var promptHookResult = await HookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken);
         if (promptHookResult.IsBlocked) _terminal.WriteError(PromptBlockReason(promptHookResult));
 
         return promptHookResult;
@@ -1001,13 +999,13 @@ public partial class Repl : IDisposable, IAsyncDisposable
                 // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
                 var contextBlocks = BeginTurn().ToList();
                 if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext)) contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
-                var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+                var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks);
 
                 if (continued.PlanPath != null) planPath = continued.PlanPath;
 
                 return continued;
             },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
 
         return result with { PlanPath = planPath };
     }
@@ -1051,7 +1049,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         MergedHookResult promptHookResult;
         try
         {
-            promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken).ConfigureAwait(false);
+            promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
         }
         catch
         {
@@ -1070,7 +1068,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         string? skillHint;
         try
         {
-            skillHint = await SkillHintAsync(prompt, cancellationToken).ConfigureAwait(false);
+            skillHint = await SkillHintAsync(prompt, cancellationToken);
         }
         catch
         {
@@ -1091,7 +1089,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         }
 
         var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks).ConfigureAwait(false);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
 
         return (result, null);
     }
@@ -1291,7 +1289,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// <summary><see cref="CaptureBaseline" /> without blocking, for a session started by <c>/handoff</c>.</summary>
     private async Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
     {
-        var result = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken).ConfigureAwait(false);
+        var result = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken);
         if (result.Status == SnapshotStatus.Failed) _terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
 
         return result.Status == SnapshotStatus.Ok ? result.Text : null;
@@ -1305,11 +1303,11 @@ public partial class Repl : IDisposable, IAsyncDisposable
     /// </summary>
     private async Task ShowDiffAsync(CancellationToken cancellationToken)
     {
-        var check = await WorkingTreeSnapshots.CheckAsync(_projectRoot, cancellationToken).ConfigureAwait(false);
+        var check = await WorkingTreeSnapshots.CheckAsync(_projectRoot, cancellationToken);
         var result = check.Status != SnapshotStatus.Ok
             ? check
             : _store.BaselineTree is { } baseline
-                ? await WorkingTreeSnapshots.DiffAsync(_projectRoot, _sessionFolder, baseline, cancellationToken).ConfigureAwait(false)
+                ? await WorkingTreeSnapshots.DiffAsync(_projectRoot, _sessionFolder, baseline, cancellationToken)
                 : null;
 
         switch (result)
@@ -1466,7 +1464,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
             // DW-72/DW-89/DW-95: skill discovery, agent discovery and reference warnings are buffered until the commit
             // point, so a failed resume emits none and a successful one logs them to the resumed session in that order:
             // skills, then agents, then references.
-            var deferred = await BuildDeferredPartsAsync(profile, Tools, _terminal.WriteError, cancellationToken).ConfigureAwait(false);
+            var deferred = await BuildDeferredPartsAsync(profile, Tools, _terminal.WriteError, cancellationToken);
             var (snapshot, _, skillCatalog, _, agentCatalog, _, tools, parts, prefix, hashes) = deferred;
             changed = loaded.Prefix.ChangedParts(hashes);
 
@@ -1548,7 +1546,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{Mode.ToWire()}').");
 
         _sessionStartExecuted = false;
-        await EnsureSessionStartAsync("resume", cancellationToken).ConfigureAwait(false);
+        await EnsureSessionStartAsync("resume", cancellationToken);
 
         return true;
     }
@@ -1733,7 +1731,7 @@ public partial class Repl : IDisposable, IAsyncDisposable
         Action<string> repoMapWarning, CancellationToken cancellationToken)
     {
         var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot,
-            _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken).ConfigureAwait(false);
+            _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
 
         var skillWarnings = new List<string>();
         var skillCatalog = DiscoverSkills(skillWarnings.Add);

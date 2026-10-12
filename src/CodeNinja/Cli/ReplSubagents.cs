@@ -51,7 +51,7 @@ public partial class Repl
         ChildRouteOpinion route;
         try
         {
-            route = await _childRouter.RouteAsync(request, cancellationToken).ConfigureAwait(false);
+            route = await _childRouter.RouteAsync(request, cancellationToken);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
@@ -109,7 +109,7 @@ public partial class Repl
 
         if (runnerType?.Runner is not null)
             return await RunExternalChildAsync(runnerType, arguments, description, prompt, context, callEffort, cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
         var parent = Session;
         var parentStore = _store;
@@ -130,7 +130,7 @@ public partial class Repl
             // A call- or type-fixed model makes the resolver ignore both route fields, so routing would be wasted.
             var route = (callModel ?? type?.Model) is null
                 ? await RouteChildAsync(new ChildRouteRequest(prompt, type?.Name, parentProfileName), parentDiagnostics, cancellationToken)
-                    .ConfigureAwait(false)
+                    
                 : new ChildRouteOpinion();
 
             resolution = ChildProfileResolver.Resolve(_settings, parentProfileName, parentProfile,
@@ -231,13 +231,13 @@ public partial class Repl
             {
                 CountChildCall(childScope);
 
-                return await invoker.InvokeAsync(call, ct).ConfigureAwait(false);
+                return await invoker.InvokeAsync(call, ct);
             };
 
             var blocks = new List<string> { fork ? ForkModeContext(childGate) : mode.ContextBlock(_shellTool) };
             if (!fork)
             {
-                blocks.Add(await GitContextAsync(cancellationToken).ConfigureAwait(false));
+                blocks.Add(await GitContextAsync(cancellationToken));
                 if (scope is not null)
                     blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
             }
@@ -252,7 +252,7 @@ public partial class Repl
 
             // DW-97: escape only the model-facing prompt; routing above keeps the original text.
             var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(prompt), prefix, cancellationToken, blocks)
-                .ConfigureAwait(false);
+                ;
 
             result = await RunStopHookLoopAsync(result, hooks, diagnostics, "SubagentStop",
                 stopHookActive => new HookContext(
@@ -275,9 +275,9 @@ public partial class Repl
                         ? HookModels.EscapeContextTags(stopResult.Reason)
                         : "SubagentStop hook continuation";
 
-                    return await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks).ConfigureAwait(false);
+                    return await loop.RunTurnAsync(continuationPrompt, prefix, cancellationToken, continuationBlocks);
                 },
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
 
             if (result.IsCancelled)
             {
@@ -295,7 +295,7 @@ public partial class Repl
             childScope.Outcome = "completed";
 
             return result.AssistantMessage?.Text ?? string.Empty;
-        }, () => DisposeIfNotCurrent(bound.Provider), cancellationToken).ConfigureAwait(false);
+        }, () => DisposeIfNotCurrent(bound.Provider), cancellationToken);
     }
 
     /// <summary>Whether a child's last answer still calls tools: the tool-iteration limit cut it off.</summary>
@@ -429,7 +429,7 @@ public partial class Repl
         try
         {
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(TimeSpan.FromSeconds(5), limit), cancellationToken)
-                .ConfigureAwait(false);
+                ;
 
             snapshot = run.TimedOut
                 ? "Git status unavailable: timed out"

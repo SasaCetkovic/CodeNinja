@@ -56,7 +56,7 @@ public static class EditTool
 
         if (ToolArgs.ExistingFileError(filePath) is { } missing) return missing;
 
-        var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken).ConfigureAwait(false);
+        var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
         var hasBom = bytes.AsSpan().StartsWith(Bom);
         string text;
         try
@@ -93,7 +93,7 @@ public static class EditTool
         var output = hasBom ? [.. Bom, .. body] : body;
 
         // Not cancellable: a cancel mid-write could leave the file truncated.
-        await File.WriteAllBytesAsync(filePath, output, CancellationToken.None).ConfigureAwait(false);
+        await File.WriteAllBytesAsync(filePath, output, CancellationToken.None);
 
         var noun = count == 1 ? "replacement" : "replacements";
 
