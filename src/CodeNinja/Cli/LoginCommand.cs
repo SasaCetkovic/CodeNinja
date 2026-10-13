@@ -21,7 +21,7 @@ public interface IBrowserLauncher
 /// </summary>
 public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrowserLauncher
 {
-    public static readonly TimeSpan DefaultExitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultExitTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>How long to wait for the launcher to exit: <see cref="DefaultExitTimeout" /> unless given.</summary>
     public TimeSpan ExitTimeout { get; } = exitTimeout ?? DefaultExitTimeout;
@@ -108,7 +108,7 @@ public sealed record ChatGptLoginEnvironment
     ///     Whether a browser can be opened: on macOS unless <c>SSH_CONNECTION</c> or <c>SSH_TTY</c> is set, on Linux when
     ///     <c>DISPLAY</c> or <c>WAYLAND_DISPLAY</c> is non-blank, and never elsewhere.
     /// </summary>
-    public static bool BrowserAvailable(Func<string, string?> getVariable, bool isMacOS, bool isLinux)
+    private static bool BrowserAvailable(Func<string, string?> getVariable, bool isMacOS, bool isLinux)
     {
         ArgumentNullException.ThrowIfNull(getVariable);
 
@@ -129,7 +129,7 @@ public sealed record ChatGptLoginEnvironment
 /// </summary>
 internal static class LoginCommand
 {
-    internal const string UnofficialWarning =
+    private const string UnofficialWarning =
         "warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.";
 
     /// <summary>The <c>login</c> command's name.</summary>

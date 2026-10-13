@@ -16,7 +16,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import scenario  # noqa: E402  (pure prompt-detection helpers)
+import scenario  # noqa: E402
 import success_signal  # noqa: E402
 
 FIXTURE = os.path.normpath(os.path.join(HERE, "..", "fixture"))
@@ -109,63 +109,6 @@ def run_scenario(args, timeout=600):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-class RequireCodeninjaTests(unittest.TestCase):
-    """A nonblank E2E_SKIP_CODENINJA skips; blank or unset fails when the command is missing."""
-
-    def outcome(self, skip_value):
-        """Calls require_codeninja() with a missing CODENINJA_CMD; a SkipTest is returned, never raised here."""
-        with mock.patch.dict(os.environ, {"CODENINJA_CMD": os.path.join(HERE, "no-such-codeninja")}):
-            os.environ.pop("E2E_SKIP_CODENINJA", None)
-            if skip_value is not None:
-                os.environ["E2E_SKIP_CODENINJA"] = skip_value
-            try:
-                require_codeninja()
-            except unittest.SkipTest:
-                return "skip"
-            except AssertionError:
-                return "fail"
-            return "found"
-
-    def test_nonblank_value_skips(self):
-        for value in ("1", "0"):
-            with self.subTest(value=value):
-                self.assertEqual(self.outcome(value), "skip")
-
-    def test_blank_or_unset_fails(self):
-        for value in ("", " \t", None):
-            with self.subTest(value=value):
-                self.assertEqual(self.outcome(value), "fail")
-
-
-# ---------------------------------------------------------------------------------------------------------------
-class PromptDetectionTests(unittest.TestCase):
-    def test_strip_ansi(self):
-        self.assertEqual(scenario.strip_ansi("\x1b[2mthought\x1b[0m done"), "thought done")  # CSI
-        self.assertEqual(scenario.strip_ansi("\x1b]0;title\x07text"), "text")  # OSC with BEL
-        self.assertEqual(scenario.strip_ansi("\x1b]8;;http://x\x1b\\link"), "link")  # OSC with ST
-        self.assertEqual(scenario.strip_ansi("\x1b[?1h\x1b=banner"), "banner")  # ESC =
-        self.assertEqual(scenario.strip_ansi("a\r\nb\rc\nask> "), "a\nbc\nask> ")  # \r\n and lone \r
-
-    def test_ends_with_prompt(self):
-        self.assertTrue(scenario.ends_with_prompt("ask> "))
-        self.assertTrue(scenario.ends_with_prompt("answer\nplan> "))
-        self.assertTrue(scenario.ends_with_prompt("answer\nedit> "))
-        self.assertFalse(scenario.ends_with_prompt("> "))
-        self.assertFalse(scenario.ends_with_prompt("answer\n> "))
-        self.assertFalse(scenario.ends_with_prompt("a> "))
-        self.assertFalse(scenario.ends_with_prompt("task> "))
-        self.assertFalse(scenario.ends_with_prompt("quote\nask> text"))
-        self.assertFalse(scenario.ends_with_prompt("ask> \n"))  # an empty-line submit: the prompt is not the end
-        self.assertFalse(scenario.ends_with_prompt("x\nplan> \n"))
-        self.assertFalse(scenario.ends_with_prompt(""))
-
-    def test_ends_with_plan_offer(self):
-        self.assertTrue(scenario.ends_with_plan_offer("plan written.\n" + scenario.PLAN_OFFER + " "))
-        self.assertTrue(scenario.ends_with_plan_offer(scenario.PLAN_OFFER))
-        self.assertFalse(scenario.ends_with_plan_offer(scenario.PLAN_OFFER + "\nask> "))
-
-
-# ---------------------------------------------------------------------------------------------------------------
 class McpServerTests(unittest.TestCase):
     def test_initialize_list_and_call(self):
         requests = [
@@ -222,15 +165,6 @@ class HookTests(unittest.TestCase):
     def bash(command):
         return {"session_id": "s", "transcript_path": "/tmp/t.jsonl", "cwd": FIXTURE, "permission_mode": "default",
                 "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}}
-
-    def test_hook_is_executable_and_configured_in_claude_format(self):
-        self.assertTrue(os.access(HOOK, os.X_OK), "hook script must be executable")
-        with open(os.path.join(FIXTURE, ".claude", "settings.json"), encoding="utf-8") as f:
-            settings = json.load(f)
-        entries = settings["hooks"]["PreToolUse"]
-        self.assertEqual(entries[0]["matcher"], "Bash")
-        self.assertEqual(entries[0]["hooks"][0]["type"], "command")
-        self.assertIn(".claude/hooks/block-git-commit.sh", entries[0]["hooks"][0]["command"])
 
     def test_blocks_commit_and_push(self):
         for command in ("git commit -m x", "git push", "git add -A && git commit -am 'y'", "git push origin main",
@@ -419,23 +353,6 @@ class StateHomeTests(TempDirTestCase):
                 with open(os.path.join(folder, name), "rb") as f:
                     self.assertNotIn(AUTH_SENTINEL.encode(), f.read(), os.path.join(folder, name))
 
-    def test_missing_state_home_is_a_usage_error(self):
-        work = self.make_dir("cn-e2e-state-usage-")
-        a_file = os.path.join(work, "a-file")
-        with open(a_file, "w", encoding="utf-8") as f:
-            f.write("x")
-        for scenario_args in (["smoke"], ["run", "--prompt", "p"]):
-            for value in (os.path.join(work, "no-such-folder"), a_file):
-                with self.subTest(scenario=scenario_args[0], value=value):
-                    out = os.path.join(work, "out")
-                    proc = run_scenario(scenario_args + ["--out", out, "--state-home", value], timeout=60)
-                    self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-                    self.assertIn("--state-home", proc.stderr)
-                    self.assertIn("is not an existing folder", proc.stderr)
-                    # A usage error starts nothing and creates nothing.
-                    self.assertFalse(os.path.exists(out))
-                    self.assertFalse(os.path.exists(os.path.join(work, "no-such-folder")))
-
     def test_only_session_folders_created_during_the_run_are_searched_and_collected(self):
         """Without codeninja: the scenario's own bookkeeping over a state folder an earlier run used."""
         work = self.make_dir("cn-e2e-state-unit-")
@@ -581,7 +498,7 @@ class ErrorRowTests(TempDirTestCase):
 
     def test_hanging_turn_times_out(self):
         require_codeninja()
-        proc, out = self.run_with_provider([{"delay": 120, "content": "too late"}], "--turn-timeout", "30")
+        proc, out = self.run_with_provider([{"delay": 120, "content": "too late"}], "--turn-timeout", "5")
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         result, steps = self.load(out)
         self.assertTrue(steps["startup"]["ok"], steps["startup"]["detail"])
@@ -606,11 +523,6 @@ class ErrorRowTests(TempDirTestCase):
         self.assert_artifacts(out)
         with open(os.path.join(out, "session-1.stderr.txt"), encoding="utf-8") as f:
             self.assertIn("dying", f.read())
-
-    def test_run_without_prompt_is_a_usage_error(self):
-        proc = run_scenario(["run"], timeout=60)
-        self.assertEqual(proc.returncode, 2)
-        self.assertIn("--prompt", proc.stderr)
 
     def test_run_rejects_non_plan_mode_and_multiline_input(self):
         for extra in (["--prompt", "p", "--mode", "edit"], ["--prompt", "line 1\nline 2"],

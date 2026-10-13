@@ -24,18 +24,18 @@ namespace CodeNinja.Providers;
 public sealed class ResponsesClient : ProtocolChatClient
 {
     /// <summary>The endpoint of a profile with the ChatGPT sign-in and no <c>provider.endpoint</c>.</summary>
-    public const string DefaultChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
+    private const string DefaultChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
     /// <summary>The endpoint of an API-key profile with no <c>provider.endpoint</c>.</summary>
-    public const string DefaultApiEndpoint = "https://api.openai.com/v1";
+    private const string DefaultApiEndpoint = "https://api.openai.com/v1";
 
     /// <summary>The header that names the ChatGPT account (workspace) a request is billed to.</summary>
-    public const string AccountIdHeader = "ChatGPT-Account-ID";
+    private const string AccountIdHeader = "ChatGPT-Account-ID";
 
-    public const string OriginatorHeader = "originator";
+    private const string OriginatorHeader = "originator";
 
     /// <summary>The header that carries <see cref="SessionId" />.</summary>
-    public const string SessionIdHeader = "session-id";
+    private const string SessionIdHeader = "session-id";
 
     private const string ParallelToolCallsExtra = "parallel_tool_calls";
 
@@ -77,13 +77,13 @@ public sealed class ResponsesClient : ProtocolChatClient
     }
 
     /// <summary>The URL every request is posted to.</summary>
-    public Uri RequestUri { get; }
+    private Uri RequestUri { get; }
 
     /// <summary>
     ///     One GUID per client instance, sent as the <c>session-id</c> header and as <c>prompt_cache_key</c>, so the
     ///     requests of one client share a prompt cache.
     /// </summary>
-    public string SessionId { get; } = Guid.NewGuid().ToString();
+    private string SessionId { get; } = Guid.NewGuid().ToString();
 
     /// <summary>
     ///     Signs each attempt: the ChatGPT sign-in is asked again (a <see cref="ChatGptSignInException" /> fails the turn

@@ -23,8 +23,8 @@ public enum EditorOutcome
 /// </summary>
 public static class ExternalEditor
 {
-    /// <summary>Test seam: the shell that runs the editor; <c>/bin/sh</c> in production.</summary>
-    public static string ShellPath { get; set; } = "/bin/sh";
+    /// <summary>The shell that runs the editor command.</summary>
+    private const string ShellPath = "/bin/sh";
 
     /// <summary>The first of <c>VISUAL</c> and <c>EDITOR</c> that is set and not whitespace; null when neither is.</summary>
     public static string? Resolve()

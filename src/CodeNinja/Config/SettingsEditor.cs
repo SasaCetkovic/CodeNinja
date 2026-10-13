@@ -90,7 +90,7 @@ public sealed partial class SettingsEditor
     }
 
     /// <summary>The settings file of <paramref name="layer" />; there is none for <see cref="SettingsLayer.Default" />.</summary>
-    public string PathOf(SettingsLayer layer)
+    private string PathOf(SettingsLayer layer)
     {
         return layer switch
         {

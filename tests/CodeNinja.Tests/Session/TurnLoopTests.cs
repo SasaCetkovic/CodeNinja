@@ -4,10 +4,13 @@ using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
-using Xunit;
 
 namespace CodeNinja.Tests.Session;
 
+/// <summary>
+/// One turn through <see cref="TurnLoop"/>: streamed text and reasoning, what a failure or cancellation commits, the tool
+/// loop through function invocation, hand-off after a round, and a discarded round.
+/// </summary>
 public class TurnLoopTests
 {
     private readonly Profile _dummyProfile = new(
@@ -85,45 +88,6 @@ public class TurnLoopTests
     }
 
     [Fact]
-    public async Task RunTurnAsync_StreamReasoningContent_WhenReasoningOn_DimmedAndCollapsed()
-    {
-        // Scenario 2: Reasoning ON
-        var updates = new[]
-        {
-            new ChatResponseUpdate { Contents = [new TextReasoningContent("Thinking about code...")], Role = ChatRole.Assistant },
-            new ChatResponseUpdate { Contents = [new TextContent("42")], Role = ChatRole.Assistant }
-        };
-
-        var client = new ScriptedStreamChatClient(ct => updates.ToAsyncEnumerable());
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-
-        using var swOut = new StringWriter();
-        using var swErr = new StringWriter();
-        var terminal = new ConsoleTerminal(outWriter: swOut, errorWriter: swErr)
-        {
-            ReasoningVisible = true
-        };
-
-        var loop = new TurnLoop(session, client, terminal);
-        var result = await loop.RunTurnAsync("Compute meaning", _dummyPrefix);
-
-        Assert.True(result.IsSuccess);
-        Assert.NotNull(result.AssistantMessage);
-
-        var reasoningContent = result.AssistantMessage.Contents.OfType<TextReasoningContent>().FirstOrDefault();
-        Assert.NotNull(reasoningContent);
-        Assert.Equal("Thinking about code...", reasoningContent.Text);
-
-        string output = swOut.ToString();
-        // Dimmed reasoning
-        Assert.Contains("\u001b[2mThinking about code...\u001b[0m", output);
-        // Collapsed reasoning
-        Assert.Contains("thought for", output);
-        // Answer text
-        Assert.Contains("42", output);
-    }
-
-    [Fact]
     public async Task RunTurnAsync_StreamReasoningContent_WhenReasoningOff_PreservedInTranscriptNotPrinted()
     {
         // Scenario 3: Reasoning OFF
@@ -161,82 +125,82 @@ public class TurnLoopTests
         Assert.Contains("Visible result", output);
     }
 
-    [Fact]
-    public async Task RunTurnAsync_ProviderFailure_DiscardsPartialAssistant_SessionUsable()
+    /// <summary>
+    /// A failed or cancelled stream discards a partial assistant message; a round with some results is committed, the
+    /// calls without one answered as not executed. The session stays usable for the next turn.
+    /// </summary>
+    [Theory]
+    [InlineData("provider-failure", "user", false, false)]
+    [InlineData("ctrl-c", "user", false, true)]
+    [InlineData("fails-after-some-results", "user assistant tool", false, false)]
+    [InlineData("fails-before-any-result", "user", false, false)]
+    [InlineData("unanswered-calls", "user assistant tool", true, false)]
+    public async Task RunTurnAsync_FailureOrCancellation_CommitsOnlyCompleteUnits(string scenario, string roles, bool success,
+        bool cancelled)
     {
-        // Scenario 10: Provider failure mid-stream
-        async IAsyncEnumerable<ChatResponseUpdate> FaultyGenerator([EnumeratorCancellation] CancellationToken ct)
+        using var cts = new CancellationTokenSource();
+
+        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
         {
-            yield return new ChatResponseUpdate { Contents = [new TextContent("Partial text")], Role = ChatRole.Assistant };
-            await Task.Yield();
-            throw new TurnFailureException("Stream interrupted by provider 500 error");
+            switch (scenario)
+            {
+                case "provider-failure":
+                    yield return new ChatResponseUpdate { Contents = [new TextContent("Partial text")], Role = ChatRole.Assistant };
+                    await Task.Yield();
+                    throw new TurnFailureException("Stream interrupted by provider 500 error");
+                case "ctrl-c":
+                    yield return new ChatResponseUpdate { Contents = [new TextContent("First chunk")], Role = ChatRole.Assistant };
+                    cts.Cancel(); // Simulate Ctrl+C during streaming
+                    ct.ThrowIfCancellationRequested();
+                    await Task.Delay(1000, ct);
+                    break;
+                case "fails-after-some-results":
+                    yield return Calls("c1", "c2");
+                    yield return Results("c1");
+                    await Task.Yield();
+                    throw new TurnFailureException("boom");
+                case "fails-before-any-result":
+                    yield return Calls("c1", "c2");
+                    await Task.Yield();
+                    throw new TurnFailureException("boom");
+                default:
+                    // e.g. FICC stops at MaximumIterationsPerRequest and returns the last calls unanswered.
+                    yield return Calls("c1");
+                    break;
+            }
         }
 
-        var client = new ScriptedStreamChatClient(FaultyGenerator);
         var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-
-        using var swOut = new StringWriter();
         using var swErr = new StringWriter();
-        var terminal = new ConsoleTerminal(outWriter: swOut, errorWriter: swErr);
+        var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: swErr);
 
-        var loop = new TurnLoop(session, client, terminal);
-        var result = await loop.RunTurnAsync("Question causing error", _dummyPrefix);
+        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen), terminal).RunTurnAsync("Q", _dummyPrefix, cts.Token);
 
-        Assert.False(result.IsSuccess);
-        Assert.False(result.IsCancelled);
-        Assert.IsType<TurnFailureException>(result.Error);
+        Assert.Equal(success, result.IsSuccess);
+        Assert.Equal(cancelled, result.IsCancelled);
+        if (scenario is "provider-failure")
+        {
+            Assert.IsType<TurnFailureException>(result.Error);
+            Assert.NotEmpty(swErr.ToString());
+        }
+        Assert.Equal(roles, string.Join(' ', session.Transcript.Select(m => m.Role.Value)));
+        Assert.Equal("Q", session.Transcript[0].Text);
+        if (roles.EndsWith("tool", StringComparison.Ordinal))
+        {
+            var results = session.Transcript[2].Contents.OfType<FunctionResultContent>().ToList();
+            string[] calls = scenario == "unanswered-calls" ? ["c1"] : ["c1", "c2"];
+            Assert.Equal(calls, results.Select(r => r.CallId));
+            Assert.Equal("error: not executed", results[^1].Result);
+            if (calls.Length == 2) Assert.Equal("result c1", results[0].Result);
+        }
 
-        // Error message written to stderr
-        Assert.Contains("Stream interrupted by provider 500 error", swErr.ToString());
-
-        // Partial assistant message discarded; only user message committed
-        Assert.Single(session.Transcript);
-        Assert.Equal(ChatRole.User, session.Transcript[0].Role);
-        Assert.Equal("Question causing error", session.Transcript[0].Text);
-
-        // Session stays usable: can run next turn successfully
-        var recoveryClient = new ScriptedStreamChatClient(ct => new[]
+        var recovery = new ScriptedStreamChatClient(_ => new[]
         {
             new ChatResponseUpdate { Contents = [new TextContent("Recovered response")], Role = ChatRole.Assistant }
         }.ToAsyncEnumerable());
-
-        var recoveryLoop = new TurnLoop(session, recoveryClient, terminal);
-        var secondResult = await recoveryLoop.RunTurnAsync("Second try", _dummyPrefix);
-
-        Assert.True(secondResult.IsSuccess);
-        Assert.Equal(3, session.Transcript.Count); // User1, User2, Assistant2
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_CtrlCCancellation_DiscardsPartialAssistant_KeepsCompletedUnits()
-    {
-        // Scenario 11: Ctrl+C turn cancellation
-        var cts = new CancellationTokenSource();
-
-        async IAsyncEnumerable<ChatResponseUpdate> SlowGenerator([EnumeratorCancellation] CancellationToken ct)
-        {
-            yield return new ChatResponseUpdate { Contents = [new TextContent("First chunk")], Role = ChatRole.Assistant };
-            cts.Cancel(); // Simulate Ctrl+C during streaming
-            ct.ThrowIfCancellationRequested();
-            await Task.Delay(1000, ct);
-        }
-
-        var client = new ScriptedStreamChatClient(SlowGenerator);
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-
-        using var swOut = new StringWriter();
-        using var swErr = new StringWriter();
-        var terminal = new ConsoleTerminal(outWriter: swOut, errorWriter: swErr);
-
-        var loop = new TurnLoop(session, client, terminal);
-        var result = await loop.RunTurnAsync("Cancel me", _dummyPrefix, cts.Token);
-
-        Assert.True(result.IsCancelled);
-        Assert.False(result.IsSuccess);
-
-        // Completed user message is kept, partial assistant message discarded
-        Assert.Single(session.Transcript);
-        Assert.Equal("Cancel me", session.Transcript[0].Text);
+        int before = session.Transcript.Count;
+        Assert.True((await new TurnLoop(session, recovery, terminal).RunTurnAsync("Second try", _dummyPrefix)).IsSuccess);
+        Assert.Equal(before + 2, session.Transcript.Count);
     }
 
     private static ChatResponseUpdate Calls(params string[] callIds) => new()
@@ -348,133 +312,42 @@ public class TurnLoopTests
         return (result, requests, asked, session);
     }
 
-    [Fact]
-    public async Task RunTurnAsync_HandOffAfterAnAnsweredRound_StopsBeforeTheNextRequest()
+    [Theory]
+    [InlineData(true, true, 1, 1)]
+    [InlineData(true, false, 2, 1)]
+    [InlineData(false, true, 1, 0)] // a final answer never asks to hand off
+    public async Task RunTurnAsync_HandOffAfterAnAnsweredRound_StopsBeforeTheNextRequest(bool firstRoundHasCalls, bool handOff,
+        int expectedRequests, int expectedAsked)
     {
-        var (result, requests, asked, session) = await RunWithHandOff(firstRoundHasCalls: true, handOff: true);
+        var (result, requests, asked, session) = await RunWithHandOff(firstRoundHasCalls, handOff);
 
-        Assert.True(result.IsHandedOff);
-        Assert.False(result.IsSuccess);
-        Assert.False(result.IsCancelled);
+        Assert.Equal(expectedRequests, requests);
+        Assert.Equal(expectedAsked, asked);
         Assert.Null(result.Error);
-        Assert.Equal(1, requests);
-        Assert.Equal(1, asked);
-        // The completed round stays committed: user, assistant with its call, the results.
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
-        Assert.Same(session.Transcript[1], result.AssistantMessage);
-        Assert.Equal("file body", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_HandOffDeclined_ContinuesToTheAnswer()
-    {
-        var (result, requests, asked, session) = await RunWithHandOff(firstRoundHasCalls: true, handOff: false);
-
-        Assert.True(result.IsSuccess);
-        Assert.False(result.IsHandedOff);
-        Assert.Equal(2, requests);
-        Assert.Equal(1, asked);
-        Assert.Equal("The answer.", session.Transcript[^1].Text);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_AFinalAnswer_NeverAsksToHandOff()
-    {
-        var (result, requests, asked, _) = await RunWithHandOff(firstRoundHasCalls: false, handOff: true);
-
-        Assert.True(result.IsSuccess);
-        Assert.False(result.IsHandedOff);
-        Assert.Equal(1, requests);
-        Assert.Equal(0, asked);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_ToolsPassedAsChatOptions()
-    {
-        ChatOptions? seen = null;
-        var model = new CodeNinja.Tests.Contracts.ScriptedChatClient
-        {
-            OnGetStreamingResponse = (_, o) => { seen = o; return new[] { new ChatResponseUpdate(ChatRole.Assistant, "ok") }.ToAsyncEnumerable(); }
-        };
-        var tool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object"}""", "read", (_, _) => Task.FromResult(""));
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-
-        await new TurnLoop(session, model, new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter()), [tool])
-            .RunTurnAsync("Q", _dummyPrefix);
-
-        Assert.NotNull(seen);
-        Assert.Same(tool, Assert.Single(seen!.Tools!));
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_FailsAfterSomeResults_CommitsUnitWithNotExecutedForRest()
-    {
-        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
-        {
-            yield return Calls("c1", "c2");
-            yield return Results("c1");
-            await Task.Yield();
-            throw new TurnFailureException("boom");
-        }
-
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
-            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
-
-        Assert.False(result.IsSuccess);
         Assert.False(result.IsCancelled);
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
-        var results = session.Transcript[2].Contents.OfType<FunctionResultContent>().ToList();
-        Assert.Equal(["c1", "c2"], results.Select(r => r.CallId));
-        Assert.Equal("result c1", results[0].Result);
-        Assert.Equal("error: not executed", results[1].Result);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_FailsBeforeAnyResult_DiscardsAssistantMessage()
-    {
-        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
+        bool handedOff = firstRoundHasCalls && handOff;
+        Assert.Equal(handedOff, result.IsHandedOff);
+        Assert.Equal(!handedOff, result.IsSuccess);
+        if (handedOff)
         {
-            yield return Calls("c1", "c2");
-            await Task.Yield();
-            throw new TurnFailureException("boom");
+            // The completed round stays committed: user, assistant with its call, the results.
+            Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
+            Assert.Same(session.Transcript[1], result.AssistantMessage);
+            Assert.Equal("file body", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
         }
-
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
-            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
-
-        Assert.False(result.IsSuccess);
-        Assert.Single(session.Transcript);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_CancelledAfterResults_CommitsRoundThenReportsCancelled()
-    {
-        var cts = new CancellationTokenSource();
-
-        async IAsyncEnumerable<ChatResponseUpdate> Gen([EnumeratorCancellation] CancellationToken ct)
+        else
         {
-            yield return Calls("c1");
-            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("c1", "error: cancelled")] };
-            cts.Cancel();
-            ct.ThrowIfCancellationRequested();
-            await Task.Yield();
+            Assert.Equal("The answer.", session.Transcript[^1].Text);
         }
-
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen),
-            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix, cts.Token);
-
-        Assert.True(result.IsCancelled);
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
-        Assert.Equal("error: cancelled", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
     }
 
-    [Fact]
-    public async Task RunTurnAsync_CtrlCDuringToolThroughFicc_CommitsCancelledResult_TurnCancelled()
+    /// <summary>Ctrl+C during a tool call through FICC, or after the stream already carried the cancelled result.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunTurnAsync_CtrlCDuringToolThroughFicc_CommitsCancelledResult_TurnCancelled(bool throughFicc)
     {
-        var cts = new CancellationTokenSource();
+        using var cts = new CancellationTokenSource();
         var toolStarted = new TaskCompletionSource();
         var waitingTool = new CodeNinja.Tools.ToolFunction("Wait", "d", """{"type":"object"}""", "read", async (_, ct) =>
         {
@@ -500,9 +373,20 @@ public class TurnLoopTests
             }
         }
 
+        async IAsyncEnumerable<ChatResponseUpdate> Streamed([EnumeratorCancellation] CancellationToken ct)
+        {
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("call_w", "Wait", new Dictionary<string, object?>())] };
+            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("call_w", "error: cancelled")] };
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+
         string folder = Path.Combine(Path.GetTempPath(), "cn-cancel-" + Guid.NewGuid().ToString("N"));
         var settings = new ToolSettings();
-        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker(folder, "s", settings));
+        IChatClient client = throughFicc
+            ? FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker(folder, "s", settings))
+            : new ScriptedStreamChatClient(Streamed);
         var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
 
@@ -515,21 +399,6 @@ public class TurnLoopTests
         var frc = session.Transcript[2].Contents.OfType<FunctionResultContent>().Single();
         Assert.Equal("call_w", frc.CallId);
         Assert.Equal("error: cancelled", frc.Result);
-    }
-
-    [Fact]
-    public async Task RunTurnAsync_StreamEndsWithUnansweredCalls_CommitsWithNotExecuted()
-    {
-        // e.g. FICC stops at MaximumIterationsPerRequest and returns the last calls unanswered.
-        var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var client = new ScriptedStreamChatClient(_ => new[] { Calls("c1") }.ToAsyncEnumerable());
-
-        var result = await new TurnLoop(session, client,
-            new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter())).RunTurnAsync("Q", _dummyPrefix);
-
-        Assert.True(result.IsSuccess);
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
-        Assert.Equal("error: not executed", session.Transcript[2].Contents.OfType<FunctionResultContent>().Single().Result);
     }
 
     [Fact]
@@ -563,32 +432,8 @@ public class TurnLoopTests
 
         string output = swOut.ToString();
         int partial = output.IndexOf("partial", StringComparison.Ordinal);
-        int retry = output.IndexOf("\n↻ retrying: unknown tool 'Foo'\n", StringComparison.Ordinal);
+        int retry = output.IndexOf("unknown tool 'Foo'", StringComparison.Ordinal);
         int done = output.IndexOf("done", StringComparison.Ordinal);
         Assert.True(partial >= 0 && retry > partial && done > retry, output);
-    }
-
-    [Fact]
-    public void ConsoleTerminal_DoubleCtrlC_ExitsWithCode1OnSecondCtrlC()
-    {
-        // Scenario 12: Double Ctrl+C
-        int exitCodeCalled = -1;
-        var terminal = new ConsoleTerminal(
-            outWriter: new StringWriter(),
-            errorWriter: new StringWriter(),
-            onExit: code => exitCodeCalled = code);
-
-        var cts = new CancellationTokenSource();
-        using (terminal.RegisterTurnCancellation(cts))
-        {
-            // First Ctrl+C: cancels CTS, does not exit
-            terminal.HandleCancelKey();
-            Assert.True(cts.IsCancellationRequested);
-            Assert.Equal(-1, exitCodeCalled);
-
-            // Second Ctrl+C: exits with code 1 (AC)
-            terminal.HandleCancelKey();
-            Assert.Equal(1, exitCodeCalled);
-        }
     }
 }

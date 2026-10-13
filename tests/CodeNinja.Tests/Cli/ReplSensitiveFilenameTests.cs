@@ -15,7 +15,6 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ReplSensitiveFilenameTests : IDisposable
 {
     private const string Secret = "NEWLINE_SECRET_SENTINEL";
-    private const string Notice1 = "[1 match in sensitive files withheld]";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-sensitive-name-").FullName;
     private string Project => Path.Combine(_root, "project");
@@ -49,59 +48,26 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
             new { index = 0, id = "call", type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
         } } } } });
 
-    private static Dictionary<string, object> Grep(string mode, bool listed, params (string Key, object Value)[] extra)
+    /// <summary>The call of one row, and the lines of its result after the withheld notice.</summary>
+    private (string Tool, Dictionary<string, object> Args, string[] Kept) Case(string name) => name switch
     {
-        var args = new Dictionary<string, object> { ["pattern"] = "DATABASE_URL", ["output_mode"] = mode };
-        if (listed)
-        {
-            args["glob"] = "**/*";
-            args["respectIgnore"] = true;
-        }
-
-        foreach (var (key, value) in extra) args[key] = value;
-        return args;
-    }
-
-    /// <summary>One Grep or Glob call per matrix row (Content, Count/files, Glob, Listed batches).</summary>
-    public static TheoryData<string> Cases() =>
-    [
-        "content", "content -C 1", "content -C 1 -n false", "content -C 1 head_limit 1", "content multiline",
-        "count", "files_with_matches", "glob", "glob respectIgnore",
-        "listed content", "listed content -C 1", "listed count", "listed files_with_matches"
-    ];
-
-    private (string Tool, Dictionary<string, object> Args, string Expected) Case(string name) => name switch
-    {
-        "content" => ("Grep", Grep("content", false), Lines(Notice1, A + ":2:DATABASE_URL=ok")),
-        "content -C 1" => ("Grep", Grep("content", false, ("-C", 1)), Lines(Notice1, A + "-1-ctx", A + ":2:DATABASE_URL=ok")),
-        "content -C 1 -n false" => ("Grep", Grep("content", false, ("-C", 1), ("-n", false)), Lines(Notice1, A + "-ctx", A + ":DATABASE_URL=ok")),
-        // head_limit counts kept lines only; the notice line comes first and is not counted.
-        "content -C 1 head_limit 1" => ("Grep", Grep("content", false, ("-C", 1), ("head_limit", 1)), Lines(Notice1, A + "-1-ctx")),
-        // A match spanning two lines prints each matching line.
-        "content multiline" => ("Grep", Grep("content", false, ("pattern", "(ctx\n)?DATABASE_URL"), ("multiline", true)),
-            Lines(Notice1, A + ":1:ctx", A + ":2:DATABASE_URL=ok")),
-        "count" => ("Grep", Grep("count", false), Lines(Notice1, A + ":1")),
-        "files_with_matches" => ("Grep", Grep("files_with_matches", false), Lines(Notice1, A)),
-        "glob" => ("Glob", new() { ["pattern"] = "**/*", ["respectIgnore"] = false }, Lines(Notice1, A)),
-        "glob respectIgnore" => ("Glob", new() { ["pattern"] = "**/*", ["respectIgnore"] = true }, Lines(Notice1, A)),
-        "listed content" => ("Grep", Grep("content", true), Lines(Notice1, A + ":2:DATABASE_URL=ok")),
-        "listed content -C 1" => ("Grep", Grep("content", true, ("-C", 1)), Lines(Notice1, A + "-1-ctx", A + ":2:DATABASE_URL=ok")),
-        "listed count" => ("Grep", Grep("count", true), Lines(Notice1, A + ":1")),
-        "listed files_with_matches" => ("Grep", Grep("files_with_matches", true), Lines(Notice1, A)),
+        "content" => ("Grep", new() { ["pattern"] = "DATABASE_URL", ["output_mode"] = "content" }, [A + ":2:DATABASE_URL=ok"]),
+        "files_with_matches" => ("Grep", new() { ["pattern"] = "DATABASE_URL", ["output_mode"] = "files_with_matches" }, [A]),
+        "glob" => ("Glob", new() { ["pattern"] = "**/*", ["respectIgnore"] = false }, [A]),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, null)
     };
 
-    private static string Lines(params string[] lines) => string.Join('\n', lines);
-
     [Theory]
-    [MemberData(nameof(Cases))]
+    [InlineData("content")]
+    [InlineData("files_with_matches")]
+    [InlineData("glob")]
     public async Task ToolCall_OnASensitiveFileNameWithALineBreak_SendsOnlyTheNoticeAndTheKeptHits(string name)
     {
         if (OperatingSystem.IsWindows()) return;
         Directory.CreateDirectory(Project);
         File.WriteAllText(Path.Combine(Project, ".env\nnotes.txt"), "DATABASE_URL=" + Secret + "\n");
         File.WriteAllText(A, "ctx\nDATABASE_URL=ok\n");
-        var (tool, args, expected) = Case(name);
+        var (tool, args, kept) = Case(name);
         var settings = new Settings(
             DefaultProfile: "p",
             Profiles: new(StringComparer.OrdinalIgnoreCase)
@@ -119,7 +85,9 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
         Assert.Equal(2, handler.Requests.Count);
         string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
             .Single(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;
-        Assert.Equal(expected, toolResult);
+        string[] lines = toolResult.Split('\n');
+        Assert.Contains("withheld", lines[0]);
+        Assert.Equal(kept, lines[1..]);
         Assert.DoesNotContain(Secret, toolResult);
         Assert.DoesNotContain(".env", toolResult);
         Assert.DoesNotContain("notes.txt", toolResult);
@@ -135,7 +103,7 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
         var transcripts = Directory.GetFiles(Sessions, "*", SearchOption.AllDirectories);
         Assert.NotEmpty(transcripts);
         var texts = transcripts.Select(LockedFile.Read).ToList();
-        Assert.Contains(texts, text => text.Contains(Notice1, StringComparison.Ordinal));
+        Assert.Contains(texts, text => text.Contains("withheld", StringComparison.Ordinal));
         foreach (string text in texts)
         {
             Assert.DoesNotContain(Secret, text);

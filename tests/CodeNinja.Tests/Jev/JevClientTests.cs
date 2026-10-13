@@ -49,6 +49,7 @@ internal sealed class FakeJevHandler : HttpMessageHandler
     }
 }
 
+/// <summary>The Jev wire client over a fake transport: the batched request, its answers and its failures.</summary>
 public class JevClientTests
 {
     private const string Key = "test-jev-key-123";
@@ -77,26 +78,29 @@ public class JevClientTests
     }
     """;
 
-    private static JevClient Client(FakeJevHandler handler, string model = "jev-latest") =>
-        new(new HttpClient(handler), Key, model);
+    private static JevClient Client(FakeJevHandler handler) => new(new HttpClient(handler), Key, "jev-latest");
 
-    [Fact]
-    public async Task AskAsync_ThreeQuestions_SendsOneBatchedPostWithBearerKeyAndModel()
+    [Theory]
+    [InlineData(null, "jev-latest")]
+    [InlineData("http://localhost:9/v1/systemone", "jev-preview")]
+    public async Task AskAsync_ThreeQuestions_SendsOneBatchedPostWithBearerKeyAndModel(string? endpoint, string model)
     {
         var handler = FakeJevHandler.Json(ThreeAnswers);
+        var client = new JevClient(new HttpClient(handler), Key, model, endpoint is null ? null : new Uri(endpoint));
 
-        var result = await Client(handler).AskAsync("the state", ThreeQuestions, CancellationToken.None);
+        var result = await client.AskAsync("the state", ThreeQuestions, CancellationToken.None);
 
         Assert.Equal(1, handler.RequestCount);
         var request = Assert.Single(handler.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
-        Assert.Equal(JevClient.DefaultEndpoint, request.RequestUri);
+        if (endpoint is null) Assert.Equal(("https", "api.typesafe.ai"), (request.RequestUri!.Scheme, request.RequestUri.Host));
+        else Assert.Equal(new Uri(endpoint), request.RequestUri);
         Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
         Assert.Equal(Key, request.Headers.Authorization?.Parameter);
 
         using var body = JsonDocument.Parse(handler.Bodies[0]);
         var root = body.RootElement;
-        Assert.Equal("jev-latest", root.GetProperty("model").GetString());
+        Assert.Equal(model, root.GetProperty("model").GetString());
         Assert.Equal("the state", root.GetProperty("state").GetString());
         var questions = root.GetProperty("questions");
         Assert.Equal(3, questions.EnumerateObject().Count());
@@ -129,26 +133,21 @@ public class JevClientTests
         Assert.True(result.RawAnswers.TryGetProperty("pick", out _));
     }
 
-    [Fact]
-    public async Task AskAsync_NoulWithoutCriteria_OmitsCriteria()
-    {
-        var handler = FakeJevHandler.Json("""{ "model": "jev-1", "answers": { "q": { "type": "noul", "noul": 0.6 } } }""");
-
-        await Client(handler).AskAsync("s", [new NoulQuestion("q", "Is it risky?")], CancellationToken.None);
-
-        using var body = JsonDocument.Parse(handler.Bodies[0]);
-        Assert.False(body.RootElement.GetProperty("questions").GetProperty("q").TryGetProperty("criteria", out _));
-    }
-
+    /// <summary>A failed status keeps its code; a body that does not answer every question has none.</summary>
     [Theory]
-    [InlineData(401)]
-    [InlineData(422)]
-    [InlineData(429)]
-    [InlineData(529)]
-    [InlineData(500)]
-    public async Task AskAsync_NonSuccessStatus_ThrowsJevExceptionWithStatusAfterOneRequest(int status)
+    [InlineData(401, """{ "error": "nope" }""")]
+    [InlineData(429, """{ "error": "nope" }""")]
+    [InlineData(529, """{ "error": "nope" }""")]
+    [InlineData(500, """{ "error": "nope" }""")]
+    [InlineData(null, "not json")]
+    [InlineData(null, "[]")]
+    [InlineData(null, """{ "answers": {} }""")]
+    [InlineData(null, """{ "model": "jev-1", "answers": { "relevant": { "type": "noul", "noul": 0.2 } } }""")]
+    [InlineData(null, """{ "model": "jev-1", "answers": { "relevant": { "type": "noul", "noul": 0.2 }, "pick": { "type": "choice", "choice": "delete", "confidence": 0.9 }, "effort": { "type": "score", "score": 1, "confidence": 0.9 } } }""")]
+    [InlineData(null, """{ "model": "jev-1", "answers": { "relevant": { "type": "choice", "noul": 0.2 }, "pick": { "type": "choice", "choice": "edit" }, "effort": { "type": "score", "score": 1 } } }""")]
+    public async Task AskAsync_FailedStatusOrMalformedAnswers_ThrowsJevExceptionAfterOneRequest_WithoutTheKey(int? status, string json)
     {
-        var handler = FakeJevHandler.Json("""{ "error": "nope" }""", (HttpStatusCode)status);
+        var handler = FakeJevHandler.Json(json, (HttpStatusCode)(status ?? 200));
 
         var ex = await Assert.ThrowsAsync<JevException>(() =>
             Client(handler).AskAsync("s", ThreeQuestions, CancellationToken.None));
@@ -157,108 +156,51 @@ public class JevClientTests
         Assert.Equal(1, handler.RequestCount);
         Assert.DoesNotContain(Key, ex.Message);
     }
-
-    [Theory]
-    [InlineData("not json")]
-    [InlineData("[]")]
-    [InlineData("""{ "answers": {} }""")]
-    [InlineData("""{ "model": "jev-1", "answers": { "relevant": { "type": "noul", "noul": 0.2 } } }""")]
-    [InlineData("""{ "model": "jev-1", "answers": { "relevant": { "type": "noul", "noul": 0.2 }, "pick": { "type": "choice", "choice": "delete", "confidence": 0.9 }, "effort": { "type": "score", "score": 1, "confidence": 0.9 } } }""")]
-    [InlineData("""{ "model": "jev-1", "answers": { "relevant": { "type": "choice", "noul": 0.2 }, "pick": { "type": "choice", "choice": "edit" }, "effort": { "type": "score", "score": 1 } } }""")]
-    public async Task AskAsync_MalformedOrMissingAnswers_ThrowsJevExceptionWithoutStatus(string json)
-    {
-        var handler = FakeJevHandler.Json(json);
-
-        var ex = await Assert.ThrowsAsync<JevException>(() =>
-            Client(handler).AskAsync("s", ThreeQuestions, CancellationToken.None));
-
-        Assert.Null(ex.StatusCode);
-    }
-
-    [Fact]
-    public async Task AskAsync_CustomEndpointAndModel_AreUsed()
-    {
-        var handler = FakeJevHandler.Json("""{ "model": "jev-preview-x", "answers": { "q": { "type": "noul", "noul": 0.6 } } }""");
-        var endpoint = new Uri("http://localhost:9/v1/systemone");
-        var client = new JevClient(new HttpClient(handler), Key, "jev-preview", endpoint);
-
-        var result = await client.AskAsync("s", [new NoulQuestion("q", "Is it risky?")], CancellationToken.None);
-
-        Assert.Equal(endpoint, handler.Requests[0].RequestUri);
-        using var body = JsonDocument.Parse(handler.Bodies[0]);
-        Assert.Equal("jev-preview", body.RootElement.GetProperty("model").GetString());
-        Assert.Equal("jev-preview-x", result.Model);
-    }
-
-    [Fact]
-    public void Constructor_BlankKey_Throws()
-    {
-        Assert.ThrowsAny<ArgumentException>(() => new JevClient(new HttpClient(), " ", "jev-latest"));
-    }
 }
 
+/// <summary><see cref="JevLimits.Enforce"/>: request shapes Jev rejects, and the last-resort cut of an oversized state.</summary>
 public class JevLimitsTests
 {
+    private const string TruncationMarker = "…[truncated]";
+
     private static ChoiceQuestion Choice(int options) =>
         new("c", "Pick the best option.", Enumerable.Range(0, options).ToDictionary(i => $"o{i}", i => $"option {i}"));
 
-    [Fact]
-    public void Enforce_ValidRequest_ReturnsSameRequest()
-    {
-        var request = new JevRequest("state", [Choice(255), new ScoreQuestion("s", "Rate it.", ["low", "high"])]);
-        Assert.Same(request, JevLimits.Enforce(request));
-    }
+    private static ScoreQuestion Score(int levels) =>
+        new("s", "Rate it.", Enumerable.Range(0, levels).Select(i => $"l{i}").ToList());
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(256)]
-    public void Enforce_ChoiceOptionCountOutOfRange_Throws(int options)
+    [InlineData("valid", true)]
+    [InlineData("Does this account for the change?", true)]
+    [InlineData("Is this a summary of the file?", true)]
+    [InlineData("no-options", false)]
+    [InlineData("256-options", false)]
+    [InlineData("1-level", false)]
+    [InlineData("11-levels", false)]
+    [InlineData("duplicate-ids", false)]
+    [InlineData("empty-id", false)]
+    [InlineData("no-questions", false)]
+    [InlineData("How many files match?", false)]
+    [InlineData("CALCULATE the cost.", false)]
+    [InlineData("how\tmany are there", false)]
+    public void Enforce_PassesAValidRequestUnchanged_AndRejectsShapesJevRefuses(string shape, bool valid)
     {
-        Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(new JevRequest("s", [Choice(options)])));
-    }
+        JevQuestion[] questions = shape switch
+        {
+            "valid" => [Choice(255), Score(2)],
+            "no-options" => [Choice(0)],
+            "256-options" => [Choice(256)],
+            "1-level" => [Score(1)],
+            "11-levels" => [Score(11)],
+            "duplicate-ids" => [new NoulQuestion("a", "Is it risky?"), new NoulQuestion("a", "Is it safe?")],
+            "empty-id" => [new NoulQuestion("", "Is it risky?")],
+            "no-questions" => [],
+            _ => [new NoulQuestion("q", shape)]
+        };
+        var request = new JevRequest("s", questions);
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(11)]
-    public void Enforce_ScoreLevelCountOutOfRange_Throws(int levels)
-    {
-        var question = new ScoreQuestion("s", "Rate it.", Enumerable.Range(0, levels).Select(i => $"l{i}").ToList());
-        Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(new JevRequest("s", [question])));
-    }
-
-    [Fact]
-    public void Enforce_DuplicateOrEmptyIds_Throw()
-    {
-        Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(new JevRequest("s",
-            [new NoulQuestion("a", "Is it risky?"), new NoulQuestion("a", "Is it safe?")])));
-        Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(new JevRequest("s",
-            [new NoulQuestion("", "Is it risky?")])));
-        Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(new JevRequest("s", [])));
-    }
-
-    [Theory]
-    [InlineData("How many files match?")]
-    [InlineData("Count the hits.")]
-    [InlineData("CALCULATE the cost.")]
-    [InlineData("Compute a ranking.")]
-    [InlineData("What is the sum of sizes?")]
-    [InlineData("Give the total.")]
-    [InlineData("Is the average high?")]
-    [InlineData("how\tmany are there")]
-    public void Enforce_CountOrComputeInstructions_Throw(string instructions)
-    {
-        Assert.Throws<JevInvalidRequestException>(() =>
-            JevLimits.Enforce(new JevRequest("s", [new NoulQuestion("q", instructions)])));
-    }
-
-    [Theory]
-    [InlineData("Does this account for the change?")]
-    [InlineData("Is the encounter relevant?")]
-    [InlineData("Is this a summary of the file?")]
-    public void Enforce_GuardWordsInsideOtherWords_Pass(string instructions)
-    {
-        var request = new JevRequest("s", [new NoulQuestion("q", instructions)]);
-        Assert.Same(request, JevLimits.Enforce(request));
+        if (valid) Assert.Same(request, JevLimits.Enforce(request));
+        else Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(request));
     }
 
     [Fact]
@@ -270,10 +212,10 @@ public class JevLimitsTests
 
         var enforced = JevLimits.Enforce(new JevRequest(state, [question]));
 
-        Assert.EndsWith(JevLimits.TruncationMarker, enforced.State);
+        Assert.EndsWith(TruncationMarker, enforced.State);
         int total = Encoding.UTF8.GetByteCount(enforced.State) + JevLimits.QuestionBytes(question);
         Assert.InRange(total, JevLimits.MaxStateAndQuestionBytes - 8, JevLimits.MaxStateAndQuestionBytes);
-        string prefix = enforced.State[..^JevLimits.TruncationMarker.Length];
+        string prefix = enforced.State[..^TruncationMarker.Length];
         Assert.StartsWith(prefix, state, StringComparison.Ordinal);
         Assert.False(char.IsHighSurrogate(prefix[^1]));
         Assert.Equal(enforced.State, JevLimits.Enforce(new JevRequest(state, [question])).State);

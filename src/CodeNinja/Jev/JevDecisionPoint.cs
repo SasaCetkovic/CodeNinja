@@ -109,8 +109,8 @@ public sealed class JevInvalidRequestException : Exception
 public static partial class JevLimits
 {
     public const int MaxChoiceOptions = 255;
-    public const int MinScoreLevels = 2;
-    public const int MaxScoreLevels = 10;
+    private const int MinScoreLevels = 2;
+    private const int MaxScoreLevels = 10;
 
     /// <summary>
     ///     Budget for the state plus the longest serialized question, in UTF-8 bytes. Bytes are a conservative upper bound
@@ -119,7 +119,7 @@ public static partial class JevLimits
     /// </summary>
     public const int MaxStateAndQuestionBytes = 32_000;
 
-    public const string TruncationMarker = "…[truncated]";
+    private const string TruncationMarker = "…[truncated]";
 
     [GeneratedRegex(@"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

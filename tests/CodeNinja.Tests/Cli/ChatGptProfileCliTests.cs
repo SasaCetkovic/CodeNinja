@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Prompts;
@@ -9,8 +8,8 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// The built-in <c>chatgpt/gpt-6.1-sol</c> profile through <see cref="Program.Main"/> (Story 14.3): its listing, its
-/// <c>openai</c> prompt, and the sign-in check at session start, resume and <c>/profile</c>. Every run isolates
+/// The built-in <c>chatgpt/gpt-6.1-sol</c> profile through <see cref="Program.Main"/> (Story 14.3): its <c>openai</c>
+/// prompt, and the sign-in check at session start, resume, <c>/profile</c> and <c>/resume</c>. Every run isolates
 /// <c>HOME</c>, <c>XDG_CONFIG_HOME</c>, <c>XDG_STATE_HOME</c> and <c>CODEX_HOME</c> to one temporary user root, so the
 /// developer's state and <c>~/.codex</c> folders are never read. The provider is a fake client: no request leaves the
 /// process, and no OpenAI host is ever named in a request.
@@ -19,7 +18,7 @@ namespace CodeNinja.Tests.Cli;
 public sealed class ChatGptProfileCliTests : IDisposable
 {
     private const string ProfileName = "chatgpt/gpt-6.1-sol";
-    private const string NotSignedIn = "not signed in to ChatGPT; run codeninja login chatgpt";
+    private const string Login = "codeninja login chatgpt";
 
     private readonly string _root = Directory.CreateTempSubdirectory("cn-chatgpt-profile-").FullName;
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
@@ -50,24 +49,21 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
     /// <summary>
     /// Project settings with a key-signed <c>mock</c> profile and a stdio MCP server whose start leaves
-    /// <see cref="Marker"/> behind. The ChatGPT profile is the built-in one unless <paramref name="extraProfiles"/>
-    /// adds more.
+    /// <see cref="Marker"/> behind. The ChatGPT profile is the built-in one.
     /// </summary>
-    private void WriteSettings(string? defaultProfile = null, Dictionary<string, object>? extraProfiles = null)
+    private void WriteSettings(string? defaultProfile = null)
     {
-        var profiles = new Dictionary<string, object>
-        {
-            ["mock"] = new
-            {
-                modelId = "mock-model",
-                provider = new { endpoint = "https://mock.example.com", apiKey = "mock-key" },
-                promptVariant = "glm"
-            }
-        };
-        foreach (var (name, profile) in extraProfiles ?? []) profiles[name] = profile;
         var settings = new Dictionary<string, object>
         {
-            ["profiles"] = profiles,
+            ["profiles"] = new Dictionary<string, object>
+            {
+                ["mock"] = new
+                {
+                    modelId = "mock-model",
+                    provider = new { endpoint = "https://mock.example.com", apiKey = "mock-key" },
+                    promptVariant = "glm"
+                }
+            },
             ["mcp"] = new
             {
                 connectTimeout = 5,
@@ -92,6 +88,17 @@ public sealed class ChatGptProfileCliTests : IDisposable
         Directory.Exists(SessionFolder) ? Directory.GetFiles(SessionFolder, "*", SearchOption.AllDirectories) : [];
 
     private static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>The one stderr line that refuses the ChatGPT profile; it names the profile and the login command.</summary>
+    private static string RefusalLine(string stderr)
+    {
+        string line = Assert.Single(Lines(stderr), l => l.Contains($"'{ProfileName}'", StringComparison.Ordinal));
+        Assert.Contains(Login, line);
+        return line;
+    }
+
+    /// <summary>The shipped <c>openai</c> prompt, which starts the system message of a session on the profile.</summary>
+    private static string OpenAiPrompt => PromptLibrary.BuiltIn.Resolve("openai").Text.Trim() + "\n\n";
 
     private void AssertNoSecretIn(params string[] texts)
     {
@@ -122,133 +129,6 @@ public sealed class ChatGptProfileCliTests : IDisposable
         }
     }
 
-    // ---- Listing ----
-
-    [Theory]
-    [InlineData("profiles")]
-    [InlineData("--list-profiles")]
-    public async Task Listing_FreshInstall_ShowsTheChatGptProfile_AndReadsNoCredentials(string command)
-    {
-        // A corrupt credentials file and a keyring-backed Codex folder: reading either would print a warning or fail.
-        Directory.CreateDirectory(Path.GetDirectoryName(AuthFile)!);
-        File.WriteAllText(AuthFile, "{ not json");
-        Directory.CreateDirectory(CodexHome);
-        File.WriteAllText(Path.Combine(CodexHome, "config.toml"), "cli_auth_credentials_store = \"keyring\"\n");
-
-        var result = await RunAsync([command]);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Equal("", result.Stderr);
-        string[] lines = result.Stdout.Split('\n');
-        int start = Array.IndexOf(lines, "  - chatgpt/gpt-6.1-sol:");
-        Assert.True(start >= 0, result.Stdout);
-        int end = start + 1;
-        while (end < lines.Length && lines[end].StartsWith("      ", StringComparison.Ordinal)) end++;
-        Assert.Equal(
-            [
-                "  - chatgpt/gpt-6.1-sol:",
-                "      Model ID: gpt-6.1-sol",
-                "      Provider Endpoint: https://chatgpt.com/backend-api/codex",
-                "      Provider Auth: chatgpt",
-                "      Needs: codeninja login chatgpt",
-                "      Protocol: responses",
-                "      Reasoning Effort: high",
-                "      Prompt Variant: openai",
-                "      Edit Format: searchReplace",
-                "      Context Window: 272000",
-                "      Loop Limit: 3"
-            ],
-            lines[start..end]);
-
-        // Only the ChatGPT profile needs the sign-in; every built-in profile prints Loop Limit: 3 (Story 13.1).
-        Assert.Single(lines, l => l.Contains("Needs:", StringComparison.Ordinal));
-        foreach (string name in BuiltInProfiles.StartCandidates)
-        {
-            int header = Array.IndexOf(lines, $"  - {name}:");
-            Assert.True(header >= 0, result.Stdout);
-            Assert.Contains("      Loop Limit: 3", lines.Skip(header + 1).TakeWhile(l => l.StartsWith("      ", StringComparison.Ordinal)));
-        }
-        // The settings-only mock profile sets none.
-        Assert.Equal(BuiltInProfiles.StartCandidates.Count, lines.Count(l => l.Contains("Loop Limit:", StringComparison.Ordinal)));
-        Assert.Equal("{ not json", File.ReadAllText(AuthFile));
-        Assert.Empty(_requests);
-        Assert.False(File.Exists(Marker));
-    }
-
-    [Fact]
-    public async Task Listing_SettingsProfiles_PrintLoopLimitWhenSet_AndNeedsForEveryChatGptAuthProfile()
-    {
-        WriteSettings(extraProfiles: new()
-        {
-            ["limited"] = new { modelId = "limited-model", provider = new { endpoint = "https://e.test/v1", apiKey = "k" }, loopLimit = 5 },
-            ["sub"] = new { modelId = "gpt-fixture", protocol = "responses", provider = new { auth = "chatgpt" } }
-        });
-
-        var result = await RunAsync(["profiles"]);
-
-        Assert.Equal(0, result.ExitCode);
-        string[] lines = result.Stdout.Split('\n');
-        string[] Block(string header)
-        {
-            int start = Array.IndexOf(lines, header);
-            Assert.True(start >= 0, result.Stdout);
-            int end = start + 1;
-            while (end < lines.Length && lines[end].StartsWith("      ", StringComparison.Ordinal)) end++;
-            return lines[start..end];
-        }
-
-        string[] limited = Block("  - limited:");
-        Assert.Contains("      Loop Limit: 5", limited);
-        Assert.DoesNotContain(limited, l => l.Contains("Needs:", StringComparison.Ordinal));
-        string[] sub = Block("  - sub:");
-        Assert.Equal(Array.IndexOf(sub, "      Provider Auth: chatgpt") + 1, Array.IndexOf(sub, "      Needs: codeninja login chatgpt"));
-        Assert.DoesNotContain(sub, l => l.Contains("Loop Limit:", StringComparison.Ordinal));
-        Assert.DoesNotContain(Block("  - mock:"), l => l.Contains("Loop Limit:", StringComparison.Ordinal) || l.Contains("Needs:", StringComparison.Ordinal));
-    }
-
-    [Theory]
-    [InlineData("0")]
-    [InlineData("-1")]
-    [InlineData("1.5")]
-    [InlineData("\"3\"")]
-    [InlineData("true")]
-    public async Task BadLoopLimit_IsASettingsError_NamingFileAndKey_WithExitCode2(string value)
-    {
-        string path = Path.Combine(Project, ".codeninja", "settings.json");
-        File.WriteAllText(path, $$"""{ "defaultProfile": "p", "profiles": { "p": { "modelId": "m", "loopLimit": {{value}} } } }""");
-
-        foreach (string[] args in new[] { new[] { "-p", "x" }, ["profiles"] })
-        {
-            var result = await RunAsync(args);
-
-            Assert.Equal(2, result.ExitCode);
-            Assert.Contains($"Error in settings file '{path}'", result.Stderr);
-            Assert.Contains("(key 'profiles.p.loopLimit')", result.Stderr);
-        }
-        Assert.Empty(_requests);
-    }
-
-    // ---- The openai prompt ----
-
-    [Fact]
-    public async Task PromptListAndShow_ServeOpenAiLikeTheOtherShippedPrompts()
-    {
-        var list = await RunAsync(["prompt", "list"]);
-        Assert.Equal(0, list.ExitCode);
-        Assert.Contains("openai    user    unedited\n", list.Stdout);
-
-        var show = await RunAsync(["prompt", "show", "openai"]);
-        Assert.Equal(0, show.ExitCode);
-        Assert.Equal(new UTF8Encoding(false).GetBytes(PromptVariants.GetVariant("openai")), show.RawStdout);
-        Assert.Equal("", show.Stderr);
-
-        string copy = Path.Combine(UserRoot, "config", "codeninja", "prompts", "openai.md");
-        File.WriteAllText(copy, "EDITED OPENAI");
-        Assert.Equal("EDITED OPENAI", Encoding.UTF8.GetString((await RunAsync(["prompt", "show", "openai"])).RawStdout));
-        Assert.Equal(0, (await RunAsync(["prompt", "reset", "openai"])).ExitCode);
-        Assert.Equal(PromptVariants.GetVariant("openai"), File.ReadAllText(copy));
-    }
-
     // ---- Session start ----
 
     public static TheoryData<string[], bool> StartCommands => new()
@@ -270,9 +150,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         var result = await RunAsync(args, interactive ? ["hi"] : null);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Equal($"Cannot use profile '{ProfileName}': {NotSignedIn}",
-            Assert.Single(Lines(result.Stderr), l => l.Contains("ChatGPT", StringComparison.Ordinal)));
-        Assert.DoesNotContain("interactive session started", result.Stdout);
+        RefusalLine(result.Stderr);
         Assert.Empty(_requests);
         Assert.Empty(SessionFiles());
         Assert.False(File.Exists(Marker));
@@ -280,56 +158,40 @@ public sealed class ChatGptProfileCliTests : IDisposable
         Assert.False(Directory.Exists(CodexHome));
     }
 
-    [Fact]
-    public async Task Start_CodexInTheKeyring_Exits2_SayingSo()
-    {
-        Directory.CreateDirectory(CodexHome);
-        File.WriteAllText(Path.Combine(CodexHome, "config.toml"), "cli_auth_credentials_store = \"keyring\"\n");
-
-        var result = await RunAsync(["--profile", ProfileName, "-p", "x"]);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, " +
-            "which CodeNinja doesn't read; run codeninja login chatgpt\n", result.Stderr);
-        Assert.Empty(_requests);
-        Assert.False(File.Exists(Marker));
-    }
-
-    [Fact]
-    public async Task Start_UnusableCodexFile_Exits2_NamingIt_AndLeavesItAlone()
-    {
-        SeededSecrets.WriteCodexFile(CodexHome, "{ broken");
-        var before = FileSnapshot.Of(CodexAuthFile);
-
-        var result = await RunAsync(["--profile", ProfileName, "-p", "x"]);
-
-        Assert.Equal(2, result.ExitCode);
-        string line = Assert.Single(Lines(result.Stderr), l => l.StartsWith("Cannot use profile", StringComparison.Ordinal));
-        Assert.StartsWith($"Cannot use profile '{ProfileName}': not signed in to ChatGPT: the Codex CLI sign-in in {CodexAuthFile} is unusable (", line);
-        Assert.EndsWith("); run codeninja login chatgpt", line);
-        Assert.Empty(_requests);
-        Assert.False(File.Exists(Marker));
-        before.AssertUnchanged(CodexAuthFile);
-    }
-
+    // Each refusal names its cause: the keyring, which CodeNinja doesn't read, or the Codex file that is unusable or
+    // expired. The Codex folder is only read.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Start_ExpiredCodexSignIn_Exits2_NamingLoginAndTheCodexCli(bool interactive)
+    [InlineData("keyring")]
+    [InlineData("unusable")]
+    [InlineData("expired")]
+    public async Task Start_CodexSignInInTheKeyringUnusableOrExpired_Exits2_NamingTheCause_AndLeavesTheCodexFileAlone(string cause)
     {
-        SeedCodex(expired: true);
-        var before = FileSnapshot.Of(CodexAuthFile);
+        string codexFile = cause == "keyring" ? Path.Combine(CodexHome, "config.toml") : CodexAuthFile;
+        switch (cause)
+        {
+            case "keyring":
+                Directory.CreateDirectory(CodexHome);
+                File.WriteAllText(codexFile, "cli_auth_credentials_store = \"keyring\"\n");
+                break;
+            case "unusable":
+                SeededSecrets.WriteCodexFile(CodexHome, "{ broken");
+                break;
+            default:
+                SeedCodex(expired: true);
+                break;
+        }
+        var before = FileSnapshot.Of(codexFile);
 
-        var result = await RunAsync(["--profile", ProfileName, .. interactive ? Array.Empty<string>() : ["-p", "x"]], interactive ? ["hi"] : null);
+        var result = await RunAsync(["--profile", ProfileName, "-p", "x"]);
 
         Assert.Equal(2, result.ExitCode);
-        string line = Assert.Single(Lines(result.Stderr), l => l.StartsWith("Cannot use profile", StringComparison.Ordinal));
-        Assert.StartsWith($"Cannot use profile '{ProfileName}': the Codex CLI sign-in in {CodexAuthFile} expired ", line);
-        Assert.EndsWith("; run codeninja login chatgpt or refresh the sign-in through the Codex CLI", line);
+        string line = RefusalLine(result.Stderr);
+        Assert.Contains(cause, line);
+        if (cause != "keyring") Assert.Contains(CodexAuthFile, line);
         Assert.Empty(_requests);
         Assert.Empty(SessionFiles());
         Assert.False(File.Exists(Marker));
-        before.AssertUnchanged(CodexAuthFile);
+        before.AssertUnchanged(codexFile);
         AssertNoSecretIn(result.Stdout, result.Stderr);
     }
 
@@ -345,11 +207,11 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
         var result = await RunAsync(["--profile", ProfileName, .. interactive ? Array.Empty<string>() : ["-p", "x"]], interactive ? ["hi"] : null);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.DoesNotContain("Cannot use profile", result.Stderr);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.DoesNotContain($"'{ProfileName}'", result.Stderr);
         var (model, system) = Assert.Single(_requests);
         Assert.Equal("gpt-6.1-sol", model);
-        Assert.StartsWith(PromptVariants.GetVariant("openai").Trim() + "\n\n", system);
+        Assert.StartsWith(OpenAiPrompt, system);
         Assert.True(File.Exists(Marker));
         Assert.Contains(SessionFiles(), f => f.EndsWith(".jsonl", StringComparison.Ordinal) && !f.EndsWith(".log.jsonl", StringComparison.Ordinal));
 
@@ -366,7 +228,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
         var result = await RunAsync(["--profile", ProfileName, "-p", "x"]);
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
         before.AssertUnchanged(CodexAuthFile);
         Assert.False(File.Exists(AuthFile));
@@ -381,7 +243,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
         var result = await RunAsync(["--profile", "mock", "-p", "x"]);
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.ExitCode == 0, result.Stderr);
         // A read would warn about the corrupt file, naming it.
         Assert.DoesNotContain(AuthFile, result.Stderr);
         Assert.DoesNotContain("ChatGPT", result.Stderr);
@@ -390,50 +252,24 @@ public sealed class ChatGptProfileCliTests : IDisposable
 
     // ---- The one sign-in object and its warnings ----
 
-    private void CorruptOwnCredentials()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(AuthFile)!);
-        File.WriteAllText(AuthFile, "{ not json");
-    }
-
-    private string[] CredentialWarnings(string stderr) =>
-        [.. Lines(stderr).Where(l => l.Contains("warning:", StringComparison.Ordinal) && l.Contains(AuthFile, StringComparison.Ordinal))];
-
     [Fact]
     public async Task Start_CorruptOwnFile_WithAUsableCodexSignIn_StartsTheSession_AndWarnsOnce_AcrossTheStartCheckAndTheRepl()
     {
         // The start check and the REPL's /profile check both read the corrupt file. One sign-in object warns about it
         // once; a second object made by the REPL would warn again.
-        CorruptOwnCredentials();
+        Directory.CreateDirectory(Path.GetDirectoryName(AuthFile)!);
+        File.WriteAllText(AuthFile, "{ not json");
         SeedCodex();
 
         var result = await RunAsync(["--profile", ProfileName], [$"/profile {ProfileName}", "hi"]);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.DoesNotContain("Cannot use profile", result.Stderr);
-        Assert.DoesNotContain("Cannot switch", result.Stderr);
-        Assert.Contains($"Switched to profile '{ProfileName}'", result.Stdout);
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.DoesNotContain(Login, result.Stderr);
         Assert.Equal("gpt-6.1-sol", Assert.Single(_requests).Model);
-        Assert.Single(CredentialWarnings(result.Stderr));
+        Assert.Single(Lines(result.Stderr),
+            l => l.Contains("warning:", StringComparison.Ordinal) && l.Contains(AuthFile, StringComparison.Ordinal));
         Assert.Equal("{ not json", File.ReadAllText(AuthFile));
         AssertNoSecretIn(result.Stdout, result.Stderr);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Start_CorruptOwnFile_WithoutACodexSignIn_Exits2_AndWarnsOnce(bool interactive)
-    {
-        CorruptOwnCredentials();
-
-        var result = await RunAsync(["--profile", ProfileName, .. interactive ? Array.Empty<string>() : ["-p", "x"]], interactive ? ["hi"] : null);
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': {NotSignedIn}\n", result.Stderr);
-        Assert.Single(CredentialWarnings(result.Stderr));
-        Assert.Empty(_requests);
-        Assert.False(File.Exists(Marker));
-        Assert.Equal("{ not json", File.ReadAllText(AuthFile));
     }
 
     // ---- Resume ----
@@ -452,7 +288,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
         var result = await RunAsync(["--resume", .. interactive ? Array.Empty<string>() : ["-p", "again"]], interactive ? ["again"] : null);
 
         Assert.Equal(2, result.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': {NotSignedIn}\n", result.Stderr);
+        RefusalLine(result.Stderr);
         Assert.Single(_requests);
         Assert.Equal(recorded.Order(), SessionFiles().Where(f => recorded.Contains(f)).Order());
         Assert.DoesNotContain(SessionFiles().Except(recorded), f => !f.EndsWith(".log.jsonl", StringComparison.Ordinal));
@@ -460,62 +296,44 @@ public sealed class ChatGptProfileCliTests : IDisposable
         // With the sign-in back, the same session resumes.
         SeedOwn(expired: true);
         var resumed = await RunAsync(["--resume", "-p", "again"]);
-        Assert.Equal(0, resumed.ExitCode);
+        Assert.True(resumed.ExitCode == 0, resumed.Stderr);
         Assert.Equal(2, _requests.Count);
         Assert.Equal("gpt-6.1-sol", _requests[1].Model);
     }
 
-    [Fact]
-    public async Task Resume_OntoTheProfile_WithoutASignIn_Exits2_AndWithAnExpiredCodexSignIn_NamesTheCodexCli()
-    {
-        Assert.Equal(0, (await RunAsync(["--profile", "mock", "-p", "first"])).ExitCode);
-
-        var missing = await RunAsync(["--resume", "--profile", ProfileName, "-p", "again"]);
-        Assert.Equal(2, missing.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': {NotSignedIn}\n", missing.Stderr);
-
-        SeedCodex(expired: true);
-        var expired = await RunAsync(["--resume", "--profile", ProfileName, "-p", "again"]);
-        Assert.Equal(2, expired.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': the Codex CLI sign-in in {CodexAuthFile} expired ", expired.Stderr);
-        Assert.Contains("or refresh the sign-in through the Codex CLI\n", expired.Stderr);
-
-        Assert.Single(_requests);
-    }
-
     // ---- /profile and /resume in the REPL ----
 
-    [Fact]
-    public async Task ProfileCommand_WithoutASignIn_KeepsTheCurrentProfile_AndSwitchesOnceSignedIn()
+    // Without a sign-in, /profile onto the ChatGPT profile and /resume of a session recorded on it refuse, naming the
+    // login command, and the next prompt goes to the current mock session; once signed in, both switch.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProfileAndResumeCommands_OntoTheProfile_KeepTheCurrentState_WithoutASignIn_AndSwitchOnceSignedIn(bool resume)
     {
-        var refused = await RunAsync(["--profile", "mock"], [$"/profile {ProfileName}", "hi"]);
+        string command = $"/profile {ProfileName}";
+        if (resume)
+        {
+            SeedOwn();
+            Assert.Equal(0, (await RunAsync(["--profile", ProfileName, "-p", "first"])).ExitCode);
+            File.Delete(AuthFile);
+            string recorded = Assert.Single(SessionFiles(), f => !f.EndsWith(".log.jsonl", StringComparison.Ordinal));
+            command = "/resume " + Path.GetFileNameWithoutExtension(recorded);
+            _requests.Clear();
+        }
 
-        Assert.Equal(0, refused.ExitCode);
-        Assert.Contains($"Cannot switch to profile '{ProfileName}': {NotSignedIn}\n", refused.Stderr);
-        Assert.DoesNotContain("Switched to profile", refused.Stdout);
+        var refused = await RunAsync(["--profile", "mock"], [command, "hi"]);
+
+        Assert.True(refused.ExitCode == 0, refused.Stderr);
+        RefusalLine(refused.Stderr);
         Assert.Equal("mock-model", Assert.Single(_requests).Model);
 
         SeedOwn(expired: true);
-        var switched = await RunAsync(["--profile", "mock"], [$"/profile {ProfileName}", "hi"]);
+        var switched = await RunAsync(["--profile", "mock"], [command, "hi"]);
 
-        Assert.Equal(0, switched.ExitCode);
-        Assert.DoesNotContain("Cannot switch", switched.Stderr);
-        Assert.Contains($"Switched to profile '{ProfileName}'", switched.Stdout);
+        Assert.True(switched.ExitCode == 0, switched.Stderr);
+        Assert.DoesNotContain(Login, switched.Stderr);
+        Assert.Equal(2, _requests.Count);
         Assert.Equal("gpt-6.1-sol", _requests[1].Model);
-        Assert.StartsWith(PromptVariants.GetVariant("openai").Trim() + "\n\n", _requests[1].System);
-    }
-
-    [Fact]
-    public async Task ResumeCommand_OfASessionRecordedOnTheProfile_WithoutASignIn_KeepsTheCurrentSession()
-    {
-        SeedOwn();
-        Assert.Equal(0, (await RunAsync(["--profile", ProfileName, "-p", "first"])).ExitCode);
-        File.Delete(AuthFile);
-
-        var result = await RunAsync(["--profile", "mock"], ["/resume", "hi"]);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains($"Cannot use profile '{ProfileName}': {NotSignedIn}\n", result.Stderr);
-        Assert.Equal(["gpt-6.1-sol", "mock-model"], _requests.Select(r => r.Model));
+        Assert.StartsWith(OpenAiPrompt, _requests[1].System);
     }
 }

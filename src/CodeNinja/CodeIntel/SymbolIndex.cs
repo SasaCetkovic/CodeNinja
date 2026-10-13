@@ -25,25 +25,19 @@ public sealed record SymbolDefinition(
 public sealed class SymbolIndex
 {
     /// <summary>Last-write times this close to the stat time are not trusted for caching ("racy git").</summary>
-    public static readonly TimeSpan RacyWindow = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan RacyWindow = TimeSpan.FromSeconds(2);
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(ProjectPaths.Comparer);
 
-    private readonly CodeParser _parser;
-    private readonly LanguageRegistry _registry;
-
-    public SymbolIndex(LanguageRegistry? registry = null, CodeParser? parser = null)
-    {
-        _registry = registry ?? LanguageRegistry.Default;
-        _parser = parser ?? new CodeParser();
-    }
+    private readonly CodeParser _parser = new();
+    private readonly LanguageRegistry _registry = LanguageRegistry.Default;
 
     public bool SupportsPath(string path)
     {
         return _registry.FindByPath(path) is not null;
     }
 
-    public IReadOnlyList<SymbolDefinition> Extract(string filePath, string source)
+    private IReadOnlyList<SymbolDefinition> Extract(string filePath, string source)
     {
         var language = _registry.FindByPath(filePath);
 

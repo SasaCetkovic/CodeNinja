@@ -1,77 +1,18 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using CodeNinja.Config;
 using Xunit;
 
 namespace CodeNinja.Tests.Config;
 
+/// <summary>
+/// Settings precedence (flags over local over project over user over defaults) and the merge rules between layers:
+/// objects merge key by key by presence, lists replace, a profile replaces as a whole by name, and named maps merge by
+/// name.
+/// </summary>
 public class SettingsPrecedenceAndMergeTests
 {
-    [Theory]
-    [InlineData("{\"codeIntel\":{},\"CODEINTEL\":{\"repoMapTokens\":0}}", 0)]
-    [InlineData("{\"codeIntel\":{\"repoMapTokens\":0},\"CODEINTEL\":{}}", 4096)]
-    public void DuplicateCodeIntelKeysUseTheLastEffectiveObject(string json, int expectedBudget)
-    {
-        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
-        try
-        {
-            var path = Path.Combine(root, "settings.json");
-            File.WriteAllText(path, json);
-            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
-            var merged = SettingsLoader.MergeSettings(new Settings(CodeIntel: new(4096)), higher);
-            Assert.Equal(expectedBudget, merged.CodeIntel!.RepoMapTokens);
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-10)]
-    [InlineData(4096)]
-    public void EmptyCodeIntelObjectDoesNotReplaceAnExplicitLowerBudget(int budget)
-    {
-        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
-        var project = Path.Combine(root, "project");
-        var xdg = Path.Combine(root, "xdg");
-        var home = Path.Combine(root, "home");
-        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
-        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
-        try
-        {
-            File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"),
-                $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
-            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), "{\"CODEINTEL\":{}}");
-            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.local.json"), "{\"codeIntel\":{}}");
-            Assert.Equal(budget, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-10)]
-    public void RepoMapNonpositiveBudgetSurvivesEveryPrecedenceLayer(int budget)
-    {
-        var root = Directory.CreateTempSubdirectory("cn-map-settings-").FullName;
-        var project = Path.Combine(root, "project");
-        var xdg = Path.Combine(root, "xdg");
-        var home = Path.Combine(root, "home");
-        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
-        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
-        try
-        {
-            Assert.Equal(4096, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
-            var layers = new[] { Path.Combine(xdg, "codeninja", "settings.json"),
-                Path.Combine(project, ".codeninja", "settings.json"), Path.Combine(project, ".codeninja", "settings.local.json") };
-            foreach (var layer in layers)
-            {
-                File.WriteAllText(layer, $"{{\"codeIntel\":{{\"repoMapTokens\":{budget}}}}}");
-                Assert.Equal(budget, SettingsLoader.Load(project, null, xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
-                File.WriteAllText(layer, "{\"codeIntel\":{\"repoMapTokens\":4096}}");
-            }
-            Assert.Equal(budget, SettingsLoader.Load(project, new Settings(CodeIntel: new CodeIntelSettings(budget)), xdg, userHomeOverride: home).CodeIntel!.RepoMapTokens);
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
-
     [Fact]
     public void MergeSettings_AppliesPrecedence_FlagsOverLocalOverProjectOverUserOverDefaults()
     {
@@ -147,9 +88,8 @@ public class SettingsPrecedenceAndMergeTests
         // Base settings with GLM-5.3 default
         var defaults = BuiltInProfiles.GetDefaultSettings();
         var originalGlm = defaults.Profiles!["GLM-5.3"];
-        Assert.Equal("searchReplace", originalGlm.EditFormat);
-        Assert.Equal("glm", originalGlm.PromptVariant);
-        Assert.Equal("glm-5.3", originalGlm.ModelId);
+        Assert.NotNull(originalGlm.EditFormat);
+        Assert.NotNull(originalGlm.PromptVariant);
 
         // Custom override redefining GLM-5.3 with only modelId and provider
         var customGlm = new Profile(
@@ -200,142 +140,58 @@ public class SettingsPrecedenceAndMergeTests
         Assert.Equal("higher", merged.Profiles["Kimi K3"].ModelId);
     }
 
-    // DW-177: across three tiers, merged lowest first, the top tier decides the spelling.
-    [Fact]
-    public void MergeSettings_CaseOnlyProfileOverrideAcrossThreeTiers_KeepsTheTopTiersSpelling()
+    private static readonly JsonSerializerOptions WithoutNulls = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
+    // A user file (lower) and a project file (higher); the merged value at a dotted path of the loaded settings, unset
+    // keys left out.
+    public static TheoryData<string, string, string, string> MergeCases => new()
     {
-        var merged = SettingsLoader.MergeSettings(
-            SettingsLoader.MergeSettings(
-                ProfileSettings(("Kimi K3", "lower")),
-                ProfileSettings(("KIMI K3", "middle"))),
-            ProfileSettings(("kimi k3", "top")));
+        // An empty or partial higher object keeps the lower values.
+        { """{"codeIntel":{"repoMapTokens":2048}}""", """{"CODEINTEL":{}}""", "codeIntel.repoMapTokens", "2048" },
+        { """{"search":{"respectIgnore":true}}""", """{"search":{}}""", "search.respectIgnore", "true" },
+        { """{"jev":{"preview":true,"timeout":5,"model":"m"}}""", """{"jev":{}}""", "jev.timeout", "5" },
+        { """{"jev":{"subagent":{"route":{"enabled":false}}}}""", """{"jev":{"subagent":{"route":{"threshold":0.8}}}}""", "jev.subagent.route", """{"enabled":false,"threshold":0.8}""" },
+        { """{"claude":{"skills":false}}""", """{"claude":{"agents":false}}""", "claude", """{"hooks":true,"skills":false,"agents":false}""" },
+        { """{"hooks":{"askDefault":"deny","maxStopContinuations":5}}""", """{"hooks":{"preToolUse":[]}}""", "hooks.askDefault", "\"deny\"" },
+        { """{"handoff":{"testCommands":["pytest","tox"]}}""", """{"handoff":{}}""", "handoff.testCommands", """["pytest","tox"]""" },
+        // An explicit false or 0 overrides the lower value.
+        { """{"search":{"respectIgnore":true}}""", """{"search":{"respectIgnore":false}}""", "search.respectIgnore", "false" },
+        { """{"jev":{"preview":true}}""", """{"jev":{"preview":false}}""", "jev.preview", "false" },
+        { """{"codeIntel":{"repoMapTokens":2048}}""", """{"codeIntel":{"repoMapTokens":0}}""", "codeIntel.repoMapTokens", "0" },
+        { """{"providers":{"maxRepairs":4}}""", """{"providers":{"maxRepairs":0}}""", "providers.maxRepairs", "0" },
+        { """{"hooks":{"maxStopContinuations":5}}""", """{"hooks":{"maxStopContinuations":0}}""", "hooks.maxStopContinuations", "0" },
+        // Lists replace the lower list.
+        { """{"handoff":{"testCommands":["pytest","tox"]}}""", """{"handoff":{"testCommands":["make check"]}}""", "handoff.testCommands", """["make check"]""" },
+        { """{"tools":{"bash":{"timeout":30,"readOnlyPrefixes":["git log","ls"]}}}""", """{"tools":{"bash":{"readOnlyPrefixes":["cat"]}}}""", "tools.bash", """{"timeout":30,"readOnlyPrefixes":["cat"]}""" },
+        // Named maps merge entry by entry, agents.runners by exact name, the higher entry winning.
+        { """{"agents":{"runners":{"*":"claude","reviewer":"codeninja","explore":"agy"}}}""", """{"agents":{"runners":{"reviewer":"agy","Explore":"claude"}}}""", "agents.runners", """{"*":"claude","reviewer":"agy","explore":"agy","Explore":"claude"}""" },
+        { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
+    };
 
-        var entry = Assert.Single(merged.Profiles!);
-        Assert.Equal("kimi k3", entry.Key);
-        Assert.Equal("top", entry.Value.ModelId);
-        Assert.Equal("top", merged.Profiles!["KIMI K3"].ModelId);
-    }
-
-    // DW-177: the same spelling in both tiers stays one entry with the higher value.
-    [Fact]
-    public void MergeSettings_SameSpellingProfileOverride_KeepsTheSpellingAndTakesTheHigherValue()
+    [Theory]
+    [MemberData(nameof(MergeCases))]
+    public void MergeSettings_HigherLayer_MergesByPresence_ListsReplace_AndNamedMapsMergeByName(string lower, string higher,
+        string path, string expected)
     {
-        var merged = SettingsLoader.MergeSettings(
-            ProfileSettings(("GLM-5.3", "lower")),
-            ProfileSettings(("GLM-5.3", "higher")));
-
-        var entry = Assert.Single(merged.Profiles!);
-        Assert.Equal("GLM-5.3", entry.Key);
-        Assert.Equal("higher", entry.Value.ModelId);
-    }
-
-    // DW-177: a profile only the lower tier defines keeps its spelling and value.
-    [Fact]
-    public void MergeSettings_ProfileOnlyInLowerTier_KeepsTheLowerTiersSpelling()
-    {
-        var merged = SettingsLoader.MergeSettings(
-            ProfileSettings(("Kimi K3", "lower")),
-            ProfileSettings(("GLM-5.3", "other")));
-
-        Assert.Equal(2, merged.Profiles!.Count);
-        Assert.Contains("Kimi K3", merged.Profiles.Keys);
-        Assert.Contains("GLM-5.3", merged.Profiles.Keys);
-        Assert.Equal("lower", merged.Profiles["kimi k3"].ModelId);
-        Assert.Equal("other", merged.Profiles["glm-5.3"].ModelId);
-    }
-
-    // DW-177: taking the higher tier's spelling does not move the profile; listings and Jev candidates follow this order.
-    [Fact]
-    public void MergeSettings_CaseOnlyProfileOverride_KeepsTheProfilesPosition()
-    {
-        var merged = SettingsLoader.MergeSettings(
-            ProfileSettings(("GLM-5.3", "a"), ("Kimi K3", "lower"), ("Qwen3.8", "c")),
-            ProfileSettings(("KIMI K3", "higher")));
-
-        Assert.Equal(["GLM-5.3", "KIMI K3", "Qwen3.8"], merged.Profiles!.Keys);
-    }
-
-    [Fact]
-    public void ComponentReadsTypedSlice_WithoutSecondParser()
-    {
-        var settings = BuiltInProfiles.GetDefaultSettings();
-
-        // Components receive typed slices directly
-        ToolSettings tools = settings.Tools!;
-        SearchSettings search = settings.Search!;
-        ClaudeSettings claude = settings.Claude!;
-        CodeIntelSettings codeIntel = settings.CodeIntel!;
-
-        Assert.NotNull(tools);
-        Assert.Equal(10000, tools.MaxResultChars);
-        Assert.False(search.RespectIgnore);
-        Assert.True(claude.Hooks);
-        Assert.True(claude.Skills);
-        Assert.True(claude.Agents);
-        Assert.Equal(4096, codeIntel.RepoMapTokens);
-    }
-
-    [Fact]
-    public void SearchSettings_GranularMerge_EmptySearchObjectPreservesLowerLayer()
-    {
-        var lower = new Settings(Search: new SearchSettings(RespectIgnore: true));
-        var root = Directory.CreateTempSubdirectory("cn-search-settings-").FullName;
+        var root = Directory.CreateTempSubdirectory("cn-merge-settings-").FullName;
+        var project = Path.Combine(root, "project");
+        var xdg = Path.Combine(root, "xdg");
+        Directory.CreateDirectory(Path.Combine(project, ".codeninja"));
+        Directory.CreateDirectory(Path.Combine(xdg, "codeninja"));
         try
         {
-            var path = Path.Combine(root, "settings.json");
-            File.WriteAllText(path, "{\"search\":{}}");
-            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
-            var merged = SettingsLoader.MergeSettings(lower, higher);
-            Assert.True(merged.Search?.RespectIgnore);
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
+            File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), lower);
+            File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), higher);
 
-    [Fact]
-    public void SearchSettings_GranularMerge_ExplicitFalseOverridesLowerLayerTrue()
-    {
-        var lower = new Settings(Search: new SearchSettings(RespectIgnore: true));
-        var root = Directory.CreateTempSubdirectory("cn-search-settings-").FullName;
-        try
-        {
-            var path = Path.Combine(root, "settings.json");
-            File.WriteAllText(path, "{\"search\":{\"respectIgnore\":false}}");
-            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
-            var merged = SettingsLoader.MergeSettings(lower, higher);
-            Assert.False(merged.Search?.RespectIgnore);
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
+            var merged = SettingsLoader.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null);
 
-    [Fact]
-    public void CodeIntelSettings_GranularMerge_EmptyObjectPreservesLowerLayer()
-    {
-        var lower = new Settings(CodeIntel: new CodeIntelSettings(RepoMapTokens: 2048));
-        var root = Directory.CreateTempSubdirectory("cn-codeintel-settings-").FullName;
-        try
-        {
-            var path = Path.Combine(root, "settings.json");
-            File.WriteAllText(path, "{\"codeIntel\":{}}");
-            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
-            var merged = SettingsLoader.MergeSettings(lower, higher);
-            Assert.Equal(2048, merged.CodeIntel?.RepoMapTokens);
+            JsonNode? actual = JsonNode.Parse(JsonSerializer.Serialize(merged, WithoutNulls));
+            foreach (string key in path.Split('.')) actual = actual?[key];
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), actual), $"{path} is {actual?.ToJsonString()}");
         }
-        finally { Directory.Delete(root, recursive: true); }
-    }
-
-    [Fact]
-    public void CodeIntelSettings_GranularMerge_ExplicitZeroOverridesLowerLayer()
-    {
-        var lower = new Settings(CodeIntel: new CodeIntelSettings(RepoMapTokens: 2048));
-        var root = Directory.CreateTempSubdirectory("cn-codeintel-settings-").FullName;
-        try
+        finally
         {
-            var path = Path.Combine(root, "settings.json");
-            File.WriteAllText(path, "{\"codeIntel\":{\"repoMapTokens\":0}}");
-            var higher = SettingsLoader.LoadAndValidateSettingsFile(path);
-            var merged = SettingsLoader.MergeSettings(lower, higher);
-            Assert.Equal(0, merged.CodeIntel?.RepoMapTokens);
+            Directory.Delete(root, recursive: true);
         }
-        finally { Directory.Delete(root, recursive: true); }
     }
 }

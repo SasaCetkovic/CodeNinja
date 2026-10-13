@@ -37,7 +37,7 @@ public sealed class LanguageDefinition
     public string Name { get; }
     public string GrammarName { get; }
     public IReadOnlyList<string> Extensions { get; }
-    public string QueryResourceName { get; }
+    private string QueryResourceName { get; }
     public Assembly QueryAssembly { get; }
 
     /// <summary>The embedded tags query text, read from the assembly on first use.</summary>

@@ -275,12 +275,6 @@ public sealed class SessionStore : IDisposable
         Append(buffer);
     }
 
-    public void AppendProfileEvent(string profileName)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
-        AppendTransitionEvents(profileName, null);
-    }
-
     /// <summary>
     ///     Records the mode announced to the model: <c>{"t":"event","kind":"mode","mode":"&lt;m&gt;"}</c>.
     /// </summary>
@@ -335,12 +329,6 @@ public sealed class SessionStore : IDisposable
         });
 
         Append(buffer);
-    }
-
-    public void AppendPrefixEvent(PrefixHashes prefix)
-    {
-        ArgumentNullException.ThrowIfNull(prefix);
-        AppendTransitionEvents(null, prefix);
     }
 
     /// <summary>

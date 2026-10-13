@@ -20,8 +20,8 @@ public sealed record SubagentRouteInput(ChildRouteRequest Request, IReadOnlyList
 /// </summary>
 public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, ChildRouteOpinion>
 {
-    public const string ProfileQuestionId = "profile";
-    public const string EffortQuestionId = "effort";
+    private const string ProfileQuestionId = "profile";
+    private const string EffortQuestionId = "effort";
     public const string Ellipsis = "…";
 
     private const string ProfileInstructions =
@@ -29,7 +29,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
     private const string EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
 
-    public static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high"];
+    private static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high"];
 
     public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
     {
@@ -125,7 +125,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     }
 
     /// <summary>Maps Jev's 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
-    public static string EffortFor(double score)
+    private static string EffortFor(double score)
     {
         return EffortLevels[(int)Math.Floor(Math.Clamp(score, 0, EffortLevels.Count - 1) + 0.5)];
     }

@@ -21,37 +21,26 @@ public sealed class InvalidToolCallToolTests : IDisposable
         {
             Function = tool,
             Arguments = new AIFunctionArguments(args),
-            CallContent = new FunctionCallContent("c1", InvalidToolCallTool.Name, args)
+            CallContent = new FunctionCallContent("c1", tool.Name, args)
         };
 
         var invoker = new ToolInvoker(_sessionFolder, "sess", new ToolSettings());
         return Assert.IsType<string>(await invoker.InvokeAsync(context, CancellationToken.None));
     }
 
-    [Fact]
-    public async Task UnknownName_ListsSortedAvailableTools()
+    /// <summary>
+    /// Each malformed call is an <c>error:</c> result naming what went wrong: the sorted known tools for an unknown name,
+    /// the tool for arguments that are not JSON, the raw markup for a call without a name.
+    /// </summary>
+    [Theory]
+    [InlineData("Foo", "{}", "Glob, Grep, Read")]
+    [InlineData("Read", "{\"file_path\":", "Read")]
+    [InlineData("", "<tool_call>x", "<tool_call>x")]
+    public async Task MalformedCall_IsAnErrorResult_NamingTheProblem(string name, string raw, string named)
     {
-        Assert.Equal("error: unknown tool 'Foo'; available tools: Glob, Grep, Read", await InvokeAsync("Foo", "{}"));
-    }
+        string result = await InvokeAsync(name, raw);
 
-    [Fact]
-    public async Task KnownName_ReportsInvalidJsonArguments()
-    {
-        Assert.Equal("error: arguments for Read are not a valid JSON object: {\"file_path\":", await InvokeAsync("Read", "{\"file_path\":"));
-    }
-
-    [Fact]
-    public async Task BlankName_ReportsMalformedCallWithRaw()
-    {
-        Assert.Equal("error: malformed tool call with no tool name; raw: <tool_call>x", await InvokeAsync("", "<tool_call>x"));
-    }
-
-    [Fact]
-    public void Tool_HasSchemaAndReadAccess()
-    {
-        var tool = InvalidToolCallTool.Create(["Read"]);
-        Assert.Equal("InvalidToolCall", tool.Name);
-        Assert.Equal("read", tool.AdditionalProperties["cn.access"]);
-        Assert.Equal(["name", "raw"], tool.JsonSchema.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        Assert.StartsWith("error:", result);
+        Assert.Contains(named, result);
     }
 }

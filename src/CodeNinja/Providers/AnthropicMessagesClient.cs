@@ -31,14 +31,14 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     public const string BaseUrlVariable = "ANTHROPIC_BASE_URL";
 
     /// <summary>The header that carries the profile's key.</summary>
-    public const string ApiKeyHeader = "x-api-key";
+    private const string ApiKeyHeader = "x-api-key";
 
-    public const string VersionHeader = "anthropic-version";
+    private const string VersionHeader = "anthropic-version";
 
-    public const string ApiVersion = "2023-06-01";
+    private const string ApiVersion = "2023-06-01";
 
     /// <summary><c>max_tokens</c> when the request sets no <see cref="ChatOptions.MaxOutputTokens" />: room for thinking plus the answer.</summary>
-    public const int DefaultMaxTokens = 32000;
+    private const int DefaultMaxTokens = 32000;
 
     private const string MessagesPath = "/v1/messages";
 
@@ -71,7 +71,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     }
 
     /// <summary>The URL every request is posted to.</summary>
-    public Uri RequestUri { get; }
+    private Uri RequestUri { get; }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
     {

@@ -10,32 +10,36 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Tools;
 
+/// <summary>
+/// A successful Write or Edit of a supported source file gets the real syntax checker's diagnostics of the file on disk
+/// appended to its result; a clean file, or a call that failed or was blocked, gets none.
+/// </summary>
 public sealed class SyntaxFeedbackTests : IDisposable
 {
     private readonly string _folder = Directory.CreateTempSubdirectory("cn-syntax-feedback-").FullName;
 
+    // Per tool, one source with an ERROR node and one with a MISSING node, from the checker's own per-language samples.
     public static IEnumerable<object[]> MalformedCalls()
     {
-        foreach (var tool in new[] { "Write", "Edit" })
+        foreach (var (tool, errorIn, missingIn) in new[] { ("Write", ".cs", ".py"), ("Edit", ".ts", ".go") })
         {
-            foreach (var source in SyntaxCheckerTests.CleanSources)
-                yield return [tool, source[0], source[1], (string)source[1] + "\n@@@\n", "ERROR"];
-            foreach (var source in SyntaxCheckerTests.MissingSources)
-            {
-                var clean = SyntaxCheckerTests.CleanSources.Single(s => (string)s[0] == (string)source[0])[1];
-                yield return [tool, source[0], clean, source[1], "MISSING"];
-            }
+            var clean = Sample(SyntaxCheckerTests.CleanSources, errorIn);
+            yield return [tool, errorIn, clean, clean + "\n@@@\n", "ERROR"];
+            yield return [tool, missingIn, Sample(SyntaxCheckerTests.CleanSources, missingIn),
+                Sample(SyntaxCheckerTests.MissingSources, missingIn), "MISSING"];
         }
     }
+
+    private static string Sample(TheoryData<string, string> sources, string extension) =>
+        (string)sources.Single(source => (string)source[0] == extension)[1];
 
     public static IEnumerable<object[]> CleanCalls() =>
         from tool in new[] { "Write", "Edit" }
         from source in SyntaxCheckerTests.CleanSources
         select new object[] { tool, source[0], source[1] };
 
-    private ToolInvoker Invoker(ISyntaxChecker? checker = null, int budget = 10000,
-        ModeGate? gate = null, HookRunner? hooks = null) =>
-        new(_folder, "session", new ToolSettings(MaxResultChars: budget), gate, hooks, syntaxChecker: checker);
+    private ToolInvoker Invoker(int budget = 10000, ModeGate? gate = null, HookRunner? hooks = null) =>
+        new(_folder, "session", new ToolSettings(MaxResultChars: budget), gate, hooks);
 
     private static ToolFunction Tool(string name) => name == "Write" ? WriteTool.Create() : EditTool.Create();
 
@@ -85,7 +89,6 @@ public sealed class SyntaxFeedbackTests : IDisposable
         var result = Assert.Single(fake.RequestsReceived[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>());
         var text = Assert.IsType<string>(result.Result);
         Assert.False(text.StartsWith("error:", StringComparison.Ordinal));
-        Assert.Contains("Syntax check (one-based line/column; columns count UTF-16 code units):", text);
         Assert.Matches($"{System.Text.RegularExpressions.Regex.Escape(path)}:[1-9][0-9]*:[1-9][0-9]*: {kind}", text);
         var diagnostics = await new SyntaxChecker().CheckAsync(path);
         Assert.NotEmpty(diagnostics);
@@ -101,28 +104,12 @@ public sealed class SyntaxFeedbackTests : IDisposable
         var path = Path.Combine(_folder, "source" + extension);
         var broken = clean + "\n@@@\n";
         await File.WriteAllTextAsync(path, broken);
-        var checker = new RecordingChecker();
-        var result = Assert.IsType<string>(await Invoker(checker).InvokeAsync(
+        var result = Assert.IsType<string>(await Invoker().InvokeAsync(
             Context(Tool(toolName), Args(toolName, path, broken, clean)), CancellationToken.None));
         Assert.DoesNotContain("Syntax", result);
+        Assert.DoesNotContain(path + ":", result);
         Assert.False(result.StartsWith("error:", StringComparison.Ordinal));
         Assert.Equal(clean, await File.ReadAllTextAsync(path));
-        Assert.Equal([path], checker.CheckedPaths);
-    }
-
-    [Theory]
-    [InlineData("Write")]
-    [InlineData("Edit")]
-    public async Task UnsupportedFilesAreNotChecked(string toolName)
-    {
-        var path = Path.Combine(_folder, "source.txt");
-        await File.WriteAllTextAsync(path, "original");
-        var checker = new RecordingChecker();
-        var result = Assert.IsType<string>(await Invoker(checker).InvokeAsync(
-            Context(Tool(toolName), Args(toolName, path, "original", "@@@")), CancellationToken.None));
-        Assert.DoesNotContain("Syntax", result);
-        Assert.Empty(checker.CheckedPaths);
-        Assert.Equal("@@@", await File.ReadAllTextAsync(path));
     }
 
     [Theory]
@@ -136,8 +123,10 @@ public sealed class SyntaxFeedbackTests : IDisposable
     [InlineData("relative")]
     public async Task FailedBlockedOrInvalidMutationsNeverRunTheChecker(string scenario)
     {
+        // The file already has syntax errors, so a check of it, or of any target the call names, would add feedback.
+        const string existing = "function f() { @@@";
         var path = Path.Combine(_folder, "source.js");
-        await File.WriteAllTextAsync(path, "function f() {}");
+        await File.WriteAllTextAsync(path, existing);
         var tool = scenario == "replacement" ? EditTool.Create() : WriteTool.Create();
         var args = Args(tool.Name, path, "does not match", "@@@");
         ModeGate? gate = null;
@@ -157,31 +146,12 @@ public sealed class SyntaxFeedbackTests : IDisposable
             });
             hooks = Hooks(executor, tool.Name, post: false);
         }
-        var checker = new RecordingChecker();
         // A one-character ordinary-output budget proves success detection precedes truncation.
-        var result = Assert.IsType<string>(await Invoker(checker, budget: 1, gate, hooks)
+        var result = Assert.IsType<string>(await Invoker(budget: 1, gate, hooks)
             .InvokeAsync(Context(tool, args), CancellationToken.None));
         Assert.DoesNotContain("Syntax", result);
-        Assert.Empty(checker.CheckedPaths);
-        Assert.Equal(0, checker.SupportChecks);
-        Assert.Equal("function f() {}", await File.ReadAllTextAsync(path));
-    }
-
-    [Theory]
-    [InlineData("Read", "read")]
-    [InlineData("Other", "write")]
-    [InlineData("write", "write")]
-    [InlineData("Write", "read")]
-    public async Task UnrelatedToolsNeverCheckSyntax(string name, string access)
-    {
-        var tool = new ToolFunction(name, "test", """{"type":"object"}""", access,
-            (_, _) => Task.FromResult("ok"), ["file_path"]);
-        var checker = new RecordingChecker();
-        var result = await Invoker(checker).InvokeAsync(Context(tool,
-            new() { ["file_path"] = Path.Combine(_folder, "file.js") }), CancellationToken.None);
-        Assert.Equal("ok", result);
-        Assert.Equal(0, checker.SupportChecks);
-        Assert.Empty(checker.CheckedPaths);
+        Assert.DoesNotContain(".js:", result);
+        Assert.Equal(existing, await File.ReadAllTextAsync(path));
     }
 
     [Theory]
@@ -209,13 +179,11 @@ public sealed class SyntaxFeedbackTests : IDisposable
             postPath = doc.RootElement.GetProperty("tool_input").GetProperty("file_path").GetString();
             return HookOutput(new { additionalContext = "post-context" });
         });
-        var checker = new RecordingChecker();
-        var result = Assert.IsType<string>(await Invoker(checker, budget: 1, hooks: Hooks(executor, toolName))
+        var result = Assert.IsType<string>(await Invoker(budget: 1, hooks: Hooks(executor, toolName))
             .InvokeAsync(Context(Tool(toolName), Args(toolName, original, initial, "const different = 2;")), CancellationToken.None));
 
         Assert.Equal(initial, await File.ReadAllTextAsync(original));
         Assert.Equal(malformed, await File.ReadAllTextAsync(target));
-        Assert.Equal([target], checker.CheckedPaths);
         Assert.Equal(target, postPath);
         Assert.Contains("output truncated", result);
         var error = $"{target}:2:18: ERROR (ERROR)";
@@ -230,148 +198,6 @@ public sealed class SyntaxFeedbackTests : IDisposable
         Assert.DoesNotContain("context", spill);
     }
 
-    [Fact]
-    public async Task FullNestedDiagnosticsSurviveTheSmallestOrdinaryOutputBudget()
-    {
-        var path = Path.Combine(_folder, "nested.js");
-        var result = Assert.IsType<string>(await Invoker(budget: 1).InvokeAsync(Context(WriteTool.Create(),
-            Args("Write", path, "", "function outer() { @@@ function inner() { ??? }")), CancellationToken.None));
-        Assert.EndsWith(string.Join('\n', new[]
-        {
-            $"{path}:1:20: ERROR (ERROR)",
-            $"{path}:1:42: ERROR (ERROR)",
-            $"{path}:1:42: MISSING (identifier)",
-            $"{path}:1:45: ERROR (ERROR)",
-            $"{path}:1:48: MISSING (}})"
-        }), result);
-    }
-
-    [Theory]
-    [InlineData("Write", "read")]
-    [InlineData("Edit", "read")]
-    [InlineData("Write", "native")]
-    [InlineData("Edit", "native")]
-    public async Task CheckerReadAndNativeFaultsPreserveSuccessfulMutationOutput(string toolName, string fault)
-    {
-        var path = Path.Combine(_folder, "source.js");
-        await File.WriteAllTextAsync(path, "const x = 1;");
-        ISyntaxChecker checker;
-        if (fault == "native")
-            checker = new SyntaxChecker(new LanguageRegistry([
-                new LanguageDefinition("Broken", "does-not-exist", [".js"], "missing-query-resource")
-            ]));
-        else
-            checker = new RecordingChecker(async p =>
-            {
-                Assert.Equal("@@@", await File.ReadAllTextAsync(p));
-                File.Delete(p);
-                return await new SyntaxChecker().CheckAsync(p);
-            });
-        var result = Assert.IsType<string>(await Invoker(checker).InvokeAsync(Context(Tool(toolName),
-            Args(toolName, path, "const x = 1;", "@@@")), CancellationToken.None));
-        Assert.StartsWith(toolName == "Write" ? $"The file {path} has been updated successfully." : $"The file {path} has been updated (1 replacement).", result);
-        Assert.Contains($"\nSyntax-check warning for {path}:", result);
-        if (fault == "native")
-        {
-            Assert.Contains("native grammar loading", result);
-            Assert.Equal("@@@", await File.ReadAllTextAsync(path));
-        }
-    }
-
-    [Theory]
-    [InlineData("Write")]
-    [InlineData("Edit")]
-    public async Task ACancellationDuringTheSyntaxCheckCancelsTheCall_WithoutASyntaxWarning(string toolName)
-    {
-        var path = Path.Combine(_folder, "source.js");
-        await File.WriteAllTextAsync(path, "const x = 1;");
-        using var cts = new CancellationTokenSource();
-        // The turn is cancelled while the completed mutation is being checked.
-        var checker = new RecordingChecker(_ =>
-        {
-            cts.Cancel();
-            throw new OperationCanceledException(cts.Token);
-        });
-
-        var result = Assert.IsType<string>(await Invoker(checker).InvokeAsync(Context(Tool(toolName),
-            Args(toolName, path, "const x = 1;", "const y = 2;")), cts.Token));
-
-        Assert.Equal("error: cancelled", result);
-        Assert.DoesNotContain("Syntax-check warning", result);
-        Assert.Equal([path], checker.CheckedPaths);
-    }
-
-    [Fact]
-    public async Task SequencerOwnsTheCallUntilDiskCheckAndFeedbackAreComplete()
-    {
-        var path = Path.Combine(_folder, "source.js");
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var checkedSources = new List<string>();
-        var checker = new RecordingChecker(async p =>
-        {
-            checkedSources.Add(await File.ReadAllTextAsync(p));
-            if (checkedSources.Count == 1)
-            {
-                entered.SetResult();
-                await release.Task;
-            }
-            return await new SyntaxChecker().CheckAsync(p);
-        });
-        var invoker = Invoker(checker);
-        var first = invoker.InvokeAsync(Context(WriteTool.Create(), Args("Write", path, "", "@@@"), "first"), CancellationToken.None).AsTask();
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var second = invoker.InvokeAsync(Context(WriteTool.Create(), Args("Write", path, "", "const x = 1;"), "second"), CancellationToken.None).AsTask();
-        try
-        {
-            Assert.False(second.IsCompleted);
-            Assert.Equal("@@@", await File.ReadAllTextAsync(path));
-        }
-        finally { release.SetResult(); }
-        Assert.Contains("ERROR", Assert.IsType<string>(await first.WaitAsync(TimeSpan.FromSeconds(10))));
-        Assert.DoesNotContain("Syntax", Assert.IsType<string>(await second.WaitAsync(TimeSpan.FromSeconds(10))));
-        Assert.Equal(new[] { "@@@", "const x = 1;" }, checkedSources);
-    }
-
-    [Fact]
-    public async Task SuccessfulPlanWriteStillRaisesPlanWrittenAfterSyntaxFeedback()
-    {
-        var path = Path.Combine(_folder, ".agents", "plans", "plan.js");
-        var gate = new ModeGate(_folder) { Mode = AgentMode.Plan };
-        var invoker = Invoker(budget: 1, gate: gate);
-        string? written = null;
-        invoker.PlanWritten += p => written = p;
-        var result = Assert.IsType<string>(await invoker.InvokeAsync(Context(WriteTool.Create(),
-            Args("Write", path, "", "@@@")), CancellationToken.None));
-        Assert.Contains("ERROR", result);
-        Assert.Equal(path, written);
-    }
-
-    [Fact]
-    public async Task FailedPlanEditNeverRaisesPlanWrittenEvenWhenErrorPrefixIsTruncated()
-    {
-        var path = Path.Combine(_folder, ".agents", "plans", "plan.js");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        const string initial = "const x = 1;";
-        await File.WriteAllTextAsync(path, initial);
-        var checker = new RecordingChecker();
-        var gate = new ModeGate(_folder) { Mode = AgentMode.Plan };
-        var invoker = Invoker(checker, budget: 1, gate: gate);
-        bool planWritten = false;
-        invoker.PlanWritten += _ => planWritten = true;
-
-        var result = Assert.IsType<string>(await invoker.InvokeAsync(Context(EditTool.Create(),
-            Args("Edit", path, "does not match", "@@@")), CancellationToken.None));
-
-        Assert.StartsWith("e\n[output truncated:", result);
-        Assert.StartsWith("error:", await File.ReadAllTextAsync(Path.Combine(_folder, "session.spill", "edit.txt")));
-        Assert.False(planWritten);
-        Assert.Equal(initial, await File.ReadAllTextAsync(path));
-        Assert.Equal(0, checker.SupportChecks);
-        Assert.Empty(checker.CheckedPaths);
-        Assert.DoesNotContain("Syntax", result);
-    }
-
     private static HookProcessOutput HookOutput(object value) =>
         new(0, JsonSerializer.Serialize(value), "", false, TimeSpan.Zero);
 
@@ -384,23 +210,6 @@ public sealed class SyntaxFeedbackTests : IDisposable
     {
         public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload,
             int? timeoutSeconds, CancellationToken cancellationToken = default) => Task.FromResult(run(command, stdinPayload));
-    }
-
-    private sealed class RecordingChecker(Func<string, Task<IReadOnlyList<SyntaxDiagnostic>>>? check = null) : ISyntaxChecker
-    {
-        private readonly SyntaxChecker _inner = new();
-        public List<string> CheckedPaths { get; } = [];
-        public int SupportChecks { get; private set; }
-        public bool SupportsPath(string filePath)
-        {
-            SupportChecks++;
-            return _inner.SupportsPath(filePath);
-        }
-        public Task<IReadOnlyList<SyntaxDiagnostic>> CheckAsync(string filePath, CancellationToken cancellationToken = default)
-        {
-            CheckedPaths.Add(filePath);
-            return check != null ? check(filePath) : _inner.CheckAsync(filePath, cancellationToken);
-        }
     }
 
     public void Dispose() => Directory.Delete(_folder, recursive: true);

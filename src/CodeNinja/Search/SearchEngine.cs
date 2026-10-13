@@ -10,7 +10,7 @@ namespace CodeNinja.Search;
 /// </summary>
 public sealed class SearchEngine
 {
-    public const int MaxShortlistEntries = 255;
+    private const int MaxShortlistEntries = 255;
     private const int FilesPerBatch = 256;
     private const int MaxCommandLineCharacters = 30_000;
 

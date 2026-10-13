@@ -51,21 +51,4 @@ internal sealed class HermeticUserConfig : IDisposable
         Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", _originalConfigHome);
         Environment.SetEnvironmentVariable("CODEX_HOME", _originalCodexHome);
     }
-
-    /// <summary>
-    /// Seeds <paramref name="dev"/> as a developer's own environment and points <c>HOME</c> and <c>XDG_CONFIG_HOME</c>
-    /// at it (DW-154). Its user tier would opt Jev in with a literal key, but an unknown key makes it fail to load, and
-    /// its <c>~/.claude/settings.json</c> is not JSON: if isolation regresses, a run exits 2 or warns with a path under
-    /// <paramref name="dev"/>, and never sends traffic.
-    /// </summary>
-    internal static void SeedDeveloperEnvironment(string dev)
-    {
-        Directory.CreateDirectory(Path.Combine(dev, "config", "codeninja"));
-        File.WriteAllText(Path.Combine(dev, "config", "codeninja", "settings.json"),
-            """{"jev":{"enabled":true,"apiKey":"literal-dev-key"},"devOnlyUnknownKey":true}""");
-        Directory.CreateDirectory(Path.Combine(dev, "home", ".claude"));
-        File.WriteAllText(Path.Combine(dev, "home", ".claude", "settings.json"), "{ not json");
-        Environment.SetEnvironmentVariable("HOME", Path.Combine(dev, "home"));
-        Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(dev, "config"));
-    }
 }

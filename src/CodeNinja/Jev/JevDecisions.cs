@@ -60,16 +60,16 @@ public static class JevFallbackReasons
 /// </summary>
 public sealed class JevDecisions
 {
-    public const string PreviewModel = "jev-preview";
-    public const string LatestModel = "jev-latest";
-    public const string DefaultApiKey = "${TYPESAFE_API_KEY}";
+    private const string PreviewModel = "jev-preview";
+    private const string LatestModel = "jev-latest";
+    private const string DefaultApiKey = "${TYPESAFE_API_KEY}";
     public const int DefaultTimeoutSeconds = 2;
-    public const string DiagnosticsKind = "jev";
+    private const string DiagnosticsKind = "jev";
 
     private static readonly Lazy<HttpClient> SharedHttp = new(() => new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan });
 
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
-    public static readonly TimeSpan MaxTimeout = TimeSpan.FromDays(1);
+    private static readonly TimeSpan MaxTimeout = TimeSpan.FromDays(1);
 
     private readonly IJevClient? _client;
     private readonly IHookDiagnostics? _diagnostics;
@@ -81,13 +81,6 @@ public sealed class JevDecisions
         _settings = settings;
         _diagnostics = diagnostics;
     }
-
-    /// <summary>
-    ///     True when Jev is enabled (<c>jev.enabled</c> is <c>true</c>) and a client is configured. It does not reflect
-    ///     <c>jev.&lt;point&gt;.enabled</c>. When Jev is not enabled every decision falls back with <c>disabled</c>; when it is
-    ///     enabled but has no client, every decision for an enabled point falls back with <c>no-key</c>.
-    /// </summary>
-    public bool IsEnabled => IsOptedIn && _client != null;
 
     /// <summary>Fail closed: Jev is on only when the merged <c>jev.enabled</c> is exactly <c>true</c>.</summary>
     private bool IsOptedIn => _settings?.Enabled == true;
@@ -130,7 +123,7 @@ public sealed class JevDecisions
     }
 
     /// <summary><c>jev.preview: true</c> selects <c>jev-preview</c>; otherwise <c>jev.model</c>, or <c>jev-latest</c> when blank.</summary>
-    public static string ResolveModel(JevSettings? settings)
+    private static string ResolveModel(JevSettings? settings)
     {
         if (settings?.Preview == true) return PreviewModel;
 
@@ -150,7 +143,7 @@ public sealed class JevDecisions
     }
 
     /// <summary>The threshold for <paramref name="point" />: <c>jev.&lt;point&gt;.threshold</c>, else the point's default.</summary>
-    public double ThresholdFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point)
+    private double ThresholdFor<TInput, TResult>(JevDecisionPoint<TInput, TResult> point)
     {
         return point.Point.ConfiguredThreshold(_settings) ?? point.DefaultThreshold;
     }

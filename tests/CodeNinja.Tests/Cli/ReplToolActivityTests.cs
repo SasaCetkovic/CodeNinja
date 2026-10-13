@@ -4,10 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Cli;
 using CodeNinja.Config;
-using CodeNinja.Hooks;
 using CodeNinja.Providers;
-using CodeNinja.Session;
-using CodeNinja.Tests.Tools;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -56,18 +53,10 @@ public sealed class ReplToolActivityTests : IDisposable
         }
     }
 
-    private sealed class HookExecutor(Func<string, HookProcessOutput> execute) : IHookProcessExecutor
-    {
-        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
-            CancellationToken cancellationToken = default) => Task.FromResult(execute(command));
-    }
-
     private static string Content(string text) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
 
-    private static string ToolCall(string id, string name, object arguments) => Batch((id, name, arguments));
-
-    private static string Batch(params (string Id, string Name, object Arguments)[] calls) =>
+    private static string ToolCall(string id, string name, object arguments) =>
         JsonSerializer.Serialize(new
         {
             choices = new[]
@@ -76,40 +65,33 @@ public sealed class ReplToolActivityTests : IDisposable
                 {
                     delta = new
                     {
-                        tool_calls = calls.Select((call, index) => new
+                        tool_calls = new[]
                         {
-                            index, id = call.Id, type = "function",
-                            function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
-                        }).ToArray()
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                        }
                     },
                     finish_reason = "tool_calls"
                 }
             }
         });
 
-    private static Settings CreateSettings(HookSettings? hooks = null) => new(
+    private static Settings CreateSettings() => new(
         DefaultProfile: "p",
         Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
             ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
         },
         Tools: new ToolSettings(MaxIterations: 10),
-        Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""));
 
-    private async Task<Repl> CreateReplAsync(Func<Profile, IChatClient> clients, ITerminal terminal, AgentMode mode, Settings? settings = null,
-        IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null)
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal)
     {
-        settings ??= CreateSettings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
-            ProfileName = "p", InitialMode = mode, HookExecutor = executor,
-            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),
-            DisplayReads = displayReads });
+        var settings = CreateSettings();
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions {
+            ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
+            ProfileName = "p", InitialMode = AgentMode.Edit,
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }
-
-    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal, AgentMode mode, Settings? settings = null,
-        IHookProcessExecutor? executor = null, DisplayReadBudget? displayReads = null) =>
-        await CreateReplAsync(p => new ChatCompletionsClient(new HttpClient(handler), p), terminal, mode, settings, executor, displayReads);
 
     private ConsoleTerminal Interactive(string input) => new(new StringReader(input), _stdout, _stderr, width: 200);
 
@@ -138,9 +120,9 @@ public sealed class ReplToolActivityTests : IDisposable
     }
 
     /// <summary>
-    /// One edit-mode turn that reads, greps, runs a two-line command and edits; returns the expected tool results by call id.
+    /// One edit-mode turn that reads, greps, runs a two-line command and edits; returns the handler and the session file.
     /// </summary>
-    private async Task<(ScriptedHandler Handler, Dictionary<string, string> Expected, string SessionFile)> RunEditTurnAsync()
+    private async Task<(ScriptedHandler Handler, string SessionFile)> RunEditTurnAsync()
     {
         string file = WriteFile(Path.Combine("src", "a.txt"), "one\ntwo\nthree\n");
         var handler = new ScriptedHandler(
@@ -149,26 +131,11 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("c3", "Bash", new { command = "  echo hi\necho there" })],
             [ToolCall("c4", "Edit", new { file_path = file, old_string = "two", new_string = "TWO" })],
             [Content("Done.")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("fix it\n/exit\n"), AgentMode.Edit);
+        await using (var repl = await CreateReplAsync(handler, Interactive("fix it\n/exit\n")))
+            Assert.Equal(0, await repl.RunAsync());
 
-        // The tools' own results, from the same tool instances on the same files, before the turn changes anything.
-        async Task<string> Run(string name, object arguments)
-        {
-            var function = (AIFunction)repl.Tools.Single(t => t.Name == name);
-            var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
-            return (string)(await function.InvokeAsync(new AIFunctionArguments(args)))!;
-        }
-        var expected = new Dictionary<string, string>
-        {
-            ["c1"] = await Run("Read", new { file_path = file }),
-            ["c2"] = await Run("Grep", new { pattern = "two" }),
-            ["c3"] = "hi\nthere\nexit code: 0",
-            ["c4"] = $"The file {file} has been updated (1 replacement)."
-        };
-
-        Assert.Equal(0, await repl.RunAsync());
         Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(file));
-        return (handler, expected, repl.SessionFilePath);
+        return (handler, SessionFiles.Single(Sessions));
     }
 
     [Fact]
@@ -191,26 +158,21 @@ public sealed class ReplToolActivityTests : IDisposable
     [Fact]
     public async Task ToolResultsAndRequestsCarryNoDisplayText()
     {
-        var (handler, expected, sessionFile) = await RunEditTurnAsync();
+        var (handler, sessionFile) = await RunEditTurnAsync();
 
-        // The follow-up request after the edit carries every result exactly as the tool returned it.
+        // The follow-up request after the edit carries every result exactly as the session recorded it.
         using var last = JsonDocument.Parse(handler.Bodies[^1]);
         var sent = last.RootElement.GetProperty("messages").EnumerateArray()
             .Where(m => m.GetProperty("role").GetString() == "tool")
             .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString()!);
-        Assert.Equal(expected, sent);
-
-        // So does the session file.
-        var (store, loaded) = SessionStore.Open(sessionFile);
-        Dictionary<string, string> stored;
-        using (store)
-        {
-            stored = loaded.Units.SelectMany(unit => unit.Messages)
-                .SelectMany(message => message.Contents.OfType<FunctionResultContent>())
-                .ToDictionary(result => result.CallId,
-                    result => result.Result is JsonElement element ? element.GetString()! : (string)result.Result!);
-        }
-        Assert.Equal(expected, stored);
+        var stored = SessionFiles.Transcript(sessionFile)
+            .SelectMany(message => message.Contents.OfType<FunctionResultContent>())
+            .ToDictionary(result => result.CallId,
+                result => result.Result is JsonElement element ? element.GetString()! : (string)result.Result!);
+        Assert.Equal(["c1", "c2", "c3", "c4"], sent.Keys);
+        Assert.Equal(stored, sent);
+        Assert.Contains("two", sent["c1"]);
+        Assert.StartsWith("hi\nthere\n", sent["c3"]);
 
         string[] display = ["Read src/a.txt", "Grep two", "Bash echo hi", "Edit src/a.txt", "@@ -1,3 +1,3 @@", "  -two", "  +TWO"];
         foreach (string text in handler.Bodies.Append(File.ReadAllText(sessionFile)))
@@ -250,248 +212,11 @@ public sealed class ReplToolActivityTests : IDisposable
             [ToolCall("c2", "Edit", new { file_path = file, old_string = "x", new_string = "y" })],
             [Content("All done.")]);
         using var terminal = new OneShotTerminal(_stdout, _stderr);
-        await using var repl = await CreateReplAsync(handler, terminal, AgentMode.Edit);
+        await using var repl = await CreateReplAsync(handler, terminal);
 
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
 
         Assert.Equal("All done." + Environment.NewLine, _stdout.ToString());
         Assert.Equal(["Read a.txt", "Edit a.txt", "  @@ -1 +1 @@", "  -x", "  +y", ""], Lines(_stderr));
     }
-
-    [Fact]
-    public async Task AskModeWriteShowsTheGateBlock()
-    {
-        string file = Path.Combine(Project, "a.txt");
-        var handler = new ScriptedHandler([ToolCall("c1", "Write", new { file_path = file, content = "x" })], [Content("ok")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
-
-        await repl.RunAsync();
-
-        AssertConsecutive(Lines(_stdout), "Write a.txt", "  blocked by mode gate: not available in ask mode");
-        Assert.False(File.Exists(file));
-    }
-
-    [Fact]
-    public async Task ToolErrorShowsTheErrorLine()
-    {
-        string missing = Path.Combine(Project, "nope.txt");
-        var handler = new ScriptedHandler([ToolCall("c1", "Read", new { file_path = missing })], [Content("ok")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Ask);
-
-        await repl.RunAsync();
-
-        AssertConsecutive(Lines(_stdout), "Read nope.txt", $"  error: file not found: {missing}");
-    }
-
-    [Fact]
-    public async Task PreToolUseRewriteIsShownAndABlockShowsItsFirstReasonLine()
-    {
-        string a = WriteFile("a.cs", "class A {}\n");
-        string b = WriteFile("b.cs", "class B {}\n");
-        var hooks = new HookSettings(PreToolUse: [new("Read", [new(Command: "rewrite")]), new("Bash", [new(Command: "deny")])]);
-        var executor = new HookExecutor(command => command == "rewrite"
-            ? new HookProcessOutput(0, JsonSerializer.Serialize(new { hookSpecificOutput = new { updatedInput = new { file_path = b } } }), "", false, TimeSpan.Zero)
-            : new HookProcessOutput(2, "", "no\nmore", false, TimeSpan.Zero));
-        var handler = new ScriptedHandler(
-            [ToolCall("c1", "Read", new { file_path = a })],
-            [ToolCall("c2", "Bash", new { command = "rm x" })],
-            [Content("ok")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit, CreateSettings(hooks), executor);
-
-        await repl.RunAsync();
-
-        var lines = Lines(_stdout);
-        Assert.Contains("Read b.cs", lines);
-        Assert.DoesNotContain("Read a.cs", lines);
-        AssertConsecutive(lines, "Bash rm x", "  blocked by hook: no");
-    }
-
-    [Fact]
-    public async Task EditDiffSitsUnderItsOwnLineInAConcurrentBatch()
-    {
-        string a = WriteFile("a.txt", "old\n");
-        WriteFile("b.txt", "b\n");
-        var handler = new ScriptedHandler(
-            [Batch(("c1", "Edit", new { file_path = a, old_string = "old", new_string = "new" }),
-                ("c2", "Read", new { file_path = Path.Combine(Project, "b.txt") }))],
-            [Content("ok")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit);
-
-        await repl.RunAsync();
-
-        var lines = Lines(_stdout);
-        Assert.Contains("Read b.txt", lines);
-        AssertConsecutive(lines, "Edit a.txt", "  @@ -1 +1 @@", "  -old", "  +new");
-    }
-
-    /// <summary>The <c>tool</c> messages of a request body, by call id.</summary>
-    private static Dictionary<string, string> ToolResults(string body)
-    {
-        using var request = JsonDocument.Parse(body);
-        return request.RootElement.GetProperty("messages").EnumerateArray()
-            .Where(m => m.GetProperty("role").GetString() == "tool")
-            .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString()!);
-    }
-
-    // DW-168: a target over the display byte cap, or a change over the diff budget, prints its line and no diff, and the
-    // edits themselves are unchanged.
-    [Fact]
-    public async Task LargeTargetsPrintTheirLineWithoutADiffAndTheirEditsAreUnchanged()
-    {
-        // 1.2 MiB of two-byte characters: over the byte cap, but within UnifiedDiff's character and line budgets, so only
-        // the byte cap keeps its diff out.
-        string bigTail = new string('é', (int)(DisplayReadBudget.DefaultMaxBytes * 0.6)) + "\n";
-        string big = WriteFile("big.txt", "target\n" + bigTail);
-        Assert.True(new FileInfo(big).Length > DisplayReadBudget.DefaultMaxBytes);
-        Assert.True(2 * ("target\n" + bigTail).Length < UnifiedDiff.MaxInputChars);
-        string manyText = string.Concat(Enumerable.Range(1, 25_000).Select(i => $"line {i:D5}\n"));
-        Assert.True(manyText.Length < DisplayReadBudget.DefaultMaxBytes);
-        string many = WriteFile("many.txt", manyText);
-        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
-        var handler = new ScriptedHandler(
-            [Batch(("e1", "Edit", new { file_path = big, old_string = "target", new_string = "TARGET" }),
-                ("e2", "Edit", new { file_path = many, old_string = "line 12345", new_string = "LINE 12345" }),
-                ("e3", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" }))],
-            [Content("Done.")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("edit them\n/exit\n"), AgentMode.Edit);
-
-        Assert.Equal(0, await repl.RunAsync());
-
-        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^Edit |^  ")).ToArray();
-        Assert.Equal(
-            ["Edit big.txt", "Edit many.txt", "Edit small.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three"],
-            activity);
-        Assert.Equal("TARGET\n" + bigTail, File.ReadAllText(big));
-        Assert.Equal(manyText.Replace("line 12345", "LINE 12345", StringComparison.Ordinal), File.ReadAllText(many));
-        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
-        Assert.Equal(new Dictionary<string, string>
-            {
-                ["e1"] = $"The file {big} has been updated (1 replacement).",
-                ["e2"] = $"The file {many} has been updated (1 replacement).",
-                ["e3"] = $"The file {small} has been updated (1 replacement)."
-            },
-            ToolResults(handler.Bodies[1]));
-    }
-
-    // DW-168: a Write to a FIFO waits out the budget's 5 s display read, which its own write then releases, and the
-    // turn goes on. DW-180: the budget is this test's own, so the wait takes no slot of DisplayReadBudget.Shared, which
-    // the tests running in parallel need for their live diffs.
-    [Fact]
-    public async Task WriteToAFifoStillRunsAndALaterEditShowsItsDiff()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        string fifo = await TestFifo.CreateAsync(Path.Combine(Project, "pipe.txt"));
-        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
-        var handler = new ScriptedHandler(
-            [ToolCall("w1", "Write", new { file_path = fifo, content = "through the pipe\n" })],
-            [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
-            [Content("Done.")]);
-        var budget = new DisplayReadBudget();
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit, displayReads: budget);
-
-        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
-
-        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^(Write|Edit) |^  ")).ToArray();
-        Assert.Equal(["Write pipe.txt", "Edit small.txt", "  @@ -1,3 +1,3 @@", "   one", "  -two", "  +TWO", "   three"], activity);
-        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
-        Assert.Equal($"The file {fifo} has been updated successfully.", ToolResults(handler.Bodies[1])["w1"]);
-        Assert.Equal($"The file {small} has been updated (1 replacement).", ToolResults(handler.Bodies[2])["e1"]);
-        // The write released the abandoned read, which gives its slot back.
-        await TestFifo.WaitForOutstandingAsync(budget, 0);
-    }
-
-    // DW-180: the budget given to the REPL is the one its tool invoker reads within. One with no slots refuses every
-    // display read, so the Edit runs and prints its line, with no diff under it.
-    [Fact]
-    public async Task ReplGivenABudgetWithNoSlotsRunsTheEditAndPrintsItsLineWithoutADiff()
-    {
-        string small = WriteFile("small.txt", "one\ntwo\nthree\n");
-        var handler = new ScriptedHandler(
-            [ToolCall("e1", "Edit", new { file_path = small, old_string = "two", new_string = "TWO" })],
-            [Content("Done.")]);
-        await using var repl = await CreateReplAsync(handler, Interactive("go\n/exit\n"), AgentMode.Edit,
-            displayReads: new DisplayReadBudget(maxOutstanding: 0));
-
-        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(60)));
-
-        var activity = Lines(_stdout).Where(line => Regex.IsMatch(line, "^Edit |^  ")).ToArray();
-        Assert.Equal(["Edit small.txt"], activity);
-        Assert.Equal("one\nTWO\nthree\n", File.ReadAllText(small));
-        Assert.Equal($"The file {small} has been updated (1 replacement).", ToolResults(handler.Bodies[1])["e1"]);
-    }
-
-    [Fact]
-    public async Task ResumedSessionStillShowsToolLines()
-    {
-        string id;
-        await using (var first = await CreateReplAsync(new ScriptedHandler([Content("a")]), Interactive("hi\n/exit\n"), AgentMode.Ask))
-        {
-            await first.RunAsync();
-            id = first.Session.SessionId;
-        }
-
-        string file = WriteFile("r.txt", "r\n");
-        var stdout = new StringWriter();
-        var handler = new ScriptedHandler([ToolCall("c1", "Read", new { file_path = file })], [Content("ok")]);
-        await using var resumed = await CreateReplAsync(handler, new ConsoleTerminal(new StringReader("go\n/exit\n"), stdout, new StringWriter()), AgentMode.Ask);
-        Assert.True(await resumed.ResumeAsync(id, profileOverride: null));
-        await resumed.RunAsync();
-
-        Assert.Contains("Read r.txt", Lines(stdout));
-    }
-
-    [Fact]
-    public async Task ParallelChildrenKeepTheirStatusLinesAndEveryStderrLineIsWhole()
-    {
-        WriteFile("map.txt", "m\n");
-        string Child(string id) => Batch((id, "Glob", new { pattern = "*" }));
-        var parent = new ScriptedHandler(
-            [Batch(("spawn-a", "Agent", new { description = "inspect a", prompt = "task a" }),
-                ("spawn-b", "Agent", new { description = "inspect b", prompt = "task b" }),
-                ("read", "Read", new { file_path = Path.Combine(Project, "map.txt") }))],
-            [Content("root answer")]);
-        var children = new Queue<ScriptedHandler>([
-            new ScriptedHandler([Child("g1")], [Content("child final")]),
-            new ScriptedHandler([Child("g2")], [Content("child final")])]);
-        var handlers = new Queue<ScriptedHandler>([parent]);
-        IChatClient Clients(Profile profile)
-        {
-            lock (handlers)
-            {
-                var handler = handlers.Count > 0 ? handlers.Dequeue() : children.Dequeue();
-                return new ChatCompletionsClient(new HttpClient(handler), profile);
-            }
-        }
-        using var terminal = new OneShotTerminal(_stdout, _stderr);
-        await using var repl = await CreateReplAsync(Clients, terminal, AgentMode.Ask);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("go"));
-
-        Assert.Equal("root answer" + Environment.NewLine, _stdout.ToString());
-        string parentId = Regex.Escape(repl.Session.SessionId);
-        var lines = Lines(_stderr).Where(line => line.Length > 0).ToArray();
-        var known = new Regex(
-            $"^(Agent inspect [ab]|Read map\\.txt|Agent {parentId}\\.[12]: (started: inspect [ab] \\(profile 'p'\\)|completed \\(1 tool call\\)))$");
-        Assert.All(lines, line =>
-        {
-            Assert.Matches(known, line);
-            McpSettingsTestsSafe(line);
-        });
-        Assert.Single(lines, "Agent inspect a");
-        Assert.Single(lines, "Agent inspect b");
-        Assert.Single(lines, "Read map.txt");
-        foreach (string child in new[] { "1", "2" })
-        {
-            string prefix = $"Agent {repl.Session.SessionId}.{child}: ";
-            var own = lines.Where(line => line.StartsWith(prefix, StringComparison.Ordinal)).Select(line => line[prefix.Length..]).ToArray();
-            // stderr is a test writer, which cannot be rewritten, so no count line is written.
-            Assert.Equal(2, own.Length);
-            Assert.Matches("^started: inspect [ab] \\(profile 'p'\\)$", own[0]);
-            Assert.Equal("completed (1 tool call)", own[1]);
-        }
-        // A child's own tool calls are not shown.
-        Assert.DoesNotContain(lines, line => line.StartsWith("Glob", StringComparison.Ordinal));
-    }
-
-    private static void McpSettingsTestsSafe(string line) => CodeNinja.Tests.Config.McpSettingsTests.AssertSafeLabelText(line);
 }

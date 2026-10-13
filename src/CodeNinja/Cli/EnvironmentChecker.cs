@@ -45,7 +45,7 @@ public partial class EnvironmentChecker
         return new CheckResult(true, null, 0);
     }
 
-    public async Task<CheckResult> CheckGitAsync(CancellationToken cancellationToken)
+    private async Task<CheckResult> CheckGitAsync(CancellationToken cancellationToken)
     {
         var result = await _processRunner.RunAsync("git", "--version", null, cancellationToken);
 
@@ -58,7 +58,7 @@ public partial class EnvironmentChecker
         return new CheckResult(true, null, 0);
     }
 
-    public async Task<CheckResult> CheckBashAsync(CancellationToken cancellationToken)
+    private async Task<CheckResult> CheckBashAsync(CancellationToken cancellationToken)
     {
         var result = await _processRunner.RunAsync("bash", "--version", null, cancellationToken);
 
@@ -71,7 +71,7 @@ public partial class EnvironmentChecker
         return new CheckResult(true, null, 0);
     }
 
-    public async Task<CheckResult> CheckRipgrepAsync(CancellationToken cancellationToken)
+    private async Task<CheckResult> CheckRipgrepAsync(CancellationToken cancellationToken)
     {
         var result = await _processRunner.RunAsync("rg", "--version", null, cancellationToken);
 

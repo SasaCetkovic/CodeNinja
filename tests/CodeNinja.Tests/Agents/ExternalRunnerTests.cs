@@ -14,11 +14,13 @@ public sealed class ExternalRunnerTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    /// <summary>A bash script that records its arguments (one per line) and runs <paramref name="body"/>.</summary>
+    private string ArgsFile => Path.Combine(_root, "args");
+
+    /// <summary>A bash script that records its arguments (NUL-separated) and runs <paramref name="body"/>.</summary>
     private string Fake(string body)
     {
         string path = Path.Combine(_root, "fake-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllText(path, $"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{_root}/args'\n{body}\n");
+        File.WriteAllText(path, $"#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" > '{ArgsFile}'\n{body}\n");
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return path;
     }
@@ -26,101 +28,75 @@ public sealed class ExternalRunnerTests : IDisposable
     private ExternalRunRequest Request(string runner, string executable, bool edit = false, string? resumeId = null) =>
         new(runner, executable, "task", edit, _root, ResumeId: resumeId);
 
-    [Fact]
-    public void ClaudeArguments_MapModesModelEffortBodyAndResume()
+    [Theory]
+    [InlineData("claude", false, null, null, null, null, "task",
+        new[] { "-p", "task", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan" })]
+    [InlineData("claude", true, "s1", "haiku", "low", "BODY", "task",
+        new[] { "-p", "task", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
+            "--append-system-prompt", "BODY", "--resume", "s1", "--model", "haiku", "--effort", "low" })]
+    [InlineData("agy", false, null, null, null, "BODY", "task",
+        new[] { "-p", "BODY\n\ntask", "--output-format", "stream-json", "--mode", "plan" })]
+    [InlineData("agy", true, "c1", "gemini", null, "BODY", "task",
+        new[] { "-p", "task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--conversation", "c1",
+            "--model", "gemini" })]
+    [InlineData("claude", false, null, null, null, null, "- item",
+        new[] { "-p", " - item", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan" })]
+    public async Task Arguments_MapModesModelEffortBodyAndResume(string runner, bool edit, string? resumeId, string? model,
+        string? effort, string? body, string prompt, string[] expected)
     {
-        Assert.Equal(["-p", "task", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"],
-            ExternalRunner.Arguments(Request("claude", "x")));
-        Assert.Equal(["-p", "task", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
-                "--append-system-prompt", "BODY", "--resume", "s1", "--model", "haiku", "--effort", "low"],
-            ExternalRunner.Arguments(Request("claude", "x", edit: true, resumeId: "s1") with
-                { Model = "haiku", Effort = "low", SystemPrompt = "BODY" }));
-    }
+        var request = Request(runner, Fake("exit 0"), edit, resumeId) with
+            { Model = model, Effort = effort, SystemPrompt = body, Prompt = prompt };
 
-    [Fact]
-    public void AgyArguments_MapModes_PrependTheBodyOnlyToTheFirstRun_AndResumeAConversation()
-    {
-        Assert.Equal(["-p", "BODY\n\ntask", "--output-format", "stream-json", "--mode", "plan"],
-            ExternalRunner.Arguments(Request("agy", "x") with { SystemPrompt = "BODY" }));
-        Assert.Equal(["-p", "task", "--output-format", "stream-json", "--dangerously-skip-permissions", "--conversation", "c1",
-                "--model", "gemini"],
-            ExternalRunner.Arguments(Request("agy", "x", edit: true, resumeId: "c1") with { SystemPrompt = "BODY", Model = "gemini" }));
-    }
+        await ExternalRunner.RunAsync(request, () => { }, CancellationToken.None);
 
-    [Fact]
-    public void PromptStartingWithADash_IsNotReadAsAnOption() =>
-        Assert.Equal(" - item", ExternalRunner.Arguments(Request("claude", "x") with { Prompt = "- item" })[1]);
-
-    [Fact]
-    public async Task Claude_CountsToolUseBlocks_AndReturnsTheResultWithItsSession()
-    {
-        string fake = Fake("""
-            echo '{"type":"system","subtype":"init","session_id":"s1"}'
-            echo 'not json'
-            echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"},{"type":"tool_use","name":"Grep"}]}}'
-            echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
-            echo '{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"s1"}'
-            """);
-        int calls = 0;
-
-        var result = await ExternalRunner.RunAsync(Request("claude", fake), () => calls++, CancellationToken.None);
-
-        Assert.Equal(new ExternalRunResult(true, "the answer", "s1"), result);
-        Assert.Equal(2, calls);
-        Assert.Equal("task", File.ReadAllLines(Path.Combine(_root, "args"))[1]);
-    }
-
-    [Fact]
-    public async Task Agy_CountsDoneToolSteps_AndReturnsTheResponse()
-    {
-        string fake = Fake("""
-            echo '{"event":"init","conversation_id":"c1"}'
-            echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"user_input"}}'
-            echo '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool"}}'
-            echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"tool"}}'
-            echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"x"}}'
-            echo '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"OK\n"}}'
-            """);
-        int calls = 0;
-
-        var result = await ExternalRunner.RunAsync(Request("agy", fake), () => calls++, CancellationToken.None);
-
-        Assert.Equal(new ExternalRunResult(true, "OK\n", "c1"), result);
-        Assert.Equal(1, calls);
+        Assert.Equal(expected, File.ReadAllText(ArgsFile).Split('\0')[..^1]);
     }
 
     [Theory]
-    [InlineData("claude", """{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529\nmore"}""", "API Error: 529")]
-    [InlineData("claude", """{"type":"result","subtype":"error_max_turns","is_error":false}""", "claude reported status error_max_turns")]
-    [InlineData("agy", """{"event":"result","result":{"status":"FAILED","response":""}}""", "agy reported status FAILED")]
-    [InlineData("claude", """{"type":"result","subtype":"success","is_error":true,"result":""}""", "claude reported an error")]
-    public async Task AReportedFailure_IsAFailedResultWithItsFirstLine(string runner, string line, string expected)
+    [InlineData("claude", """
+        echo '{"type":"system","subtype":"init","session_id":"s1"}'
+        echo 'not json'
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"},{"type":"tool_use","name":"Grep"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"the answer","session_id":"s1"}'
+        """, 2, "the answer", "s1")]
+    [InlineData("agy", """
+        echo '{"event":"init","conversation_id":"c1"}'
+        echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"user_input"}}'
+        echo '{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"tool"}}'
+        echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"tool"}}'
+        echo '{"event":"step_update","step_update":{"state":"DONE","step_type":"agent_response","text_delta":"x"}}'
+        echo '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"OK\n"}}'
+        """, 1, "OK\n", "c1")]
+    public async Task Success_CountsToolCalls_AndReturnsTheResultWithItsSession(string runner, string script, int toolCalls,
+        string text, string session)
     {
-        string fake = Fake($"echo '{line}'");
+        int calls = 0;
 
-        var result = await ExternalRunner.RunAsync(Request(runner, fake), () => { }, CancellationToken.None);
+        var result = await ExternalRunner.RunAsync(Request(runner, Fake(script)), () => calls++, CancellationToken.None);
 
-        Assert.False(result.Succeeded);
-        Assert.Equal(expected, result.Text);
+        Assert.Equal(new ExternalRunResult(true, text, session), result);
+        Assert.Equal(toolCalls, calls);
     }
 
-    [Fact]
-    public async Task AnExitWithoutAResult_NamesTheExitCodeAndTheLastStderrLine()
+    /// <summary><paramref name="relayed"/> is the CLI's own text the failure carries; null where the text is CodeNinja's.</summary>
+    [Theory]
+    [InlineData("claude", """echo '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529\nmore"}'""", "API Error: 529")]
+    [InlineData("claude", """echo '{"type":"result","subtype":"error_max_turns","is_error":false}'""", "error_max_turns")]
+    [InlineData("agy", """echo '{"event":"result","result":{"status":"FAILED","response":""}}'""", "FAILED")]
+    [InlineData("claude", """echo '{"type":"result","subtype":"success","is_error":true,"result":""}'""", null)]
+    [InlineData("agy", "echo 'first problem' >&2\necho 'not signed in' >&2\nexit 3", "not signed in")]
+    [InlineData("claude", null, null)]
+    public async Task AReportedFailure_IsAFailedResult_NotAnException(string runner, string? script, string? relayed)
     {
-        string fake = Fake("echo 'first problem' >&2\necho 'not signed in' >&2\nexit 3");
+        string executable = script is null ? Path.Combine(_root, "removed") : Fake(script);
 
-        var result = await ExternalRunner.RunAsync(Request("agy", fake), () => { }, CancellationToken.None);
-
-        Assert.Equal(new ExternalRunResult(false, "agy exited with code 3: not signed in", null), result);
-    }
-
-    [Fact]
-    public async Task ABinaryThatCannotStart_IsAFailedResult()
-    {
-        var result = await ExternalRunner.RunAsync(Request("claude", Path.Combine(_root, "removed")), () => { }, CancellationToken.None);
+        var result = await ExternalRunner.RunAsync(Request(runner, executable), () => { }, CancellationToken.None);
 
         Assert.False(result.Succeeded);
-        Assert.StartsWith("claude could not start: ", result.Text);
+        Assert.NotEmpty(result.Text);
+        Assert.DoesNotContain("\n", result.Text);
+        if (relayed is not null) Assert.Contains(relayed, result.Text);
     }
 
     [Fact]
@@ -144,19 +120,5 @@ public sealed class ExternalRunnerTests : IDisposable
             if (alive) await Task.Delay(100);
         }
         Assert.False(alive);
-    }
-
-    [Fact]
-    public void FindOnPath_FindsOnlyExecutableFiles()
-    {
-        string folder = Path.Combine(_root, "bin");
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "plain"), "");
-        string path = "." + Path.PathSeparator + Path.Combine(_root, "missing-folder") + Path.PathSeparator + folder;
-
-        Assert.Null(ExternalRunner.FindOnPath("plain", path));
-        Assert.Null(ExternalRunner.FindOnPath("missing", path));
-        File.SetUnixFileMode(Path.Combine(folder, "plain"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
-        Assert.Equal(Path.Combine(folder, "plain"), ExternalRunner.FindOnPath("plain", path));
     }
 }

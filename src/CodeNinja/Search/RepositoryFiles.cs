@@ -11,7 +11,7 @@ namespace CodeNinja.Search;
 public static class RepositoryFiles
 {
     /// <summary>Pinned ignore-respecting flags, then <c>--files --null</c>, optional <c>--follow</c>, and the root.</summary>
-    public static List<string> BuildArguments(string discoveryRoot, bool follow = false)
+    private static List<string> BuildArguments(string discoveryRoot, bool follow = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(discoveryRoot);
         var argv = RipgrepRunner.BuildBaseArguments(true);

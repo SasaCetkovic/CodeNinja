@@ -13,12 +13,7 @@ public interface ISyntaxChecker
 public sealed class SyntaxChecker : ISyntaxChecker
 {
     private readonly CodeParser _parser = new();
-    private readonly LanguageRegistry _registry;
-
-    public SyntaxChecker(LanguageRegistry? registry = null)
-    {
-        _registry = registry ?? LanguageRegistry.Default;
-    }
+    private readonly LanguageRegistry _registry = LanguageRegistry.Default;
 
     public bool SupportsPath(string filePath)
     {

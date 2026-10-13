@@ -39,7 +39,7 @@ public static class BashReadOnlyCheck
     ///     honour backslash escapes. Returns null when the command has an unquoted control/redirection character, an
     ///     unquoted newline or carriage return, or an unterminated quote.
     /// </summary>
-    public static List<string>? Tokenize(string command)
+    private static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
         var tokens = new List<string>();

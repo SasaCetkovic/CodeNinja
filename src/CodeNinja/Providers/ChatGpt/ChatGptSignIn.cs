@@ -37,10 +37,10 @@ public sealed class ChatGptSignIn
     internal const string CodexHint = "run codeninja login chatgpt or refresh the sign-in through the Codex CLI";
 
     /// <summary>A token that expires within this window is refreshed (own) or re-read (Codex).</summary>
-    public static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
 
     /// <summary>An own sign-in without a known expiry is refreshed once its last refresh is older than this.</summary>
-    public static readonly TimeSpan UnknownExpiryRefreshAge = TimeSpan.FromDays(8);
+    private static readonly TimeSpan UnknownExpiryRefreshAge = TimeSpan.FromDays(8);
 
     /// <summary>How long a refresh waits for another process that holds the refresh lock.</summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(2);
@@ -177,7 +177,7 @@ public sealed class ChatGptSignIn
     }
 
     /// <summary>Whether CodeNinja's own sign-in needs a refresh at <paramref name="now" />.</summary>
-    public static bool NeedsRefresh(ChatGptCredentials credentials, DateTimeOffset now)
+    private static bool NeedsRefresh(ChatGptCredentials credentials, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(credentials);
 

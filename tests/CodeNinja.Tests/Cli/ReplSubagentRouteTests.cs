@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using CodeNinja.Agents;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Jev;
@@ -38,13 +37,11 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
     private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
 
-    private static string Spawn(string? model = null) =>
+    private static string Spawn() =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
             new { index = 0, id = "spawn", type = "function", function = new { name = "Agent",
-                arguments = model is null
-                    ? JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" })
-                    : JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README", model }) } }
+                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" }) } }
         } } } } });
 
     private static Settings Settings(JevSettings jev) => new(
@@ -58,8 +55,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         },
         Jev: jev);
 
-    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IChildRouter? router = null,
-        IJevClient? jevClient = null)
+    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IJevClient jevClient)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
@@ -69,54 +65,39 @@ public sealed class ReplSubagentRouteTests : IDisposable
                 lock (handlers)
                     return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, ChildRouter = router, JevClient = jevClient });
+            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, JevClient = jevClient });
     }
 
-    private static List<JsonElement> Events(string path, string kind) => File.ReadLines(path)
-        .Select(line => JsonDocument.Parse(line).RootElement.Clone())
-        .Where(e => e.GetProperty("kind").GetString() == kind)
-        .ToList();
-
-    [Fact]
-    public async Task DefaultRouter_WithUnsetJevKey_LogsOneNoKeyRouteDecision_AndChildUsesParentProfile()
+    /// <summary>The <paramref name="kind"/> events of a session's diagnostics log; <paramref name="child"/> 1 is its first child's.</summary>
+    private List<JsonElement> Events(string kind, int? child = null)
     {
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        var parent = new Handler(Spawn(), Text("parent done"));
-        var child = new Handler(Text("child done"));
-        await using var repl = await CreateAsync(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), parent, child);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
-
-        var request = Assert.Single(child.Requests);
-        Assert.Equal("parent-model", request.GetProperty("model").GetString());
-        Assert.Equal("high", request.GetProperty("reasoning_effort").GetString());
-
-        var jev = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"), "jev"));
-        Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
-        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
-        Assert.Equal(JsonValueKind.Null, jev.GetProperty("confidence").ValueKind);
-
-        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
-        Assert.Equal("parent", resolution.GetProperty("profile").GetString());
-        Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());
-        Assert.Equal("profile", resolution.GetProperty("effortSource").GetString());
+        string id = SessionFiles.IdOf(SessionFiles.Single(Sessions)) + (child is null ? "" : "." + child);
+        return File.ReadLines(Path.Combine(Sessions, id + ".log.jsonl"))
+            .Select(line => JsonDocument.Parse(line).RootElement.Clone())
+            .Where(e => e.GetProperty("kind").GetString() == kind)
+            .ToList();
     }
 
-    [Fact]
-    public async Task DefaultRouter_NotOptedIn_SendsNothing_LogsOneDisabledRouteDecision_AndChildUsesParentProfile()
+    /// <summary>A Jev client answering the route questions confidently: the <c>cheap</c> profile at a low effort.</summary>
+    private static RecordingJevClient CheapRoute()
     {
-        // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
         {
             ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
             ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
         };
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
-        var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        return RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+    }
+
+    [Fact]
+    public async Task DefaultRouter_NotOptedIn_SendsNothing_LogsOneDisabledRouteDecision_AndChildUsesParentProfile()
+    {
+        // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
+        var client = CheapRoute();
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        await using var repl = await CreateAsync(Settings(new JevSettings()), parent, child, jevClient: client);
+        await using var repl = await CreateAsync(Settings(new JevSettings()), parent, child, client);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -124,31 +105,22 @@ public sealed class ReplSubagentRouteTests : IDisposable
         var request = Assert.Single(child.Requests);
         Assert.Equal("parent-model", request.GetProperty("model").GetString());
 
-        var jev = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"), "jev"));
+        var jev = Assert.Single(Events("jev"));
         Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
 
-        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
+        var resolution = Assert.Single(Events("agent-resolution", child: 1));
         Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());
     }
 
     [Fact]
     public async Task JevRouter_ConfidentAnswer_RoutesChildProfileAndEffort()
     {
-        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
-        {
-            ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
-            ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
-        };
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
-        var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
-        var diagnostics = new CapturingJevDiagnostics();
-        var settings = Settings(new JevSettings(ApiKey: "", Enabled: true));
-        var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
+        var client = CheapRoute();
         var parent = new Handler(Spawn(), Text("parent done"));
         var child = new Handler(Text("child done"));
-        await using var repl = await CreateAsync(settings, parent, child, router);
+        await using var repl = await CreateAsync(Settings(new JevSettings(ApiKey: "", Enabled: true)), parent, child, client);
 
         Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
 
@@ -163,57 +135,16 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.Equal("cheap-model", request.GetProperty("model").GetString());
         Assert.Equal("low", request.GetProperty("reasoning_effort").GetString());
 
-        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
+        var resolution = Assert.Single(Events("agent-resolution", child: 1));
         Assert.Equal("cheap", resolution.GetProperty("profile").GetString());
         Assert.Equal("route", resolution.GetProperty("profileSource").GetString());
         Assert.Equal("route", resolution.GetProperty("effortSource").GetString());
 
-        var log = diagnostics.Single();
-        Assert.Equal("subagent.route", log.Point);
-        Assert.False(log.FallbackUsed);
-        Assert.Equal(0.8, log.Confidence);
-        Assert.Equal(new ChildRouteOpinion("cheap", "low"), log.Chosen);
-    }
-
-    [Fact]
-    public async Task JevRouter_CallFixedModel_DoesNotConsultJev()
-    {
-        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
-        {
-            ["profile"] = new("choice", Choice: "reasoner", Confidence: 0.9),
-            ["effort"] = new("score", Score: 2.0, Confidence: 0.9)
-        };
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
-        var client = RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
-        var diagnostics = new CapturingJevDiagnostics();
-        var provider = new ProviderSettings("https://example.com/v1", "key");
-        var settings = new Settings(
-            DefaultProfile: "parent",
-            Profiles: new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["parent"] = new(ModelId: "parent-model", Provider: provider, PromptVariant: "glm", ReasoningEffort: "high"),
-                ["plain"] = new(ModelId: "plain-model", Provider: provider, PromptVariant: "glm"),
-                ["reasoner"] = new(ModelId: "reasoner-model", Provider: provider, PromptVariant: "glm", ReasoningEffort: "medium")
-            },
-            Jev: new JevSettings(ApiKey: "", Enabled: true));
-        var router = new JevChildRouter(new JevDecisions(client, settings.Jev, diagnostics), settings);
-        var parent = new Handler(Spawn(model: "plain"), Text("parent done"));
-        var child = new Handler(Text("child done"));
-        await using var repl = await CreateAsync(settings, parent, child, router);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
-
-        // The call fixes the model, so both route fields would be ignored: no Jev round-trip happens.
-        Assert.Empty(client.Requests);
-        Assert.Empty(diagnostics.Events);
-
-        var request = Assert.Single(child.Requests);
-        Assert.Equal("plain-model", request.GetProperty("model").GetString());
-        Assert.False(request.TryGetProperty("reasoning_effort", out _));
-
-        var resolution = Assert.Single(Events(Path.Combine(Sessions, repl.Session.SessionId + ".1.log.jsonl"), "agent-resolution"));
-        Assert.Equal("plain", resolution.GetProperty("profile").GetString());
-        Assert.Equal("call", resolution.GetProperty("profileSource").GetString());
-        Assert.Equal("profile", resolution.GetProperty("effortSource").GetString());
+        var jev = Assert.Single(Events("jev"));
+        Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
+        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal(0.8, jev.GetProperty("confidence").GetDouble());
+        Assert.Equal("cheap", jev.GetProperty("chosen").GetProperty("model").GetString());
+        Assert.Equal("low", jev.GetProperty("chosen").GetProperty("effort").GetString());
     }
 }

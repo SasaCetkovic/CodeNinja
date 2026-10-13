@@ -358,15 +358,6 @@ public class ChatCompletionsClient : ProtocolChatClient
         return new Uri("https://api.openai.com/v1/chat/completions");
     }
 
-    /// <summary>
-    ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> a client built for <paramref name="profile" />
-    ///     stamps on its assistant messages (AD-3).
-    /// </summary>
-    public static string OriginFor(Profile profile)
-    {
-        return ProtocolClientSupport.OriginFor(profile);
-    }
-
     private static ChatFinishReason? ParseFinishReason(string? reason)
     {
         if (string.IsNullOrWhiteSpace(reason)) return null;

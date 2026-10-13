@@ -79,7 +79,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
     [Fact]
     public async Task ProductionEntry_TheSessionActionsTokens_AreCancelledByTheTimeMainReturns()
     {
-        // The harness calls Main(args) when it is given no token: the production entry.
+        // Given no token, the harness sets no CancellationTokenOverride: Main's shutdown token is its own, as in production.
         var probes = new RecordingProcessRunner();
         var originalChecker = Program.EnvironmentCheckerFactoryOverride;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

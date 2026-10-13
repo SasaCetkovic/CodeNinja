@@ -55,7 +55,7 @@ public sealed class GrepTool
     ///     How much backend output one call reads (A9): the backend is stopped there, and the result ends with
     ///     <see cref="CappedMarker" />. <c>Glob</c>, <c>Search</c> and file discovery read their whole output.
     /// </summary>
-    internal const int MaxOutputChars = 1_000_000;
+    private const int MaxOutputChars = 1_000_000;
 
     internal const string CappedMarker = "[output capped: further output discarded]";
 
@@ -83,7 +83,7 @@ public sealed class GrepTool
     /// <summary>
     ///     Builds the full argv for a call (pinned prefix first).
     /// </summary>
-    public List<string> BuildArguments(AIFunctionArguments args)
+    private List<string> BuildArguments(AIFunctionArguments args)
     {
         var pattern = ToolArgs.GetString(args, "pattern") ?? string.Empty;
         var mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";
@@ -153,7 +153,7 @@ public sealed class GrepTool
         return argv;
     }
 
-    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var argv = BuildArguments(args);
         var mode = ToolArgs.GetString(args, "output_mode") ?? "files_with_matches";

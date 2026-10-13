@@ -79,7 +79,7 @@ public static class BuiltInTools
     /// <summary>
     ///     Resolves a profile's <c>editFormat</c> to its editing tool: <c>searchReplace</c> (or unset) → <c>Edit</c>.
     /// </summary>
-    public static ToolFunction EditingTool(string? editFormat)
+    private static ToolFunction EditingTool(string? editFormat)
     {
         return editFormat switch
         {

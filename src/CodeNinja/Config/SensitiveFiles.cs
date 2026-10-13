@@ -22,11 +22,11 @@ public sealed class SensitiveFiles
     private const string EnvPattern = ".env*";
 
     /// <summary>The built-in patterns, always applied.</summary>
-    public static readonly IReadOnlyList<string> DefaultPatterns =
+    private static readonly IReadOnlyList<string> DefaultPatterns =
         [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"];
 
     /// <summary>Env templates exempt from the default <c>.env*</c> only; a pattern a user or project adds still applies.</summary>
-    public static readonly IReadOnlyList<string> TemplateExceptions = [".env.example", ".env.sample", ".env.template"];
+    private static readonly IReadOnlyList<string> TemplateExceptions = [".env.example", ".env.sample", ".env.template"];
 
     private readonly string[] _extraNamePatterns;
     private readonly string[] _extraPathPatterns;
@@ -45,15 +45,11 @@ public sealed class SensitiveFiles
             if (!string.IsNullOrWhiteSpace(pattern) && seen.Add(pattern))
                 extras.Add(pattern);
 
-        ExtraPatterns = extras;
         _extraNamePatterns = extras.Where(p => !p.Contains('/')).ToArray();
 
         // A leading '/' only anchors the pattern at the root, which every relative path already is.
         _extraPathPatterns = extras.Where(p => p.Contains('/')).Select(p => p.StartsWith('/') ? p[1..] : p).ToArray();
     }
-
-    /// <summary>The patterns settings added (deduplicated, in order), excluding the defaults.</summary>
-    public IReadOnlyList<string> ExtraPatterns { get; }
 
     /// <summary>Builds the configured matcher: the project root plus the merged <c>search.sensitiveFiles</c>.</summary>
     public static SensitiveFiles FromSettings(string projectRoot, Settings? settings)

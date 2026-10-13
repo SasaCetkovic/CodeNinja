@@ -10,8 +10,8 @@ namespace CodeNinja.Tools;
 public static class ReadTool
 {
     public const string Name = "Read";
-    public const int DefaultLimit = 2000;
-    public const int MaxLineLength = 2000;
+    private const int DefaultLimit = 2000;
+    private const int MaxLineLength = 2000;
 
     private const string Description =
         "Reads a file from the local filesystem. The file_path parameter must be an absolute path, not a relative path. " +
@@ -37,7 +37,7 @@ public static class ReadTool
         return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
     }
 
-    public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 

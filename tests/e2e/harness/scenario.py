@@ -50,6 +50,8 @@ DEFAULT_FIXTURE = os.path.normpath(os.path.join(HERE, "..", "fixture"))
 BANNER = "CodeNinja interactive session started"
 PLAN_OFFER = "Implement in edit mode? [Y/n or type instructions]"
 EXIT_TIMEOUT = 60.0
+# The least time the startup prompt gets, whatever --turn-timeout says: a short turn timeout bounds turns, not startup.
+STARTUP_TIMEOUT = 60.0
 TAIL_BYTES = 16384
 
 # Used by `smoke` when no --settings is given: a profile that resolves without any API key. The REPL never sends a
@@ -393,7 +395,7 @@ class Scenario:
 
     def start_and_wait_banner(self, extra_args, expect_text=None):
         session = self.start(extra_args)
-        session.expect(self.args.turn_timeout, self.args.settle)
+        session.expect(max(self.args.turn_timeout, STARTUP_TIMEOUT), self.args.settle)
         text = strip_ansi(session.text)
         if BANNER not in text:
             raise StepFailure("prompt appeared without the interactive banner")

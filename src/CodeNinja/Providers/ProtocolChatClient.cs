@@ -45,19 +45,19 @@ public abstract class ProtocolChatClient : IChatClient
 
     public ChatClientMetadata Metadata { get; private protected init; } = new();
 
-    public string Provider { get; }
+    private protected string Provider { get; }
 
-    public string ModelId { get; }
+    private protected string ModelId { get; }
 
-    public string Protocol { get; }
+    private protected string Protocol { get; }
 
-    public ISet<string> SessionCallIds { get; }
+    private protected ISet<string> SessionCallIds { get; }
 
     /// <summary>
     ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> this client stamps on its updates when the
     ///     request names no other model (AD-3).
     /// </summary>
-    public string Origin => ProtocolClientSupport.Origin(_originProvider, ModelId, Protocol);
+    private string Origin => ProtocolClientSupport.Origin(_originProvider, ModelId, Protocol);
 
     private protected HttpClient HttpClient { get; }
 

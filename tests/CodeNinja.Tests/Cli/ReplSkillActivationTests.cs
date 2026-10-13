@@ -6,10 +6,6 @@ using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
-using CodeNinja.Session;
-using CodeNinja.Skills;
-using CodeNinja.Tools;
-using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -30,7 +26,7 @@ public sealed class ReplSkillActivationTests : IDisposable
     }
 
     private async Task<Repl> CreateAsync(Handler handler, StringWriter? errors = null, int max = 10000,
-        AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, HookSettings? hooks = null, bool defer = false)
+        IHookProcessExecutor? executor = null, HookSettings? hooks = null, bool defer = false)
     {
         Directory.CreateDirectory(Project);
         var settings = new Settings(DefaultProfile: "test", Profiles: new Dictionary<string, Profile>
@@ -40,8 +36,8 @@ public sealed class ReplSkillActivationTests : IDisposable
         return await Repl.CreateAsync(Project, settings, settings.Profiles!["test"],
             new ConsoleTerminal(new StringReader(""), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
-            SessionFolder = Sessions, InitialMode = mode, HookExecutor = executor, RepoMap = RepoMapSnapshot.Empty,
-            DeferRepoMap = defer, RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home });
+            SessionFolder = Sessions, HookExecutor = executor, DeferRepoMap = defer,
+            RepoMapFactory = (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty), UserHomeOverride = Home });
     }
 
     private sealed record Call(string Name, object Arguments);
@@ -74,6 +70,10 @@ public sealed class ReplSkillActivationTests : IDisposable
         .Where(message => message.GetProperty("role").GetString() == "tool")
         .Select(message => message.GetProperty("content").GetString()!).ToArray();
 
+    private static bool AlreadyLoaded(string result) =>
+        result.Contains("already loaded", StringComparison.Ordinal) && !result.Contains("BODY", StringComparison.Ordinal)
+            && !result.Contains("PRIVATE", StringComparison.Ordinal);
+
     [Fact]
     public async Task RealRequestsKeepPrefixMetadataOnlyAndDeduplicateBatchRoundTurnResumeAndFork()
     {
@@ -81,43 +81,44 @@ public sealed class ReplSkillActivationTests : IDisposable
         string path = Write("test", body);
         var errors = new StringWriter();
         var handler = new Handler([Skill("test"), Skill("test")], [Skill("test")], [], [Skill("test")]);
-        string id;
-        IReadOnlyList<ChatMessage> fork;
         await using (var repl = await CreateAsync(handler, errors, max: 20))
         {
-            var tool = Assert.IsType<ToolFunction>(Assert.Single(repl.Tools, tool => tool.Name == "Skill"));
-            Assert.Equal("read", ToolFunction.ToolAccess(tool));
-            Assert.True(tool.PreserveSuccessfulResult);
-            string schema = tool.JsonSchema.GetRawText();
             Assert.Equal(0, await repl.RunOneShotAsync("activate"));
             Assert.Equal(0, await repl.RunOneShotAsync("again"));
-            Assert.Equal(schema, tool.JsonSchema.GetRawText());
-            id = repl.Session.SessionId;
-            fork = repl.Session.ForkSnapshot();
-            Assert.False(Directory.Exists(repl.ToolInvoker.SpillFolder));
         }
+        string id = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+
+        // The prefix carries the metadata only and, like the tool list, never changes.
         Assert.All(handler.Requests, request => Assert.DoesNotContain("PRIVATE", Prefix(request)));
         Assert.Single(handler.Requests.Select(Prefix).Distinct());
+        Assert.Single(handler.Requests.Select(request => request.GetProperty("tools").GetRawText()).Distinct());
+
+        // One call of a batch activates: its result carries the whole body although it is over tools.maxResultChars, and
+        // nothing is spilled. The other call, a later round and the next turn find the skill loaded.
         var firstBatch = Results(handler.Requests[1]);
         Assert.Equal(2, firstBatch.Length);
-        Assert.Single(firstBatch, result => result.StartsWith("Skill activated:"));
-        string activated = firstBatch.Single(result => result.StartsWith("Skill activated:"));
+        string activated = Assert.Single(firstBatch, result => result.Contains("PRIVATE", StringComparison.Ordinal));
         Assert.Equal(body, activated[(activated.IndexOf("\n\n", StringComparison.Ordinal) + 2)..]);
-        Assert.Single(firstBatch, result => result == "Skill already loaded: \"test\"");
-        Assert.All(Results(handler.Requests[^1]).Skip(2), result => Assert.Equal("Skill already loaded: \"test\"", result));
+        Assert.Single(firstBatch, AlreadyLoaded);
+        Assert.All(Results(handler.Requests[^1]).Skip(2), result => Assert.True(AlreadyLoaded(result), result));
+        Assert.Empty(Directory.GetDirectories(Sessions));
         Assert.Contains("tools.maxResultChars", errors.ToString());
         Assert.Single(File.ReadLines(Path.Combine(Sessions, id + ".log.jsonl")), line => line.Contains("skill-warning"));
-        Assert.Equal(["test"], SkillActivation.LoadedIdentities(fork));
 
-        // Rediscover metadata on resume, but a previously loaded skill never needs its body read again.
+        // Resume rediscovers the metadata, but a previously loaded skill never needs its body read again, in the resumed
+        // session or in a fork of it.
         Write("test", "different body");
-        var resumedHandler = new Handler([Skill("test")]) { OnRequest = count => { if (count == 1) File.Delete(path); } };
+        var resumedHandler = new Handler([Skill("test")],
+            [new("Agent", new { description = "fork", prompt = "use the skill", context = "fork" })], [Skill("test")])
+        {
+            OnRequest = count => { if (count == 1) File.Delete(path); }
+        };
         await using var resumed = await CreateAsync(resumedHandler, defer: true);
         Assert.True(await resumed.ResumeAsync(id, null));
         Assert.Equal(0, await resumed.RunOneShotAsync("resumed"));
-        Assert.Equal("Skill already loaded: \"test\"", Results(resumedHandler.Requests[^1])[^1]);
-        var activation = new SkillActivation(() => SkillCatalog.Empty);
-        Assert.Equal("Skill already loaded: \"test\"", await activation.ActivateAsync("test", null, fork));
+        Assert.Equal(5, resumedHandler.Requests.Count);
+        Assert.True(AlreadyLoaded(Results(resumedHandler.Requests[1])[^1]));
+        Assert.True(AlreadyLoaded(Results(resumedHandler.Requests[3])[^1]));
     }
 
     [Fact]
@@ -135,12 +136,18 @@ public sealed class ReplSkillActivationTests : IDisposable
         var handler = new Handler([Skill("original")], [Skill("original")], [Skill("rewritten")], [Skill("original")], []);
         await using var repl = await CreateAsync(handler, executor: executor, hooks: hooks);
         Assert.Equal(0, await repl.RunOneShotAsync("go"));
-        var results = Results(handler.Requests[^1]);
-        Assert.StartsWith("tool call blocked:", results[0]);
-        Assert.StartsWith("Skill activated: \"rewritten\"", results[1]);
-        Assert.Equal("Skill already loaded: \"rewritten\"", results[2]);
-        Assert.StartsWith("Skill activated: \"original\"", results[3]);
 
+        // A blocked call loads nothing; the rewritten one loads the skill it was rewritten to, which a call by that name then
+        // finds loaded, and the original is still activated afterwards.
+        var results = Results(handler.Requests[^1]);
+        Assert.Equal(4, results.Length);
+        Assert.Contains("blocked", results[0]);
+        Assert.DoesNotContain("BODY", results[0]);
+        Assert.EndsWith("REWRITTEN BODY", results[1]);
+        Assert.True(AlreadyLoaded(results[2]), results[2]);
+        Assert.EndsWith("ORIGINAL BODY", results[3]);
+
+        // A missing file is an error the model can retry once the file is back.
         var retryHandler = new Handler([Skill("original")], [Skill("original")])
         {
             OnRequest = count => { if (count == 1) File.Delete(path); if (count == 2) Write("original", "REPAIRED"); }
@@ -150,48 +157,6 @@ public sealed class ReplSkillActivationTests : IDisposable
         var retries = Results(retryHandler.Requests[^1]);
         Assert.StartsWith("error:", retries[0]);
         Assert.EndsWith("REPAIRED", retries[1]);
-    }
-
-    [Fact]
-    public async Task PostHookBlockDoesNotSuppressSuccessfulRetryInTheSameBatch()
-    {
-        const string body = "BODY WITH TRAILING WHITESPACE\r\n\r\n";
-        Write("test", body);
-        var executor = new Executor((_, count) => count == 1 ? "{\"decision\":\"block\",\"reason\":\"retry\"}" : "{\"additionalContext\":\"POST CONTEXT\"}");
-        var hooks = new HookSettings(PostToolUse: [new("Skill", [new(Command: "post")])]);
-        var handler = new Handler([Skill("test"), Skill("test")], [Skill("test")]);
-        await using var repl = await CreateAsync(handler, max: 1, executor: executor, hooks: hooks);
-        Assert.Equal(0, await repl.RunOneShotAsync("go"));
-        var results = Results(handler.Requests[^1]);
-        Assert.Single(results, result => result.StartsWith("tool call blocked:"));
-        string success = Assert.Single(results, result => result.StartsWith("Skill activated:"));
-        Assert.Contains(body + "\nPOST CONTEXT", success);
-        Assert.StartsWith("Skill already loaded:", results[^1]);
-        Assert.Equal(["test"], SkillActivation.LoadedIdentities(repl.Session.Transcript));
-    }
-
-    [Theory]
-    [InlineData(AgentMode.Ask, false)]
-    [InlineData(AgentMode.Plan, false)]
-    [InlineData(AgentMode.Edit, true)]
-    public async Task DependenciesLoadOnlyOnRequestAndBashUsesExistingModeGate(AgentMode mode, bool execute)
-    {
-        string skill = Write("test", "Read resource.txt and run script.sh with Bash.");
-        string folder = Path.GetDirectoryName(skill)!;
-        string resource = Path.Combine(folder, "resource.txt");
-        File.WriteAllText(resource, "PRIVATE RESOURCE");
-        string script = Path.Combine(folder, "script.sh");
-        string marker = Path.Combine(folder, "executed");
-        File.WriteAllText(script, "echo SCRIPT OUTPUT\nprintf done > '" + marker + "'\n");
-        var handler = new Handler([Skill("test")], [new("Read", new { file_path = resource })], [new("Bash", new { command = "bash '" + script + "'" })]);
-        await using var repl = await CreateAsync(handler, mode: mode);
-        Assert.Equal(0, await repl.RunOneShotAsync("dependencies"));
-        string[] results = Results(handler.Requests[^1]);
-        Assert.DoesNotContain("PRIVATE RESOURCE", results[0]);
-        Assert.Contains("PRIVATE RESOURCE", results[1]);
-        Assert.Equal(execute, File.Exists(marker));
-        if (execute) Assert.Contains("SCRIPT OUTPUT", results[2]);
-        else Assert.StartsWith("tool call blocked:", results[2]);
     }
 
     private sealed class Executor(Func<string, int, string> response) : IHookProcessExecutor

@@ -12,24 +12,11 @@ public sealed record ChildRouteOpinion(string? Model = null, string? Effort = nu
 public sealed record ChildRouteRequest(string Prompt, string? AgentType, string ParentProfile);
 
 /// <summary>
-///     The routing seam for delegated tasks. Production uses the Jev-backed <see cref="JevChildRouter" />
-///     (<c>subagent.route</c>); <see cref="NoOpChildRouter" /> is the no-opinion router.
+///     The routing seam for delegated tasks: the Jev-backed <see cref="JevChildRouter" /> (<c>subagent.route</c>).
 /// </summary>
 public interface IChildRouter
 {
     ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken);
-}
-
-public sealed class NoOpChildRouter : IChildRouter
-{
-    public static NoOpChildRouter Instance { get; } = new();
-
-    public ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        return ValueTask.FromResult(new ChildRouteOpinion());
-    }
 }
 
 public sealed record ChildProfileResolution(string ProfileName, Profile Profile, string ProfileSource, string EffortSource);

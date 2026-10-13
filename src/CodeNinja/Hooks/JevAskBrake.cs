@@ -20,14 +20,14 @@ public sealed record AskBrakeInput(string? ToolName, string? HookReason, object?
 /// </summary>
 public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
 {
-    public const string RiskyQuestionId = "risky";
-    public const int MaxHookReasonBytes = 2_000;
-    public const int MaxInputStringBytes = 4_000;
+    private const string RiskyQuestionId = "risky";
+    private const int MaxHookReasonBytes = 2_000;
+    private const int MaxInputStringBytes = 4_000;
     public const string Ellipsis = "…";
-    public const string InputOmitted = "[input omitted: too large]";
+    private const string InputOmitted = "[input omitted: too large]";
 
     /// <summary>Replaces every top-level input value except <c>file_path</c> when <c>file_path</c> is a sensitive file.</summary>
-    public const string SensitiveFileWithheld = "[withheld: sensitive file]";
+    private const string SensitiveFileWithheld = "[withheld: sensitive file]";
 
     private const string FilePathKey = "file_path";
 
@@ -108,7 +108,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     ///     <see cref="SensitiveFileWithheld" />; property names, their order and <c>file_path</c> are kept. Anything else is
     ///     returned unchanged.
     /// </summary>
-    internal JsonNode? WithSensitiveValuesWithheld(JsonNode? node)
+    private JsonNode? WithSensitiveValuesWithheld(JsonNode? node)
     {
         if (node is not JsonObject obj
             || !obj.TryGetPropertyValue(FilePathKey, out var filePath)
@@ -142,7 +142,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     ///     Converts the tool input to a JSON node, keeping key order. A string holding a JSON object or array is parsed (as
     ///     <c>HookRunner.SafeConvertObject</c> does); a value that cannot be converted becomes its <c>ToString()</c>.
     /// </summary>
-    internal static JsonNode? ToNode(object? value)
+    private static JsonNode? ToNode(object? value)
     {
         try
         {
@@ -238,7 +238,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     }
 
     /// <summary>A copy of <paramref name="node" /> with every string value, at any depth, collapsed and cut to <paramref name="cap" /> bytes.</summary>
-    internal static JsonNode? CapStrings(JsonNode? node, int cap)
+    private static JsonNode? CapStrings(JsonNode? node, int cap)
     {
         switch (node)
         {
@@ -269,7 +269,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     ///     Collapses whitespace, trims, and cuts rune-safe to at most <paramref name="maxBytes" /> UTF-8 bytes, ending a cut
     ///     string with an ellipsis (or nothing at all when even the ellipsis does not fit).
     /// </summary>
-    internal static string Cut(string? text, int maxBytes)
+    private static string Cut(string? text, int maxBytes)
     {
         var collapsed = JevText.Collapse(text);
 

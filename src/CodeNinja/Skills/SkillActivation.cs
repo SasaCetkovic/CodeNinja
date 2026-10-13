@@ -108,7 +108,7 @@ public sealed class SkillActivation
         }
     }
 
-    public static HashSet<string> LoadedIdentities(IEnumerable<ChatMessage> messages)
+    private static HashSet<string> LoadedIdentities(IEnumerable<ChatMessage> messages)
     {
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         var calls = new HashSet<string>(StringComparer.Ordinal);

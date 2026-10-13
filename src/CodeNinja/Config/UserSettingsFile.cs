@@ -26,12 +26,6 @@ public static class UserSettingsFile
     };
 
     /// <summary>
-    ///     Test seam: when set, <see cref="Seed" /> calls it with the target path after the temporary file is written and
-    ///     before the create-only publication, so a test can put a file at the target at that moment. Unset in production.
-    /// </summary>
-    public static Action<string>? BeforePublish { get; set; }
-
-    /// <summary>
     ///     Writes the default user settings file when none exists. It never throws for a file-system failure: a folder or
     ///     file that cannot be written prints one <c>warning: cannot write user settings file '&lt;path&gt;': &lt;reason&gt;</c> line to
     ///     <paramref name="stderr" /> and the run continues on the built-in defaults. A path that is not fully qualified
@@ -65,7 +59,7 @@ public static class UserSettingsFile
     ///     constant-backed defaults made explicit, and passes <see cref="SettingsLoader.LoadAndValidateSettingsFile" />.
     ///     Secrets appear only as <c>${ENV}</c> references, as the defaults hold them.
     /// </summary>
-    public static string DefaultContent()
+    private static string DefaultContent()
     {
         var defaults = BuiltInProfiles.GetDefaultSettings();
         var settings = defaults with
@@ -107,7 +101,6 @@ public static class UserSettingsFile
         try
         {
             AtomicFile.WriteNew(temp, bytes);
-            BeforePublish?.Invoke(target);
 
             return AtomicFile.PublishNew(temp, target);
         }

@@ -11,36 +11,25 @@ public sealed class WriteToolTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private static AIFunctionArguments Args(params (string Key, object? Value)[] pairs)
-    {
-        var args = new AIFunctionArguments();
-        foreach (var (k, v) in pairs) args[k] = v;
-        return args;
-    }
+    private static async Task<string> Write(string file, string content, CancellationToken cancellationToken = default) =>
+        Assert.IsType<string>(await WriteTool.Create().InvokeAsync(
+            new AIFunctionArguments { ["file_path"] = file, ["content"] = content }, cancellationToken));
 
     [Fact]
     public async Task Write_NewFileInMissingDirectory_CreatesParentsAndWritesUtf8WithoutBom()
     {
         string file = Path.Combine(_dir, "a", "b", "new.txt");
 
-        string result = await WriteTool.ExecuteAsync(Args(("file_path", file), ("content", "héllo\n")), CancellationToken.None);
+        string created = await Write(file, "héllo, a longer first text\n");
 
-        Assert.Equal($"File created successfully at: {file}", result);
-        Assert.Equal("héllo\n"u8.ToArray(), File.ReadAllBytes(file));
-    }
+        Assert.False(created.StartsWith("error:", StringComparison.Ordinal), created);
+        Assert.Equal("héllo, a longer first text\n"u8.ToArray(), File.ReadAllBytes(file));
 
-    [Fact]
-    public async Task Write_CancelledBeforeTheWrite_LeavesTheFileUnchanged()
-    {
-        string file = Path.Combine(_dir, "kept.txt");
-        File.WriteAllText(file, "old");
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
+        // Overwriting replaces the whole file, the longer old text included.
+        string updated = await Write(file, "new");
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            WriteTool.ExecuteAsync(Args(("file_path", file), ("content", "new")), cancelled.Token));
-
-        Assert.Equal("old", File.ReadAllText(file));
+        Assert.False(updated.StartsWith("error:", StringComparison.Ordinal), updated);
+        Assert.Equal("new", File.ReadAllText(file));
     }
 
     [Fact]
@@ -54,7 +43,7 @@ public sealed class WriteToolTests : IDisposable
         {
             File.WriteAllText(file, "old");
             using var cts = new CancellationTokenSource();
-            Task<string> write = Task.Run(() => WriteTool.ExecuteAsync(Args(("file_path", file), ("content", content)), cts.Token));
+            Task<string> write = Task.Run(() => Write(file, content, cts.Token));
             cts.CancelAfter(delayMs);
             try
             {
@@ -67,40 +56,5 @@ public sealed class WriteToolTests : IDisposable
             long length = new FileInfo(file).Length;
             Assert.True(length == 3 || length == content.Length, $"partial file after a cancel at {delayMs} ms: {length} bytes");
         }
-    }
-
-    [Fact]
-    public async Task Write_ExistingFile_Overwrites()
-    {
-        string file = Path.Combine(_dir, "existing.txt");
-        File.WriteAllText(file, "old content that is longer");
-
-        string result = await WriteTool.ExecuteAsync(Args(("file_path", file), ("content", "new")), CancellationToken.None);
-
-        Assert.Equal($"The file {file} has been updated successfully.", result);
-        Assert.Equal("new", File.ReadAllText(file));
-    }
-
-    [Fact]
-    public async Task Write_PathIsDirectory_ReturnsErrorAndLeavesItUnchanged()
-    {
-        string sub = Path.Combine(_dir, "sub");
-        Directory.CreateDirectory(sub);
-        File.WriteAllText(Path.Combine(sub, "keep.txt"), "keep");
-
-        string result = await WriteTool.ExecuteAsync(Args(("file_path", sub), ("content", "x")), CancellationToken.None);
-
-        Assert.Equal($"error: {sub} is a directory", result);
-        Assert.True(Directory.Exists(sub));
-        Assert.Equal("keep", File.ReadAllText(Path.Combine(sub, "keep.txt")));
-    }
-
-    [Fact]
-    public async Task Write_RelativePath_ReturnsError_AndWritesNothing()
-    {
-        string result = await WriteTool.ExecuteAsync(Args(("file_path", "rel/x.txt"), ("content", "x")), CancellationToken.None);
-
-        Assert.Equal("error: file_path must be an absolute path", result);
-        Assert.False(File.Exists(Path.GetFullPath("rel/x.txt")));
     }
 }

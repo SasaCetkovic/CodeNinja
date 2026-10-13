@@ -216,7 +216,6 @@ public record MergedHookResult(
 )
 {
     public bool IsBlocked => EffectiveDecision == HookDecision.Deny;
-    public bool HasErrors => Results.Any(r => r.IsError);
 
     public static MergedHookResult Empty { get; } = new(
         null,

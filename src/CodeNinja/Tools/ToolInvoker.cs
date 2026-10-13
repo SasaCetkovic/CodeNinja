@@ -61,8 +61,6 @@ public sealed class ToolInvoker
         ToolSettings settings,
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
-        WriteSequencer? sequencer = null,
-        ISyntaxChecker? syntaxChecker = null,
         HookAgentIdentity? agentIdentity = null,
         DisplayReadBudget? displayReads = null,
         IHookDiagnostics? diagnostics = null)
@@ -74,22 +72,17 @@ public sealed class ToolInvoker
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         Gate = gate;
         HookRunner = hookRunner;
-        Sequencer = sequencer ?? new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
-        _syntaxChecker = syntaxChecker ?? new SyntaxChecker();
+        Sequencer = new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
+        _syntaxChecker = new SyntaxChecker();
         AgentIdentity = agentIdentity;
         _displayReads = displayReads ?? DisplayReadBudget.Shared;
         _diagnostics = diagnostics;
     }
 
     /// <summary>
-    ///     The current profile's <c>loopLimit</c>; null (the default) means no call is stopped.
-    /// </summary>
-    public int? LoopLimit => _repeats.Limit;
-
-    /// <summary>
     ///     The write sequencer ordering non-read calls; never null.
     /// </summary>
-    public WriteSequencer Sequencer { get; }
+    private WriteSequencer Sequencer { get; }
 
     /// <summary>
     ///     The mode gate consulted after validation; null means every call is allowed.
@@ -105,12 +98,12 @@ public sealed class ToolInvoker
     ///     Sub-agent hook identity (AD-8) used for PreToolUse/PostToolUse; null for a root session, whose tool hooks carry
     ///     its own <c>session_id</c>/<c>transcript_path</c> and no <c>agent_*</c> fields.
     /// </summary>
-    public HookAgentIdentity? AgentIdentity { get; }
+    private HookAgentIdentity? AgentIdentity { get; }
 
     /// <summary>
     ///     Folder that receives full outputs of truncated results.
     /// </summary>
-    public string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
+    private string SpillFolder => Path.Combine(_sessionFolder, _sessionId + ".spill");
 
     private int TimeoutSeconds => _settings.EffectiveTimeoutSeconds;
 
@@ -728,7 +721,7 @@ public sealed class ToolInvoker
     /// <summary>
     ///     Truncates output to <c>tools.maxResultChars</c>, saving the full text to <c>&lt;sessionId&gt;.spill/&lt;callId&gt;.txt</c>.
     /// </summary>
-    public string Truncate(string output, string? callId)
+    private string Truncate(string output, string? callId)
     {
         var max = _settings.EffectiveMaxResultChars;
 

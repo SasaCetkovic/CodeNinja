@@ -1,3 +1,4 @@
+using System.Net;
 using CodeNinja.Providers;
 
 namespace CodeNinja.Tests.Providers;
@@ -6,55 +7,33 @@ namespace CodeNinja.Tests.Providers;
 public sealed class ContextOverflowTests
 {
     [Theory]
-    [InlineData("context_length_exceeded")]
-    [InlineData("This model's maximum context length is 8192 tokens")]
-    [InlineData("input exceeds the context window")]
-    [InlineData("prompt is too long: 210000 tokens > 200000 maximum")]
-    [InlineData("Too many tokens in the request")]
-    [InlineData("Token limit reached")]
-    [InlineData("max_new_tokens must be at least 1")]
-    [InlineData("CONTEXT LENGTH")]
-    public void EachPhrase_InAnHttpError_IsTooLong(string body)
+    [InlineData("http", 400, "context_length_exceeded", true)]
+    [InlineData("http", 400, "This model's maximum context length is 8192 tokens", true)]
+    [InlineData("http", 400, "prompt is too long: 210000 tokens > 200000 maximum", true)]
+    [InlineData("http", 400, "Too many tokens in the request", true)]
+    [InlineData("http", 400, "max_new_tokens must be at least 1", true)]
+    [InlineData("turn", null, "stream failed: INPUT EXCEEDS THE CONTEXT WINDOW", true)]
+    [InlineData("inner", null, "Token limit reached", true)]
+    // A transient status is a rate limit, whatever its text; so is any other error that is not a provider's.
+    [InlineData("http", 429, "Too many tokens per minute; retry later", false)]
+    [InlineData("http", 500, "context length", false)]
+    [InlineData("http", 503, "token limit", false)]
+    [InlineData("http", 400, "{\"error\":{\"message\":\"invalid tool schema\"}}", false)]
+    [InlineData("other", null, "context length", false)]
+    [InlineData("null", null, "", false)]
+    public void IsContextTooLong_FindsATooLongPhrase_InAProviderRejectionOrAFailedStream(string kind, int? status, string text,
+        bool expected)
     {
-        Assert.True(ContextOverflow.IsContextTooLong(new HttpRequestException($"Provider returned HTTP 400 (Bad Request): {body}")));
-    }
+        Exception? error = kind switch
+        {
+            "http" => new HttpRequestException($"Provider returned HTTP {status}: {text}", null, (HttpStatusCode)status!.Value),
+            "turn" => new TurnFailureException(text),
+            "inner" => new InvalidOperationException("wrapped",
+                new AggregateException(new HttpRequestException($"Provider returned HTTP 400 (Bad Request): {text}"))),
+            "other" => new InvalidOperationException(text),
+            _ => null
+        };
 
-    [Fact]
-    public void EveryListedPhrase_Matches()
-    {
-        Assert.All(ContextOverflow.Phrases, phrase =>
-            Assert.True(ContextOverflow.IsContextTooLong(new TurnFailureException($"stream failed: {phrase.ToUpperInvariant()}"))));
-    }
-
-    [Fact]
-    public void AnInnerException_IsFound()
-    {
-        var error = new InvalidOperationException("wrapped",
-            new AggregateException(new HttpRequestException("Provider returned HTTP 400 (Bad Request): context_length_exceeded")));
-
-        Assert.True(ContextOverflow.IsContextTooLong(error));
-    }
-
-    [Theory]
-    [InlineData(429, "Too many tokens per minute; retry later")]
-    [InlineData(429, "token limit reached for this minute")]
-    [InlineData(500, "context length")]
-    [InlineData(503, "too many tokens")]
-    [InlineData(504, "token limit")]
-    public void ATransientStatus_WithAMatchingPhrase_IsNot(int status, string body)
-    {
-        Assert.False(ContextOverflow.IsContextTooLong(new HttpRequestException(
-            $"Provider returned HTTP {status}: {body}", null, (System.Net.HttpStatusCode)status)));
-        Assert.True(ContextOverflow.IsContextTooLong(new HttpRequestException(
-            $"Provider returned HTTP 400 (Bad Request): {body}", null, System.Net.HttpStatusCode.BadRequest)));
-    }
-
-    [Fact]
-    public void ANonMatching400_OtherExceptionTypes_AndNull_AreNot()
-    {
-        Assert.False(ContextOverflow.IsContextTooLong(
-            new HttpRequestException("Provider returned HTTP 400 (Bad Request): {\"error\":{\"message\":\"invalid tool schema\"}}")));
-        Assert.False(ContextOverflow.IsContextTooLong(new InvalidOperationException("context length")));
-        Assert.False(ContextOverflow.IsContextTooLong(null));
+        Assert.Equal(expected, ContextOverflow.IsContextTooLong(error));
     }
 }

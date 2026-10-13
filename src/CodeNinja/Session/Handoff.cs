@@ -37,19 +37,19 @@ public static partial class Handoff
     public const string Folder = ".agents/handoffs";
 
     /// <summary>Lines of the latest test output the file keeps, at most <see cref="TailChars" /> characters.</summary>
-    public const int TailLines = 40;
+    private const int TailLines = 40;
 
-    public const int TailChars = 4000;
+    private const int TailChars = 4000;
 
     /// <summary>The longest slug in a file name.</summary>
-    public const int MaxSlugLength = 40;
+    private const int MaxSlugLength = 40;
 
-    public const string OriginalTaskHeading = "## Original task";
-    public const string FilesChangedHeading = "## Files changed";
-    public const string CommandsRunHeading = "## Commands run";
-    public const string LatestTestHeading = "## Latest test output";
-    public const string ActivePlanHeading = "## Active plan";
-    public const string NotesHeading = "## Notes";
+    private const string OriginalTaskHeading = "## Original task";
+    private const string FilesChangedHeading = "## Files changed";
+    private const string CommandsRunHeading = "## Commands run";
+    private const string LatestTestHeading = "## Latest test output";
+    private const string ActivePlanHeading = "## Active plan";
+    private const string NotesHeading = "## Notes";
 
     /// <summary>The user prompt of the notes request: the model's part of the file.</summary>
     public const string NotesPrompt =
@@ -146,7 +146,7 @@ public static partial class Handoff
     ///     blocks, or, when one of them is a <c>handoff</c> block, the text under its <c>## Original task</c> heading, so a
     ///     chain of handoffs keeps the first task.
     /// </summary>
-    public static string OriginalTask(string userText)
+    private static string OriginalTask(string userText)
     {
         ArgumentNullException.ThrowIfNull(userText);
         var rest = userText;
@@ -195,7 +195,7 @@ public static partial class Handoff
     ///     with a word boundary on both sides, where a boundary is the start or end of the text, whitespace, or one of
     ///     <c>;&amp;|(){}</c>.
     /// </summary>
-    public static bool MatchesTestCommand(string command, string entry)
+    private static bool MatchesTestCommand(string command, string entry)
     {
         ArgumentNullException.ThrowIfNull(command);
         entry = entry?.Trim() ?? string.Empty;
@@ -251,7 +251,7 @@ public static partial class Handoff
     }
 
     /// <summary>The last <see cref="TailLines" /> lines of <paramref name="output" />, at most <see cref="TailChars" /> characters.</summary>
-    public static string Tail(string output)
+    private static string Tail(string output)
     {
         ArgumentNullException.ThrowIfNull(output);
         var lines = output.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
@@ -321,7 +321,7 @@ public static partial class Handoff
     ///     The file name <c>&lt;yyyyMMddTHHmmssZ&gt;-&lt;slug&gt;.md</c>; for <paramref name="attempt" /> 2 and up the name gets
     ///     <c>-&lt;attempt&gt;</c> before <c>.md</c>.
     /// </summary>
-    public static string FileName(DateTime createdUtc, string slug, int attempt = 1)
+    private static string FileName(DateTime createdUtc, string slug, int attempt = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(slug);
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);

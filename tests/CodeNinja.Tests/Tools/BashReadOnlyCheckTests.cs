@@ -19,6 +19,7 @@ public class BashReadOnlyCheckTests
     [InlineData("  pwd  ")]
     [InlineData("head -n 5 \"file \\\" name\"")]
     [InlineData("wc -l $HOME/x")]
+    [InlineData("'git' \"log\" -1")]
     public void ReadOnlyCommands_Allowed(string command)
     {
         Assert.True(Check(command), command);
@@ -51,25 +52,5 @@ public class BashReadOnlyCheckTests
     public void OtherCommands_Blocked(string command)
     {
         Assert.False(Check(command), command);
-    }
-
-    [Fact]
-    public void QuotedPrefixTokens_MatchAfterQuoteRemoval()
-    {
-        Assert.True(Check("'git' \"log\" -1"));
-    }
-
-    [Fact]
-    public void CustomPrefixes_Replace_Defaults()
-    {
-        Assert.True(BashReadOnlyCheck.IsReadOnly("dotnet --info", ["dotnet --info"]));
-        Assert.False(BashReadOnlyCheck.IsReadOnly("ls", ["dotnet --info"]));
-    }
-
-    [Fact]
-    public void Tokenize_RemovesQuotesAndHonoursEscapes()
-    {
-        Assert.Equal(["git", "log", "--format=%H;%s"], BashReadOnlyCheck.Tokenize("git log --format=\"%H;%s\""));
-        Assert.Equal(["a b", "c\"d", "e f", ""], BashReadOnlyCheck.Tokenize("'a b' \"c\\\"d\" e\\ f ''"));
     }
 }

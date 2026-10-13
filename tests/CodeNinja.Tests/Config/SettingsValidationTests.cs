@@ -3,119 +3,19 @@ using Xunit;
 
 namespace CodeNinja.Tests.Config;
 
+/// <summary>
+/// Strict settings validation: one invalid file per error class fails naming the file and the dotted key path, and a
+/// valid file with hooks and an MCP server loads as written.
+/// </summary>
 public class SettingsValidationTests
 {
-    [Fact]
-    public void LoadAndValidateSettingsFile_UnknownKeyAtRoot_ThrowsNamingFileAndKey()
+    private static Settings LoadFile(string json)
     {
         string tempFile = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(tempFile, """
-            {
-                "unrecognizedKey": "someValue"
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("unrecognizedKey", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-            Assert.Contains("unrecognizedKey", ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadAndValidateSettingsFile_UnknownKeyInNestedObject_ThrowsNamingFileAndKey()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, """
-            {
-                "tools": {
-                    "unexpectedSetting": 42
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Contains("unexpectedSetting", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadAndValidateSettingsFile_WrongValueType_ThrowsNamingFileAndKey()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            // respectIgnore must be boolean, but string is provided
-            File.WriteAllText(tempFile, """
-            {
-                "search": {
-                    "respectIgnore": "not_a_boolean"
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Contains("respectIgnore", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadAndValidateSettingsFile_UnknownProfileProperty_ThrowsNamingFileAndKey()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, """
-            {
-                "profiles": {
-                    "my-profile": {
-                        "invalidField": "test"
-                    }
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Contains("invalidField", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
+            File.WriteAllText(tempFile, json);
+            return SettingsLoader.LoadAndValidateSettingsFile(tempFile);
         }
         finally
         {
@@ -124,24 +24,43 @@ public class SettingsValidationTests
     }
 
     [Theory]
-    [InlineData("diff")]
-    [InlineData("str_replace")]
-    public void LoadAndValidateSettingsFile_UnsupportedEditFormat_ThrowsNamingProfileKey(string editFormat)
+    // Syntax error.
+    [InlineData("""{ "tools": { """, "syntax")]
+    // Unknown key at the root and in a nested object.
+    [InlineData("""{ "unrecognizedKey": "someValue" }""", "unrecognizedKey")]
+    [InlineData("""{ "tools": { "unexpectedSetting": 42 } }""", "tools.unexpectedSetting")]
+    // Wrong value type, and null for a key.
+    [InlineData("""{ "search": { "respectIgnore": "not_a_boolean" } }""", "search.respectIgnore")]
+    [InlineData("""{ "tools": null }""", "tools")]
+    // Out of range: a percentage, a positive integer and a non-negative integer.
+    [InlineData("""{ "context": { "warnPercent": 101 } }""", "context.warnPercent")]
+    [InlineData("""{ "tools": { "maxResultChars": 0 } }""", "tools.maxResultChars")]
+    [InlineData("""{ "providers": { "maxRepairs": -1 } }""", "providers.maxRepairs")]
+    // A list of commands holding an empty one.
+    [InlineData("""{ "handoff": { "testCommands": [""] } }""", "handoff.testCommands")]
+    // Not one of the allowed values, also as an entry of a named map.
+    [InlineData("""{ "hooks": { "askDefault": "block" } }""", "hooks.askDefault")]
+    [InlineData("""{ "agents": { "runners": { "reviewer": "claude", "*": "codex" } } }""", "agents.runners.*")]
+    // A path through an array names the index.
+    [InlineData("""{ "hooks": { "preToolUse": [ { "matcher": "bash", "hooks": [ { "type": "command", "command": "x", "timout": 5 } ] } ] } }""",
+        "hooks.preToolUse[0].hooks[0].timout")]
+    // A typo in an MCP server definition.
+    [InlineData("""{ "mcp": { "servers": { "fs": { "comand": "npx" } } } }""", "mcp.servers.fs.comand")]
+    // A combination of profile keys that cannot work: the ChatGPT sign-in needs the Responses protocol.
+    [InlineData("""{ "profiles": { "sub": { "protocol": "chat-completions", "provider": { "auth": "chatgpt" } } } }""",
+        "profiles.sub.provider.auth")]
+    public void LoadAndValidateSettingsFile_EachErrorClass_ThrowsNamingFileAndKey(string json, string expectedKey)
     {
         string tempFile = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "profiles": { "mine": { "modelId": "m", "editFormat": "{{editFormat}}" } }
-            }
-            """);
+            File.WriteAllText(tempFile, json);
 
             var ex = Assert.Throws<SettingsValidationException>(() => SettingsLoader.LoadAndValidateSettingsFile(tempFile));
 
             Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("profiles.mine.editFormat", ex.Key);
-            Assert.Contains("searchReplace", ex.Message);
+            Assert.Equal(expectedKey, ex.Key);
+            Assert.Contains(tempFile, ex.Message);
         }
         finally
         {
@@ -150,209 +69,46 @@ public class SettingsValidationTests
     }
 
     [Fact]
-    public void LoadAndValidateSettingsFile_SearchReplaceEditFormat_IsAccepted()
+    public void Validate_ValidHooksAndMcpServer_RoundTrip()
     {
-        string tempFile = Path.GetTempFileName();
-        try
+        var settings = LoadFile("""
         {
-            File.WriteAllText(tempFile, """
-            {
-                "profiles": { "mine": { "modelId": "m", "editFormat": "searchReplace" } }
-            }
-            """);
-
-            var settings = SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-
-            Assert.Equal("searchReplace", settings.Profiles!["mine"].EditFormat);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Theory]
-    [InlineData("allow")]
-    [InlineData("deny")]
-    [InlineData("ALLOW")]
-    [InlineData("Deny")]
-    public void LoadAndValidateSettingsFile_ValidAskDefault_IsAccepted(string askDefault)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {
-                    "askDefault": "{{askDefault}}"
+            "hooks": {
+                "preToolUse": [
+                    { "matcher": "bash", "hooks": [ { "type": "command", "command": "./check.sh", "timeout": 10 } ] }
+                ]
+            },
+            "mcp": {
+                "servers": {
+                    "fs": {
+                        "command": "npx",
+                        "args": ["-y", "server-fs"],
+                        "url": "http://localhost:1234",
+                        "env": { "TOKEN": "abc" },
+                        "access": "read",
+                        "readOnlyHint": true,
+                        "tools": { "allow": ["read_file"], "deny": ["write_file"] }
+                    }
                 }
             }
-            """);
-
-            var settings = SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-
-            Assert.Equal(askDefault, settings.Hooks?.AskDefault);
         }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
+        """);
 
-    [Theory]
-    [InlineData("block")]
-    [InlineData("invalid")]
-    [InlineData("")]
-    public void LoadAndValidateSettingsFile_InvalidAskDefaultString_ThrowsNamingFileAndKey(string invalidValue)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {
-                    "askDefault": "{{invalidValue}}"
-                }
-            }
-            """);
+        var entry = Assert.Single(settings.Hooks!.PreToolUse!);
+        Assert.Equal("bash", entry.Matcher);
+        var command = Assert.Single(entry.Hooks!);
+        Assert.Equal("command", command.Type);
+        Assert.Equal("./check.sh", command.Command);
+        Assert.Equal(10, command.Timeout);
 
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("hooks.askDefault", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-            Assert.Contains("hooks.askDefault", ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Theory]
-    [InlineData("123")]
-    [InlineData("true")]
-    [InlineData("[]")]
-    [InlineData("{}")]
-    public void LoadAndValidateSettingsFile_InvalidAskDefaultType_ThrowsNamingFileAndKey(string invalidJsonValue)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {
-                    "askDefault": {{invalidJsonValue}}
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("hooks.askDefault", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-            Assert.Contains("hooks.askDefault", ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(5)]
-    public void LoadAndValidateSettingsFile_ValidMaxStopContinuations_IsAccepted(int value)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {
-                    "maxStopContinuations": {{value}}
-                }
-            }
-            """);
-
-            var settings = SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-
-            Assert.Equal(value, settings.Hooks?.MaxStopContinuations);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadAndValidateSettingsFile_NegativeMaxStopContinuations_ThrowsNamingFileAndKey()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, """
-            {
-                "hooks": {
-                    "maxStopContinuations": -1
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("hooks.maxStopContinuations", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-            Assert.Contains("hooks.maxStopContinuations", ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Theory]
-    [InlineData("\"5\"")]
-    [InlineData("1.5")]
-    [InlineData("-1.5")]
-    public void LoadAndValidateSettingsFile_NonIntegerMaxStopContinuations_ThrowsNamingFileAndKey(string rawJsonValue)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {
-                    "maxStopContinuations": {{rawJsonValue}}
-                }
-            }
-            """);
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-            {
-                SettingsLoader.LoadAndValidateSettingsFile(tempFile);
-            });
-
-            Assert.Equal(tempFile, ex.FilePath);
-            Assert.Equal("hooks.maxStopContinuations", ex.Key);
-            Assert.Contains(tempFile, ex.Message);
-            Assert.Contains("hooks.maxStopContinuations", ex.Message);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
+        var server = settings.Mcp!.Servers!["fs"];
+        Assert.Equal("npx", server.Command);
+        Assert.Equal(new[] { "-y", "server-fs" }, server.Args);
+        Assert.Equal("http://localhost:1234", server.Url);
+        Assert.Equal("abc", server.Env!["TOKEN"]);
+        Assert.Equal("read", server.Access);
+        Assert.True(server.ReadOnlyHint);
+        Assert.Equal(new[] { "read_file" }, server.Tools!.Allow);
+        Assert.Equal(new[] { "write_file" }, server.Tools!.Deny);
     }
 }

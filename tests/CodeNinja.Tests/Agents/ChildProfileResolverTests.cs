@@ -3,14 +3,12 @@ using CodeNinja.Config;
 
 namespace CodeNinja.Tests.Agents;
 
+/// <summary>Sub-agent profile and effort precedence: call, then agent type, then route, then the parent.</summary>
 public sealed class ChildProfileResolverTests
 {
-    public static IEnumerable<object[]> PrecedenceCases()
-    {
-        for (int profile = 0; profile < 4; profile++)
-            for (int effort = 0; effort < 4; effort++)
-                yield return [profile, effort];
-    }
+    // Source indexes: 0 call, 1 type, 2 route, 3 parent. The last row is a route effort for a profile that does not run.
+    public static IEnumerable<object[]> PrecedenceCases() =>
+        [[0, 0], [1, 1], [2, 2], [3, 3], [1, 2]];
 
     [Theory]
     [MemberData(nameof(PrecedenceCases))]
@@ -39,8 +37,11 @@ public sealed class ChildProfileResolverTests
         Assert.NotSame(profileSource == 3 ? parent : configured, resolved.Profile);
     }
 
-    [Fact]
-    public void CallFixedModel_IgnoresRouteEffortComputedForAnotherProfile()
+    [Theory]
+    [InlineData("plain", "plain", "plain-model", null)]
+    [InlineData("REASONER", "reasoner", "reasoner-model", "medium")]
+    public void CallFixedModel_IgnoresRouteEffortComputedForAnotherProfile(string callModel, string profileName,
+        string modelId, string? effort)
     {
         var settings = new Settings(Profiles: new()
         {
@@ -48,38 +49,12 @@ public sealed class ChildProfileResolverTests
             ["reasoner"] = new(ModelId: "reasoner-model", ReasoningEffort: "medium")
         });
         var parent = new Profile(ModelId: "parent", ReasoningEffort: "runtime-default");
-        var resolved = ChildProfileResolver.Resolve(settings, "parent", parent, "plain", null, null,
+        var resolved = ChildProfileResolver.Resolve(settings, "parent", parent, callModel, null, null,
             new ChildRouteOpinion("reasoner", "high"));
-        Assert.Equal("plain", resolved.ProfileName);
-        Assert.Equal("plain-model", resolved.Profile.ModelId);
-        Assert.Null(resolved.Profile.ReasoningEffort);
+        Assert.Equal(profileName, resolved.ProfileName);
+        Assert.Equal(modelId, resolved.Profile.ModelId);
+        Assert.Equal(effort, resolved.Profile.ReasoningEffort);
         Assert.Equal("call", resolved.ProfileSource);
         Assert.Equal("profile", resolved.EffortSource);
-    }
-
-    [Fact]
-    public void CallFixedModel_SameNameAsRoute_StillIgnoresRouteEffort()
-    {
-        var settings = new Settings(Profiles: new()
-        {
-            ["reasoner"] = new(ModelId: "reasoner-model", ReasoningEffort: "medium")
-        });
-        var parent = new Profile(ModelId: "parent", ReasoningEffort: "runtime-default");
-        var resolved = ChildProfileResolver.Resolve(settings, "parent", parent, "REASONER", null, null,
-            new ChildRouteOpinion("reasoner", "high"));
-        Assert.Equal("reasoner", resolved.ProfileName);
-        Assert.Equal("medium", resolved.Profile.ReasoningEffort);
-        Assert.Equal("call", resolved.ProfileSource);
-        Assert.Equal("profile", resolved.EffortSource);
-    }
-
-    [Fact]
-    public async Task ProductionRouterHasNoOpinionAndNullEffortIsPreserved()
-    {
-        var route = await NoOpChildRouter.Instance.RouteAsync(new("task", null, "parent"), default);
-        Assert.Null(route.Model); Assert.Null(route.Effort);
-        var resolved = ChildProfileResolver.Resolve(new(), "parent", new(), null, null, null, route);
-        Assert.Null(resolved.Profile.ReasoningEffort);
-        Assert.Equal("parent", resolved.ProfileSource); Assert.Equal("profile", resolved.EffortSource);
     }
 }

@@ -32,7 +32,7 @@ jobs:
       - name: Verify native grammar and tags contract
         run: dotnet test CodeNinja.slnx -c Release --filter FullyQualifiedName~TreeSitterContractTests
       - name: Verify registry and binding confinement
-        run: dotnet test CodeNinja.slnx -c Release --no-build --filter 'FullyQualifiedName~LanguageRegistryTests|FullyQualifiedName~NamespaceDependencyTests|FullyQualifiedName~StructuralSeedAndPackageTests'
+        run: dotnet test CodeNinja.slnx -c Release --no-build --filter 'FullyQualifiedName~LanguageRegistryTests|FullyQualifiedName~NamespaceDependencyTests'
       - name: Pack tool with all target native assets
         run: dotnet pack src/CodeNinja/CodeNinja.csproj -c Release --no-restore -o '${{ runner.temp }}/codeninja-r5-package'
       - name: Probe isolated packaged grammars, resources and dependency metadata

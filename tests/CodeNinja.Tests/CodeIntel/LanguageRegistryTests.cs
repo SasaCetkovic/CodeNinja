@@ -6,53 +6,20 @@ using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Tests.CodeIntel;
 
+/// <summary>
+/// The native tree-sitter contract per runtime identifier (R5): data-only language registration, the shipped tags queries
+/// and their pinned provenance, query directives and predicates, and the contract stages of a broken query.
+/// </summary>
 public class LanguageRegistryTests
 {
-    [Theory]
-    [InlineData(".cs", "c-sharp")]
-    [InlineData(".go", "go")]
-    [InlineData(".py", "python")]
-    [InlineData(".rs", "rust")]
-    [InlineData(".ts", "typescript")]
-    [InlineData(".tsx", "tsx")]
-    [InlineData(".jsx", "javascript")]
-    [InlineData(".JS", "javascript")]
-    public void ExtensionsRouteThroughData(string extension, string grammar)
-    {
-        Assert.Equal(grammar, LanguageRegistry.Default.FindByExtension(extension)?.GrammarName);
-        Assert.Equal(grammar, LanguageRegistry.Default.FindByPath("sample" + extension)?.GrammarName);
-    }
-
-    [Fact]
-    public void UnknownExtensionsHaveNoRegistration()
-    {
-        Assert.Null(LanguageRegistry.Default.FindByExtension(".unknown"));
-        Assert.Null(LanguageRegistry.Default.FindByPath("README"));
-    }
-
     [Fact]
     public void SeventhLanguageNeedsOnlyEntryAndEmbeddedQuery()
     {
         var c = Fixture("C", "c", "c-tags.scm", ".c");
-        var registry = new LanguageRegistry(LanguageRegistry.Default.Definitions.Append(c));
-        var result = new CodeParser().Parse(registry.FindByPath("sample.c")!, "int helper() { return 1; } int main() { return helper(); }");
+        var result = new CodeParser().Parse(c, "int helper() { return 1; } int main() { return helper(); }");
         Assert.False(result.HasSyntaxErrors);
         Assert.Contains(result.Captures, c => c.Name == "helper" && c.CaptureName == "definition.function");
         Assert.Contains(result.Captures, c => c.Name == "helper" && c.CaptureName == "reference.call");
-    }
-
-    [Fact]
-    public void DuplicateExtensionsFailClearly()
-    {
-        var language = LanguageRegistry.Default.FindByExtension(".py")!;
-        Assert.Contains("more than one", Assert.Throws<ArgumentException>(() => new LanguageRegistry([language, language])).Message);
-    }
-
-    [Fact]
-    public void NullLanguageElementFailsDirectly()
-    {
-        var error = Assert.Throws<ArgumentNullException>(() => new LanguageRegistry([null!]));
-        Assert.Equal("definition", error.ParamName);
     }
 
     [Theory]
@@ -61,7 +28,7 @@ public class LanguageRegistryTests
     public void TypeScriptConstructorsHaveOneIdenticalReferenceAndKeepDifferentCaptureKinds(string extension)
     {
         const string source = "class Widget {} const value = new Widget();";
-        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByExtension(extension)!, source);
+        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample" + extension)!, source);
         Assert.False(result.HasSyntaxErrors);
         Assert.Single(result.Captures, c => c.Name == "Widget" && c.CaptureName == "reference.class");
         Assert.Single(result.Captures, c => c.Name == "Widget" && c.CaptureName == "definition.class");
@@ -75,7 +42,7 @@ public class LanguageRegistryTests
     public void MemberCallPairsSiblingNameWithArgumentsCapture(string extension)
     {
         const string source = "service.run(value);";
-        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByExtension(extension)!, source);
+        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample" + extension)!, source);
         Assert.False(result.HasSyntaxErrors);
         var capture = Assert.Single(result.Captures, c => c.CaptureName == "reference.call");
         Assert.Equal("run", capture.Name);
@@ -92,7 +59,7 @@ public class LanguageRegistryTests
     {
         var result = new CodeParser().Parse(Fixture("Python directives", "python", "directives.scm"), "def helper():\n    pass\n");
         Assert.Contains(result.Captures, c => c.Name == "helper" && c.CaptureName == "definition.function");
-        var js = new CodeParser().Parse(LanguageRegistry.Default.FindByExtension(".js")!,
+        var js = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.js")!,
             "class Widget { constructor() {} run() {} } require('x'); helper();");
         Assert.DoesNotContain(js.Captures, c => c.CaptureName == "definition.method" && c.Name == "constructor");
         Assert.DoesNotContain(js.Captures, c => c.CaptureName == "reference.call" && c.Name == "require");
@@ -102,7 +69,7 @@ public class LanguageRegistryTests
     [Fact]
     public void MalformedSourceReportsSyntaxErrorsWithoutContractFault()
     {
-        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByExtension(".py")!, "def broken(:\n");
+        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.py")!, "def broken(:\n");
         Assert.True(result.HasSyntaxErrors);
     }
 
@@ -121,7 +88,7 @@ public class LanguageRegistryTests
     public void MatchesKeepNamesPairedAndLocationsUseUtf16Units()
     {
         const string source = "# 😀\r\ndef outer():\r\n    def inner():\r\n        pass\r\n    inner()\r\nouter()\r\n";
-        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByExtension(".py")!, source);
+        var result = new CodeParser().Parse(LanguageRegistry.Default.FindByPath("sample.py")!, source);
         var inner = Assert.Single(result.Captures, c => c.Name == "inner" && c.CaptureName == "definition.function");
         Assert.Equal(source.IndexOf("inner", StringComparison.Ordinal), inner.NameRange.Start.Offset);
         Assert.Equal(2, inner.NameRange.Start.Line);
@@ -189,8 +156,8 @@ public class LanguageRegistryTests
         Assert.Equal(expected["javascript"], jsComponent.GetProperty("grammarCommit").GetString());
         Assert.Equal(js, ts[..js.Length]);
         Assert.Equal((byte)'\n', ts[js.Length]);
-        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByExtension(".ts")!.LoadTagsQuery()));
-        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByExtension(".tsx")!.LoadTagsQuery()));
+        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.ts")!.LoadTagsQuery()));
+        Assert.Equal(ts, Encoding.UTF8.GetBytes(LanguageRegistry.Default.FindByPath("sample.tsx")!.LoadTagsQuery()));
     }
 
     private static LanguageDefinition Fixture(string name, string grammar, string resource, string extension = ".fixture") =>

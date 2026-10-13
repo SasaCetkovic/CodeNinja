@@ -30,7 +30,7 @@ public sealed record CliRequest(
 
 public static partial class CommandLineBuilder
 {
-    internal const string RedactedPlaceholder = "[redacted]";
+    private const string RedactedPlaceholder = "[redacted]";
 
     private static readonly string[] SecretKeyFragments =
         ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
@@ -274,7 +274,7 @@ public static partial class CommandLineBuilder
     ///     process-termination handler on, with the default timeout) for <c>login</c>, <c>logout</c> and their subcommands;
     ///     for every other command the same with <see cref="InvocationConfiguration.ProcessTerminationTimeout" /> null.
     /// </summary>
-    internal static InvocationConfiguration InvocationConfigurationFor(ParseResult parseResult)
+    private static InvocationConfiguration InvocationConfigurationFor(ParseResult parseResult)
     {
         return UsesTerminationHandler(parseResult)
             ? new InvocationConfiguration()
@@ -291,7 +291,7 @@ public static partial class CommandLineBuilder
         return false;
     }
 
-    public static void PrintProfiles(Settings settings)
+    private static void PrintProfiles(Settings settings)
     {
         Console.WriteLine("Available model profiles:");
         if (settings.Profiles == null || settings.Profiles.Count == 0)
@@ -366,7 +366,7 @@ public static partial class CommandLineBuilder
     ///     Whether a profile value stored under <paramref name="key" /> may hold a secret: <c>header:*</c> keys become HTTP
     ///     headers, and any key naming a key, secret, token, password, auth, credential, cookie or signature is treated as one.
     /// </summary>
-    internal static bool IsSecretKey(string key)
+    private static bool IsSecretKey(string key)
     {
         return key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
                || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
@@ -377,7 +377,7 @@ public static partial class CommandLineBuilder
     ///     nothing before or after it, not even a line ending, is shown unchanged (it names a variable and holds no
     ///     secret), anything else prints <see cref="RedactedPlaceholder" />.
     /// </summary>
-    internal static string RedactSecret(string? value)
+    private static string RedactSecret(string? value)
     {
         if (value == null) return string.Empty;
 
@@ -391,7 +391,7 @@ public static partial class CommandLineBuilder
     ///     Renders a profile value for listing, redacting it when <paramref name="key" /> is secret-bearing. JSON objects,
     ///     arrays and dictionaries are rendered recursively, applying the same rule to each property.
     /// </summary>
-    internal static string FormatProfileValue(string key, object? value)
+    private static string FormatProfileValue(string key, object? value)
     {
         if (IsSecretKey(key))
             return value switch

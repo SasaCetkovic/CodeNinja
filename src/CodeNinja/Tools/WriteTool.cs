@@ -38,7 +38,7 @@ public static class WriteTool
     ///     Writes the file. A cancellation before the write leaves everything as it was, missing parent folders included;
     ///     once the write starts it is never cut short by cancellation.
     /// </summary>
-    public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 

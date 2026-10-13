@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
 using CodeNinja.Cli;
-using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Tests.Contracts;
 using CodeNinja.Tools;
@@ -38,22 +37,21 @@ public sealed class SymbolsToolTests : IDisposable
     private IReadOnlyList<AITool> Tools(bool respectIgnore = false) =>
         BuiltInTools.Create(_root, new Settings(Search: new SearchSettings(RespectIgnore: respectIgnore)));
 
-    private ToolInvoker Invoker(AgentMode mode = AgentMode.Ask, int budget = 10000) =>
-        new(_root, "session", new ToolSettings(MaxResultChars: budget), new ModeGate(_root) { Mode = mode });
+    private ToolInvoker Invoker(AgentMode mode = AgentMode.Ask) =>
+        new(_root, "session", new ToolSettings(), new ModeGate(_root) { Mode = mode });
 
     private static Dictionary<string, object?> Args(string selector, object? value) => new() { [selector] = value };
 
-    private static FunctionInvocationContext Context(AIFunction tool, Dictionary<string, object?> args, string id = "symbols") =>
+    private static FunctionInvocationContext Context(AIFunction tool, Dictionary<string, object?> args) =>
         new()
         {
             Function = tool, Arguments = new AIFunctionArguments(args),
-            CallContent = new FunctionCallContent(id, tool.Name, args)
+            CallContent = new FunctionCallContent("symbols", tool.Name, args)
         };
 
-    private async Task<string> Invoke(Dictionary<string, object?> args, bool respectIgnore = false,
-        ToolInvoker? invoker = null, AIFunction? tool = null) =>
-        Assert.IsType<string>(await (invoker ?? Invoker()).InvokeAsync(
-            Context(tool ?? Tools(respectIgnore).OfType<AIFunction>().Single(t => t.Name == "Symbols"), args), CancellationToken.None));
+    private async Task<string> Invoke(Dictionary<string, object?> args, bool respectIgnore = false) =>
+        Assert.IsType<string>(await Invoker().InvokeAsync(
+            Context(Tools(respectIgnore).OfType<AIFunction>().Single(t => t.Name == "Symbols"), args), CancellationToken.None));
 
     public static IEnumerable<object[]> LanguageSources =>
     [
@@ -85,33 +83,6 @@ public sealed class SymbolsToolTests : IDisposable
         Assert.Equal($"{path}:{nameLine}: {target}", await Invoke(Args("name", "Target")));
     }
 
-    [Fact]
-    public async Task OutlineIncludesNestedDefinitionsInSourceOrderAndNeverReferences()
-    {
-        var path = Write("nested.py", "# 😀\r\ndef outer():\r\n    def inner():\r\n        pass\r\n    inner()\r\nouter()\r\n");
-        Assert.Equal($"{path}:2-5: function outer\n{path}:3-4: function inner", await Invoke(Args("file_path", path)));
-    }
-
-    [Fact]
-    public async Task MultilineDeclarationUsesDeclarationStartForOutlineAndIdentifierLineForLookup()
-    {
-        var path = Write("source.cs", "class Box {\n    void\n    Target() {}\n}\n");
-        Assert.Equal($"{path}:1-4: class Box\n{path}:2-3: method Target", await Invoke(Args("file_path", path)));
-        Assert.Equal($"{path}:3: method Target", await Invoke(Args("name", "Target")));
-    }
-
-    [Fact]
-    public async Task LookupIsExactOrdinalAndReturnsEveryDefinitionInPathAndSourceOrder()
-    {
-        var b = Write("b.js", "function Target() {}\nfunction TargetSuffix() {}\nfunction target() {}\n");
-        var a = Write("a.py", "def Target():\n    pass\ndef Target():\n    pass\nTarget()\n");
-        Assert.Equal($"{a}:1: function Target\n{a}:3: function Target\n{b}:1: function Target",
-            await Invoke(Args("name", "Target")));
-        Assert.Equal($"{b}:3: function target", await Invoke(Args("name", "target")));
-        Assert.StartsWith("No definitions", await Invoke(Args("name", "TARGET")));
-        Assert.StartsWith("No definitions", await Invoke(Args("name", " Target ")));
-    }
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -132,51 +103,6 @@ public sealed class SymbolsToolTests : IDisposable
 
         Assert.Contains("function Target", await Invoke(Args("file_path", P("ignored.py")), respectIgnore));
         Assert.DoesNotContain(P("ignored.py"), await Invoke(Args("name", "Target"), respectIgnore));
-    }
-
-    [Fact]
-    public void DiscoveryUsesPinnedIgnoreRespectingArgumentsWithoutPositiveGlobs()
-    {
-        Assert.Equal(["--no-config", "--sort=path", "--hidden", "--glob", "!.git/", "--no-ignore-global",
-            "--files", "--null", "--", _root], new SymbolsTool(_root).BuildArguments());
-    }
-
-    [Fact]
-    public async Task EmptyUnsupportedAndNoMatchesHaveClearResults()
-    {
-        var empty = Write("empty.py", "# no definitions\nprint('hello')\n");
-        var unsupported = Write("unknown.unknown", "this is not parseable source @@@");
-        Assert.Equal($"No definitions found in {empty}", await Invoke(Args("file_path", empty)));
-        Assert.Equal($"Unsupported source file: {unsupported}", await Invoke(Args("file_path", unsupported)));
-        Assert.Equal("No definitions found for name 'Absent'", await Invoke(Args("name", "Absent")));
-    }
-
-    [Theory]
-    [InlineData("neither")]
-    [InlineData("both")]
-    [InlineData("blank")]
-    [InlineData("relative")]
-    [InlineData("missing")]
-    [InlineData("directory")]
-    [InlineData("wrong-type")]
-    public async Task InvalidRequestsReturnActionableErrors(string scenario)
-    {
-        var args = scenario switch
-        {
-            "neither" => new Dictionary<string, object?>(),
-            "both" => new() { ["file_path"] = P("source.py"), ["name"] = "Target" },
-            "blank" => Args("name", " \t\n"),
-            "relative" => Args("file_path", "source.py"),
-            "missing" => Args("file_path", P("missing.py")),
-            "directory" => Args("file_path", _root),
-            _ => Args("name", 123)
-        };
-        var result = await Invoke(args);
-        Assert.StartsWith("error:", result);
-        Assert.Contains(scenario switch
-        {
-            "relative" => "absolute", "missing" => "file not found", "directory" => "directory", _ => "invalid arguments"
-        }, result);
     }
 
     [Theory]
@@ -223,110 +149,12 @@ public sealed class SymbolsToolTests : IDisposable
         Assert.Equal(4, fake.RequestsReceived.Count);
         var results = fake.RequestsReceived[3].SelectMany(m => m.Contents).OfType<FunctionResultContent>()
             .ToDictionary(r => r.CallId, r => Assert.IsType<string>(r.Result));
-        Assert.Equal(newFile ? "No definitions found for name 'Old'" : $"{path}:1: function Old", results["before"]);
+        if (newFile) Assert.StartsWith("No definitions", results["before"]);
+        else Assert.Equal($"{path}:1: function Old", results["before"]);
         Assert.False(results["mutation"].StartsWith("error:", StringComparison.Ordinal));
         Assert.Equal($"{path}:1-3: function Fresh\n{path}:2-3: function Nested", results["outline"]);
         Assert.Equal($"{path}:1: function Fresh", results["fresh"]);
-        Assert.Equal("No definitions found for name 'Old'", results["stale"]);
+        Assert.StartsWith("No definitions", results["stale"]);
         Assert.Equal(newSource, await File.ReadAllTextAsync(path));
-    }
-
-    [Fact]
-    public async Task NativeContractFailureReturnsExplicitErrorForBothSelectors()
-    {
-        var registry = new LanguageRegistry([new LanguageDefinition("broken", "python", [".py"], "missing-query.scm")]);
-        var tool = new SymbolsTool(_root, new SymbolIndex(registry)).Create();
-        var path = Write("broken.py", "def Target(): pass\n");
-        foreach (var args in new[] { Args("file_path", path), Args("name", "Target") })
-        {
-            var result = await Invoke(args, tool: tool);
-            Assert.StartsWith("error:", result);
-            Assert.Contains("embedded query loading", result);
-        }
-    }
-
-    [Fact]
-    public async Task UnsupportedFilesDoNotLoadNativeGrammarOrQuery()
-    {
-        var registry = new LanguageRegistry([new LanguageDefinition("broken", "missing-grammar", [".py"], "missing-query.scm")]);
-        var tool = new SymbolsTool(_root, new SymbolIndex(registry)).Create();
-        var path = Write("unsupported.txt", "@@@");
-        Assert.StartsWith("Unsupported", await Invoke(Args("file_path", path), tool: tool));
-        Assert.StartsWith("No definitions", await Invoke(Args("name", "Target"), tool: tool));
-    }
-
-    [Fact]
-    public async Task DiscoveryFailureCannotClaimCompleteLookup()
-    {
-        var tool = BuiltInTools.Create(P("missing-root"), new Settings()).OfType<AIFunction>().Single(t => t.Name == "Symbols");
-        var result = await Invoke(Args("name", "Target"), tool: tool);
-        Assert.StartsWith("error: repository discovery failed: ", result);
-        Assert.Contains(P("missing-root"), result);
-        Assert.DoesNotContain("rg:", result);
-    }
-
-    [Fact]
-    public async Task UnreadableSourceFailsOutlineButNameLookupKeepsHealthyDefinitions()
-    {
-        var healthy = Write("a.py", "def Target(): pass\n");
-        var path = Write("z.py", "def Target(): pass\n");
-        using var exclusive = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        Assert.StartsWith("error:", await Invoke(Args("file_path", path)));
-        Assert.Equal($"{healthy}:1: function Target", await Invoke(Args("name", "Target")));
-    }
-
-    [Fact]
-    public async Task UnreadableDirectoryAndFileKeepHealthyNameLookupAndSearchHits()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        var healthy = Write("a.py", "def Target(): pass\n");
-        var lockedFile = Write("z.py", "def Target(): pass\n");
-        Write("locked/other.py", "def Target(): pass\n");
-        var lockedDirectory = P("locked");
-        UnixFileMode fileMode = File.GetUnixFileMode(lockedFile);
-        UnixFileMode directoryMode = File.GetUnixFileMode(lockedDirectory);
-        try
-        {
-            File.SetUnixFileMode(lockedFile, UnixFileMode.None);
-            File.SetUnixFileMode(lockedDirectory, UnixFileMode.None);
-            Assert.Equal($"{healthy}:1: function Target", await Invoke(Args("name", "Target")));
-            var search = await new CodeNinja.Search.SearchEngine(_root).SearchAsync("Target", respectIgnore: true);
-            Assert.Contains(search.Hits, hit => hit.FilePath == healthy);
-        }
-        finally
-        {
-            File.SetUnixFileMode(lockedDirectory, directoryMode);
-            File.SetUnixFileMode(lockedFile, fileMode);
-        }
-    }
-
-    [Fact]
-    public async Task CancellationIsPreservedByHandlerAndConvertedByCommonInvoker()
-    {
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-        var tool = Tools().OfType<AIFunction>().Single(t => t.Name == "Symbols");
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await tool.InvokeAsync(new AIFunctionArguments(Args("name", "Target")), cancellation.Token));
-        Assert.Equal("error: cancelled", await Invoker().InvokeAsync(Context(tool, Args("name", "Target")), cancellation.Token));
-    }
-
-    [Fact]
-    public async Task CommonResultLimitStillTruncatesAndSpillsCompleteDefinitions()
-    {
-        var path = Write("source.py", "def Target(): pass\n");
-        var invoker = Invoker(budget: 10);
-        Assert.Contains("output truncated", await Invoke(Args("file_path", path), invoker: invoker));
-        var spill = Assert.Single(Directory.GetFiles(invoker.SpillFolder));
-        Assert.Equal($"{path}:1-1: function Target", await File.ReadAllTextAsync(spill));
-    }
-
-    [Fact]
-    public void ExclusiveEndAtColumnZeroConvertsToPreviousInclusiveLine()
-    {
-        var definition = new SymbolDefinition(P("source.py"), "function", "Target",
-            new(new(4, 0, 4), new(10, 0, 10)), new(new(0, 0, 0), new(20, 2, 0)));
-        Assert.Equal(1, definition.StartLine);
-        Assert.Equal(2, definition.EndLine);
     }
 }

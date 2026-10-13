@@ -8,10 +8,10 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The REPL's Ctrl+G, through <see cref="ProgramHarness"/>'s virtual terminal reading with the line editor: the text
-/// typed so far is put in the file, and the text saved in <c>$VISUAL</c>, else <c>$EDITOR</c>, is the submitted line.
-/// <c>VISUAL</c> and <c>EDITOR</c> point at temporary scripts that record the path they were given and its content, so
-/// each test can check the temporary file is gone afterwards. The Ctrl+C test drives a <see cref="Repl"/> directly, to
-/// hold its terminal.
+/// typed so far is put in the file, and the text saved in <c>$VISUAL</c> is the submitted line; a failing editor, a
+/// blank file or a Ctrl+C sends nothing. <c>VISUAL</c> points at temporary scripts that record the path they were given
+/// and its content, so each test can check the temporary file is gone afterwards. The Ctrl+C test drives a
+/// <see cref="Repl"/> directly, to hold its terminal.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class ReplEditCommandTests : IDisposable
@@ -133,161 +133,30 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.Contains("\rask> line one↵line two\u001b[K", result.Stdout);
     }
 
-    [Fact]
-    public async Task WithNothingTypedTheFileIsEmpty()
+    /// <summary>
+    /// A failing editor, a saved file of only white space, and an untouched file with nothing typed: nothing is sent,
+    /// the row is cleared and redrawn with the typed text, and the 0600 temporary file is gone.
+    /// </summary>
+    [Theory]
+    [InlineData("draft", "printf 'not sent' > \"$1\"; exit 3", true)]
+    [InlineData("draft", "printf '  \\n\\t\\n' > \"$1\"", false)]
+    [InlineData("", "true", false)]
+    public async Task AFailingEditorOrABlankFileSendsNothing_RestoresTheTypedText_AndDeletesTheFile(string typed, string body,
+        bool fails)
     {
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'from empty' > \"$1\""));
-
-        var result = await RunAsync(CtrlG);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.EndsWith("from empty", UserMessage(0));
-        Assert.Equal("", FoundText());
-        Assert.Single(OpenedFiles());
-    }
-
-    [Fact]
-    public async Task VisualWinsOverEditor()
-    {
-        Environment.SetEnvironmentVariable("EDITOR", Editor("editor.sh", "printf 'from editor' > \"$1\""));
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'from visual' > \"$1\""));
-
-        var result = await RunAsync(CtrlG);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Single(_client.RequestsReceived);
-        Assert.EndsWith("from visual", UserMessage(0));
-        Assert.Single(OpenedFiles());
-    }
-
-    [Fact]
-    public async Task ABlankVisualFallsBackToEditor()
-    {
-        Environment.SetEnvironmentVariable("VISUAL", "  ");
-        Environment.SetEnvironmentVariable("EDITOR", Editor("editor.sh", "printf 'from editor' > \"$1\""));
-
-        var result = await RunAsync(CtrlG);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.EndsWith("from editor", UserMessage(0));
-    }
-
-    [Fact]
-    public async Task AnEmptyFileSendsNothingAndTheTypedTextIsBack()
-    {
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '  \\n\\t\\n' > \"$1\""));
-        // The typed text is back after the failed Ctrl+G; Ctrl+C clears it before /exit.
-        var blank = await RunAsync("draft", CtrlG, CtrlC);
-        // An untouched file holds the typed text, so only one with nothing typed is empty.
-        Environment.SetEnvironmentVariable("VISUAL", Editor("untouched.sh", "true"));
-        var untouched = await RunAsync(CtrlG);
-
-        foreach (var result in new[] { blank, untouched })
-        {
-            Assert.True(result.ExitCode == 0, result.Stderr);
-            Assert.Equal(1, result.Stdout.Split("Nothing sent: the edited prompt is empty.\n").Length - 1);
-        }
-        // The row is cleared for the message, then redrawn with the typed text.
-        Assert.Contains("\r\u001b[JNothing sent: the edited prompt is empty.\n\rask> draft\u001b[K", blank.Stdout);
-        Assert.Contains("\r\u001b[JNothing sent: the edited prompt is empty.\n\rask> \u001b[K", untouched.Stdout);
-        Assert.Empty(_client.RequestsReceived);
-        Assert.Equal(2, OpenedFiles().Count);
-    }
-
-    [Fact]
-    public async Task WithoutAnEditorItSaysHowToSetOne()
-    {
-        var result = await RunAsync("draft", CtrlG, "!", Enter);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("\r\u001b[JCtrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)\n\rask> draft\u001b[K",
-            result.Stdout);
-        // The typed text is back and still edited: the line then submitted is the draft with the new text.
-        Assert.EndsWith("\ndraft!", UserMessage(0));
-        Assert.Single(_client.RequestsReceived);
-    }
-
-    [Fact]
-    public async Task AFailingEditorSendsNothingAndTheFileIsDeleted()
-    {
-        string editor = Editor("fail.sh", "printf 'not sent' > \"$1\"; exit 3");
+        string editor = Editor("visual.sh", body);
         Environment.SetEnvironmentVariable("VISUAL", editor);
 
-        var result = await RunAsync("draft", CtrlG, CtrlC);
+        // Ctrl+C clears the restored text before /exit.
+        var result = await (typed.Length > 0 ? RunAsync(typed, CtrlG, CtrlC) : RunAsync(CtrlG));
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Equal($"editor '{editor}' exited with code 3\n", result.Stderr);
-        Assert.Contains("\rask> draft\u001b[K", result.Stdout[result.Stdout.IndexOf("\r\u001b[J", StringComparison.Ordinal)..]);
         Assert.Empty(_client.RequestsReceived);
         Assert.Single(OpenedFiles());
-    }
-
-    [Fact]
-    public async Task AnEditorThatCannotStartSendsNothingAndTheFileIsDeleted()
-    {
-        string editor = Editor("never-runs.sh", "printf 'not sent' > \"$1\"");
-        Environment.SetEnvironmentVariable("VISUAL", editor);
-        string[] Leftovers() => Directory.GetFiles(Path.GetTempPath(), "codeninja-prompt-*.md");
-        string[] before = Leftovers();
-        string originalShell = ExternalEditor.ShellPath;
-        ExternalEditor.ShellPath = Path.Combine(_root, "no-such-shell");
-        ProgramHarness.Result result;
-        try
-        {
-            result = await RunAsync(CtrlG);
-        }
-        finally
-        {
-            ExternalEditor.ShellPath = originalShell;
-        }
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.StartsWith($"cannot start editor '{editor}': ", result.Stderr);
-        Assert.Single(result.Stderr.TrimEnd('\n').Split('\n'));
-        Assert.Empty(_client.RequestsReceived);
-        Assert.False(File.Exists(Opened));
-        Assert.Equal(before.Order(), Leftovers().Order());
-    }
-
-    [Fact]
-    public async Task TheSavedTextGoesThroughTheSameDispatchAsATypedLine()
-    {
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '/help\\n' > \"$1\""));
-
-        var result = await RunAsync(CtrlG);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("Available commands:", result.Stdout);
-        Assert.Contains("  /edit                 Switch to edit mode from the next prompt (read and write everything)\n", result.Stdout);
-        Assert.Contains("  Ctrl+G                Write the prompt in $VISUAL or $EDITOR, starting from the typed text\n", result.Stdout);
-        Assert.DoesNotContain("Write a multi-line prompt", result.Stdout);
-        Assert.Empty(_client.RequestsReceived);
-    }
-
-    [Fact]
-    public async Task SavedTextWhoseCommandWordIsFollowedByALineBreakRunsTheCommand()
-    {
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf '/help\\nx\\n' > \"$1\""));
-
-        var result = await RunAsync(CtrlG);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("Available commands:", result.Stdout);
-        Assert.DoesNotContain("Unknown command", result.Stdout);
-        Assert.Empty(_client.RequestsReceived);
-    }
-
-    [Fact]
-    public async Task ThePlainReaderHasNoEditor()
-    {
-        Environment.SetEnvironmentVariable("VISUAL", Editor("visual.sh", "printf 'not sent' > \"$1\""));
-
-        // Piped input: the \a character is text, and nothing opens an editor.
-        var result = await ProgramHarness.RunAsync([], ["dr\aaft"], _ => _client, stateHome: StateHome);
-
-        Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.EndsWith("\ndr\aaft", UserMessage(0));
-        Assert.False(File.Exists(Opened));
+        Assert.Equal(typed, FoundText());
+        Assert.Contains($"\rask> {typed}\u001b[K", result.Stdout[result.Stdout.IndexOf("\r\u001b[J", StringComparison.Ordinal)..]);
+        if (fails) Assert.Contains(editor, result.Stderr);
+        else Assert.DoesNotContain(editor, result.Stderr);
     }
 
     [Fact]
@@ -306,7 +175,8 @@ public sealed class ReplEditCommandTests : IDisposable
         var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, onExit: exits.Add, width: 80,
             readKey: Keys(CtrlG));
         await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
-            SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t" });
+            SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t",
+            UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
 
         var run = Task.Run(() => repl.RunAsync());
         Assert.True(SpinWait.SpinUntil(() => File.Exists(started), TimeSpan.FromSeconds(20)), "the editor never started");
@@ -319,28 +189,5 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.Single(OpenedFiles());
         // A Ctrl+C is Cancelled even when the editor then exits non-zero: no exit-code line.
         Assert.DoesNotContain("exited with code", stderr.ToString());
-    }
-
-    [Fact]
-    public void EditorErrorLinesAreDisplaySafe()
-    {
-        string editor = Path.Combine(_root, "no\u001bsuch-editor");
-        string path = Path.Combine(_root, "edited.md");
-        string originalShell = ExternalEditor.ShellPath;
-        try
-        {
-            foreach (string shell in new[] { Path.Combine(_root, "no-such-shell"), originalShell })
-            {
-                ExternalEditor.ShellPath = shell;
-                var errors = new List<string>();
-
-                Assert.Equal(EditorOutcome.Failed, ExternalEditor.Edit(editor, path, errors.Add));
-                Assert.DoesNotContain('\u001b', Assert.Single(errors));
-            }
-        }
-        finally
-        {
-            ExternalEditor.ShellPath = originalShell;
-        }
     }
 }

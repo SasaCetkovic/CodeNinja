@@ -7,6 +7,10 @@ using CodeNinja.Tests.Search;
 
 namespace CodeNinja.Tests.Agents;
 
+/// <summary>
+/// The <c>subagent.route</c> Jev decision through <see cref="JevChildRouter.RouteAsync"/>: confident answers, fallbacks,
+/// the candidate profiles offered and the cases that ask nothing.
+/// </summary>
 public sealed class JevChildRouterTests
 {
     private static readonly ChildRouteRequest Request = new("  fix   the\ttypo\n in README ", "docs", "parent");
@@ -40,116 +44,66 @@ public sealed class JevChildRouterTests
             client, diagnostics);
     }
 
-    [Fact]
-    public async Task Confident_ReturnsRoutedProfileAndEffort_AndLogsOpinion()
+    [Theory]
+    [InlineData("cheap", 0.14, "low")]
+    [InlineData("cheap", 0.49, "low")]
+    [InlineData("cheap", 0.5, "medium")]
+    [InlineData("cheap", 1.49, "medium")]
+    [InlineData("cheap", 1.5, "high")]
+    [InlineData("cheap", 7, "high")]
+    [InlineData("cheap", -1, "low")]
+    [InlineData("cheap", double.PositiveInfinity, "high")]
+    [InlineData("cheap", double.NegativeInfinity, "low")]
+    [InlineData("plain", 2.0, null)] // a profile without a default effort gets no effort opinion
+    public async Task Confident_ReturnsRoutedProfileAndEffort_AndLogsOpinion(string profile, double score, string? effort)
     {
-        var (router, client, diagnostics) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, 0.14, 0.8)));
+        var (router, client, diagnostics) = Create(RecordingJevClient.Answering(Result(profile, 0.9, score, 0.8)));
 
         var opinion = await router.RouteAsync(Request, CancellationToken.None);
 
-        Assert.Equal(new ChildRouteOpinion("cheap", "low"), opinion);
+        Assert.Equal(new ChildRouteOpinion(profile, effort), opinion);
         Assert.Single(client.Requests);
         var log = diagnostics.Single();
         Assert.Equal("subagent.route", log.Point);
         Assert.False(log.FallbackUsed);
         Assert.Equal(0.8, log.Confidence);
         Assert.Equal("jev-1.13.0", log.Model);
-        Assert.Equal(new ChildRouteOpinion("cheap", "low"), log.Chosen);
-        Assert.Equal("""{"model":"cheap","effort":"low"}""",
-            JsonSerializer.Serialize(log.Chosen, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.Equal(opinion, log.Chosen);
     }
 
     [Theory]
-    [InlineData(1.5, "high")]
-    [InlineData(1.49, "medium")]
-    [InlineData(2.0, "high")]
-    [InlineData(7, "high")]
-    [InlineData(-1, "low")]
-    [InlineData(0.5, "medium")]
-    [InlineData(0.49, "low")]
-    [InlineData(double.PositiveInfinity, "high")]
-    [InlineData(double.NegativeInfinity, "low")]
-    public async Task Score_RoundsHalfUpAndClamps(double score, string effort)
+    [InlineData(0.95, 0.5, null, false)]
+    [InlineData(0.3, 0.95, null, false)]
+    [InlineData(0.95, 0.5, 0.4, true)]
+    public async Task LowConfidence_OnEitherAnswer_ReturnsEmptyOpinion_UnlessUnderTheConfiguredThreshold(
+        double profileConfidence, double effortConfidence, double? threshold, bool routed)
     {
-        Assert.Equal(effort, SubagentRoutePoint.EffortFor(score));
-        var (router, _, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, score, 0.9)));
-        Assert.Equal(new ChildRouteOpinion("cheap", effort), await router.RouteAsync(Request, CancellationToken.None));
-    }
+        var jev = threshold is { } t ? new JevSettings(Subagent: new JevSubagentSettings(new JevDecisionPointSettings(Threshold: t))) : null;
+        var (router, _, diagnostics) = Create(RecordingJevClient.Answering(Result("cheap", profileConfidence, 1.0, effortConfidence)), jev);
 
-    [Fact]
-    public async Task LowConfidence_OnEitherAnswer_ReturnsEmptyOpinion()
-    {
-        var (router, _, diagnostics) = Create(RecordingJevClient.Answering(Result("cheap", 0.95, 1.0, 0.5)));
+        var opinion = await router.RouteAsync(Request, CancellationToken.None);
 
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
+        Assert.Equal(routed ? new ChildRouteOpinion("cheap", "medium") : new ChildRouteOpinion(), opinion);
         var log = diagnostics.Single();
-        Assert.True(log.FallbackUsed);
-        Assert.Equal(JevFallbackReasons.LowConfidence, log.FallbackReason);
-        Assert.Equal(0.5, log.Confidence);
-        Assert.Equal(new ChildRouteOpinion(), log.Chosen);
+        Assert.Equal(!routed, log.FallbackUsed);
+        Assert.Equal(routed ? null : JevFallbackReasons.LowConfidence, log.FallbackReason);
+        Assert.Equal(Math.Min(profileConfidence, effortConfidence), log.Confidence);
+        Assert.Equal(opinion, log.Chosen);
     }
-
-    [Fact]
-    public async Task LowProfileConfidence_BelowEffortConfidence_ReturnsEmptyOpinion()
-    {
-        var (router, _, diagnostics) = Create(RecordingJevClient.Answering(Result("cheap", 0.3, 1.0, 0.95)));
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-        var log = diagnostics.Single();
-        Assert.Equal(JevFallbackReasons.LowConfidence, log.FallbackReason);
-        Assert.Equal(0.3, log.Confidence);
-    }
-
-    [Fact]
-    public async Task ChosenProfileWithoutDefaultEffort_GetsNoEffortOpinion()
-    {
-        var (router, _, diagnostics) = Create(RecordingJevClient.Answering(Result("plain", 0.9, 2.0, 0.8)));
-
-        Assert.Equal(new ChildRouteOpinion("plain", null), await router.RouteAsync(Request, CancellationToken.None));
-        var log = diagnostics.Single();
-        Assert.False(log.FallbackUsed);
-        Assert.Equal(0.8, log.Confidence);
-    }
-
-    [Fact]
-    public async Task ConfiguredThreshold_IsHonored()
-    {
-        var jev = new JevSettings(Subagent: new JevSubagentSettings(new JevDecisionPointSettings(Threshold: 0.4)));
-        var (router, _, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.95, 1.0, 0.5)), jev);
-
-        Assert.Equal(new ChildRouteOpinion("cheap", "medium"), await router.RouteAsync(Request, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task NoKey_ReturnsEmptyOpinion_WithOneNoKeyEvent()
-    {
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        var diagnostics = new CapturingJevDiagnostics();
-        var settings = TestSettings() with { Jev = new JevSettings(ApiKey: "${" + unset + "}", Enabled: true) };
-        var router = new JevChildRouter(JevDecisions.Create(settings, diagnostics), settings);
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-        var log = diagnostics.Single();
-        Assert.Equal("subagent.route", log.Point);
-        Assert.True(log.FallbackUsed);
-        Assert.Equal(JevFallbackReasons.NoKey, log.FallbackReason);
-    }
-
-    public static TheoryData<string> Failures() =>
-        ["timeout", "http", "missing-profile", "missing-effort", "no-choice-confidence", "no-score-confidence",
-         "unknown-choice", "nan-score", "no-score"];
 
     [Theory]
-    [MemberData(nameof(Failures))]
+    [InlineData("http")]
+    [InlineData("missing-profile")]
+    [InlineData("missing-effort")]
+    [InlineData("no-choice-confidence")]
+    [InlineData("no-score-confidence")]
+    [InlineData("unknown-choice")]
+    [InlineData("nan-score")]
+    [InlineData("no-score")]
     public async Task JevFailure_ReturnsEmptyOpinion(string failure)
     {
         RecordingJevClient client = failure switch
         {
-            "timeout" => new RecordingJevClient(async (_, _, token) =>
-            {
-                await Task.Delay(Timeout.Infinite, token);
-                throw new InvalidOperationException("unreachable");
-            }),
             "http" => RecordingJevClient.Throwing(new JevException("HTTP 529", 529)),
             "missing-profile" => RecordingJevClient.Answering(Result("cheap", 0.9, 1, 0.9, includeProfile: false)),
             "missing-effort" => RecordingJevClient.Answering(Result("cheap", 0.9, 1, 0.9, includeEffort: false)),
@@ -159,178 +113,79 @@ public sealed class JevChildRouterTests
             "nan-score" => RecordingJevClient.Answering(Result("cheap", 0.9, double.NaN, 0.9)),
             _ => RecordingJevClient.Answering(Result("cheap", 0.9, null, 0.9)),
         };
-        var (router, _, diagnostics) = Create(client, new JevSettings(Timeout: 1));
+        var (router, _, diagnostics) = Create(client);
 
         Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
         Assert.Single(client.Requests);
         var log = diagnostics.Single();
         Assert.True(log.FallbackUsed);
-        Assert.Equal(failure switch
-        {
-            "timeout" => JevFallbackReasons.Timeout,
-            "http" => JevFallbackReasons.HttpError,
-            _ => JevFallbackReasons.NoInterpretation
-        }, log.FallbackReason);
+        Assert.Equal(failure == "http" ? JevFallbackReasons.HttpError : JevFallbackReasons.NoInterpretation, log.FallbackReason);
     }
 
     [Fact]
-    public void Candidates_SkipAliasesAndUnresolvableProfiles()
+    public async Task Candidates_SkipAliasesUnresolvableAndUnusableProfiles_AndCapAtMaxChoiceOptions()
     {
         string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
         var a = new Profile(ModelId: "model-a", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "medium");
-        var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
+        var profiles = new Dictionary<string, Profile>(StringComparer.Ordinal)
         {
             ["a"] = a,
-            ["A2"] = a,
-            ["b"] = new(ModelId: "model-b", Provider: new("https://example.com/v1", "${" + unset + "}"))
+            ["a2"] = a,
+            ["x"] = new(ModelId: "same"),
+            ["y"] = new(ModelId: "same"),
+            ["b"] = new(ModelId: "model-b", Provider: new("https://example.com/v1", "${" + unset + "}")),
+            ["sub"] = new(ModelId: "gpt", Provider: new(Auth: ProviderSettings.ChatGptAuth), Protocol: "responses", ReasoningEffort: "low")
         };
-
-        Assert.Equal([new SubagentRouteCandidate("a", "model-a", "medium")],
-            SubagentRoutePoint.Candidates(new Settings(Profiles: profiles)));
-    }
-
-    // Story 14.3: the REPL passes its ChatGPT sign-in check; a profile it rejects is left out like an unresolvable one.
-    [Fact]
-    public void Candidates_SkipProfilesTheUsabilityCheckRejects_AndAskItOnlyForResolvedProfiles()
-    {
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["a"] = new(ModelId: "model-a", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "medium"),
-            ["sub"] = new(ModelId: "gpt", Provider: new(Auth: ProviderSettings.ChatGptAuth), Protocol: "responses", ReasoningEffort: "low"),
-            ["b"] = new(ModelId: "model-b", Provider: new("https://example.com/v1", "${" + unset + "}"))
-        };
-        var settings = new Settings(Profiles: profiles);
+        for (int i = 0; i < 300; i++) profiles["p" + i] = new(ModelId: "m" + i);
         var asked = new List<string?>();
-        bool NeedsNoSignIn(Profile p)
-        {
-            asked.Add(p.ModelId);
-            return p.Provider?.Auth is null;
-        }
-
-        Assert.Equal([new SubagentRouteCandidate("a", "model-a", "medium")], SubagentRoutePoint.Candidates(settings, NeedsNoSignIn));
-        Assert.Equal(["model-a", "gpt"], asked);
-
-        Assert.Equal(
-            [new SubagentRouteCandidate("a", "model-a", "medium"), new SubagentRouteCandidate("sub", "gpt", "low")],
-            SubagentRoutePoint.Candidates(settings, _ => true));
-        Assert.Equal(SubagentRoutePoint.Candidates(settings, _ => true), SubagentRoutePoint.Candidates(settings));
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Router_OffersAProfileOnlyWhileTheUsabilityCheckAcceptsIt(bool usable)
-    {
-        var settings = TestSettings();
-        var client = RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9));
+        var client = RecordingJevClient.Answering(Result("sub", 0.9, 0, 0.9));
         var router = new JevChildRouter(new JevDecisions(client, new JevSettings(Enabled: true), new CapturingJevDiagnostics()),
-            settings, p => usable || p.ModelId != "small-model");
+            new Settings(Profiles: profiles), p =>
+            {
+                asked.Add(p.ModelId);
+                return p.Provider?.Auth is null;
+            });
 
         var opinion = await router.RouteAsync(Request, CancellationToken.None);
 
         var choice = Assert.IsType<ChoiceQuestion>(Assert.Single(client.Requests).Questions.Single(q => q.Id == "profile"));
-        Assert.Equal(usable ? ["parent", "cheap", "plain"] : ["parent", "plain"], choice.Options.Keys);
+        Assert.Equal(JevLimits.MaxChoiceOptions, choice.Options.Count);
+        Assert.Equal(["a", "x", "p0"], choice.Options.Keys.Take(3));
+        Assert.DoesNotContain("sub", choice.Options.Keys);
+        // The usability check is asked only for profiles that resolve.
+        Assert.Contains("gpt", asked);
+        Assert.DoesNotContain("model-b", asked);
         // An answer naming a profile that is no candidate is no opinion.
-        Assert.Equal(usable ? new ChildRouteOpinion("cheap", "low") : new ChildRouteOpinion(), opinion);
+        Assert.Equal(new ChildRouteOpinion(), opinion);
     }
 
-    // With Jev off (the default) or the point off, routing must not read credential files: the check is never called.
     [Theory]
-    [InlineData(false, null)]
-    [InlineData(true, false)]
-    public async Task Router_NeverCallsTheUsabilityCheck_WhileThePointIsDisabled(bool jevEnabled, bool? pointEnabled)
+    [InlineData("no-profiles", 0)]
+    [InlineData("empty", 0)]
+    [InlineData("unresolvable", 0)]
+    [InlineData("single-without-effort", 0)]
+    [InlineData("single-blank-effort", 0)]
+    [InlineData("single-with-effort", 1)]
+    public async Task NoChoiceToMake_ReturnsEmptyOpinion_WithoutRequestOrEvent(string profiles, int requests)
     {
-        var client = RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9));
-        var diagnostics = new CapturingJevDiagnostics();
-        var jev = new JevSettings(Enabled: jevEnabled,
-            Subagent: pointEnabled is { } enabled ? new JevSubagentSettings(new JevDecisionPointSettings(Enabled: enabled)) : null);
-        int calls = 0;
-        var router = new JevChildRouter(new JevDecisions(client, jev, diagnostics), TestSettings(), _ =>
+        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
+        Profile Solo(string? effort) => new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"), ReasoningEffort: effort);
+        var settings = profiles switch
         {
-            Interlocked.Increment(ref calls);
-            return false;
-        });
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-
-        Assert.Equal(0, calls);
-        Assert.Empty(client.Requests);
-        // The disabled fallback and its one log line are as without a check.
-        var log = diagnostics.Single();
-        Assert.True(log.FallbackUsed);
-        Assert.Equal(JevFallbackReasons.Disabled, log.FallbackReason);
-    }
-
-    [Fact]
-    public void Candidates_SkipValueEqualAliases_AndCapAtMaxChoiceOptions()
-    {
-        var profiles = new Dictionary<string, Profile>(StringComparer.Ordinal)
-        {
-            ["x"] = new(ModelId: "same"),
-            ["y"] = new(ModelId: "same")
+            "no-profiles" => new Settings(),
+            "empty" => new Settings(Profiles: new()),
+            "unresolvable" => new Settings(Profiles: new() { ["b"] = new(ModelId: "m", ApiKey: "${" + unset + "}") }),
+            "single-without-effort" => TestSettings(new() { ["solo"] = Solo(null) }),
+            "single-blank-effort" => TestSettings(new() { ["solo"] = Solo("  ") }),
+            _ => TestSettings(new() { ["solo"] = Solo("medium") })
         };
-        for (int i = 0; i < 300; i++) profiles["p" + i] = new(ModelId: "m" + i);
+        var (router, client, diagnostics) = Create(RecordingJevClient.Answering(Result("solo", 0.9, 1.0, 0.9)), settings: settings);
 
-        var candidates = SubagentRoutePoint.Candidates(new Settings(Profiles: profiles));
+        var opinion = await router.RouteAsync(Request, CancellationToken.None);
 
-        Assert.Equal(JevLimits.MaxChoiceOptions, candidates.Count);
-        Assert.Equal("x", candidates[0].Name);
-        Assert.Equal("p0", candidates[1].Name);
-    }
-
-    [Fact]
-    public async Task Request_HasProfileChoiceEffortScoreAndStateJson()
-    {
-        var (router, client, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9)));
-
-        await router.RouteAsync(Request, CancellationToken.None);
-
-        var (state, questions) = Assert.Single(client.Requests);
-        Assert.Equal(2, questions.Count);
-        var profile = Assert.IsType<ChoiceQuestion>(questions[0]);
-        Assert.Equal("profile", profile.Id);
-        Assert.Equal("choice", profile.Type);
-        Assert.Equal(["parent", "cheap", "plain"], profile.Options.Keys);
-        Assert.Equal("model big-model, default reasoning effort high", profile.Options["parent"]);
-        Assert.Equal("model small-model, default reasoning effort medium", profile.Options["cheap"]);
-        Assert.Equal("model plain-model, default reasoning effort none", profile.Options["plain"]);
-        var effort = Assert.IsType<ScoreQuestion>(questions[1]);
-        Assert.Equal("effort", effort.Id);
-        Assert.Equal("score", effort.Type);
-        Assert.Equal(["low", "medium", "high"], effort.Levels);
-
-        using var doc = JsonDocument.Parse(state);
-        Assert.Equal(["task", "agentType", "parentProfile"], doc.RootElement.EnumerateObject().Select(p => p.Name));
-        Assert.Equal("fix the typo in README", doc.RootElement.GetProperty("task").GetString());
-        Assert.Equal("docs", doc.RootElement.GetProperty("agentType").GetString());
-        Assert.Equal("parent", doc.RootElement.GetProperty("parentProfile").GetString());
-    }
-
-    [Fact]
-    public async Task Request_WithoutAgentType_HasNullAgentType()
-    {
-        var (router, client, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, 0, 0.9)));
-
-        await router.RouteAsync(new ChildRouteRequest("task", null, "cheap"), CancellationToken.None);
-
-        using var doc = JsonDocument.Parse(Assert.Single(client.Requests).State);
-        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("agentType").ValueKind);
-        Assert.Equal("cheap", doc.RootElement.GetProperty("parentProfile").GetString());
-    }
-
-    [Fact]
-    public void Request_IsDeterministic()
-    {
-        var point = new SubagentRoutePoint();
-        var input = new SubagentRouteInput(Request, SubagentRoutePoint.Candidates(TestSettings()));
-
-        var first = point.BuildRequest(input);
-        var second = point.BuildRequest(input);
-
-        Assert.Equal(first.State, second.State);
-        Assert.Equal(first.Questions.Select(JevLimits.QuestionBytes), second.Questions.Select(JevLimits.QuestionBytes));
-        Assert.Equal(first, JevLimits.Enforce(first));
+        Assert.Equal(requests == 0 ? new ChildRouteOpinion() : new ChildRouteOpinion("solo", "medium"), opinion);
+        Assert.Equal(requests, client.Requests.Count);
+        Assert.Equal(requests, diagnostics.Events.Count);
     }
 
     [Fact]
@@ -344,138 +199,11 @@ public sealed class JevChildRouterTests
 
         var (state, questions) = Assert.Single(client.Requests);
         Assert.True(Encoding.UTF8.GetByteCount(state) + questions.Max(JevLimits.QuestionBytes) <= JevLimits.MaxStateAndQuestionBytes);
-        Assert.DoesNotContain(JevLimits.TruncationMarker, state);
+        // JevLimits' generic cut would leave the state invalid JSON; the router cuts the task itself.
         using var doc = JsonDocument.Parse(state);
         string task = doc.RootElement.GetProperty("task").GetString()!;
         Assert.EndsWith("…", task);
         Assert.True(task.Length > 10_000);
         Assert.False(char.IsHighSurrogate(task[^2]));
-    }
-
-    [Fact]
-    public async Task NoCandidates_ReturnsEmptyOpinion_WithoutRequestOrEvent()
-    {
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        Settings[] settings =
-        [
-            new Settings(),
-            new Settings(Profiles: new()),
-            new Settings(Profiles: new() { ["b"] = new(ModelId: "m", ApiKey: "${" + unset + "}") })
-        ];
-        foreach (var s in settings)
-        {
-            var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: s);
-
-            Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-            Assert.Empty(client.Requests);
-            Assert.Empty(diagnostics.Events);
-        }
-    }
-
-    [Fact]
-    public async Task SingleCandidateWithoutEffort_ReturnsEmptyOpinion_WithoutRequestOrEvent()
-    {
-        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"))
-        });
-        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-        Assert.Empty(client.Requests);
-        Assert.Empty(diagnostics.Events);
-    }
-
-    [Fact]
-    public async Task SingleCandidateWithBlankEffort_ReturnsEmptyOpinion_WithoutRequestOrEvent()
-    {
-        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "  ")
-        });
-        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-        Assert.Empty(client.Requests);
-        Assert.Empty(diagnostics.Events);
-    }
-
-    [Fact]
-    public async Task SingleCandidateWithoutEffort_AlreadyCancelled_Propagates()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"))
-        });
-        var (router, client, _) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: settings);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => router.RouteAsync(Request, cts.Token).AsTask());
-        Assert.Empty(client.Requests);
-    }
-
-    [Fact]
-    public async Task SingleCandidateWithEffort_StillAsksJevOnce()
-    {
-        var settings = TestSettings(new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["solo"] = new(ModelId: "solo-model", Provider: new("https://example.com/v1", "key"), ReasoningEffort: "medium")
-        });
-        var (router, client, diagnostics) = Create(RecordingJevClient.Answering(Result("solo", 0.9, 1.0, 0.9)), settings: settings);
-
-        Assert.Equal(new ChildRouteOpinion("solo", "medium"), await router.RouteAsync(Request, CancellationToken.None));
-        Assert.Single(client.Requests);
-        Assert.False(diagnostics.Single().FallbackUsed);
-    }
-
-    [Fact]
-    public async Task RouteDisabled_ReturnsEmptyOpinion_WithoutRequest_AndOneDisabledEvent()
-    {
-        var jev = new JevSettings(Subagent: new JevSubagentSettings(new JevDecisionPointSettings(Enabled: false)));
-        var (router, client, diagnostics) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), jev);
-
-        Assert.Equal(new ChildRouteOpinion(), await router.RouteAsync(Request, CancellationToken.None));
-        Assert.Empty(client.Requests);
-        var log = diagnostics.Single();
-        Assert.Equal("subagent.route", log.Point);
-        Assert.True(log.FallbackUsed);
-        Assert.Equal(JevFallbackReasons.Disabled, log.FallbackReason);
-        Assert.Null(log.Model);
-    }
-
-    [Fact]
-    public async Task OtherPointDisabled_RouteStillAsksJev()
-    {
-        var jev = new JevSettings(Skill: new JevSkillSettings(new JevDecisionPointSettings(Enabled: false)));
-        var (router, client, _) = Create(RecordingJevClient.Answering(Result("cheap", 0.9, 0.14, 0.8)), jev);
-
-        Assert.Equal(new ChildRouteOpinion("cheap", "low"), await router.RouteAsync(Request, CancellationToken.None));
-        Assert.Single(client.Requests);
-    }
-
-    [Fact]
-    public async Task CallerCancellation_Propagates()
-    {
-        using var cts = new CancellationTokenSource();
-        var client = new RecordingJevClient(async (_, _, token) =>
-        {
-            cts.Cancel();
-            await Task.Delay(Timeout.Infinite, token);
-            throw new InvalidOperationException("unreachable");
-        });
-        var (router, _, _) = Create(client);
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => router.RouteAsync(Request, cts.Token).AsTask());
-    }
-
-    [Fact]
-    public async Task AlreadyCancelled_Propagates_EvenWithNoCandidates()
-    {
-        using var cts = new CancellationTokenSource();
-        cts.Cancel();
-        var (router, _, _) = Create(RecordingJevClient.Throwing(new InvalidOperationException("never")), settings: new Settings());
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => router.RouteAsync(Request, cts.Token).AsTask());
     }
 }

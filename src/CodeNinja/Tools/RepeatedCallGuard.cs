@@ -128,7 +128,7 @@ internal sealed class RepeatedCallGuard
     ///     The arguments as JSON with every object's keys sorted (ordinal) at every depth and no whitespace; null when they
     ///     cannot be serialized.
     /// </summary>
-    internal static string? CanonicalJson(IDictionary<string, object?>? arguments)
+    private static string? CanonicalJson(IDictionary<string, object?>? arguments)
     {
         try
         {

@@ -17,15 +17,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    public const string HandoffOffer = "Start a fresh session from it? [Y/e/n]";
+    private const string HandoffOffer = "Start a fresh session from it? [Y/e/n]";
 
-    public const string HandoffUsage = "Usage: /handoff, or /handoff review <file>";
-
-    /// <summary>
-    ///     Test seam: called with the store of each fresh session started by <c>/handoff</c> or an automatic handoff, right
-    ///     after it is created and before anything is written to it. Unset in production.
-    /// </summary>
-    public Action<SessionStore>? FreshSessionStoreCreated { get; set; }
+    private const string HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
     private async Task HandoffAsync(CancellationToken cancellationToken)
     {
@@ -321,7 +315,6 @@ public partial class Repl
 
             // The fresh file is ours from here, unless a file of that name already existed.
             deleteFile = true;
-            FreshSessionStoreCreated?.Invoke(store);
             try
             {
                 store.AppendHandoffEvent(previousId, sessionId, relative);

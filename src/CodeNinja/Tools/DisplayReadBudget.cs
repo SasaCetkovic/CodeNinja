@@ -17,11 +17,11 @@ namespace CodeNinja.Tools;
 /// </remarks>
 public sealed class DisplayReadBudget
 {
-    /// <summary>The largest file, in bytes, read by default.</summary>
-    public const long DefaultMaxBytes = 1_048_576;
+    /// <summary>The largest file, in bytes, that is read; a larger one fails the read.</summary>
+    public const long MaxBytes = 1_048_576;
 
-    /// <summary>How many reads may be started and not yet finished at once by default.</summary>
-    public const int DefaultMaxOutstanding = 4;
+    /// <summary>How many reads may be started and not yet finished at once, abandoned ones included.</summary>
+    public const int MaxOutstanding = 4;
 
     /// <summary>How long a caller waits for one read by default.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
@@ -29,18 +29,12 @@ public sealed class DisplayReadBudget
     private int _outstanding;
 
     /// <param name="timeout">How long a caller waits for one read; <see cref="DefaultTimeout" /> when null.</param>
-    /// <param name="maxBytes">The largest file, in bytes, that is read.</param>
-    /// <param name="maxOutstanding">How many reads may be started and not yet finished at once.</param>
-    /// <exception cref="ArgumentOutOfRangeException">The timeout is zero or less, or a limit is negative.</exception>
-    public DisplayReadBudget(TimeSpan? timeout = null, long maxBytes = DefaultMaxBytes, int maxOutstanding = DefaultMaxOutstanding)
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is zero or less.</exception>
+    public DisplayReadBudget(TimeSpan? timeout = null)
     {
         var wait = timeout ?? DefaultTimeout;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(wait, TimeSpan.Zero, nameof(timeout));
-        ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
-        ArgumentOutOfRangeException.ThrowIfNegative(maxOutstanding);
         Timeout = wait;
-        MaxBytes = maxBytes;
-        MaxOutstanding = maxOutstanding;
     }
 
     /// <summary>The process-wide budget every <see cref="ToolInvoker" /> uses unless it is given its own.</summary>
@@ -49,18 +43,9 @@ public sealed class DisplayReadBudget
     /// <summary>How long a caller waits for one read before it abandons it.</summary>
     public TimeSpan Timeout { get; }
 
-    /// <summary>The largest file, in bytes, that is read; a larger one fails the read.</summary>
-    public long MaxBytes { get; }
-
-    /// <summary>How many reads may be started and not yet finished at once, abandoned ones included.</summary>
-    public int MaxOutstanding { get; }
-
-    /// <summary>The reads that have started and not yet finished, abandoned ones included.</summary>
-    public int Outstanding => Volatile.Read(ref _outstanding);
-
     /// <summary>
     ///     Reads a file's text for display, decoded like <see cref="File.ReadAllText(string)" />: UTF-8 unless a byte order
-    ///     mark says otherwise. No read starts when the token is already cancelled or <see cref="Outstanding" /> is at
+    ///     mark says otherwise. No read starts when the token is already cancelled or the started and unfinished reads are at
     ///     <see cref="MaxOutstanding" />. A read fails without reading the file when it is seekable and longer than
     ///     <see cref="MaxBytes" />, and as soon as more than <see cref="MaxBytes" /> bytes have been read from it otherwise.
     /// </summary>

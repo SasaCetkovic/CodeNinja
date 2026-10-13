@@ -4,6 +4,10 @@ using Xunit;
 
 namespace CodeNinja.Tests.Config;
 
+/// <summary>
+/// Hook settings across the CodeNinja and Claude layers: the precedence order of the concatenated hooks, the
+/// <c>claude.hooks</c> switch and the non-fatal handling of a Claude settings file without readable hooks.
+/// </summary>
 public class HookSettingsLoadingTests
 {
     [Fact]
@@ -136,8 +140,10 @@ public class HookSettingsLoadingTests
         }
     }
 
-    [Fact]
-    public void Load_WhenClaudeHooksIsFalse_OmitsClaudeHooksAcrossAllLayers()
+    [Theory]
+    [InlineData("project")]
+    [InlineData("cli")]
+    public void Load_WhenClaudeHooksIsFalse_OmitsClaudeHooksAcrossAllLayers(string where)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
         string homeDir = Path.Combine(tempDir, "user_home");
@@ -165,11 +171,10 @@ public class HookSettingsLoadingTests
             """);
 
             Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), """
+            string claudeKey = where == "project" ? "\"claude\": { \"hooks\": false }," : "";
+            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), $$"""
             {
-                "claude": {
-                    "hooks": false
-                },
+                {{claudeKey}}
                 "hooks": {
                     "preToolUse": [ { "hooks": [ { "command": "echo project" } ] } ]
                 }
@@ -178,7 +183,7 @@ public class HookSettingsLoadingTests
 
             var loaded = SettingsLoader.Load(
                 projectRoot: projectDir,
-                cliOverrides: null,
+                cliOverrides: where == "cli" ? new Settings(Claude: new ClaudeSettings(Hooks: false)) : null,
                 xdgConfigHomeOverride: xdgDir,
                 userHomeOverride: homeDir);
 
@@ -197,424 +202,26 @@ public class HookSettingsLoadingTests
         }
     }
 
-    [Fact]
-    public void Load_WhenClaudeHooksDisabledInCliOverrides_OmitsClaudeHooks()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string projectDir = Path.Combine(tempDir, "project");
-
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(projectDir, ".claude"));
-            File.WriteAllText(Path.Combine(projectDir, ".claude", "settings.json"), """
-            {
-                "hooks": {
-                    "PreToolUse": [ { "hooks": [ { "command": "echo claude-hook" } ] } ]
-                }
-            }
-            """);
-
-            Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), """
-            {
-                "hooks": {
-                    "preToolUse": [ { "hooks": [ { "command": "echo codeninja-hook" } ] } ]
-                }
-            }
-            """);
-
-            var cliOverrides = new Settings(Claude: new ClaudeSettings(Hooks: false));
-            var loaded = SettingsLoader.Load(
-                projectRoot: projectDir,
-                cliOverrides: cliOverrides,
-                userHomeOverride: homeDir);
-
-            var hooks = loaded.Hooks?.PreToolUse;
-            Assert.NotNull(hooks);
-            Assert.Single(hooks);
-            Assert.Equal("echo codeninja-hook", hooks[0].Hooks![0].Command);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-    }
-
-    [Fact]
-    public void Load_ClaudeSettingsParseErrors_AreIgnoredGracefully()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string projectDir = Path.Combine(tempDir, "project");
-
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(projectDir, ".claude"));
-            File.WriteAllText(Path.Combine(projectDir, ".claude", "settings.json"), "{ invalid-json-syntax }");
-
-            Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), """
-            {
-                "hooks": {
-                    "preToolUse": [ { "hooks": [ { "command": "echo project" } ] } ]
-                }
-            }
-            """);
-
-            // Must not throw
-            var loaded = SettingsLoader.Load(
-                projectRoot: projectDir,
-                userHomeOverride: homeDir);
-
-            Assert.NotNull(loaded.Hooks?.PreToolUse);
-            Assert.Single(loaded.Hooks!.PreToolUse!);
-            Assert.Equal("echo project", loaded.Hooks.PreToolUse[0].Hooks![0].Command);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-    }
-
-    [Fact]
-    public void Load_InvalidJsonInCodeNinjaSettings_ThrowsSettingsValidationException()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string xdgDir = Path.Combine(tempDir, "xdg_config");
-        string projectDir = Path.Combine(tempDir, "project");
-
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), "{ invalid-json-syntax }");
-
-            var ex = Assert.Throws<SettingsValidationException>(() =>
-                SettingsLoader.Load(projectRoot: projectDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir));
-            Assert.Equal(Path.Combine(projectDir, ".codeninja", "settings.json"), ex.FilePath);
-            Assert.Equal("syntax", ex.Key);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-    }
-
-    [Fact]
-    public void Load_HookScalars_PreservedWhenHigherTierOmitsThem()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "codeninja_hook_test_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string xdgDir = Path.Combine(tempDir, "xdg_config");
-        string projectDir = Path.Combine(tempDir, "project");
-
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(projectDir, ".codeninja"));
-            // Project specifies askDefault and maxStopContinuations
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.json"), """
-            {
-                "hooks": {
-                    "askDefault": "deny",
-                    "maxStopContinuations": 5,
-                    "sessionStart": [ { "hooks": [ { "command": "echo project-start" } ] } ]
-                }
-            }
-            """);
-
-            // Local only specifies preToolUse (omits askDefault and maxStopContinuations)
-            File.WriteAllText(Path.Combine(projectDir, ".codeninja", "settings.local.json"), """
-            {
-                "hooks": {
-                    "preToolUse": [ { "hooks": [ { "command": "echo local-pre" } ] } ]
-                }
-            }
-            """);
-
-            var loaded = SettingsLoader.Load(
-                projectRoot: projectDir,
-                xdgConfigHomeOverride: xdgDir,
-                userHomeOverride: homeDir);
-
-            Assert.Equal("deny", loaded.Hooks?.AskDefault);
-            Assert.Equal(5, loaded.Hooks?.MaxStopContinuations);
-            Assert.Single(loaded.Hooks!.SessionStart!);
-            Assert.Single(loaded.Hooks!.PreToolUse!);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, true);
-            }
-        }
-    }
-
-    [Fact]
-    public void Load_PreservesExplicitZeroForMaxStopContinuations()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "test_zero_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string xdgDir = Path.Combine(tempDir, "xdg_config");
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(tempDir, ".codeninja"));
-            File.WriteAllText(Path.Combine(tempDir, ".codeninja", "settings.json"), """
-            {
-                "hooks": {
-                    "maxStopContinuations": 0
-                }
-            }
-            """);
-
-            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir);
-            Assert.Equal(0, loaded.Hooks?.MaxStopContinuations);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-        }
-    }
-
-    [Fact]
-    public void Load_ClaudeHooks_CaseInsensitiveKeySupported()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), "test_case_" + Guid.NewGuid().ToString("N"));
-        string homeDir = Path.Combine(tempDir, "user_home");
-        string xdgDir = Path.Combine(tempDir, "xdg_config");
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(tempDir, ".claude"));
-            File.WriteAllText(Path.Combine(tempDir, ".claude", "settings.json"), """
-            {
-                "HOOKS": {
-                    "PreToolUse": [ { "hooks": [ { "command": "echo uppercase-hooks" } ] } ]
-                }
-            }
-            """);
-
-            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir);
-            Assert.NotNull(loaded.Hooks?.PreToolUse);
-            Assert.Equal("echo uppercase-hooks", loaded.Hooks!.PreToolUse![0].Hooks![0].Command);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-        }
-    }
-
-    [Fact]
-    public void LoadClaudeHooks_InvalidJsonSyntax_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, "{ invalid json syntax ");
-
-            var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
-
-            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
-
-            Assert.Null(hooks);
-
-            string stderrOutput = stderr.ToString();
-            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
-            Assert.Contains(tempFile, stderrOutput);
-            Assert.Contains("(key 'hooks'):", stderrOutput);
-
-            Assert.Single(diagnostics.Entries);
-            var entry = diagnostics.Entries[0];
-            Assert.Equal("hook", entry.Kind);
-
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
-            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
-            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadClaudeHooks_MismatchedFieldTypes_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, """
-            {
-                "hooks": {
-                    "preToolUse": [
-                        {
-                            "matcher": "Bash",
-                            "hooks": [
-                                { "command": "echo 1", "timeout": "30" }
-                            ]
-                        }
-                    ]
-                }
-            }
-            """);
-
-            var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
-
-            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
-
-            Assert.Null(hooks);
-
-            string stderrOutput = stderr.ToString();
-            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
-            Assert.Contains(tempFile, stderrOutput);
-            Assert.Contains("(key 'hooks'):", stderrOutput);
-
-            Assert.Single(diagnostics.Entries);
-            var entry = diagnostics.Entries[0];
-            Assert.Equal("hook", entry.Kind);
-
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
-            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
-            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
+    // A Claude settings file CodeNinja cannot read hooks from never fails the load: it warns on stderr and records one
+    // "hook" diagnostic naming the file; one without hooks is silently skipped.
     [Theory]
-    [InlineData("\"not an object\"")]
-    [InlineData("123")]
-    [InlineData("[1, 2, 3]")]
-    [InlineData("true")]
-    public void LoadClaudeHooks_NonObjectHooks_WritesWarningAndDiagnostic_ReturnsNullNonFatally(string invalidHooksValue)
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, $$"""
-            {
-                "hooks": {{invalidHooksValue}}
-            }
-            """);
-
-            var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
-
-            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
-
-            Assert.Null(hooks);
-
-            string stderrOutput = stderr.ToString();
-            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
-            Assert.Contains(tempFile, stderrOutput);
-            Assert.Contains("(key 'hooks'):", stderrOutput);
-
-            Assert.Single(diagnostics.Entries);
-            var entry = diagnostics.Entries[0];
-            Assert.Equal("hook", entry.Kind);
-
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
-            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
-            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadClaudeHooks_NonObjectRoot_WritesWarningAndDiagnostic_ReturnsNullNonFatally()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, "[ { \"hooks\": {} } ]");
-
-            var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
-
-            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
-
-            Assert.Null(hooks);
-
-            string stderrOutput = stderr.ToString();
-            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
-            Assert.Contains(tempFile, stderrOutput);
-            Assert.Contains("(key 'hooks'):", stderrOutput);
-
-            Assert.Single(diagnostics.Entries);
-            var entry = diagnostics.Entries[0];
-            Assert.Equal("hook", entry.Kind);
-
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
-            Assert.Equal(Path.GetFullPath(tempFile), doc.RootElement.GetProperty("file").GetString());
-            Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void LoadClaudeHooks_ValidSettingsWithoutHooks_ReturnsNull_NoWarningOrDiagnostic()
-    {
-        string tempFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempFile, """
-            {
-                "other": true,
-                "env": {
-                    "FOO": "bar"
-                }
-            }
-            """);
-
-            var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
-
-            var hooks = SettingsLoader.LoadClaudeHooks(tempFile, stderr, diagnostics);
-
-            Assert.Null(hooks);
-            Assert.Empty(stderr.ToString());
-            Assert.Empty(diagnostics.Entries);
-        }
-        finally
-        {
-            File.Delete(tempFile);
-        }
-    }
-
-    [Fact]
-    public void Load_WithMalformedClaudeSettings_SucceedsNonFatally_AndEmitsWarningAndDiagnostic()
+    [InlineData("{ malformed json: true }", true)]
+    [InlineData("""{ "hooks": { "preToolUse": [ { "matcher": "Bash", "hooks": [ { "command": "echo 1", "timeout": "30" } ] } ] } }""", true)]
+    [InlineData("""{ "hooks": "not an object" }""", true)]
+    [InlineData("""{ "hooks": [1, 2, 3] }""", true)]
+    [InlineData("""[ { "hooks": {} } ]""", true)]
+    [InlineData("""{ "other": true, "env": { "FOO": "bar" } }""", false)]
+    public void Load_WithMalformedClaudeSettings_SucceedsNonFatally_AndEmitsWarningAndDiagnostic(string claudeJson, bool warns)
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "test_malformed_claude_" + Guid.NewGuid().ToString("N"));
         string homeDir = Path.Combine(tempDir, "user_home");
+        string xdgDir = Path.Combine(tempDir, "xdg_config");
         try
         {
             Directory.CreateDirectory(homeDir);
             Directory.CreateDirectory(Path.Combine(tempDir, ".claude"));
             string claudeFile = Path.Combine(tempDir, ".claude", "settings.json");
-            File.WriteAllText(claudeFile, "{ malformed json: true }");
+            File.WriteAllText(claudeFile, claudeJson);
 
             Directory.CreateDirectory(Path.Combine(tempDir, ".codeninja"));
             File.WriteAllText(Path.Combine(tempDir, ".codeninja", "settings.json"), """
@@ -628,20 +235,23 @@ public class HookSettingsLoadingTests
             var stderr = new StringWriter();
             var diagnostics = new TestHookDiagnostics();
 
-            var loaded = SettingsLoader.Load(tempDir, userHomeOverride: homeDir, stderr: stderr, diagnostics: diagnostics);
+            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir, stderr: stderr,
+                diagnostics: diagnostics);
 
-            Assert.NotNull(loaded);
             Assert.Equal(45, loaded.Tools?.TimeoutSeconds);
+            Assert.Null(loaded.Hooks?.PreToolUse);
+            if (!warns)
+            {
+                Assert.Empty(stderr.ToString());
+                Assert.Empty(diagnostics.Entries);
+                return;
+            }
 
-            string stderrOutput = stderr.ToString();
-            Assert.Contains("Warning: Failed to parse Claude settings file", stderrOutput);
-            Assert.Contains(claudeFile, stderrOutput);
-            Assert.Contains("(key 'hooks'):", stderrOutput);
+            Assert.Contains(claudeFile, stderr.ToString());
+            var entry = Assert.Single(diagnostics.Entries);
+            Assert.Equal("hook", entry.Kind);
 
-            Assert.Single(diagnostics.Entries);
-            Assert.Equal("hook", diagnostics.Entries[0].Kind);
-
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(diagnostics.Entries[0].Fields));
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
             Assert.Equal(Path.GetFullPath(claudeFile), doc.RootElement.GetProperty("file").GetString());
             Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
             Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));

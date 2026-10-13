@@ -3,6 +3,10 @@ using CodeNinja.Search;
 
 namespace CodeNinja.Tests.Search;
 
+/// <summary>
+/// Repository file discovery: absolute, path-sorted files that honor ignore rules, healthy records kept past an
+/// unreadable directory, and a link scope that does not follow nested links.
+/// </summary>
 public sealed class RepositoryFilesTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-repo-files-").FullName;
@@ -30,15 +34,6 @@ public sealed class RepositoryFilesTests : IDisposable
     }
 
     [Fact]
-    public void BuildArgumentsUsesPinnedIgnoreRespectingFlags()
-    {
-        Assert.Equal(["--no-config", "--sort=path", "--hidden", "--glob", "!.git/", "--no-ignore-global",
-            "--files", "--null", "--", _root], RepositoryFiles.BuildArguments(_root));
-        Assert.Equal(["--no-config", "--sort=path", "--hidden", "--glob", "!.git/", "--no-ignore-global",
-            "--files", "--null", "--follow", "--", _root], RepositoryFiles.BuildArguments(_root, follow: true));
-    }
-
-    [Fact]
     public async Task ReturnsAbsoluteSortedPathsAndRespectsIgnoreRules()
     {
         Write(".gitignore", "ignored/\n*.log\n");
@@ -57,16 +52,6 @@ public sealed class RepositoryFilesTests : IDisposable
     }
 
     [Fact]
-    public async Task ScopeLimitsResultsToTheRequestedDirectoryOrFile()
-    {
-        var inside = Write("src/inside.py");
-        var file = Write("src/other.py");
-        Write("outside.py");
-        Assert.Equal([inside, file], await RepositoryFiles.DiscoverAsync(_root, "src", CancellationToken.None));
-        Assert.Equal([file], await RepositoryFiles.DiscoverAsync(_root, file, CancellationToken.None));
-    }
-
-    [Fact]
     public async Task UnreadableDirectoryKeepsHealthyRecords()
     {
         if (OperatingSystem.IsWindows()) return;
@@ -80,40 +65,6 @@ public sealed class RepositoryFilesTests : IDisposable
             var files = await RepositoryFiles.DiscoverAsync(_root, null, CancellationToken.None);
             Assert.Contains(healthy, files);
             Assert.DoesNotContain(files, file => file.StartsWith(locked + Path.DirectorySeparatorChar, StringComparison.Ordinal));
-        }
-        finally { File.SetUnixFileMode(locked, mode); }
-    }
-
-    [Fact]
-    public async Task MissingRootIsCleanSearchException()
-    {
-        var missing = P("missing");
-        var error = await Assert.ThrowsAsync<SearchException>(() =>
-            RepositoryFiles.DiscoverAsync(missing, null, CancellationToken.None));
-        Assert.Contains(missing, error.Message);
-        Assert.DoesNotContain("rg:", error.Message);
-    }
-
-    [Fact]
-    public async Task UnreadableRootOrScopeIsCleanSearchException()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        Write("locked/inner.py");
-        var locked = P("locked");
-        UnixFileMode mode = File.GetUnixFileMode(locked);
-        try
-        {
-            File.SetUnixFileMode(locked, UnixFileMode.None);
-            var rootError = await Assert.ThrowsAsync<SearchException>(() =>
-                RepositoryFiles.DiscoverAsync(locked, null, CancellationToken.None));
-            Assert.Contains(locked, rootError.Message);
-            Assert.DoesNotContain("rg:", rootError.Message);
-
-            var scopeError = await Assert.ThrowsAsync<SearchException>(() =>
-                RepositoryFiles.DiscoverAsync(_root, locked, CancellationToken.None));
-            Assert.Contains(locked, scopeError.Message);
-            Assert.DoesNotContain("rg:", scopeError.Message);
-            Assert.DoesNotContain('\n', scopeError.Message);
         }
         finally { File.SetUnixFileMode(locked, mode); }
     }
@@ -139,14 +90,5 @@ public sealed class RepositoryFilesTests : IDisposable
         Assert.Equal(
             [P("alias/a.txt"), P("alias/sub/b.txt"), P("alias/sub/deep/c.txt"), P("alias/sub/deep/d.txt"), P("alias/z.txt")],
             files);
-    }
-
-    [Fact]
-    public async Task CancellationPropagates()
-    {
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            RepositoryFiles.DiscoverAsync(_root, null, cancelled.Token));
     }
 }

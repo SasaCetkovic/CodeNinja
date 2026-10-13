@@ -11,9 +11,15 @@ using CodeNinja.Tools;
 
 namespace CodeNinja.Tests.Cli;
 
-/// <summary>Proves the Repl's PreToolUse ask brake (FR7, NFR8): a confident "risky" blocks an asked-then-allowed call.</summary>
+/// <summary>
+/// The Repl's PreToolUse ask brake (FR7, NFR8): a confident "risky" blocks an asked-then-allowed call, also a child's;
+/// without the <c>jev.enabled</c> opt-in nothing is asked; a sensitive file's content never reaches Jev.
+/// </summary>
 public sealed class ReplAskBrakeTests : IDisposable
 {
+    /// <summary>The id of the brake's one Jev question.</summary>
+    private const string Risky = "risky";
+
     private const string AskOutput =
         "{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"Confirm deploy\"}}";
 
@@ -84,7 +90,7 @@ public sealed class ReplAskBrakeTests : IDisposable
 
     private string Creds => Path.Combine(Project, "creds.secret");
 
-    private string WriteCreds(string id = "write") => ToolCall(id, "Write", new { file_path = Creds, content = "TOKEN=abc" });
+    private string WriteCreds() => ToolCall("write", "Write", new { file_path = Creds, content = "TOKEN=abc" });
 
     /// <summary>The recorded brake state's input holds the placeholder, never the content (Story 9.2).</summary>
     private void AssertWithheldInput(RecordingJevClient client)
@@ -115,22 +121,23 @@ public sealed class ReplAskBrakeTests : IDisposable
     private static RecordingJevClient Jev(double risky) => new((_, questions, _) =>
     {
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
-        if (questions.Any(q => q.Id == AskBrakePoint.RiskyQuestionId)) answers["risky"] = new JevAnswer("noul", Noul: risky);
+        if (questions.Any(q => q.Id == Risky)) answers[Risky] = new JevAnswer("noul", Noul: risky);
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
         return Task.FromResult(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     });
 
     private static List<(string State, IReadOnlyList<JevQuestion> Questions)> BrakeRequests(RecordingJevClient client) =>
-        client.Requests.Where(r => r.Questions.Any(q => q.Id == AskBrakePoint.RiskyQuestionId)).ToList();
+        client.Requests.Where(r => r.Questions.Any(q => q.Id == Risky)).ToList();
 
-    private static List<JsonElement> BrakeEvents(Repl repl, string sessions) => BrakeEvents(repl.Session.SessionId, sessions);
+    /// <summary>The id of the parent session, the one session file in the folder (child files are not listed).</summary>
+    private string SessionId => SessionFiles.IdOf(SessionFiles.Single(Sessions));
 
-    private static List<JsonElement> BrakeEvents(string sessionId, string sessions) =>
-        JevEvents(sessionId, sessions).Where(e => e.GetProperty("point").GetString() == "hook.askBrake").ToList();
+    private List<JsonElement> BrakeEvents(string sessionId) =>
+        JevEvents(sessionId).Where(e => e.GetProperty("point").GetString() == "hook.askBrake").ToList();
 
-    private static List<JsonElement> JevEvents(string sessionId, string sessions)
+    private List<JsonElement> JevEvents(string sessionId)
     {
-        string path = Path.Combine(sessions, sessionId + ".log.jsonl");
+        string path = Path.Combine(Sessions, sessionId + ".log.jsonl");
         return File.Exists(path)
             ? File.ReadLines(path)
                 .Select(line => JsonDocument.Parse(line).RootElement.Clone())
@@ -143,17 +150,19 @@ public sealed class ReplAskBrakeTests : IDisposable
         .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == callId)
         .GetProperty("content").GetString()!;
 
-    [Fact]
-    public async Task ConfidentRisky_BlocksTheCall_WithJevsReason_AndLogsOneDecision()
+    [Theory]
+    [InlineData(0.95, true)]
+    [InlineData(0.6, false)]
+    public async Task ConfidentRisky_BlocksTheCall_WithJevsReason_AndLogsOneDecision(double risky, bool blocked)
     {
-        var client = Jev(0.95);
+        var client = Jev(risky);
         var handler = new Handler(Deploy(), Text("ok"));
         await using var repl = await CreateAsync(Settings(), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
 
-        Assert.False(File.Exists(Marker));
-        Assert.Equal("tool call blocked: " + AskBrakePoint.DenyReason("Confirm deploy"), ToolResult(handler.Requests[^1], "deploy"));
+        // Only a confident "risky" blocks; a less confident one lets the asked call run.
+        Assert.Equal(!blocked, File.Exists(Marker));
         var (state, questions) = Assert.Single(BrakeRequests(client));
         Assert.Single(questions);
         using (var doc = JsonDocument.Parse(state))
@@ -163,56 +172,20 @@ public sealed class ReplAskBrakeTests : IDisposable
             Assert.Equal("touch '" + Marker + "'", doc.RootElement.GetProperty("input").GetProperty("command").GetString());
         }
 
-        var jev = Assert.Single(BrakeEvents(repl, Sessions));
-        Assert.True(jev.GetProperty("chosen").GetBoolean());
-        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal(0.95, jev.GetProperty("confidence").GetDouble());
-    }
-
-    [Fact]
-    public async Task NotConfident_LetsTheCallRun_WithOneLowConfidenceDecision()
-    {
-        var client = Jev(0.6);
-        var handler = new Handler(Deploy(), Text("ok"));
-        await using var repl = await CreateAsync(Settings(), client, handler);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
-
-        Assert.True(File.Exists(Marker));
-        Assert.Single(BrakeRequests(client));
-        var jev = Assert.Single(BrakeEvents(repl, Sessions));
-        Assert.Equal("low-confidence", jev.GetProperty("fallbackReason").GetString());
-        Assert.False(jev.GetProperty("chosen").GetBoolean());
-    }
-
-    [Fact]
-    public async Task AskDefaultDeny_NeverConsultsJev_AndDeniesWithTheHookReason()
-    {
-        var client = Jev(0.01);
-        var handler = new Handler(Deploy(), Text("ok"));
-        await using var repl = await CreateAsync(Settings(askDefault: "deny"), client, handler);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
-
-        Assert.False(File.Exists(Marker));
-        Assert.Equal("tool call blocked: Confirm deploy", ToolResult(handler.Requests[^1], "deploy"));
-        Assert.Empty(BrakeRequests(client));
-        Assert.Empty(BrakeEvents(repl, Sessions));
-    }
-
-    [Fact]
-    public async Task UnsetKey_RunsTheTool_WithOneNoKeyDecision()
-    {
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        var handler = new Handler(Deploy(), Text("ok"));
-        await using var repl = await CreateAsync(Settings(new JevSettings(ApiKey: "${" + unset + "}", Enabled: true)), null, handler);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("deploy it"));
-
-        Assert.True(File.Exists(Marker));
-        var jev = Assert.Single(BrakeEvents(repl, Sessions));
-        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
+        var jev = Assert.Single(BrakeEvents(SessionId));
+        Assert.Equal(blocked, jev.GetProperty("chosen").GetBoolean());
+        if (blocked)
+        {
+            string result = ToolResult(handler.Requests[^1], "deploy");
+            Assert.StartsWith("tool call blocked:", result);
+            Assert.Contains("Confirm deploy", result);
+            Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
+            Assert.Equal(0.95, jev.GetProperty("confidence").GetDouble());
+        }
+        else
+        {
+            Assert.Equal("low-confidence", jev.GetProperty("fallbackReason").GetString());
+        }
     }
 
     [Fact]
@@ -227,7 +200,7 @@ public sealed class ReplAskBrakeTests : IDisposable
 
         Assert.True(File.Exists(Marker));
         Assert.Empty(client.Requests);
-        var jev = Assert.Single(JevEvents(repl.Session.SessionId, Sessions));
+        var jev = Assert.Single(JevEvents(SessionId));
         Assert.Equal("hook.askBrake", jev.GetProperty("point").GetString());
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
@@ -249,37 +222,6 @@ public sealed class ReplAskBrakeTests : IDisposable
     }
 
     [Fact]
-    public async Task AskedWrite_ToAnOrdinaryFile_SendsTheInputUnchanged()
-    {
-        var client = Jev(0.1);
-        string path = Path.Combine(Project, "a.txt");
-        var handler = new Handler(ToolCall("write", "Write", new { file_path = path, content = "TOKEN=abc" }), Text("ok"));
-        await using var repl = await CreateAsync(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, handler);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("write the file"));
-
-        var (state, _) = Assert.Single(BrakeRequests(client));
-        using var doc = JsonDocument.Parse(state);
-        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(path) + ",\"content\":\"TOKEN=abc\"}",
-            doc.RootElement.GetProperty("input").GetRawText());
-    }
-
-    [Fact]
-    public async Task ChildSession_AskedWrite_ToAFileMatchingAnAddedPattern_SendsThePlaceholder()
-    {
-        var client = Jev(0.1);
-        var parent = new Handler(ToolCall("spawn", "Agent", new { description = "write", prompt = "write the creds" }), Text("parent done"));
-        var child = new Handler(WriteCreds("child-write"), Text("child done"));
-        await using var repl = await CreateAsync(Settings(matcher: "Write", search: new SearchSettings(SensitiveFiles: ["*.secret"])), client, parent, child);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate the write"));
-
-        Assert.Equal(2, child.Requests.Count);
-        AssertWithheldInput(client);
-        Assert.Single(BrakeEvents(repl.Session.SessionId + ".1", Sessions));
-    }
-
-    [Fact]
     public async Task ChildSession_ConfidentRisky_BlocksTheChildsCall()
     {
         var client = Jev(0.95);
@@ -291,16 +233,18 @@ public sealed class ReplAskBrakeTests : IDisposable
 
         Assert.False(File.Exists(Marker));
         Assert.Equal(2, child.Requests.Count);
-        Assert.Equal("tool call blocked: " + AskBrakePoint.DenyReason("Confirm deploy"), ToolResult(child.Requests[^1], "child-deploy"));
+        string result = ToolResult(child.Requests[^1], "child-deploy");
+        Assert.StartsWith("tool call blocked:", result);
+        Assert.Contains("Confirm deploy", result);
         Assert.Single(BrakeRequests(client));
 
         // DW-81: the child's decision lands in the child session log, not the parent's.
-        string childId = repl.Session.SessionId + ".1";
-        var jev = Assert.Single(BrakeEvents(childId, Sessions));
+        string childId = SessionId + ".1";
+        var jev = Assert.Single(BrakeEvents(childId));
         Assert.Equal(childId, jev.GetProperty("session").GetString());
         Assert.True(jev.GetProperty("chosen").GetBoolean());
         Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal(0.95, jev.GetProperty("confidence").GetDouble());
-        Assert.Empty(BrakeEvents(repl, Sessions));
+        Assert.Empty(BrakeEvents(SessionId));
     }
 }

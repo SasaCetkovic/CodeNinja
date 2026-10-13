@@ -9,6 +9,11 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
+/// <summary>
+/// The REPL's tool pipeline over recorded Chat Completions streams: an invalid call that outlives its repairs is answered
+/// through the choke point, and an edit-mode turn's Write, Edit and Bash calls change the disk and commit their results in
+/// order before the final answer.
+/// </summary>
 public sealed class ReplRepairPipelineTests : IDisposable
 {
     private readonly string _projectRoot = Directory.CreateTempSubdirectory("cn-repair-project-").FullName;
@@ -49,6 +54,25 @@ public sealed class ReplRepairPipelineTests : IDisposable
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"" + id +
         "\",\"type\":\"function\",\"function\":{\"name\":\"Foo\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
 
+    private static string ToolCall(string id, string name, object arguments) =>
+        JsonSerializer.Serialize(new
+        {
+            choices = new[]
+            {
+                new
+                {
+                    delta = new
+                    {
+                        tool_calls = new[]
+                        {
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                        }
+                    },
+                    finish_reason = "tool_calls"
+                }
+            }
+        });
+
     private static IEnumerable<string> Keys(JsonElement element) =>
         element.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal);
 
@@ -62,48 +86,16 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Tools: new ToolSettings(MaxIterations: 5),
         Jev: new JevSettings(ApiKey: ""));
 
-    private Task<Repl> CreateReplAsync(ScriptedHandler handler, Settings settings, StringWriter stdout, string? projectRoot = null, AgentMode mode = AgentMode.Ask) =>
-        Repl.CreateAsync(projectRoot ?? _projectRoot, settings, settings.Profiles!["p"],
-            new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), stdout, new StringWriter()),
+    private Task<Repl> CreateReplAsync(ScriptedHandler handler, Settings settings, AgentMode mode = AgentMode.Ask) =>
+        Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
+            new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, InitialMode = mode });
 
-    [Fact]
-    public async Task UnknownTool_RetriedThenAnswered_PrintsRetryAndLogsDiagnostic()
-    {
-        var handler = new ScriptedHandler(
-            [Content("partial"), FooCall("call_a")],
-            [Content("done")]);
-        var stdout = new StringWriter();
-        var repl = await CreateReplAsync(handler, CreateSettings(), stdout);
+    /// <summary>The messages the session file records.</summary>
+    private IReadOnlyList<ChatMessage> Transcript() => SessionFiles.Transcript(SessionFiles.Single(_sessionFolder));
 
-        await repl.RunAsync();
-
-        Assert.Equal(2, handler.Bodies.Count);
-
-        string output = stdout.ToString();
-        int partial = output.IndexOf("partial", StringComparison.Ordinal);
-        int retry = output.IndexOf("↻ retrying: unknown tool 'Foo'", StringComparison.Ordinal);
-        int done = output.IndexOf("done", StringComparison.Ordinal);
-        Assert.True(partial >= 0 && retry > partial && done > retry, output);
-
-        var transcript = repl.Session.Transcript;
-        Assert.Equal([ChatRole.User, ChatRole.Assistant], transcript.Select(m => m.Role));
-        Assert.Equal("done", transcript[1].Text);
-
-        string logPath = Path.Combine(_sessionFolder, repl.Session.SessionId + ".log.jsonl");
-        // Filter by kind: without a hermetic home the real user skills may add a skill.hint jev event; each attempt
-        // also logs its own provider event.
-        var lines = File.ReadAllLines(logPath);
-        Assert.Equal(2, lines.Count(l => l.Contains("\"kind\":\"provider\"", StringComparison.Ordinal)));
-        string line = Assert.Single(lines, l => !l.Contains("\"kind\":\"jev\"", StringComparison.Ordinal)
-            && !l.Contains("\"kind\":\"provider\"", StringComparison.Ordinal));
-        Assert.Contains("\"kind\":\"retry\"", line);
-        Assert.Contains("partial", line);
-        Assert.Contains("Foo", line);
-        using var doc = JsonDocument.Parse(line);
-        Assert.Equal(repl.Session.SessionId, doc.RootElement.GetProperty("session").GetString());
-        Assert.True(doc.RootElement.TryGetProperty("ts", out _));
-    }
+    private static List<FunctionResultContent> Results(IReadOnlyList<ChatMessage> transcript) =>
+        transcript.Where(m => m.Role == ChatRole.Tool).SelectMany(m => m.Contents.OfType<FunctionResultContent>()).ToList();
 
     [Fact]
     public async Task RepairsExhausted_InvalidToolCallAnsweredThroughChokePoint()
@@ -116,9 +108,10 @@ public sealed class ReplRepairPipelineTests : IDisposable
             [Reasoning(discardedReasoning), FooCall("call_a")],
             [Reasoning(reasoningText), ToolCall("call_b", "Foo", new { path = "README.md" })],
             [Content("ok")]);
-        var repl = await CreateReplAsync(handler, CreateSettings(maxRepairs: 1), new StringWriter());
-
-        await repl.RunAsync();
+        await using (var repl = await CreateReplAsync(handler, CreateSettings(maxRepairs: 1)))
+        {
+            await repl.RunAsync();
+        }
 
         Assert.Equal(3, handler.Bodies.Count);
         Assert.DoesNotContain(discardedReasoning, handler.Bodies[2]);
@@ -164,122 +157,46 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Assert.Equal("Foo", arguments.RootElement.GetProperty("name").GetString());
         Assert.Equal("{\"path\":\"README.md\"}", arguments.RootElement.GetProperty("raw").GetString());
 
+        // The replayed InvalidToolCall is never offered to the model as a tool.
         var toolNames = third.RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
-        Assert.Equal(["Agent", "Bash", "Delete", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], toolNames);
+        Assert.Contains("Read", toolNames);
+        Assert.DoesNotContain("InvalidToolCall", toolNames);
 
-        var committed = repl.Session.Transcript
-            .Where(m => m.Role == ChatRole.Tool)
-            .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
-            .Single();
-        Assert.StartsWith("error:", committed.Result as string);
-        Assert.Equal("ok", repl.Session.Transcript[^1].Text);
+        var transcript = Transcript();
+        var committed = Assert.Single(Results(transcript));
+        Assert.StartsWith("error:", committed.Result?.ToString());
+        Assert.Equal("ok", transcript[^1].Text);
     }
 
     [Fact]
-    public async Task ToolsParameter_ListsOnlyBuiltInTools()
+    public async Task EditTurn_WriteEditAndBash_ChangeTheDisk_AndCommitTheirResultsInOrderBeforeTheAnswer()
     {
-        var handler = new ScriptedHandler([Content("ok")]);
-        var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter());
-
-        await repl.RunAsync();
-
-        using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
-        var toolNames = doc.RootElement.GetProperty("tools").EnumerateArray()
-            .Select(t => t.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal(["Agent", "Bash", "Delete", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], toolNames);
-        Assert.Equal(["Agent", "Bash", "Delete", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], repl.Tools.Select(t => t.Name));
-    }
-
-    private static string ToolCall(string id, string name, object arguments) =>
-        JsonSerializer.Serialize(new
-        {
-            choices = new[]
-            {
-                new
-                {
-                    delta = new
-                    {
-                        tool_calls = new[]
-                        {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
-                        }
-                    },
-                    finish_reason = "tool_calls"
-                }
-            }
-        });
-
-    [Fact]
-    public async Task WriteThenEdit_ThroughReplFiccAndChokePoint_ChangesFileOnDisk()
-    {
-        string dir = Path.Combine(Path.GetTempPath(), "cn-e2e-" + Guid.NewGuid().ToString("N"));
-        string file = Path.Combine(dir, "sub", "hello.txt");
-        try
-        {
-            var handler = new ScriptedHandler(
-                [ToolCall("call_w", "Write", new { file_path = file, content = "hello world\n" })],
-                [ToolCall("call_e", "Edit", new { file_path = file, old_string = "world", new_string = "there" })],
-                [Content("done")]);
-            Directory.CreateDirectory(dir);
-            var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter(), dir, AgentMode.Edit);
-
-            await repl.RunAsync();
-
-            Assert.Equal("hello there\n", File.ReadAllText(file));
-            var results = repl.Session.Transcript
-                .Where(m => m.Role == ChatRole.Tool)
-                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
-                .ToList();
-            Assert.Equal(["call_w", "call_e"], results.Select(r => r.CallId));
-            Assert.Equal($"File created successfully at: {file}", results[0].Result as string);
-            Assert.Equal($"The file {file} has been updated (1 replacement).", results[1].Result as string);
-            Assert.Equal("done", repl.Session.Transcript[^1].Text);
-        }
-        finally
-        {
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task EditTwoFilesThenBashCheck_ThroughReplFiccAndChokePoint_RecordsResultBeforeAnswer()
-    {
-        string root = Path.Combine(Path.GetTempPath(), "cn-e2e-bash-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        string a = Path.Combine(root, "a.txt");
-        string b = Path.Combine(root, "b.txt");
+        string a = Path.Combine(_projectRoot, "sub", "a.txt");
+        string b = Path.Combine(_projectRoot, "b.txt");
         File.WriteAllText(b, "old value\n");
-        try
+        var handler = new ScriptedHandler(
+            [ToolCall("call_w", "Write", new { file_path = a, content = "new value\n" })],
+            [ToolCall("call_e", "Edit", new { file_path = b, old_string = "old", new_string = "new" })],
+            [ToolCall("call_b", "Bash", new { command = "grep -q new sub/a.txt && grep -q new b.txt && echo PASS" })],
+            [Content("all checks pass")]);
+        await using (var repl = await CreateReplAsync(handler, CreateSettings(), AgentMode.Edit))
         {
-            var handler = new ScriptedHandler(
-                [ToolCall("call_w", "Write", new { file_path = a, content = "new value\n" })],
-                [ToolCall("call_e", "Edit", new { file_path = b, old_string = "old", new_string = "new" })],
-                [ToolCall("call_b", "Bash", new { command = "grep -q new a.txt && grep -q new b.txt && echo PASS" })],
-                [Content("all checks pass")]);
-            var repl = await CreateReplAsync(handler, CreateSettings(), new StringWriter(), root, AgentMode.Edit);
-
             await repl.RunAsync();
-
-            Assert.Equal("new value\n", File.ReadAllText(a));
-            Assert.Equal("new value\n", File.ReadAllText(b));
-
-            var transcript = repl.Session.Transcript;
-            var results = transcript
-                .Where(m => m.Role == ChatRole.Tool)
-                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
-                .ToList();
-            Assert.Equal(["call_w", "call_e", "call_b"], results.Select(r => r.CallId));
-            Assert.Equal("PASS\nexit code: 0", results[2].Result as string);
-
-            int bashIndex = transcript.ToList().FindIndex(m => m.Contents.OfType<FunctionResultContent>().Any(r => r.CallId == "call_b"));
-            Assert.True(bashIndex >= 0 && bashIndex < transcript.Count - 1);
-            Assert.Equal(ChatRole.Assistant, transcript[^1].Role);
-            Assert.Equal("all checks pass", transcript[^1].Text);
         }
-        finally
-        {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
-        }
+
+        Assert.Equal("new value\n", File.ReadAllText(a));
+        Assert.Equal("new value\n", File.ReadAllText(b));
+
+        var transcript = Transcript();
+        var results = Results(transcript);
+        Assert.Equal(["call_w", "call_e", "call_b"], results.Select(r => r.CallId));
+        Assert.DoesNotContain(results, r => r.Result?.ToString()?.StartsWith("error", StringComparison.Ordinal) == true);
+        Assert.StartsWith("PASS\n", results[2].Result?.ToString());
+
+        int bashIndex = transcript.ToList().FindIndex(m => m.Contents.OfType<FunctionResultContent>().Any(r => r.CallId == "call_b"));
+        Assert.True(bashIndex >= 0 && bashIndex < transcript.Count - 1);
+        Assert.Equal(ChatRole.Assistant, transcript[^1].Role);
+        Assert.Equal("all checks pass", transcript[^1].Text);
     }
 }

@@ -137,7 +137,7 @@ public static class ProcessRunner
     }
 
     /// <summary>Kills <paramref name="process" /> and all its descendants; never throws.</summary>
-    public static void KillTree(Process process)
+    private static void KillTree(Process process)
     {
         try
         {

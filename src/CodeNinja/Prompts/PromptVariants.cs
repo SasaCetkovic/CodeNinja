@@ -52,19 +52,6 @@ public static partial class PromptVariants
         return IsValidName(normalized) && Shipped.Value.Texts.ContainsKey(normalized);
     }
 
-    /// <summary>
-    ///     The shipped text of a variant (null or blank means <see cref="DefaultName" />).
-    /// </summary>
-    /// <exception cref="UnknownPromptException">The name is invalid or not shipped.</exception>
-    public static string GetVariant(string? variantName)
-    {
-        var normalized = Normalize(variantName);
-
-        return TryGetShipped(normalized, out var text)
-            ? text
-            : throw new UnknownPromptException(normalized, null, null);
-    }
-
     /// <summary>The shipped text for a normalized name, when it is valid and shipped.</summary>
     internal static bool TryGetShipped(string normalized, [NotNullWhen(true)] out string? text)
     {

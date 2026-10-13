@@ -32,7 +32,7 @@ namespace CodeNinja.Cli;
 public sealed class ToolActivityRenderer
 {
     /// <summary>The most diff lines shown for one call; the rest are counted in a <c>… N more lines</c> line.</summary>
-    public const int MaxDiffLines = 16;
+    private const int MaxDiffLines = 16;
 
     private const string Indent = "  ";
 
@@ -155,7 +155,7 @@ public sealed class ToolActivityRenderer
     ///     <c>&lt;tool name&gt; &lt;main argument&gt;</c>, or the tool name alone when there is no main argument; not yet
     ///     made safe or cut.
     /// </summary>
-    internal string CallLine(string name, AIFunctionArguments arguments)
+    private string CallLine(string name, AIFunctionArguments arguments)
     {
         var main = MainArgument(name, arguments);
 
@@ -313,7 +313,7 @@ public static class ErrorLineRewritable
     ///     False when stderr is redirected, or when <paramref name="term" /> is unset, empty or <c>dumb</c> (an unknown
     ///     terminal may print the escape sequence instead of acting on it).
     /// </summary>
-    public static bool Evaluate(bool errorRedirected, string? term)
+    private static bool Evaluate(bool errorRedirected, string? term)
     {
         return !errorRedirected && !string.IsNullOrEmpty(term) && !string.Equals(term, "dumb", StringComparison.Ordinal);
     }

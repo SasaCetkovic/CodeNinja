@@ -252,17 +252,8 @@ public static class SettingsLoader
     /// <summary>
     ///     Loads native <c>.mcp.json</c>. Syntax and type errors are strict, as are server names in one
     ///     <c>mcpServers</c> object that differ only in letter case; a server definition with a key CodeNinja does
-    ///     not understand (e.g. written for another tool) is skipped with a warning.
-    /// </summary>
-    public static McpSettings LoadProjectMcpFile(string filePath, TextWriter? stderr = null,
-        IHookDiagnostics? diagnostics = null)
-    {
-        return LoadProjectMcpFileCore(filePath, stderr, diagnostics).Settings;
-    }
-
-    /// <summary>
-    ///     Loads native <c>.mcp.json</c> and also returns the names of servers skipped for an unknown key
-    ///     (excluding names later redefined validly in the same document).
+    ///     not understand (e.g. written for another tool) is skipped with a warning. Also returns the names of the servers
+    ///     skipped for an unknown key (excluding names later redefined validly in the same document).
     /// </summary>
     private static (McpSettings Settings, HashSet<string> Skipped) LoadProjectMcpFileCore(string filePath,
         TextWriter? stderr, IHookDiagnostics? diagnostics)
@@ -1239,7 +1230,7 @@ public static class SettingsLoader
         return list;
     }
 
-    public static HookSettings? LoadClaudeHooks(
+    private static HookSettings? LoadClaudeHooks(
         string claudeSettingsPath,
         TextWriter? stderr = null,
         IHookDiagnostics? diagnostics = null)

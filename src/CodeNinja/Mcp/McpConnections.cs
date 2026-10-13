@@ -109,16 +109,8 @@ public sealed partial class McpConnections : IAsyncDisposable
         };
     }
 
-    public static Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
+    public static async Task<McpConnections> ConnectAsync(string projectRoot, McpSettings? settings,
         Action<string>? warning = null, IHookDiagnostics? diagnostics = null, CancellationToken cancellationToken = default)
-    {
-        return ConnectCoreAsync(projectRoot, settings, warning, diagnostics, options => new HttpClientTransport(options), cancellationToken);
-    }
-
-    // Test seam (reached by reflection): production always builds the SDK HttpClientTransport.
-    private static async Task<McpConnections> ConnectCoreAsync(string projectRoot, McpSettings? settings,
-        Action<string>? warning, IHookDiagnostics? diagnostics,
-        Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
@@ -129,7 +121,7 @@ public sealed partial class McpConnections : IAsyncDisposable
         var timeout = TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
         var tasks = (settings?.Servers ?? []).OrderBy(x => x.Key, StringComparer.Ordinal)
             .Select(entry => ConnectServerAsync(entry.Key, entry.Value, projectRoot, timeout,
-                warning, diagnostics, httpTransportFactory, cancellationToken)).ToArray();
+                warning, diagnostics, cancellationToken)).ToArray();
 
         Connected?[] connected;
         try
@@ -160,8 +152,7 @@ public sealed partial class McpConnections : IAsyncDisposable
     }
 
     private static async Task<Connected?> ConnectServerAsync(string server, McpServerSettings settings, string root,
-        TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics,
-        Func<HttpClientTransportOptions, IClientTransport> httpTransportFactory, CancellationToken cancellationToken)
+        TimeSpan timeout, Action<string>? warning, IHookDiagnostics? diagnostics, CancellationToken cancellationToken)
     {
         var label = DisplayText.Safe(server);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -199,7 +190,7 @@ public sealed partial class McpConnections : IAsyncDisposable
                 var endpoint = new Uri(Expand(settings.Url), UriKind.Absolute);
 
                 if (endpoint.Scheme is not ("http" or "https")) throw new InvalidOperationException("Invalid HTTP URL");
-                transport = httpTransportFactory(new HttpClientTransportOptions
+                transport = new HttpClientTransport(new HttpClientTransportOptions
                 {
                     Name = server, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp,
                     AdditionalHeaders = settings.Headers?.ToDictionary(p => p.Key, p => Expand(p.Value)),

@@ -21,7 +21,7 @@ public sealed record PrefixHashes(
     string Catalog,
     string RepoMap)
 {
-    public static readonly string EmptyHash = Hash(string.Empty);
+    private static readonly string EmptyHash = Hash(string.Empty);
 
     /// <summary>
     ///     Hashes every part of <paramref name="parts" />, so no part is dropped.
@@ -33,7 +33,7 @@ public sealed record PrefixHashes(
         return Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt, parts.ProjectRoot);
     }
 
-    public static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "", string projectRootText = "")
+    private static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "", string projectRootText = "")
     {
         ArgumentNullException.ThrowIfNull(tools);
 
@@ -105,7 +105,7 @@ public sealed record PrefixHashes(
             Get("catalog"), Get("repoMap"));
     }
 
-    public static string Hash(string text)
+    private static string Hash(string text)
     {
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }

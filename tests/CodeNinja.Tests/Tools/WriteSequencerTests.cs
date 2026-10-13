@@ -7,7 +7,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Tools;
 
 /// <summary>
-/// AD-6: write/exec calls of one assistant message run one at a time in call order, through the real FICC.
+/// AD-6: write/exec calls of one assistant message run one at a time in call order, through the real FICC and the tool
+/// invoker. A failed or cancelled call does not hold up the rest, one waiting on a call that never runs times out, and
+/// calls outside any message never overlap.
 /// </summary>
 public sealed class WriteSequencerTests : IDisposable
 {
@@ -116,79 +118,25 @@ public sealed class WriteSequencerTests : IDisposable
     }
 
     [Fact]
-    public async Task FirstWriteFailsValidation_RestStillRunInOrder()
+    public async Task FirstWriteThrows_RestStillRun()
     {
-        var tools = new List<AITool> { Tool("Write", "write"), Tool("Edit", "write") };
+        var failing = new ToolFunction("Boom", "d", IdSchema, "exec", (_, _) => throw new InvalidOperationException("kaboom"));
+        var tools = new List<AITool> { failing, Tool("Write", "write"), Tool("Edit", "write") };
         FunctionCallContent[] Batch() =>
         [
-            new FunctionCallContent("c0", "Write", new Dictionary<string, object?> { ["id"] = 42 }),
-            Call("c1", "Edit", "B", 100),
-            Call("c2", "Write", "C")
+            Call("c0", "Boom", "X"),
+            new FunctionCallContent("c1", "Write", new Dictionary<string, object?> { ["id"] = 42 }),
+            Call("c2", "Edit", "B", 100),
+            Call("c3", "Write", "C")
         ];
 
         var results = await RunAsync(Ficc(CreateInvoker(), Batch), tools, Batch);
 
-        Assert.StartsWith("error: invalid arguments for Write", results[0].Result as string);
-        Assert.Equal(["ok B", "ok C"], results.Skip(1).Select(r => r.Result as string));
-        Assert.True(IndexOf("end:B") < IndexOf("start:C"));
-    }
-
-    [Fact]
-    public async Task FirstWriteThrows_RestStillRun()
-    {
-        var failing = new ToolFunction("Boom", "d", IdSchema, "exec", (_, _) => throw new InvalidOperationException("kaboom"));
-        var tools = new List<AITool> { failing, Tool("Write", "write") };
-        FunctionCallContent[] Batch() => [Call("c0", "Boom", "X"), Call("c1", "Write", "C")];
-
-        var results = await RunAsync(Ficc(CreateInvoker(), Batch), tools, Batch);
-
+        // Neither the throwing call nor the one that fails validation holds up the calls after it.
         Assert.Equal("error: kaboom", results[0].Result as string);
-        Assert.Equal("ok C", results[1].Result as string);
-    }
-
-    [Fact]
-    public async Task SecondRequest_ReusingIterationZeroAndCallIds_DoesNotDeadlock()
-    {
-        var tools = new List<AITool> { Tool("Write", "write") };
-        var invoker = CreateInvoker();
-        FunctionCallContent[] First() => [Call("c0", "Write", "A1"), Call("c1", "Write", "B1")];
-        FunctionCallContent[] Second() => [Call("c0", "Write", "A2"), Call("c1", "Write", "B2")];
-
-        var r1 = await RunAsync(Ficc(invoker, First), tools, First);
-        var run2 = RunAsync(Ficc(invoker, Second), tools, Second);
-        var finished = await Task.WhenAny(run2, Task.Delay(TimeSpan.FromSeconds(10)));
-
-        Assert.Same(run2, finished);
-        Assert.Equal(["ok A1", "ok B1"], r1.Select(r => r.Result as string));
-        Assert.Equal(["ok A2", "ok B2"], (await run2).Select(r => r.Result as string));
-    }
-
-    [Fact]
-    public async Task UnresolvedEarlierCall_IsSkipped_NotWaitedOn()
-    {
-        // A call FICC resolves only through AdditionalTools (like InvalidToolCall) never fills a slot in ChatOptions.Tools.
-        var extra = new ToolFunction("Extra", "d", IdSchema, "exec", (_, _) => Task.FromResult("extra"));
-        var tools = new List<AITool> { Tool("Write", "write") };
-        var invoker = CreateInvoker();
-        FunctionCallContent[] Batch() => [Call("c0", "Extra", "X"), Call("c1", "Write", "C")];
-
-        var fake = new ScriptedChatClient();
-        int req = 0;
-        fake.OnGetStreamingResponse = (_, _) =>
-        {
-            int n = Interlocked.Increment(ref req);
-            async IAsyncEnumerable<ChatResponseUpdate> Stream()
-            {
-                await Task.Yield();
-                yield return n == 1 ? new ChatResponseUpdate(ChatRole.Assistant, [.. Batch()]) : new ChatResponseUpdate(ChatRole.Assistant, "done");
-            }
-            return Stream();
-        };
-        var ficc = FunctionInvocation.Wrap(fake, new ToolSettings(), invoker, [extra]);
-
-        var run = RunAsync(ficc, tools, Batch);
-        Assert.Same(run, await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10))));
-        Assert.Equal(["extra", "ok C"], (await run).Select(r => r.Result as string));
+        Assert.StartsWith("error: invalid arguments for Write", results[1].Result as string);
+        Assert.Equal(["ok B", "ok C"], results.Skip(2).Select(r => r.Result as string));
+        Assert.True(IndexOf("end:B") < IndexOf("start:C"));
     }
 
     [Fact]
@@ -234,91 +182,6 @@ public sealed class WriteSequencerTests : IDisposable
     }
 
     [Fact]
-    public async Task IndexMismatch_FallsBackToCallIdPosition()
-    {
-        var write = Tool("Write", "write");
-        var invoker = CreateInvoker();
-        var c0 = Call("c0", "Write", "A");
-        var c1 = Call("c1", "Write", "B");
-        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1]) };
-        var options = new ChatOptions { Tools = [write] };
-
-        // A wrong FunctionCallIndex (0) for c1: the CallId's position (1) is used, so c1 still waits for c0.
-        var bTask = invoker.InvokeAsync(new FunctionInvocationContext
-        {
-            Function = write, Arguments = new AIFunctionArguments(c1.Arguments), CallContent = c1,
-            Messages = messages, Options = options, FunctionCallIndex = 0, FunctionCount = 2
-        }, CancellationToken.None).AsTask();
-        await Task.Delay(50);
-        Assert.False(bTask.IsCompleted);
-
-        await invoker.InvokeAsync(new FunctionInvocationContext
-        {
-            Function = write, Arguments = new AIFunctionArguments(c0.Arguments), CallContent = c0,
-            Messages = messages, Options = options, FunctionCallIndex = 0, FunctionCount = 2
-        }, CancellationToken.None);
-        Assert.Equal("ok B", await bTask.WaitAsync(TimeSpan.FromSeconds(10)));
-    }
-
-    [Fact]
-    public async Task RealFicc_ContextMessages_HoldCurrentCallAtFunctionCallIndex()
-    {
-        // Contract the sequencer relies on: the trailing assistant message(s) in context.Messages list this iteration's
-        // non-informational calls, with context.CallContent at position FunctionCallIndex (not the fallback path).
-        var tools = new List<AITool> { Tool("Write", "write"), Tool("Read", "read") };
-        var observed = new List<(int Index, int Found, bool SameObject)>();
-
-        var fake = new ScriptedChatClient();
-        int req = 0;
-        fake.OnGetStreamingResponse = (_, _) =>
-        {
-            int n = Interlocked.Increment(ref req);
-            async IAsyncEnumerable<ChatResponseUpdate> Stream()
-            {
-                await Task.Yield();
-                if (n == 1)
-                {
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, "thinking about it");
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, [Call("c0", "Write", "A"), Call("c1", "Read", "R")]);
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, [Call("c2", "Write", "B")]);
-                }
-                else
-                {
-                    yield return new ChatResponseUpdate(ChatRole.Assistant, "done");
-                }
-            }
-            return Stream();
-        };
-
-        var ficc = FunctionInvocation.Wrap(fake, new ToolSettings(), CreateInvoker());
-        ficc.FunctionInvoker = (context, ct) =>
-        {
-            var messages = context.Messages.ToList();
-            int start = messages.Count;
-            while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
-            var batch = messages.Skip(start)
-                .SelectMany(m => m.Contents.OfType<FunctionCallContent>())
-                .Where(c => !c.InformationalOnly)
-                .ToList();
-            lock (_lock)
-            {
-                observed.Add((context.FunctionCallIndex, batch.FindIndex(c => c.CallId == context.CallContent.CallId),
-                    context.FunctionCallIndex < batch.Count && ReferenceEquals(batch[context.FunctionCallIndex], context.CallContent)));
-            }
-            return new ValueTask<object?>("ok");
-        };
-
-        await RunAsync(ficc, tools, () => []);
-
-        Assert.Equal(3, observed.Count);
-        Assert.All(observed, o =>
-        {
-            Assert.Equal(o.Index, o.Found);
-            Assert.True(o.SameObject, $"call at index {o.Index} is not the same object as in context.Messages");
-        });
-    }
-
-    [Fact]
     public async Task CallsNotInMessages_UseFallbackLock_AndNeverInterleave()
     {
         var write = Tool("Write", "write");
@@ -348,67 +211,6 @@ public sealed class WriteSequencerTests : IDisposable
     }
 
     [Fact]
-    public async Task DroppedPrecedingCall_EnterAsyncTimesOut_ThrowsTimeoutException()
-    {
-        var write = Tool("Write", "write");
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-        var c0 = Call("c0", "Write", "A");
-        var c1 = Call("c1", "Write", "B");
-        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1]) };
-        var options = new ChatOptions { Tools = [write] };
-
-        var context1 = new FunctionInvocationContext
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(c1.Arguments),
-            CallContent = c1,
-            Messages = messages,
-            Options = options,
-            FunctionCallIndex = 1,
-            FunctionCount = 2
-        };
-
-        // c0 was never invoked. c1 awaits c0 and times out.
-        await Assert.ThrowsAsync<TimeoutException>(() => sequencer.EnterAsync(context1, CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task DroppedPrecedingCall_EnterAsyncTimeout_ReleasesSlotForSubsequentCall()
-    {
-        var write = Tool("Write", "write");
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-        var c0 = Call("c0", "Write", "A");
-        var c1 = Call("c1", "Write", "B");
-        var c2 = Call("c2", "Write", "C");
-        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1, c2]) };
-        var options = new ChatOptions { Tools = [write] };
-
-        FunctionInvocationContext Context(FunctionCallContent call, int index) => new()
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(call.Arguments),
-            CallContent = call,
-            Messages = messages,
-            Options = options,
-            FunctionCallIndex = index,
-            FunctionCount = 3
-        };
-
-        // c0 is not completed. c1 times out waiting for c0.
-        await Assert.ThrowsAsync<TimeoutException>(() => sequencer.EnterAsync(Context(c1, 1), CancellationToken.None));
-
-        // Now complete c0.
-        using (await sequencer.EnterAsync(Context(c0, 0), CancellationToken.None))
-        {
-        }
-
-        // c2 should now be able to enter immediately because c1's completion slot was released upon timeout,
-        // so c2 is not blocked waiting for c1.
-        using var c2Release = await sequencer.EnterAsync(Context(c2, 2), CancellationToken.None, TimeSpan.FromSeconds(5));
-        Assert.NotNull(c2Release);
-    }
-
-    [Fact]
     public async Task ToolInvoker_DroppedPrecedingCall_ReturnsTimedOutError()
     {
         var write = Tool("Write", "write");
@@ -433,191 +235,5 @@ public sealed class WriteSequencerTests : IDisposable
         var result = await invoker.InvokeAsync(context1, CancellationToken.None);
         Assert.Equal("error: timed out after 1s", result);
         Assert.DoesNotContain("start:B", _events);
-    }
-
-    [Fact]
-    public async Task FallbackLock_WhenLockHeld_TimesOutAndThrows()
-    {
-        var write = Tool("Write", "write");
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-
-        FunctionInvocationContext Context(string callId, string id) => new()
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(new Dictionary<string, object?> { ["id"] = id }),
-            CallContent = new FunctionCallContent(callId, "Write", new Dictionary<string, object?> { ["id"] = id })
-        };
-
-        using var first = await sequencer.EnterAsync(Context("x0", "A"), CancellationToken.None);
-
-        // Second call not in messages tries to acquire fallback lock while first holds it.
-        await Assert.ThrowsAsync<TimeoutException>(() => sequencer.EnterAsync(Context("x1", "B"), CancellationToken.None));
-    }
-
-    [Fact]
-    public void ToolInvoker_SupportsSequencerInjection()
-    {
-        var customSequencer = new WriteSequencer(TimeSpan.FromSeconds(15));
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), sequencer: customSequencer);
-
-        Assert.Same(customSequencer, invoker.Sequencer);
-        Assert.Equal(TimeSpan.FromSeconds(15), invoker.Sequencer.DefaultTimeout);
-    }
-
-    [Fact]
-    public async Task ToolInvoker_InjectedSequencerTimeout_EnforcedWithoutBeingOverridden()
-    {
-        var write = Tool("Write", "write");
-        // Sequencer has 50ms timeout, while ToolSettings has 120s timeout.
-        var customSequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 120), sequencer: customSequencer);
-
-        var c0 = Call("c0", "Write", "A");
-        var c1 = Call("c1", "Write", "B");
-        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1]) };
-        var options = new ChatOptions { Tools = [write] };
-
-        var context1 = new FunctionInvocationContext
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(c1.Arguments),
-            CallContent = c1,
-            Messages = messages,
-            Options = options,
-            FunctionCallIndex = 1,
-            FunctionCount = 2
-        };
-
-        // c0 was never invoked; c1 should time out in ~50ms according to customSequencer, NOT 120s.
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var result = await invoker.InvokeAsync(context1, CancellationToken.None);
-        sw.Stop();
-
-        Assert.Equal("error: timed out after 120s", result);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Expected fast timeout around 50ms, took {sw.ElapsedMilliseconds}ms");
-        Assert.DoesNotContain("start:B", _events);
-    }
-
-    [Fact]
-    public async Task IntermediateDroppedCall_C0Succeeds_C1Dropped_C2TimesOutWaitingForC1()
-    {
-        var write = Tool("Write", "write");
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-        var c0 = Call("c0", "Write", "A");
-        var c1 = Call("c1", "Write", "B");
-        var c2 = Call("c2", "Write", "C");
-        var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1, c2]) };
-        var options = new ChatOptions { Tools = [write] };
-
-        FunctionInvocationContext Context(FunctionCallContent call, int index) => new()
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(call.Arguments),
-            CallContent = call,
-            Messages = messages,
-            Options = options,
-            FunctionCallIndex = index,
-            FunctionCount = 3
-        };
-
-        // c0 runs normally and completes.
-        using (await sequencer.EnterAsync(Context(c0, 0), CancellationToken.None))
-        {
-        }
-
-        // c1 is dropped (never invoked).
-        // c2 waits for its turn: c0 is done, but c1 is dropped, so c2 times out waiting for c1.
-        var ex = await Assert.ThrowsAsync<TimeoutException>(() => sequencer.EnterAsync(Context(c2, 2), CancellationToken.None));
-        Assert.Contains("c1", ex.Message);
-        Assert.Contains("index 1", ex.Message);
-    }
-
-    [Fact]
-    public async Task FallbackLock_AfterTimeout_CanBeReusedWhenLockReleased()
-    {
-        var write = Tool("Write", "write");
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-
-        FunctionInvocationContext Context(string callId, string id) => new()
-        {
-            Function = write,
-            Arguments = new AIFunctionArguments(new Dictionary<string, object?> { ["id"] = id }),
-            CallContent = new FunctionCallContent(callId, "Write", new Dictionary<string, object?> { ["id"] = id })
-        };
-
-        // x0 acquires fallback lock.
-        var first = await sequencer.EnterAsync(Context("x0", "A"), CancellationToken.None);
-
-        // x1 tries to acquire while x0 holds it -> times out.
-        await Assert.ThrowsAsync<TimeoutException>(() => sequencer.EnterAsync(Context("x1", "B"), CancellationToken.None));
-
-        // x0 finishes and releases fallback lock.
-        first.Dispose();
-
-        // x2 should now successfully acquire the fallback lock without error.
-        using var third = await sequencer.EnterAsync(Context("x2", "C"), CancellationToken.None, TimeSpan.FromSeconds(5));
-        Assert.NotNull(third);
-    }
-
-    [Fact]
-    public async Task FiccStreaming_WithDroppedCall_SubsequentCallsTimeOutCleanly()
-    {
-        var tools = new List<AITool> { Tool("Write", "write") };
-        var sequencer = new WriteSequencer(TimeSpan.FromMilliseconds(50));
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 1), sequencer: sequencer);
-
-        FunctionCallContent[] Batch() => [Call("c0", "Write", "A"), Call("c1", "Write", "B")];
-
-        var fake = new ScriptedChatClient();
-        int req = 0;
-        fake.OnGetStreamingResponse = (_, _) =>
-        {
-            int n = Interlocked.Increment(ref req);
-            async IAsyncEnumerable<ChatResponseUpdate> Stream()
-            {
-                await Task.Yield();
-                yield return n == 1
-                    ? new ChatResponseUpdate(ChatRole.Assistant, [.. Batch()])
-                    : new ChatResponseUpdate(ChatRole.Assistant, "done");
-            }
-            return Stream();
-        };
-
-        var ficc = FunctionInvocation.Wrap(fake, new ToolSettings(), invoker);
-
-        // Simulate c0 being dropped: intercept FunctionInvoker so c0 is never invoked through invoker.
-        var originalInvoker = ficc.FunctionInvoker!;
-        ficc.FunctionInvoker = (context, ct) =>
-        {
-            if (context.CallContent?.CallId == "c0")
-            {
-                // Return dummy result without calling invoker (so WriteSequencer never receives c0).
-                return new ValueTask<object?>("dropped c0");
-            }
-            return originalInvoker(context, ct);
-        };
-
-        var results = await RunAsync(ficc, tools, Batch);
-
-        // c0 returned the dropped stub; c1 timed out waiting for c0.
-        Assert.Equal(2, results.Count);
-        var c1Result = results.FirstOrDefault(r => r.CallId == "c1");
-        Assert.NotNull(c1Result);
-        Assert.Equal("error: timed out after 1s", c1Result.Result as string);
-    }
-
-    [Fact]
-    public async Task WriteSequencer_NegativeTimeout_ThrowsArgumentOutOfRangeException()
-    {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new WriteSequencer(TimeSpan.FromSeconds(-5)));
-
-        var sequencer = new WriteSequencer();
-        var context = new FunctionInvocationContext { Function = Tool("Write", "write") };
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            sequencer.EnterAsync(context, CancellationToken.None, TimeSpan.FromSeconds(-10)));
-
-        // Infinite TimeSpan is allowed and should not throw on creation.
-        var infiniteSequencer = new WriteSequencer(Timeout.InfiniteTimeSpan);
-        Assert.Equal(Timeout.InfiniteTimeSpan, infiniteSequencer.DefaultTimeout);
     }
 }

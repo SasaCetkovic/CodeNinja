@@ -42,7 +42,7 @@ public sealed class PowerShellTool
         return new ToolFunction(Name, Description, ShellProcess.Schema, "exec", ExecuteAsync, managesOwnTimeout: true);
     }
 
-    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var startInfo = ShellProcess.StartInfo(_executable, _projectRoot);
         startInfo.ArgumentList.Add("-NoProfile");

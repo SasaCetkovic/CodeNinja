@@ -52,7 +52,7 @@ public sealed class GlobTool
     ///     Builds the full argv for a call: pinned prefix, then
     ///     <c>--files --null --glob &lt;pattern&gt; [--glob !.git/] -- &lt;path&gt;</c>.
     /// </summary>
-    public List<string> BuildArguments(AIFunctionArguments args)
+    private List<string> BuildArguments(AIFunctionArguments args)
     {
         var argv = RipgrepRunner.BuildBaseArguments(RespectIgnore(args));
         argv.Add("--files");
@@ -66,7 +66,7 @@ public sealed class GlobTool
         return argv;
     }
 
-    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var argv = BuildArguments(args);
         var result = await RunAsync(argv, RespectIgnore(args), _projectRoot, cancellationToken);

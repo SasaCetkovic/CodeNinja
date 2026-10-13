@@ -59,16 +59,16 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
 ///     (<c>diff.&lt;driver&gt;.cachetextconv</c>) writes no notes ref or reflog under <c>.git</c>. A submodule is always
 ///     shown as <c>Subproject commit</c> lines, whatever <c>diff.submodule</c> says, and no diff runs inside it. Git runs
 ///     in the project root with an argument list; stdout and stderr are read concurrently, and each process has a timeout
-///     (<see cref="GitTimeout" /> by default) and the caller's cancellation token. A timeout or cancellation kills the
+///     (<see cref="GitTimeout" />) and the caller's cancellation token. A timeout or cancellation kills the
 ///     process tree; a timeout is a failure and a cancellation throws.
 /// </remarks>
 public static class WorkingTreeSnapshots
 {
     /// <summary>The folder name of the object store inside the session folder.</summary>
-    public const string ObjectStoreName = "baseline-objects";
+    private const string ObjectStoreName = "baseline-objects";
 
     /// <summary>How long one git process may run.</summary>
-    public static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(30);
 
     private static readonly UTF8Encoding Utf8 = new(false);
 
@@ -77,7 +77,7 @@ public static class WorkingTreeSnapshots
         ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
     /// <summary>The object store snapshots of a project with this session folder are written to.</summary>
-    public static string ObjectStorePath(string sessionFolder)
+    private static string ObjectStorePath(string sessionFolder)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
 
@@ -102,13 +102,12 @@ public static class WorkingTreeSnapshots
     ///     <paramref name="sessionFolder" />: <see cref="SnapshotStatus.Ok" /> with the tree id (40 or 64 lowercase hex
     ///     characters), <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
     /// </summary>
-    /// <param name="gitTimeout">How long each git process may run; <see cref="GitTimeout" /> when null.</param>
     public static async Task<SnapshotResult> CaptureAsync(string projectRoot, string sessionFolder,
-        CancellationToken cancellationToken = default, TimeSpan? gitTimeout = null)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = gitTimeout ?? GitTimeout;
+        var timeout = GitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -131,14 +130,13 @@ public static class WorkingTreeSnapshots
     ///     <c>diff.&lt;driver&gt;.binary</c>). A submodule is always shown as <c>Subproject commit</c> lines, and no diff runs
     ///     inside it.
     /// </summary>
-    /// <param name="gitTimeout">How long each git process may run; <see cref="GitTimeout" /> when null.</param>
     public static async Task<SnapshotResult> DiffAsync(string projectRoot, string sessionFolder, string baselineTree,
-        CancellationToken cancellationToken = default, TimeSpan? gitTimeout = null)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = gitTimeout ?? GitTimeout;
+        var timeout = GitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -168,14 +166,13 @@ public static class WorkingTreeSnapshots
     ///     repository root and C-quoted as git quotes paths when it holds a control character, <c>"</c> or <c>\</c>;
     ///     <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
     /// </summary>
-    /// <param name="gitTimeout">How long each git process may run; <see cref="GitTimeout" /> when null.</param>
     public static async Task<SnapshotResult> ChangedFilesAsync(string projectRoot, string sessionFolder, string baselineTree,
-        CancellationToken cancellationToken = default, TimeSpan? gitTimeout = null)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = gitTimeout ?? GitTimeout;
+        var timeout = GitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -301,7 +298,7 @@ public static class WorkingTreeSnapshots
 
             var tree = write.Stdout.Trim();
 
-            if (!IsTreeId(tree)) return SnapshotResult.Failed("unexpected git write-tree output");
+            if (!SessionStore.IsTreeId(tree)) return SnapshotResult.Failed("unexpected git write-tree output");
 
             return await then(environment, tree);
         }
@@ -312,17 +309,11 @@ public static class WorkingTreeSnapshots
         }
     }
 
-    /// <summary>Whether <paramref name="tree" /> is a SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters.</summary>
-    public static bool IsTreeId(string? tree)
-    {
-        return SessionStore.IsTreeId(tree);
-    }
-
     /// <summary>
     ///     A path double-quoted C-style, as git reads an entry of <c>GIT_ALTERNATE_OBJECT_DIRECTORIES</c> that starts with a
     ///     quote, so a path separator in it does not split it.
     /// </summary>
-    internal static string QuoteC(string path)
+    private static string QuoteC(string path)
     {
         var builder = new StringBuilder(path.Length + 2).Append('"');
         foreach (var c in path)

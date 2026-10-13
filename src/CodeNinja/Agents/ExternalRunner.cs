@@ -67,7 +67,7 @@ public static class ExternalRunner
         return FindOnPath(name, Environment.GetEnvironmentVariable("PATH"));
     }
 
-    public static string? FindOnPath(string name, string? path)
+    private static string? FindOnPath(string name, string? path)
     {
         if (string.IsNullOrEmpty(path)) return null;
         foreach (var folder in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
@@ -97,7 +97,7 @@ public static class ExternalRunner
     /// <summary>
     ///     The arguments after the executable.
     /// </summary>
-    public static IReadOnlyList<string> Arguments(ExternalRunRequest request)
+    private static IReadOnlyList<string> Arguments(ExternalRunRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var prompt = request.Runner == Agy && request.ResumeId is null && !string.IsNullOrWhiteSpace(request.SystemPrompt)

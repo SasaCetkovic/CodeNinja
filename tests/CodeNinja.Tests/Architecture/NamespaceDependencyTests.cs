@@ -175,7 +175,7 @@ public class NamespaceDependencyTests
     {
         // GrepTool.BuildArguments(AIFunctionArguments) : List<string> mentions no Search type in its signature,
         // but its body calls RipgrepRunner.BuildBaseArguments.
-        var method = typeof(GrepTool).GetMethod(nameof(GrepTool.BuildArguments))!;
+        var method = typeof(GrepTool).GetMethod("BuildArguments", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
         var signature = DependencyScanner.SignatureTypes(method).ToList();
         var body = DependencyScanner.BodyTypes(method).ToList();

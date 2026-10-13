@@ -27,32 +27,32 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class BuiltInProfiles
 {
-    public const string Glm53 = "GLM-5.3";
-    public const string DeepSeekV41Flash = "DeepSeek-V4.1-Flash";
-    public const string KimiK3 = "Kimi K3";
-    public const string Qwen38 = "Qwen3.8";
+    private const string Glm53 = "GLM-5.3";
+    private const string DeepSeekV41Flash = "DeepSeek-V4.1-Flash";
+    private const string KimiK3 = "Kimi K3";
+    private const string Qwen38 = "Qwen3.8";
 
-    public const string FireworksGlm53 = "fireworks/glm-5.3";
-    public const string FireworksDeepSeekV41Flash = "fireworks/deepseek-v4.1-flash";
-    public const string FireworksKimiK3 = "fireworks/kimi-k3";
-    public const string FireworksQwen38 = "fireworks/qwen3.8";
+    private const string FireworksGlm53 = "fireworks/glm-5.3";
+    private const string FireworksDeepSeekV41Flash = "fireworks/deepseek-v4.1-flash";
+    private const string FireworksKimiK3 = "fireworks/kimi-k3";
+    private const string FireworksQwen38 = "fireworks/qwen3.8";
 
-    public const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
+    private const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
 
-    public const string ClaudeOpus55 = "Claude Opus 5.5";
-    public const string ClaudeFable51 = "Claude Fable 5.1";
-    public const string ClaudeSonnet55 = "Claude Sonnet 5.5";
-    public const string ClaudeHaiku55 = "Claude Haiku 5.5";
+    private const string ClaudeOpus55 = "Claude Opus 5.5";
+    private const string ClaudeFable51 = "Claude Fable 5.1";
+    private const string ClaudeSonnet55 = "Claude Sonnet 5.5";
+    private const string ClaudeHaiku55 = "Claude Haiku 5.5";
 
     /// <summary>The profile a start without a chosen profile uses when it is usable.</summary>
     public const string DefaultName = Glm53;
 
     /// <summary>The ChatGPT subscription endpoint the Codex CLI uses; the Responses client appends <c>/responses</c>.</summary>
-    public const string ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
+    private const string ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
-    public const string FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
-    public const string FireworksApiKey = "${FIREWORKS_API_KEY}";
-    public const string AnthropicApiKey = "${ANTHROPIC_API_KEY}";
+    private const string FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
+    private const string FireworksApiKey = "${FIREWORKS_API_KEY}";
+    private const string AnthropicApiKey = "${ANTHROPIC_API_KEY}";
 
     /// <summary>
     ///     The profiles a start without a chosen profile tries, in order: <see cref="DefaultName" /> first, then each vendor
@@ -66,7 +66,7 @@ public static class BuiltInProfiles
         ClaudeOpus55, ClaudeFable51, ClaudeSonnet55, ClaudeHaiku55
     ];
 
-    public static Dictionary<string, Profile> GetBuiltInProfiles()
+    private static Dictionary<string, Profile> GetBuiltInProfiles()
     {
         var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {

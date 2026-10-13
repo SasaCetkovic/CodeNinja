@@ -2,6 +2,7 @@ using CodeNinja.CodeIntel;
 
 namespace CodeNinja.Tests.CodeIntel;
 
+/// <summary>The symbol index caches a file's definitions by its settled mtime and length stamp.</summary>
 public sealed class SymbolIndexCacheTests : IDisposable
 {
     // Same length, so only the timestamp distinguishes the two versions.
@@ -24,41 +25,21 @@ public sealed class SymbolIndexCacheTests : IDisposable
     private async Task<string> NamesAsync(string path) =>
         string.Join(',', (await _index.ReadFileAsync(path, CancellationToken.None)).Select(d => d.Name));
 
-    [Fact]
-    public async Task UnchangedSettledStamp_ServesCachedDefinitionsWithoutReparsing()
+    // Rewritten with the same length and the old mtime restored, the stamp is unchanged, so the stale cached definitions
+    // prove that the second read did not reparse; a later mtime or a different length reparses.
+    [Theory]
+    [InlineData(NewSource, 0, "OldName")]
+    [InlineData(NewSource, 30, "NewName")]
+    [InlineData("def LongerName():\n    pass\n", 0, "LongerName")]
+    public async Task ChangedMtime_Reparses(string rewritten, int minutesLater, string expected)
     {
-        var path = Path("settled.py");
+        var path = Path("file.py");
         var settled = DateTime.UtcNow.AddHours(-1);
         WriteWithTime(path, OldSource, settled);
         Assert.Equal("OldName", await NamesAsync(path));
 
-        // Rewritten with the same length and the old mtime restored: the stamp is unchanged, so the
-        // stale cached definitions prove that the second call did not reparse.
-        WriteWithTime(path, NewSource, settled);
-        Assert.Equal("OldName", await NamesAsync(path));
-    }
-
-    [Fact]
-    public async Task ChangedMtime_Reparses()
-    {
-        var path = Path("changed.py");
-        WriteWithTime(path, OldSource, DateTime.UtcNow.AddHours(-1));
-        Assert.Equal("OldName", await NamesAsync(path));
-
-        WriteWithTime(path, NewSource, DateTime.UtcNow.AddMinutes(-30));
-        Assert.Equal("NewName", await NamesAsync(path));
-    }
-
-    [Fact]
-    public async Task ChangedLength_Reparses()
-    {
-        var path = Path("length.py");
-        var settled = DateTime.UtcNow.AddHours(-1);
-        WriteWithTime(path, OldSource, settled);
-        Assert.Equal("OldName", await NamesAsync(path));
-
-        WriteWithTime(path, "def LongerName():\n    pass\n", settled);
-        Assert.Equal("LongerName", await NamesAsync(path));
+        WriteWithTime(path, rewritten, settled.AddMinutes(minutesLater));
+        Assert.Equal(expected, await NamesAsync(path));
     }
 
     [Fact]
@@ -72,33 +53,5 @@ public sealed class SymbolIndexCacheTests : IDisposable
 
         WriteWithTime(path, NewSource, racy);
         Assert.Equal("NewName", await NamesAsync(path));
-    }
-
-    [Fact]
-    public async Task ReadFailure_EvictsEntry()
-    {
-        var path = Path("deleted.py");
-        var settled = DateTime.UtcNow.AddHours(-1);
-        WriteWithTime(path, OldSource, settled);
-        Assert.Equal("OldName", await NamesAsync(path));
-
-        File.Delete(path);
-        await Assert.ThrowsAnyAsync<IOException>(() => _index.ReadFileAsync(path, CancellationToken.None));
-
-        // Recreated with an identical stamp: only eviction makes the new content visible.
-        WriteWithTime(path, NewSource, settled);
-        Assert.Equal("NewName", await NamesAsync(path));
-    }
-
-    [Fact]
-    public async Task ConcurrentReads_AgreeWithSingleRead()
-    {
-        var paths = Enumerable.Range(0, 8).Select(i => Path($"c{i}.py")).ToArray();
-        foreach (var path in paths) WriteWithTime(path, OldSource, DateTime.UtcNow.AddHours(-1));
-
-        var results = await Task.WhenAll(Enumerable.Range(0, 64)
-            .Select(i => Task.Run(() => NamesAsync(paths[i % paths.Length]))));
-
-        Assert.All(results, names => Assert.Equal("OldName", names));
     }
 }

@@ -39,12 +39,9 @@ public sealed record ReplOptions
     /// <summary>The hook process executor every hook runner the REPL builds uses; the default executor when null.</summary>
     public IHookProcessExecutor? HookExecutor { get; init; }
 
-    /// <summary>A hook runner the root session uses instead of building its own.</summary>
-    public HookRunner? HookRunner { get; init; }
-
     /// <summary>
     ///     Session-aware provider-client factory, called with the profile and the session's call-id set
-    ///     (<see cref="Repl.SessionCallIds" />). The REPL owns and disposes the clients it returns, as for
+    ///     (DW-2). The REPL owns and disposes the clients it returns, as for
     ///     <see cref="ClientFactory" />. When neither factory is given, <see cref="Repl.CreateDefaultClient" /> is used, which
     ///     also receives the session call-id set.
     /// </summary>
@@ -77,9 +74,6 @@ public sealed record ReplOptions
     /// <summary>Optional XDG configuration directory for native user skills.</summary>
     public string? XdgConfigHomeOverride { get; init; }
 
-    /// <summary>Optional child router for subagent profile/effort routing.</summary>
-    public IChildRouter? ChildRouter { get; init; }
-
     /// <summary>
     ///     Optional pre-connected MCP connections (DW-65), which the caller keeps owning; <see cref="Repl.CreateAsync" />
     ///     connects, and the REPL then owns, its own when null.
@@ -106,13 +100,6 @@ public sealed record ReplOptions
     ///     warnings on the terminal's error output.
     /// </summary>
     public ChatGptSignIn? ChatGptSignIn { get; init; }
-
-    /// <summary>
-    ///     The budget given to every tool invoker this REPL builds. The session's invoker reads Write/Edit targets within
-    ///     it for the live diff; a child's invoker is unobserved, so it makes no display reads. Null means
-    ///     <see cref="DisplayReadBudget.Shared" />.
-    /// </summary>
-    public DisplayReadBudget? DisplayReads { get; init; }
 
     /// <summary>
     ///     The one-shot run's <c>--output-format jsonl</c> event stream, the same instance the terminal forwards response

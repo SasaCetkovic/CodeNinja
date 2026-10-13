@@ -83,7 +83,7 @@ Subcommands and options:
 | `--state-home DIR` | an existing XDG state folder used as `XDG_STATE_HOME` instead of the isolated one, so a sign-in made there beforehand is found (see [ChatGPT sign-in](#a-run-with-a-chatgpt-sign-in)); a missing folder is a usage error |
 | `--fixture DIR` | fixture repository (default `../fixture` next to the harness) |
 | `--mode ask\|plan\|edit` | mode of the first session (default `plan`) |
-| `--turn-timeout S` | seconds to wait for each prompt (default 900) |
+| `--turn-timeout S` | seconds to wait for each prompt (default 900); the startup prompt waits at least 60 |
 | `--settle S` | seconds without output before a prompt counts as reached (default 2) |
 | `--out DIR` | output folder, must be empty or absent (default `./e2e-out/<scenario>-<timestamp>`) |
 
@@ -242,18 +242,13 @@ Nth `POST …/chat/completions`, records every request body to a JSONL file, sup
 answers HTTP 500 once the script is exhausted. They cover the MCP server, the hook, `smoke`, a full `run` (plan
 `Write`, `Skill changelog`, both MCP tools, a blocked `git commit`, a review sub-agent, resume; `success_signal.py`
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
-(no plan offer, a hanging turn, a process that exits immediately, missing `--prompt`), and `--state-home`: a full
-`run` on a state folder that already holds a dummy `auth.json` and an older session folder, neither of which may
-reach `--out`, and a missing folder as a usage error. Set `E2E_KEEP_OUT=1` to keep
-their output folders. The tests that need the tool fail (they are not skipped) when `codeninja` is not on `PATH` and
-`CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even `0`) skips them whether or not the
-tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).
+(no plan offer, a hanging turn, a process that exits immediately), and `--state-home`: a full `run` on a state
+folder that already holds a dummy `auth.json` and an older session folder, neither of which may reach `--out`. Set
+`E2E_KEEP_OUT=1` to keep their output folders. The tests that need the tool fail (they are not skipped) when
+`codeninja` is not on `PATH` and `CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even
+`0`) skips them whether or not the tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).
 
-The hook tests here and `FixtureRepositoryTests` (part of the normal `dotnet test CodeNinja.slnx` run) need `bash`
-and `jq` on `PATH`.
-
-`tests/CodeNinja.Tests/E2e/FixtureRepositoryTests.cs` additionally loads the fixture with CodeNinja's own settings,
-skill and hook code in the normal `dotnet test CodeNinja.slnx` run.
+The hook tests here need `bash` and `jq` on `PATH`.
 
 ### Real-console paste test
 

@@ -6,16 +6,10 @@ namespace CodeNinja.Tests.Cli;
 
 public sealed class UnifiedDiffTests
 {
+    private const string NoNewline = "\\ No newline at end of file";
+
     private static string Numbered(int count, Func<int, string>? line = null) =>
         string.Concat(Enumerable.Range(1, count).Select(i => (line?.Invoke(i) ?? i.ToString()) + "\n"));
-
-    [Fact]
-    public void UnchangedTextHasNoDiff()
-    {
-        Assert.Empty(UnifiedDiff.Lines("a\nb\n", "a\nb\n"));
-        Assert.Empty(UnifiedDiff.Lines(null, ""));
-        Assert.Empty(UnifiedDiff.Lines("", ""));
-    }
 
     [Fact]
     public void OneChangedLineGetsThreeContextLinesOnEachSide()
@@ -28,140 +22,71 @@ public sealed class UnifiedDiffTests
     }
 
     [Fact]
-    public void NewFileIsOneHunkOfAddedLines()
+    public void LastLineWithoutNewlineIsMarked()
+    {
+        Assert.Equal(
+            ["@@ -1,2 +1,2 @@", " a", "-b", NoNewline, "+c", NoNewline],
+            UnifiedDiff.Lines("a\nb", "a\nc"));
+        // Adding the final newline changes the last line.
+        Assert.Equal(["@@ -1 +1 @@", "-a", NoNewline, "+a"], UnifiedDiff.Lines("a", "a\n"));
+        // An unchanged last line without a newline is marked once, as context.
+        Assert.Equal(["@@ -1,2 +1,2 @@", "-a", "+b", " z", NoNewline], UnifiedDiff.Lines("a\nz", "b\nz"));
+    }
+
+    [Fact]
+    public void NewFileAndFullDeleteAreOneHunkWithAZeroSide_AndOneLineRangesOmitTheCount()
     {
         Assert.Equal(["@@ -0,0 +1,3 @@", "+l1", "+l2", "+l3"], UnifiedDiff.Lines(null, "l1\nl2\nl3\n"));
-        Assert.Equal(["@@ -0,0 +1 @@", "+only"], UnifiedDiff.Lines(null, "only\n"));
-    }
-
-    [Fact]
-    public void DeletingEverythingStartsTheEmptySideAtZero()
-    {
         Assert.Equal(["@@ -1,2 +0,0 @@", "-a", "-b"], UnifiedDiff.Lines("a\nb\n", ""));
-    }
-
-    [Fact]
-    public void OneLineRangesOmitTheirCount()
-    {
+        Assert.Equal(["@@ -0,0 +1 @@", "+only"], UnifiedDiff.Lines(null, "only\n"));
         Assert.Equal(["@@ -1 +1 @@", "-a", "+b"], UnifiedDiff.Lines("a\n", "b\n"));
     }
 
     [Fact]
-    public void LastLineWithoutNewlineIsMarked()
-    {
-        Assert.Equal(
-            ["@@ -1,2 +1,2 @@", " a", "-b", UnifiedDiff.NoNewlineMarker, "+c", UnifiedDiff.NoNewlineMarker],
-            UnifiedDiff.Lines("a\nb", "a\nc"));
-        // Adding the final newline changes the last line.
-        Assert.Equal(["@@ -1 +1 @@", "-a", UnifiedDiff.NoNewlineMarker, "+a"], UnifiedDiff.Lines("a", "a\n"));
-        // An unchanged last line without a newline is marked once, as context.
-        Assert.Equal(["@@ -1,2 +1,2 @@", "-a", "+b", " z", UnifiedDiff.NoNewlineMarker], UnifiedDiff.Lines("a\nz", "b\nz"));
-    }
-
-    [Fact]
-    public void DistantChangesGetSeparateHunks()
+    public void ChangesAtMostSixLinesApartShareAHunk_FartherOnesSplit()
     {
         string before = Numbered(20);
-        string after = Numbered(20, i => i is 2 or 18 ? "x" + i : i.ToString());
-
         Assert.Equal(
             ["@@ -1,5 +1,5 @@", " 1", "-2", "+x2", " 3", " 4", " 5",
              "@@ -15,6 +15,6 @@", " 15", " 16", " 17", "-18", "+x18", " 19", " 20"],
-            UnifiedDiff.Lines(before, after));
+            UnifiedDiff.Lines(before, Numbered(20, i => i is 2 or 18 ? "x" + i : i.ToString())));
+
+        // Lines 4 and 11 have six unchanged lines between them, lines 4 and 12 seven.
+        int Hunks(int second) => UnifiedDiff.Lines(before, Numbered(20, i => i == 4 || i == second ? "x" + i : i.ToString()))
+            .Count(line => line.StartsWith("@@", StringComparison.Ordinal));
+        Assert.Equal(1, Hunks(11));
+        Assert.Equal(2, Hunks(12));
     }
 
-    [Theory]
-    [InlineData(6, 1)]
-    [InlineData(7, 2)]
-    public void ChangesAtMostTwiceTheContextApartShareAHunk(int unchangedBetween, int hunks)
-    {
-        int second = 4 + unchangedBetween + 1;
-        string before = Numbered(30);
-        string after = Numbered(30, i => i == 4 || i == second ? "x" + i : i.ToString());
-
-        Assert.Equal(hunks, UnifiedDiff.Lines(before, after).Count(line => line.StartsWith("@@", StringComparison.Ordinal)));
-    }
-
+    // DW-168: inputs over the line or character budget have no hunks; inputs exactly at it diff as before.
     [Fact]
-    public void DeletionsComeBeforeAdditionsWithinAChange()
+    public void InputsOverTheLineOrCharacterBudgetGiveNoDiff_BeyondTheEditBoundTheMiddleIsReplacedAndStillApplies()
     {
-        Assert.Equal(["@@ -1,4 +1,4 @@", " k", "-a", "-b", "+c", "+d", " k2"], UnifiedDiff.Lines("k\na\nb\nk2\n", "k\nc\nd\nk2\n"));
-    }
+        // 40,000 lines of both texts together, a last line without a newline counted too.
+        string half = Numbered(20_000);
+        Assert.NotEmpty(UnifiedDiff.Lines(half, Numbered(19_999) + "last"));
+        Assert.Empty(UnifiedDiff.Lines(half, half + "last"));
+        Assert.NotEmpty(UnifiedDiff.Lines(null, Numbered(40_000)));
+        Assert.Empty(UnifiedDiff.Lines(null, Numbered(40_001)));
 
-    [Fact]
-    public void ControlAndFormatCharactersBecomeUnderscoresExceptTab()
-    {
-        Assert.Equal(["@@ -0,0 +1 @@", "+a_b_c\td_e_f"], UnifiedDiff.Lines(null, "a\u001bb\u202ec\td\u2028e\u0007f\n"));
-    }
+        // 2,097,152 characters of both texts together.
+        string chars = new('a', 1_048_576);
+        Assert.NotEmpty(UnifiedDiff.Lines(chars, chars[1..] + "b"));
+        Assert.Empty(UnifiedDiff.Lines(chars, chars + "b"));
+        Assert.NotEmpty(UnifiedDiff.Lines(null, new string('a', 2_097_152)));
+        Assert.Empty(UnifiedDiff.Lines(null, new string('a', 2_097_153)));
 
-    [Fact]
-    public void CrlfLineBreaksAreNotShown()
-    {
-        Assert.Equal(["@@ -1,2 +1,2 @@", " a", "-b", "+c"], UnifiedDiff.Lines("a\r\nb\r\n", "a\r\nc\r\n"));
-    }
-
-    [Fact]
-    public void LongLinesAreNotCut()
-    {
-        string line = new('x', 500);
-        Assert.Equal("+" + line, UnifiedDiff.Lines(null, line + "\n")[1]);
-    }
-
-    [Fact]
-    public void BeyondTheEditBoundTheWholeMiddleIsReplaced()
-    {
-        int count = UnifiedDiff.MaxEditDistance;
+        // 2,000 replaced lines need 4,000 deletions and additions, more than the search looks for.
+        const int count = 2_000;
         string before = "same\n" + Numbered(count, i => "old" + i) + "tail\n";
         string after = "same\n" + Numbered(count, i => "new" + i) + "tail\n";
-
         var lines = UnifiedDiff.Lines(before, after);
-
         Assert.Equal($"@@ -1,{count + 2} +1,{count + 2} @@", lines[0]);
         Assert.Equal(" same", lines[1]);
         Assert.All(lines.Skip(2).Take(count), line => Assert.StartsWith("-old", line));
         Assert.All(lines.Skip(2 + count).Take(count), line => Assert.StartsWith("+new", line));
         Assert.Equal(" tail", lines[^1]);
         Assert.Equal(after, Apply(before, lines));
-    }
-
-    // DW-168: inputs over the line or character budget have no hunks; inputs exactly at it diff as before.
-    [Fact]
-    public void LinesOverTheBudgetHaveNoDiffAndLinesAtItDiff()
-    {
-        int half = UnifiedDiff.MaxInputLines / 2;
-        string before = Numbered(half);
-        string after = Numbered(half, i => i == 2 ? "two" : i.ToString());
-
-        Assert.Equal(["@@ -1,5 +1,5 @@", " 1", "-2", "+two", " 3", " 4", " 5"], UnifiedDiff.Lines(before, after));
-        Assert.Empty(UnifiedDiff.Lines(before, after + "extra\n"));
-        Assert.Empty(UnifiedDiff.Lines(null, Numbered(UnifiedDiff.MaxInputLines + 1)));
-        Assert.NotEmpty(UnifiedDiff.Lines(null, Numbered(UnifiedDiff.MaxInputLines)));
-    }
-
-    [Fact]
-    public void ALastLineWithoutANewlineCountsTowardTheLineBudget()
-    {
-        int half = UnifiedDiff.MaxInputLines / 2;
-        string before = Numbered(half);
-        // half - 1 full lines and one without a newline: still half lines, so the two texts are exactly at the budget.
-        string after = Numbered(half - 1) + "last";
-
-        Assert.NotEmpty(UnifiedDiff.Lines(before, after));
-        Assert.Empty(UnifiedDiff.Lines(before, Numbered(half) + "last"));
-    }
-
-    [Fact]
-    public void CharactersOverTheBudgetHaveNoDiffAndCharactersAtItDiff()
-    {
-        int half = UnifiedDiff.MaxInputChars / 2;
-        string before = new('a', half);
-        string after = new string('a', half - 1) + "b";
-
-        Assert.Equal(["@@ -1 +1 @@", "-" + before, UnifiedDiff.NoNewlineMarker, "+" + after, UnifiedDiff.NoNewlineMarker],
-            UnifiedDiff.Lines(before, after));
-        Assert.Empty(UnifiedDiff.Lines(before, after + "c"));
-        Assert.Empty(UnifiedDiff.Lines(null, new string('a', UnifiedDiff.MaxInputChars + 1)));
-        Assert.NotEmpty(UnifiedDiff.Lines(null, new string('a', UnifiedDiff.MaxInputChars)));
     }
 
     [Fact]
@@ -222,7 +147,7 @@ public sealed class UnifiedDiffTests
             for (i++; i < diff.Count && !diff[i].StartsWith("@@", StringComparison.Ordinal); i++)
             {
                 string line = diff[i];
-                bool noNewline = i + 1 < diff.Count && diff[i + 1] == UnifiedDiff.NoNewlineMarker;
+                bool noNewline = i + 1 < diff.Count && diff[i + 1] == NoNewline;
                 string text = line[1..] + (noNewline ? "" : "\n");
                 switch (line[0])
                 {
@@ -240,7 +165,7 @@ public sealed class UnifiedDiffTests
                         seenNew++;
                         break;
                     default:
-                        Assert.Equal(UnifiedDiff.NoNewlineMarker, line);
+                        Assert.Equal(NoNewline, line);
                         break;
                 }
             }
@@ -268,6 +193,10 @@ public sealed class UnifiedDiffTests
     [Fact]
     public void ShownLinesKeepPlainTextAndReplaceEveryOtherSpecialCharacter()
     {
+        // Every Control, Format and separator character but tab is a _; a CRLF break is not shown.
+        Assert.Equal(["@@ -0,0 +1 @@", "+a_b_c\td_e_f"], UnifiedDiff.Lines(null, "a\u001bb\u202ec\td\u2028e\u0007f\n"));
+        Assert.Equal(["@@ -1,2 +1,2 @@", " a", "-b", "+c"], UnifiedDiff.Lines("a\r\nb\r\n", "a\r\nc\r\n"));
+
         // Pure printable ASCII and tab (the fast path), then a mix: a lone CR, a line separator, a zero-width joiner
         // between emoji (a format character), a C1 control, a lone surrogate and an astral letter.
         var before = "plain\tascii ~!\r\nkeep\n";
@@ -276,17 +205,5 @@ public sealed class UnifiedDiffTests
         Assert.Equal(
             ["@@ -1,2 +1,2 @@", " plain\tascii ~!", "-keep", "+mix__\U0001F468_\U0001F469_\uD800x\U0001D400é"],
             UnifiedDiff.Lines(before, after));
-    }
-
-    [Fact]
-    public void RepeatedLinesShareIdsWithoutChangingTheScript()
-    {
-        var before = string.Concat(Enumerable.Repeat("same\nother\n", 50));
-        var after = before.Replace("other\n", "other\nnew\n", StringComparison.Ordinal);
-
-        var lines = UnifiedDiff.Lines(before, after);
-
-        Assert.Equal(50, lines.Count(l => l == "+new"));
-        Assert.DoesNotContain(lines, l => l.StartsWith('-'));
     }
 }

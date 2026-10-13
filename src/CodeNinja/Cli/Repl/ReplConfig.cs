@@ -13,7 +13,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    public const string ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
+    private const string ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
 
     private const string ConfigHint =
         "/config <key> shows it in each layer; /config <key> <value> sets it in user settings, or with --project or " +
@@ -30,7 +30,7 @@ public partial class Repl
     ///     False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key
     ///     or with a value.
     /// </returns>
-    internal static bool TryParseConfigArguments(string input, out ConfigArguments arguments)
+    private static bool TryParseConfigArguments(string input, out ConfigArguments arguments)
     {
         var words = NonSpaceRun().Matches(input).Skip(1).ToArray();
 

@@ -77,10 +77,10 @@ public sealed record PromptListing(IReadOnlyList<PromptListEntry> Entries, IRead
 public sealed partial class PromptLibrary
 {
     /// <summary>The manifest file name in the user folder.</summary>
-    public const string ManifestFileName = ".written.json";
+    private const string ManifestFileName = ".written.json";
 
     /// <summary>The lock file name in the user folder.</summary>
-    public const string LockFileName = ManifestFileName + ".lock";
+    private const string LockFileName = ManifestFileName + ".lock";
 
     private const string Extension = ".md";
 
@@ -106,7 +106,7 @@ public sealed partial class PromptLibrary
     public string? ProjectDirectory { get; }
 
     /// <summary>The manifest path, or null when the user folder is unknown.</summary>
-    public string? ManifestPath => UserDirectory is null ? null : Path.Combine(UserDirectory, ManifestFileName);
+    private string? ManifestPath => UserDirectory is null ? null : Path.Combine(UserDirectory, ManifestFileName);
 
     /// <summary>The lock file's path, or null when the user folder is unknown.</summary>
     public string? LockPath => UserDirectory is null ? null : Path.Combine(UserDirectory, LockFileName);
@@ -114,16 +114,9 @@ public sealed partial class PromptLibrary
     /// <summary>How long a writer of the user folder waits for the lock another writer holds.</summary>
     public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>
-    ///     Test seam: when set, every write calls it with the path being written, after the temporary file is written and
-    ///     before the publication check, so a test can change the folder at that moment or fail the write by throwing.
-    ///     Unset in production.
-    /// </summary>
-    public Action<string>? BeforePublish { get; init; }
-
     /// <summary>The user copy's path for a name (normalized first), or null when the user folder is unknown.</summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
-    public string? UserPath(string name)
+    private string? UserPath(string name)
     {
         return UserDirectory is null ? null : Path.Combine(UserDirectory, ValidName(name) + Extension);
     }
@@ -432,7 +425,7 @@ public sealed partial class PromptLibrary
     }
 
     /// <summary>The lowercase SHA-256 hex of <paramref name="bytes" />, as the manifest records it.</summary>
-    public static string Hash(ReadOnlySpan<byte> bytes)
+    private static string Hash(ReadOnlySpan<byte> bytes)
     {
         return Convert.ToHexStringLower(SHA256.HashData(bytes));
     }
@@ -716,8 +709,6 @@ public sealed partial class PromptLibrary
                 stream.Write(bytes);
                 stream.Flush(true);
             }
-
-            BeforePublish?.Invoke(path);
 
             if (publication == Publication.CreateOnly) return PublishNew(temp, target);
 

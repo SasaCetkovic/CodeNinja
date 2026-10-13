@@ -33,7 +33,7 @@ public enum OutputFormat
 /// </summary>
 public sealed class JsonLinesOutput
 {
-    public const int SchemaVersion = 1;
+    private const int SchemaVersion = 1;
 
     // Tool arguments hold MEAI values (JsonElement, primitives, dictionaries); AIJsonUtilities knows them all.
     private static readonly JsonSerializerOptions InputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };

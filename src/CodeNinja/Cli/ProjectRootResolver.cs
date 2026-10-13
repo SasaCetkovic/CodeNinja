@@ -2,12 +2,7 @@ namespace CodeNinja.Cli;
 
 public class ProjectRootResolver
 {
-    private readonly IProcessRunner _processRunner;
-
-    public ProjectRootResolver(IProcessRunner? processRunner = null)
-    {
-        _processRunner = processRunner ?? new DefaultProcessRunner();
-    }
+    private readonly IProcessRunner _processRunner = new DefaultProcessRunner();
 
     /// <summary>
     ///     The project root (AD-17): <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />

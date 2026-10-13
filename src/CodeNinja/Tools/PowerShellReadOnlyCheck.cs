@@ -43,7 +43,7 @@ public static class PowerShellReadOnlyCheck
     ///     null when the command has a character or a <c>--%</c> rejected anywhere, a <c>$</c> outside single quotes, an
     ///     unquoted <c>; | &amp; &gt; &lt; ( ) { }</c>, or an unterminated quote.
     /// </summary>
-    public static List<string>? Tokenize(string command)
+    private static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
 

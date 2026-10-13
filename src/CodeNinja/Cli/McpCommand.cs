@@ -20,12 +20,12 @@ namespace CodeNinja.Cli;
 /// </summary>
 public static partial class McpCommand
 {
-    public const string ReplUsage =
+    private const string ReplUsage =
         "Usage: /mcp [list] | /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local] | " +
         "/mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...] | " +
         "/mcp remove <name> [--project|--local]";
 
-    public const string NoServers = "No MCP servers configured.";
+    private const string NoServers = "No MCP servers configured.";
 
     private const string NextStart = "Applies from the next start.";
     private const int Failed = 1;
@@ -402,7 +402,7 @@ public static partial class McpCommand
     ///     adjacent parts join into one word (<c>''</c> is an empty word).
     /// </summary>
     /// <returns>False, with the problem, for an unterminated quote or a <c>\</c> at the end.</returns>
-    public static bool TrySplitWords(string text, out List<string> words, [NotNullWhen(false)] out string? problem)
+    private static bool TrySplitWords(string text, out List<string> words, [NotNullWhen(false)] out string? problem)
     {
         ArgumentNullException.ThrowIfNull(text);
         words = [];

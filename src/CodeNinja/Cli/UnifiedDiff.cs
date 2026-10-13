@@ -26,21 +26,21 @@ namespace CodeNinja.Cli;
 /// </remarks>
 public static class UnifiedDiff
 {
-    public const int ContextLines = 3;
+    private const int ContextLines = 3;
 
     /// <summary>The largest edit distance the Myers search looks for before it falls back to replacing the middle.</summary>
-    public const int MaxEditDistance = 2000;
+    private const int MaxEditDistance = 2000;
 
     /// <summary>
     ///     The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
     ///     line without one.
     /// </summary>
-    public const int MaxInputLines = 40_000;
+    private const int MaxInputLines = 40_000;
 
     /// <summary>The most characters of both texts together that are diffed.</summary>
-    public const int MaxInputChars = 2_097_152;
+    private const int MaxInputChars = 2_097_152;
 
-    public const string NoNewlineMarker = "\\ No newline at end of file";
+    private const string NoNewlineMarker = "\\ No newline at end of file";
 
     // Tab and printable ASCII, which a shown line keeps as they are.
     private static readonly SearchValues<char> Plain = SearchValues.Create(
@@ -346,7 +346,7 @@ public static class UnifiedDiff
     }
 
     /// <summary>A line without its <c>\n</c> or <c>\r\n</c> break.</summary>
-    internal static ReadOnlySpan<char> WithoutBreak(ReadOnlySpan<char> line)
+    private static ReadOnlySpan<char> WithoutBreak(ReadOnlySpan<char> line)
     {
         return line.EndsWith("\r\n") ? line[..^2]
             : line.EndsWith('\n') ? line[..^1]

@@ -179,19 +179,19 @@ public sealed class LineEditor
     }
 
     /// <summary>The line as typed so far.</summary>
-    public string Text { get; private set; } = string.Empty;
+    private string Text { get; set; } = string.Empty;
 
     /// <summary>The cursor's index in <see cref="Text" />.</summary>
-    public int Cursor { get; private set; }
+    private int Cursor { get; set; }
 
     /// <summary>The suggestion list on screen, or null when none is shown.</summary>
-    public SuggestionList? List { get; private set; }
+    private SuggestionList? List { get; set; }
 
     /// <summary>The index of the highlighted row of <see cref="List" />.</summary>
-    public int Highlight { get; private set; }
+    private int Highlight { get; set; }
 
     /// <summary>The index of the first item of <see cref="List" /> shown; at most <see cref="MaxRows" /> rows show.</summary>
-    public int Top { get; private set; }
+    private int Top { get; set; }
 
     /// <summary>
     ///     Reads one line after <paramref name="prompt" />, which is already on screen at the start of the cursor's row and is
@@ -731,9 +731,7 @@ public sealed class LineEditor
     ///     number sign only before one, and the emoji tag characters only inside a whole tag sequence, which the caller
     ///     copies before asking; every other Format character (a bidi control, for example) is hidden. Marks are the
     ///     caller's (<see cref="Displayed" />). These candidates are the Format (Cf) characters with
-    ///     Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29 GraphemeBreakProperty);
-    ///     <c>LineEditorTests.TheRowKeepsExactlyTheFormatCharactersThatJoinAGraphemeCluster</c> checks them against the
-    ///     runtime's <see cref="StringInfo" />.
+    ///     Grapheme_Cluster_Break Extend, ZWJ or Prepend in Unicode 16 (UAX #29 GraphemeBreakProperty).
     /// </summary>
     private static bool Hidden(string text, int index)
     {

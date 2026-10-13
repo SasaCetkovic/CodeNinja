@@ -31,7 +31,7 @@ public sealed record OAuthCallbackResult(string? Code, string? Error, string? Er
 /// </summary>
 public sealed class OAuthCallbackListener : IAsyncDisposable
 {
-    public const string CallbackPath = "/auth/callback";
+    private const string CallbackPath = "/auth/callback";
 
     private const int MaxRequestBytes = 16 * 1024;
 

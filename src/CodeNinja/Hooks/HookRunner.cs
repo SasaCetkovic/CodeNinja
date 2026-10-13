@@ -62,7 +62,7 @@ public class HookRunner
     /// <summary>
     ///     Gets the configured matcher entries for a given event name (case-insensitive).
     /// </summary>
-    public IReadOnlyList<HookMatcherEntry>? GetMatchersForEvent(string? eventName)
+    private IReadOnlyList<HookMatcherEntry>? GetMatchersForEvent(string? eventName)
     {
         if (string.IsNullOrWhiteSpace(eventName)) return null;
 
@@ -82,7 +82,7 @@ public class HookRunner
     ///     Resolves all matching hook commands for an event and optional tool/source name in config precedence order.
     ///     Configured matchers are ignored for UserPromptSubmit and Stop events, which always match.
     /// </summary>
-    public IReadOnlyList<HookCommandEntry> ResolveMatchingHooks(string eventName, string? target)
+    private IReadOnlyList<HookCommandEntry> ResolveMatchingHooks(string eventName, string? target)
     {
         var matchers = GetMatchersForEvent(eventName);
 
@@ -130,7 +130,7 @@ public class HookRunner
     /// <summary>
     ///     Formats the JSON string streamed on stdin to the hook subprocess.
     /// </summary>
-    public static string FormatStdin(string eventName, HookContext context)
+    private static string FormatStdin(string eventName, HookContext context)
     {
         var payload = new HookStdinPayload(
             context.SessionId,

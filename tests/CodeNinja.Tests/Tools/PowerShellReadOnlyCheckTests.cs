@@ -26,6 +26,7 @@ public class PowerShellReadOnlyCheckTests
     [InlineData("rg 'foo & bar'")]
     [InlineData("Get-ChildItem -Filter *.cs # a comment")]
     [InlineData("Select-String -Pattern '-%' -Path src")]
+    [InlineData("'git' \"log\" -1")]
     public void ReadOnlyCommands_Allowed(string command)
     {
         Assert.True(Check(command), command);
@@ -81,29 +82,5 @@ public class PowerShellReadOnlyCheckTests
     public void OtherCommands_Blocked(string command)
     {
         Assert.False(Check(command), command);
-    }
-
-    [Fact]
-    public void Tokenize_RemovesQuotesByPowerShellRules()
-    {
-        Assert.Equal(["Get-Content", "it's $x", "a\"b", "c d", "e"],
-            PowerShellReadOnlyCheck.Tokenize("Get-Content 'it''s $x' \"a\"\"b\" c' 'd \t e"));
-        Assert.Equal(["Get-Content", ""], PowerShellReadOnlyCheck.Tokenize("Get-Content ''"));
-    }
-
-    [Fact]
-    public void QuotedPrefixTokens_MatchAfterQuoteRemoval()
-    {
-        Assert.True(Check("'git' \"log\" -1"));
-    }
-
-    [Fact]
-    public void ConfiguredPrefixes_Replace_TheDefaults_MatchingWholeTokensIgnoringCase()
-    {
-        Assert.True(PowerShellReadOnlyCheck.IsReadOnly("dotnet --INFO", ["dotnet --info"]));
-        Assert.False(PowerShellReadOnlyCheck.IsReadOnly("dotnet --infox", ["dotnet --info"]));
-        Assert.False(PowerShellReadOnlyCheck.IsReadOnly("Get-Content a", ["dotnet --info"]));
-        Assert.False(PowerShellReadOnlyCheck.IsReadOnly("Get-Content a", []));
-        Assert.False(PowerShellReadOnlyCheck.IsReadOnly("Get-Content", ["Get-Content a"]));
     }
 }

@@ -51,7 +51,7 @@ public sealed class SearchTool
         return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
     }
 
-    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var query = ToolArgs.GetString(args, "query");

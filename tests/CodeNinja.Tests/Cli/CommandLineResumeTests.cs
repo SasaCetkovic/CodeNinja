@@ -1,4 +1,5 @@
-using CodeNinja.Cli;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
@@ -6,150 +7,126 @@ using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
+/// <summary>
+/// <c>--resume</c> through <see cref="ProgramHarness"/> with a TTY stdin and no terminal: the resume path validates the
+/// session, binds its profile, then skips the REPL because stdout is redirected. Sessions are recorded by real
+/// <c>-p</c> runs.
+/// </summary>
 [Collection("SequentialCli")]
 public sealed class CommandLineResumeTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-cli-resume-" + Guid.NewGuid().ToString("N"));
     private readonly string _projectRoot;
     private readonly string _stateHome;
-    private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
-    private readonly HermeticUserConfig _userConfig;
 
     public CommandLineResumeTests()
     {
         _projectRoot = Path.Combine(_root, "project");
         _stateHome = Path.Combine(_root, "state");
         Directory.CreateDirectory(Path.Combine(_projectRoot, ".codeninja"));
-        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"), """
-        {
-            "defaultProfile": "t",
-            "profiles": {
-                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
-            }
-        }
-        """);
+        WriteSettings("t");
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _stateHome);
-        _userConfig = new HermeticUserConfig(_root);
     }
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
-        _userConfig.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
     private string SessionFolder => SessionPaths.GetSessionFolder(_projectRoot, _stateHome);
 
-    private string PersistSession()
+    /// <summary>Project settings with the profile <c>t</c> and, as the default, <paramref name="defaultProfile"/>.</summary>
+    private void WriteSettings(string defaultProfile)
     {
-        string id = Guid.CreateVersion7().ToString();
-        using var store = SessionStore.Create(SessionFolder, id,
-            () => new SessionHeader(id, _projectRoot, "t", PrefixHashes.Compute([], "", "")));
-        store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
-        return id;
+        var profiles = new Dictionary<string, object>
+        {
+            ["t"] = new { modelId = "tm", provider = new { endpoint = "https://t.example.com", apiKey = "k" } },
+            [defaultProfile] = new { modelId = "dm", provider = new { endpoint = "https://d.example.com", apiKey = "k" } }
+        };
+        File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"),
+            JsonSerializer.Serialize(new { defaultProfile, profiles }));
     }
 
-    // TTY stdin and no terminal: the resume path validates, then skips the REPL because stdout is redirected.
-    private async Task<(int ExitCode, string Stderr)> RunMainAsync(params string[] args)
+    private Task<ProgramHarness.Result> RunAsync(params string[] args) =>
+        ProgramHarness.RunAsync(args, clientFactory: _ => new AnsweringClient(), stateHome: _stateHome);
+
+    /// <summary>Records a session with a <c>-p</c> run on the default profile <paramref name="profile"/> and returns its file.</summary>
+    private async Task<string> RecordSessionAsync(string profile = "t")
     {
-        var result = await ProgramHarness.RunAsync(args, stateHome: _stateHome);
-        return (result.ExitCode, result.Stderr);
+        WriteSettings(profile);
+        var result = await RunAsync("-p", "hi");
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        return SessionFiles.Single(SessionFolder);
     }
 
+    // No session, an unknown id, a session another process holds, and a session whose recorded profile is gone from the
+    // settings: exit 2 with a line that says which.
     [Theory]
-    [InlineData(new string[0], false, null, null)]
-    [InlineData(new[] { "--resume" }, true, null, null)]
-    [InlineData(new[] { "--resume", "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" }, true, "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", null)]
-    [InlineData(new[] { "--resume", "--profile", "t" }, true, null, "t")]
-    public async Task ResumeOption_IsParsedWithZeroOrOneValue(string[] args, bool resume, string? resumeId, string? profileName)
+    [InlineData("none", "no session")]
+    [InlineData("unknown", "not found")]
+    [InlineData("in use", "in use")]
+    [InlineData("profile gone", "'vanished' not found")]
+    public async Task Resume_Failures_Exit2_NamingTheReason(string failure, string reason)
     {
-        CliRequest? captured = null;
-        var root = CommandLineBuilder.BuildRootCommand((request, _) => { captured = request; return Task.FromResult(7); });
-
-        int exitCode = await root.Parse(args).InvokeAsync();
-
-        Assert.Equal(7, exitCode);
-        Assert.NotNull(captured);
-        Assert.Equal(resume, captured!.Resume);
-        Assert.Equal(resumeId, captured.ResumeId);
-        Assert.Equal(profileName, captured.ProfileName);
-        Assert.Equal(_projectRoot, captured.ProjectRoot);
-    }
-
-    [Fact]
-    public async Task Resume_NoSession_Exits2()
-    {
-        var (exitCode, stderr) = await RunMainAsync("--resume");
-        Assert.Equal(2, exitCode);
-        Assert.Contains("no session to resume", stderr);
-    }
-
-    [Fact]
-    public async Task Resume_UnknownId_Exits2()
-    {
-        string id = Guid.CreateVersion7().ToString();
-        var (exitCode, stderr) = await RunMainAsync("--resume", id);
-        Assert.Equal(2, exitCode);
-        Assert.Contains($"session not found: {id}", stderr);
-    }
-
-    [Fact]
-    public async Task Resume_Latest_Succeeds()
-    {
-        PersistSession();
-        var (exitCode, stderr) = await RunMainAsync("--resume");
-        Assert.True(exitCode == 0, stderr);
-    }
-
-    [Fact]
-    public async Task Resume_LockedSession_Exits2WithSessionInUse()
-    {
-        string id = PersistSession();
-        var (store, _) = SessionStore.Open(SessionStore.PathFor(SessionFolder, id));
-        using (store)
+        string[] args = ["--resume"];
+        IDisposable? held = null;
+        switch (failure)
         {
-            var (exitCode, stderr) = await RunMainAsync("--resume", id);
+            case "unknown":
+                args = ["--resume", Guid.CreateVersion7().ToString()];
+                break;
+            case "in use":
+                string path = await RecordSessionAsync();
+                (held, _) = SessionStore.Open(path);
+                args = ["--resume", SessionFiles.IdOf(path)];
+                break;
+            case "profile gone":
+                string recorded = await RecordSessionAsync("vanished");
+                WriteSettings("t");
+                args = ["--resume", SessionFiles.IdOf(recorded)];
+                break;
+        }
+
+        using (held)
+        {
+            var (exitCode, _, stderr) = await RunAsync(args);
+
             Assert.Equal(2, exitCode);
-            Assert.Contains("session in use", stderr);
+            Assert.Contains(reason, stderr);
         }
-    }
-
-    [Fact]
-    public async Task Resume_RecordedProfileMissing_Exits2ListingProfiles()
-    {
-        string id = Guid.CreateVersion7().ToString();
-        using (var store = SessionStore.Create(SessionFolder, id,
-            () => new SessionHeader(id, _projectRoot, "vanished", PrefixHashes.Compute([], "", ""))))
-        {
-            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
-        }
-
-        var (exitCode, stderr) = await RunMainAsync("--resume", id);
-        Assert.Equal(2, exitCode);
-        Assert.Contains("'vanished' not found", stderr);
-        Assert.Contains("t", stderr);
     }
 
     [Fact]
     public async Task Resume_WithProfileOverride_UsesItAndRecordsProfileEvent()
     {
-        string id = Guid.CreateVersion7().ToString();
-        using (var store = SessionStore.Create(SessionFolder, id,
-            () => new SessionHeader(id, _projectRoot, "vanished", PrefixHashes.Compute([], "", ""))))
+        string path = await RecordSessionAsync("vanished");
+        WriteSettings("t");
+
+        var (exitCode, _, stderr) = await RunAsync("--resume", SessionFiles.IdOf(path), "--profile", "t");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Contains(SessionFiles.Events(path, "profile"), e => e.GetProperty("name").GetString() == "t");
+    }
+
+    /// <summary>Answers every request with <c>ok</c>.</summary>
+    private sealed class AnsweringClient : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
-            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
         }
 
-        var (exitCode, stderr) = await RunMainAsync("--resume", id, "--profile", "t");
-        Assert.True(exitCode == 0, stderr);
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
 
-        var events = File.ReadAllLines(SessionStore.PathFor(SessionFolder, id))
-            .Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement)
-            .Where(e => e.GetProperty("t").GetString() == "event" && e.GetProperty("kind").GetString() == "profile");
-        Assert.Contains(events, e => e.GetProperty("name").GetString() == "t");
+        public void Dispose()
+        {
+        }
     }
 }

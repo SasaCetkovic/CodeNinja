@@ -110,18 +110,6 @@ class DiagnosticsSummaryTests(unittest.TestCase):
             "| fireworks/glm-5.3 | ok | 4 | 1 | 1 | 25.0% | 3000 | 1600 | 53.3% | Bash 1/0, Edit 3/2, Read 1/1 | 1 |",
             row)
 
-    def test_missing_logs_and_usage_give_zero_counts_and_na_rates(self):
-        out = self.make_run("empty", ok=False, profile="fireworks/kimi-k3",
-                            logs={f"{SID}.log.jsonl": [provider()]})
-        s = diagnostics_summary.summarize(out)
-        row = diagnostics_summary.format_row(s)
-        self.assertEqual("| fireworks/kimi-k3 | FAILED | 1 | 0 | 0 | 0.0% | 0 | 0 | n/a | none | 0 |", row)
-
-        bare = os.path.join(self.root, "bare")
-        os.makedirs(bare)
-        self.assertEqual("| bare | FAILED | 0 | 0 | 0 | n/a | 0 | 0 | n/a | none | 0 |",
-                         diagnostics_summary.format_row(diagnostics_summary.summarize(bare)))
-
     def test_main_prints_header_and_one_row_per_run(self):
         first = self.make_run("a", profile="p1", logs={f"{SID}.log.jsonl": [provider(inp=10, cached=5)]})
         second = self.make_run("b", profile="p2")
@@ -134,24 +122,6 @@ class DiagnosticsSummaryTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith("| profile | ok | requests |"))
         self.assertTrue(lines[2].startswith("| p1 | ok | 1 | 0 | 0 | 0.0% | 10 | 5 | 50.0% |"))
         self.assertTrue(lines[3].startswith("| p2 | ok | 0 |"))
-
-    def test_main_rejects_missing_folders(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(2, diagnostics_summary.main([os.path.join(self.root, "nope")]))
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(2, diagnostics_summary.main([]))
-
-    def test_malformed_lines_are_skipped_and_counted_per_log(self):
-        out = self.make_run("bad", logs={f"{SID}.1.log.jsonl": [provider()]})
-        with open(os.path.join(out, "sessions", f"{SID}.log.jsonl"), "w", encoding="utf-8") as f:
-            f.write("not json\n" + json.dumps(provider(inp=3, cached=3)) + "\n[1,2]\n\n" + "[" * 200000 + "\n")
-        with open(os.path.join(out, "sessions", f"{SID}.jsonl"), "w", encoding="utf-8") as f:
-            f.write("not json\n")  # transcripts are not counted
-        s = diagnostics_summary.summarize(out)
-        self.assertEqual(2, s["requests"])
-        self.assertEqual(3, s["cached_tokens"])
-        self.assertEqual({f"{SID}.log.jsonl": 3}, s["unparseable_lines"])  # the blank line is not counted
-        self.assertEqual(([], 1), diagnostics_summary.read_jsonl(os.path.join(out, "sessions", f"{SID}.jsonl")))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Virtual-terminal harness for <see cref="Program.Main(string[])"/> (DW-7, DW-20). It runs Main with stdin treated as a
-/// TTY and captured stdout/stderr. Without a cancellable <c>cancellationToken</c> it calls the production entry,
-/// <c>Main(args)</c>; with one, the test entry <c>Main(args, cancellationToken)</c>. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
+/// TTY and captured stdout/stderr; with <c>pipedStdin</c>, stdin is redirected and holds that text instead. A cancellable <c>cancellationToken</c> is linked to Main's shutdown token through
+/// <see cref="Program.CancellationTokenOverride"/>. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
 /// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
 /// With <c>terminalInput</c> instead (passing both throws), the terminal reads from the reader that function returns;
 /// the function receives the captured stdout writer, so a scripted reader can inspect the output at the moment the
@@ -56,7 +56,8 @@ internal static class ProgramHarness
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? repoMapFactory = null,
         Func<TextWriter, TextReader>? terminalInput = null,
         Func<ConsoleKeyInfo>? readKey = null,
-        Action<ConsoleTerminal>? terminalCreated = null)
+        Action<ConsoleTerminal>? terminalCreated = null,
+        string? pipedStdin = null)
     {
         if (typedLines != null && terminalInput != null)
         {
@@ -74,7 +75,7 @@ internal static class ProgramHarness
         var originalStandardOutputOverride = Program.StandardOutputOverride;
         var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
 
-        using var stdin = new StringReader(string.Empty);
+        using var stdin = new StringReader(pipedStdin ?? string.Empty);
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
         var rawStdout = new MemoryStream();
@@ -88,7 +89,7 @@ internal static class ProgramHarness
             Console.SetIn(stdin);
             Console.SetOut(stdout);
             Console.SetError(stderr);
-            Program.IsInputRedirectedOverride = () => false;
+            Program.IsInputRedirectedOverride = () => pipedStdin != null;
             Program.StandardOutputOverride = () => rawStdout;
             if (clientFactory != null)
             {
@@ -119,6 +120,11 @@ internal static class ProgramHarness
                     terminalCreated?.Invoke(terminal);
                     return terminal;
                 };
+            }
+
+            if (cancellationToken.CanBeCanceled)
+            {
+                Program.CancellationTokenOverride = () => cancellationToken;
             }
 
             int exitCode = await Program.Main(args);

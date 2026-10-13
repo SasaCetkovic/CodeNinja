@@ -102,7 +102,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     }
 
     /// <summary>The built-in commands offered after <c>/</c>, in <c>/help</c> order (<see cref="Repl.SlashCommands" />).</summary>
-    public static IReadOnlyList<Suggestion> Commands { get; } =
+    private static IReadOnlyList<Suggestion> Commands { get; } =
         Repl.SlashCommands.Select(command => new Suggestion(command.Name, command.Description)).ToArray();
 
     /// <summary>
@@ -178,7 +178,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     ///     Whether <paramref name="word" /> names a built-in command (including <c>/quit</c> and <c>/settings</c>),
     ///     ignoring case.
     /// </summary>
-    public static bool IsBuiltInCommand(string word)
+    private static bool IsBuiltInCommand(string word)
     {
         return Repl.IsBuiltInSlashCommand(word);
     }

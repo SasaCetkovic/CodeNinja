@@ -40,7 +40,7 @@ public static class EditTool
         return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
-    public static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 

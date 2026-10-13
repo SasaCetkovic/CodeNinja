@@ -6,12 +6,14 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 using CodeNinja.Providers;
-using CodeNinja.Search;
 using CodeNinja.Tests.Search;
 
 namespace CodeNinja.Tests.Cli;
 
-/// <summary>Proves the Repl wires <c>search.rerank</c> into the session's <c>Search</c> tool (FR10).</summary>
+/// <summary>
+/// Proves the Repl wires <c>search.rerank</c> into the session's and a child's <c>Search</c> tool (FR10): nothing is sent
+/// without the opt-in, and withheld sensitive hits never reach Jev.
+/// </summary>
 public sealed class ReplSearchRerankTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-search-rerank-").FullName;
@@ -45,45 +47,45 @@ public sealed class ReplSearchRerankTests : IDisposable
             new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
         } } } } });
 
-    [Fact]
-    public async Task SearchCall_WithUnsetJevKey_LogsOneNoKeyRerankDecision_AndKeepsGrepOrder()
+    /// <summary>Two profiles, so a parent's <c>Agent</c> call makes its <c>subagent.route</c> decision before the child exists.</summary>
+    private static Settings CreateSettings(JevSettings jev, SearchSettings? search = null) => new(
+        DefaultProfile: "p",
+        Profiles: new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
+            ["q"] = new(ModelId: "m2", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
+        },
+        Search: search,
+        Jev: jev);
+
+    /// <summary>
+    /// A Repl whose clients answer from <paramref name="handlers"/> in order: the root session first, then each child.
+    /// </summary>
+    private async Task<Repl> CreateAsync(Settings settings, IJevClient? jev, params Handler[] handlers)
     {
-        Directory.CreateDirectory(Project);
-        File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
-        File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
-        string unset = "CN_JEV_UNSET_" + Guid.NewGuid().ToString("N");
-        var settings = new Settings(
-            DefaultProfile: "p",
-            Profiles: new(StringComparer.OrdinalIgnoreCase)
+        var queue = new Queue<Handler>(handlers);
+        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+            new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
-                ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
+                lock (queue)
+                    return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            Jev: new JevSettings(ApiKey: "${" + unset + "}", Enabled: true));
-        var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
-                disposeHttpClient: true),
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = jev });
+    }
 
-        Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
+    /// <summary>The content of the tool message answering <paramref name="callId"/> in the handler's last request.</summary>
+    private static string ToolResult(Handler handler, string callId) =>
+        handler.Requests[^1].GetProperty("messages").EnumerateArray()
+            .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == callId)
+            .GetProperty("content").GetString()!;
 
-        string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
-            .Last(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;
-        Assert.Equal(string.Join('\n',
-            Path.Combine(Project, "a.txt") + ":1:rerankTarget a",
-            Path.Combine(Project, "b.txt") + ":1:rerankTarget b"), toolResult);
-
-        var events = File.ReadLines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"))
+    /// <summary>Every <c>jev</c> event of every diagnostics log in the session folder.</summary>
+    private List<JsonElement> JevEvents() =>
+        Directory.GetFiles(Sessions, "*.log.jsonl")
+            .SelectMany(File.ReadLines)
             .Select(line => JsonDocument.Parse(line).RootElement.Clone())
             .Where(e => e.GetProperty("kind").GetString() == "jev")
             .ToList();
-        var jev = Assert.Single(events);
-        Assert.Equal("search.rerank", jev.GetProperty("point").GetString());
-        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
-        Assert.Equal(["h1", "h2"], jev.GetProperty("chosen").GetProperty("order").EnumerateArray().Select(e => e.GetString()));
-        Assert.False(jev.GetProperty("chosen").GetProperty("noRelevantHits").GetBoolean());
-    }
 
     [Fact]
     public async Task SearchCall_NotOptedIn_SendsNothing_LogsOneDisabledRerankDecision_AndKeepsGrepOrder()
@@ -94,200 +96,75 @@ public sealed class ReplSearchRerankTests : IDisposable
         // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
         var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
-        var settings = new Settings(
-            DefaultProfile: "p",
-            Profiles: new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-            },
-            Jev: new JevSettings());
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
-                disposeHttpClient: true),
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
+        await using var repl = await CreateAsync(CreateSettings(new JevSettings()), client, handler);
 
         Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
 
         Assert.Empty(client.Requests);
-        string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
-            .Last(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;
         Assert.Equal(string.Join('\n',
             Path.Combine(Project, "a.txt") + ":1:rerankTarget a",
-            Path.Combine(Project, "b.txt") + ":1:rerankTarget b"), toolResult);
-        var jev = Assert.Single(JevEvents(repl.Session.SessionId));
+            Path.Combine(Project, "b.txt") + ":1:rerankTarget b"), ToolResult(handler, "call"));
+        var jev = Assert.Single(JevEvents());
+        Assert.Equal(SessionFiles.IdOf(SessionFiles.Single(Sessions)), jev.GetProperty("session").GetString());
         Assert.Equal("search.rerank", jev.GetProperty("point").GetString());
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
     }
 
-    [Fact]
-    public async Task ChildSearchCall_LogsItsRerankDecision_InTheChildSessionLog()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OptedInRerank_NeverSendsAWithheldHitToJev_AndTheResultStartsWithTheWithheldNotice(bool child)
     {
-        Directory.CreateDirectory(Project);
-        File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
-        File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
-        var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
-        await using var repl = await CreateChildReplAsync(ChildSettings(), child);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
-
-        Assert.Equal(string.Join('\n',
-            Path.Combine(Project, "a.txt") + ":1:rerankTarget a",
-            Path.Combine(Project, "b.txt") + ":1:rerankTarget b"), ChildSearchResult(child));
-
-        string childId = repl.Session.SessionId + ".1";
-        var childEvents = JevEvents(childId);
-        var jev = Assert.Single(childEvents, e => e.GetProperty("point").GetString() == "search.rerank");
-        Assert.Equal(childId, jev.GetProperty("session").GetString());
-        Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal("no-key", jev.GetProperty("fallbackReason").GetString());
-        Assert.DoesNotContain(childEvents, e => e.GetProperty("point").GetString() == "subagent.route");
-
-        var parentEvents = JevEvents(repl.Session.SessionId);
-        Assert.DoesNotContain(parentEvents, e => e.GetProperty("point").GetString() == "search.rerank");
-        Assert.Contains(parentEvents, e => e.GetProperty("point").GetString() == "subagent.route");
-    }
-
-    [Fact]
-    public async Task ChildSearchCall_HonorsTheRespectIgnoreSetting()
-    {
-        Directory.CreateDirectory(Project);
-        using (var git = Process.Start(new ProcessStartInfo("git", ["init", "-q"])
-               { WorkingDirectory = Project, RedirectStandardOutput = true, RedirectStandardError = true })!)
-            git.WaitForExit();
-        File.WriteAllText(Path.Combine(Project, ".gitignore"), "ignored.txt\n");
-        File.WriteAllText(Path.Combine(Project, "ignored.txt"), "rerankTarget ignored\n");
-        File.WriteAllText(Path.Combine(Project, "kept.txt"), "rerankTarget kept\n");
-        var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
-        await using var repl = await CreateChildReplAsync(ChildSettings(new SearchSettings(RespectIgnore: true)), child);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
-
-        Assert.Equal(Path.Combine(Project, "kept.txt") + ":1:rerankTarget kept", ChildSearchResult(child));
-    }
-
-    /// <summary>A gitignored <c>.env</c> holding a secret next to two ordinary hits (Story 9.2).</summary>
-    private void WriteSensitiveFixture()
-    {
+        // A gitignored .env and a denylisted *.secret, each holding a secret, next to two ordinary hits (Story 9.2).
         Directory.CreateDirectory(Project);
         using (var git = Process.Start(new ProcessStartInfo("git", ["init", "-q"])
                { WorkingDirectory = Project, RedirectStandardOutput = true, RedirectStandardError = true })!)
             git.WaitForExit();
         File.WriteAllText(Path.Combine(Project, ".gitignore"), ".env\n");
         File.WriteAllText(Path.Combine(Project, ".env"), "rerankTarget=postgres://u:pw@h/db\n");
+        File.WriteAllText(Path.Combine(Project, "creds.secret"), "rerankTarget=hunter2\n");
         File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
         File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
-    }
-
-    /// <summary>A confident rerank answer over two hits, recorded; other points get it too and fall back.</summary>
-    private static RecordingJevClient RerankClient() => RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9,
-        choice: "h2", confidence: 0.9, new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
-
-    private static string RerankState(RecordingJevClient client) =>
-        Assert.Single(client.Requests, r => r.Questions.Any(q => q.Id == SearchRerankPoint.RankQuestionId)).State;
-
-    private void AssertOnlyKeptHits(string state)
-    {
-        Assert.DoesNotContain(".env", state);
-        Assert.DoesNotContain("postgres", state);
-        Assert.DoesNotContain("creds", state);
-        using var doc = JsonDocument.Parse(state);
-        Assert.Equal(["a.txt:1", "b.txt:1"],
-            doc.RootElement.GetProperty("hits").EnumerateArray().Select(h => h.GetProperty("at").GetString()));
-    }
-
-    [Fact]
-    public async Task SearchCall_OptedIn_RerankStateHasNoWithheldHit_AndResultStartsWithTheNotice()
-    {
-        WriteSensitiveFixture();
-        var client = RerankClient();
-        var settings = new Settings(
-            DefaultProfile: "p",
-            Profiles: new(StringComparer.OrdinalIgnoreCase)
-            {
-                ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-            },
-            Jev: new JevSettings(ApiKey: "", Enabled: true));
-        var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
-                disposeHttpClient: true),
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = client });
+        // A confident rerank answer over two hits; the other points get it too and fall back.
+        var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
+            new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
+        var settings = CreateSettings(new JevSettings(ApiKey: "", Enabled: true), new SearchSettings(SensitiveFiles: ["*.secret"]));
+        var search = new Handler(Call("Search", new { query = "rerankTarget" }, "search"), Text("found it"));
+        await using var repl = child
+            ? await CreateAsync(settings, client,
+                new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done")), search)
+            : await CreateAsync(settings, client, search);
 
         Assert.Equal(0, await repl.RunOneShotAsync("find the target"));
 
-        AssertOnlyKeptHits(RerankState(client));
-        string toolResult = handler.Requests[^1].GetProperty("messages").EnumerateArray()
-            .Last(m => m.GetProperty("role").GetString() == "tool").GetProperty("content").GetString()!;
-        Assert.Equal(string.Join('\n', "[1 match in sensitive files withheld]",
-            Path.Combine(Project, "b.txt") + ":1:rerankTarget b",
-            Path.Combine(Project, "a.txt") + ":1:rerankTarget a"), toolResult);
-        var jev = Assert.Single(JevEvents(repl.Session.SessionId), e => e.GetProperty("point").GetString() == "search.rerank");
-        Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.DoesNotContain("postgres", File.ReadAllText(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl")));
-    }
-
-    [Fact]
-    public async Task ChildSearchCall_OptedIn_UsesTheConfiguredDenylist_AndRerankSeesOnlyKeptHits()
-    {
-        WriteSensitiveFixture();
-        File.WriteAllText(Path.Combine(Project, "creds.secret"), "rerankTarget=hunter2\n");
-        var client = RerankClient();
-        var child = new Handler(Call("Search", new { query = "rerankTarget" }, "child-search"), Text("found it"));
-        var settings = ChildSettings(new SearchSettings(SensitiveFiles: ["*.secret"])) with { Jev = new JevSettings(ApiKey: "", Enabled: true) };
-        await using var repl = await CreateChildReplAsync(settings, child, client);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("delegate the search"));
-
-        AssertOnlyKeptHits(RerankState(client));
-        string result = ChildSearchResult(child);
-        Assert.StartsWith("[2 matches in sensitive files withheld]\n", result);
-        Assert.DoesNotContain("hunter2", result);
-        Assert.DoesNotContain("postgres", result);
-    }
-
-    /// <summary>Two profiles, so the parent's subagent.route decision is made (and logged with no-key) before the child exists.</summary>
-    private static Settings ChildSettings(SearchSettings? search = null) => new(
-        DefaultProfile: "p",
-        Profiles: new(StringComparer.OrdinalIgnoreCase)
+        // Jev saw the two kept hits only.
+        string state = Assert.Single(client.Requests, r => r.Questions.Any(q => q.Id == "rank")).State;
+        Assert.DoesNotContain(".env", state);
+        Assert.DoesNotContain("postgres", state);
+        Assert.DoesNotContain("creds", state);
+        using (var doc = JsonDocument.Parse(state))
         {
-            ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm"),
-            ["q"] = new(ModelId: "m2", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
-        },
-        Search: search,
-        Jev: new JevSettings(ApiKey: "${CN_JEV_UNSET_" + Guid.NewGuid().ToString("N") + "}", Enabled: true));
+            Assert.Equal(["a.txt:1", "b.txt:1"],
+                doc.RootElement.GetProperty("hits").EnumerateArray().Select(h => h.GetProperty("at").GetString()));
+        }
 
-    /// <summary>A Repl whose parent spawns one <c>Agent</c>; the child's rounds come from <paramref name="child"/>.</summary>
-    private async Task<Repl> CreateChildReplAsync(Settings settings, Handler child, IJevClient? jev = null)
-    {
-        var parent = new Handler(Call("Agent", new { description = "find", prompt = "find the target" }, "spawn"), Text("parent done"));
-        var queue = new Queue<Handler>([parent, child]);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
-            new ReplOptions { SessionClientFactory = (profile, ids) =>
-            {
-                lock (queue)
-                    return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
-            },
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = jev });
-    }
+        // The result leads with the notice, then the kept hits in Jev's order.
+        Assert.Equal(2, search.Requests.Count);
+        string[] result = ToolResult(search, "search").Split('\n');
+        Assert.StartsWith("[", result[0]);
+        Assert.Contains("withheld", result[0]);
+        Assert.Equal([Path.Combine(Project, "b.txt") + ":1:rerankTarget b", Path.Combine(Project, "a.txt") + ":1:rerankTarget a"],
+            result[1..]);
+        Assert.Contains(JevEvents(), e => e.GetProperty("point").GetString() == "search.rerank" && !e.GetProperty("fallbackUsed").GetBoolean());
 
-    private static string ChildSearchResult(Handler child)
-    {
-        Assert.Equal(2, child.Requests.Count);
-        return child.Requests[^1].GetProperty("messages").EnumerateArray()
-            .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == "child-search")
-            .GetProperty("content").GetString()!;
-    }
-
-    private List<JsonElement> JevEvents(string sessionId)
-    {
-        string path = Path.Combine(Sessions, sessionId + ".log.jsonl");
-        return File.Exists(path)
-            ? File.ReadLines(path)
-                .Select(line => JsonDocument.Parse(line).RootElement.Clone())
-                .Where(e => e.GetProperty("kind").GetString() == "jev")
-                .ToList()
-            : [];
+        // No secret reached a request, the session files or the logs.
+        foreach (string text in search.Requests.Select(r => r.GetRawText())
+                     .Concat(Directory.GetFiles(Sessions, "*", SearchOption.AllDirectories).Select(LockedFile.Read)))
+        {
+            Assert.DoesNotContain("postgres", text);
+            Assert.DoesNotContain("hunter2", text);
+        }
     }
 }

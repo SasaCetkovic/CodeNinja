@@ -16,7 +16,7 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    internal const string DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
+    private const string DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
                                                   "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
                                                   "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
 
@@ -190,7 +190,7 @@ public partial class Repl
             child.SessionId, childScope.Store.FilePath, type?.Name ?? "");
 
         var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
-            agentIdentity: hookIdentity, displayReads: _displayReads, diagnostics: diagnostics);
+            agentIdentity: hookIdentity, diagnostics: diagnostics);
 
         // The child counts repeats against its own profile's limit and logs them to its own log (FR29).
         invoker.SetLoopLimit(profile.LoopLimit, profileName);
@@ -410,7 +410,7 @@ public partial class Repl
     }
 
     /// <summary><c>1 tool call</c>, otherwise <c>N tool calls</c>.</summary>
-    internal static string ToolCalls(int count)
+    private static string ToolCalls(int count)
     {
         return count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " tool call" : " tool calls");
     }

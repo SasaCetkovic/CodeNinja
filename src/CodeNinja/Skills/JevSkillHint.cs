@@ -16,10 +16,10 @@ public sealed record SkillHintInput(string Prompt, IReadOnlyList<SkillMetadata> 
 /// </summary>
 public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
 {
-    public const string SkillQuestionId = "skill";
-    public const string FitsQuestionId = "fits";
-    public const int MaxPromptBytes = 8_000;
-    public const int MaxDescriptionChars = 1024;
+    private const string SkillQuestionId = "skill";
+    private const string FitsQuestionId = "fits";
+    private const int MaxPromptBytes = 8_000;
+    private const int MaxDescriptionChars = 1024;
     public const string Ellipsis = "…";
 
     private const string Preamble =
@@ -122,7 +122,7 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     }
 
     /// <summary>Collapses whitespace, trims, and cuts rune-safe to at most <paramref name="maxBytes" /> UTF-8 bytes with an ellipsis.</summary>
-    internal static string CutPrompt(string? prompt, int maxBytes = MaxPromptBytes)
+    private static string CutPrompt(string? prompt, int maxBytes = MaxPromptBytes)
     {
         var collapsed = JevText.Collapse(prompt);
 

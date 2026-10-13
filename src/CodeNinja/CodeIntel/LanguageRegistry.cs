@@ -5,7 +5,7 @@ public sealed class LanguageRegistry
 {
     private readonly Dictionary<string, LanguageDefinition> _extensions = new(StringComparer.OrdinalIgnoreCase);
 
-    public LanguageRegistry(IEnumerable<LanguageDefinition> definitions)
+    private LanguageRegistry(IEnumerable<LanguageDefinition> definitions)
     {
         ArgumentNullException.ThrowIfNull(definitions);
         Definitions = Array.AsReadOnly(definitions.ToArray());
@@ -31,7 +31,7 @@ public sealed class LanguageRegistry
         new LanguageDefinition("JavaScript", "javascript", [".js", ".jsx", ".mjs", ".cjs"], "CodeNinja.CodeIntel.Queries.javascript.tags.scm")
     ]);
 
-    public LanguageDefinition? FindByExtension(string extension)
+    private LanguageDefinition? FindByExtension(string extension)
     {
         ArgumentNullException.ThrowIfNull(extension);
 

@@ -39,10 +39,10 @@ public sealed record ContextFill(long Tokens, bool Estimated, int? Window)
 public static class ContextMeter
 {
     /// <summary>The settings key the context warning names by default.</summary>
-    public const string WarnPercentKey = "context.warnPercent";
+    private const string WarnPercentKey = "context.warnPercent";
 
     /// <summary>What the warning line ends with: the offer to hand off (FR28).</summary>
-    public const string HandoffOfferSuffix = "; type /handoff to continue in a fresh session";
+    private const string HandoffOfferSuffix = "; type /handoff to continue in a fresh session";
 
     /// <summary>
     ///     A compact token count: below 1000, the plain number; then <c>k</c>, then <c>M</c>. Below 10 of a unit it has one
@@ -50,7 +50,7 @@ public static class ContextMeter
     ///     and a count that would print as <c>1000k</c> prints in <c>M</c>: <c>850</c>, <c>1.2k</c>, <c>54k</c>, <c>262k</c>,
     ///     <c>1M</c> (999,999 and 1,048,576), <c>1.5M</c>.
     /// </summary>
-    public static string FormatCompact(long tokens)
+    private static string FormatCompact(long tokens)
     {
         if (tokens < 1000) return tokens.ToString(CultureInfo.InvariantCulture);
 

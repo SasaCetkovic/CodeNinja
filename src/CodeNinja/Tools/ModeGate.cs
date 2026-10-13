@@ -16,7 +16,7 @@ namespace CodeNinja.Tools;
 public sealed class ModeGate
 {
     public static readonly IReadOnlyList<string> PlanScope = [".agents/plans/**"];
-    public static readonly IReadOnlyList<string> DefaultEditScope = ["**"];
+    private static readonly IReadOnlyList<string> DefaultEditScope = ["**"];
     private readonly HashSet<string>? _allowedTools;
     private readonly IReadOnlyList<Regex> _editScope;
     private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
@@ -43,7 +43,7 @@ public sealed class ModeGate
         _allowedTools = allowedTools is null ? null : new HashSet<string>(allowedTools, StringComparer.Ordinal);
     }
 
-    public int DelegationDepth { get; }
+    private int DelegationDepth { get; }
     public IReadOnlyList<IReadOnlyList<string>> WriteScopes { get; }
 
     /// <summary>
@@ -206,7 +206,7 @@ public sealed class ModeGate
     ///     Converts a root-relative glob to an anchored regex: <c>**</c> matches any segments, <c>*</c> any characters
     ///     within a segment, <c>?</c> one character within a segment.
     /// </summary>
-    public static Regex GlobToRegex(string glob)
+    private static Regex GlobToRegex(string glob)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(glob);
         var pattern = new StringBuilder("^");

@@ -9,7 +9,7 @@ namespace CodeNinja.Providers;
 public static class ContextOverflow
 {
     /// <summary>The phrases, matched ignoring case, that mark a too-long rejection.</summary>
-    public static readonly IReadOnlyList<string> Phrases =
+    private static readonly IReadOnlyList<string> Phrases =
     [
         "context_length_exceeded",
         "context length",

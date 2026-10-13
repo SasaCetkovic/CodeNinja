@@ -1,63 +1,28 @@
 using CodeNinja.Cli;
-using Xunit;
 
 namespace CodeNinja.Tests.Cli;
 
-[Collection("SequentialCli")]
-public class ProjectRootResolverTests
+/// <summary>The project root (AD-17), resolved with real git in temporary directories.</summary>
+public sealed class ProjectRootResolverTests : IDisposable
 {
-    private class FakeProcessRunner : IProcessRunner
-    {
-        public int ExitCode { get; set; } = 0;
-        public string StandardOutput { get; set; } = "";
-        public string StandardError { get; set; } = "";
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-project-root-").FullName;
 
-        public Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
-            CancellationToken cancellationToken)
-        {
-            return Task.FromResult(new ProcessResult(ExitCode, StandardOutput, StandardError));
-        }
-    }
+    public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [Fact]
-    public async Task ResolveProjectRoot_InsideGitRepo_ReturnsGitTopLevel()
+    public async Task InsideARepositorysSubdirectory_ResolvesToTheTopLevel_AndOutsideARepository_ToTheDirectory()
     {
-        string expectedDir = Directory.GetCurrentDirectory();
-        var runner = new FakeProcessRunner
-        {
-            ExitCode = 0,
-            StandardOutput = expectedDir + "\n"
-        };
-
-        var resolver = new ProjectRootResolver(runner);
-        string root = await resolver.ResolveProjectRootAsync(null, CancellationToken.None);
-
-        Assert.Equal(Path.GetFullPath(expectedDir), root);
-    }
-
-    [Fact]
-    public async Task ResolveProjectRoot_OutsideGitRepo_ReturnsCurrentWorkingDirectory()
-    {
-        string fakeCwd = Directory.GetCurrentDirectory();
-        var runner = new FakeProcessRunner
-        {
-            ExitCode = 128,
-            StandardError = "fatal: not a git repository (or any of the parent directories): .git"
-        };
-
-        var resolver = new ProjectRootResolver(runner);
-        string root = await resolver.ResolveProjectRootAsync(fakeCwd, CancellationToken.None);
-
-        Assert.Equal(Path.GetFullPath(fakeCwd), root);
-    }
-
-    [Fact]
-    public async Task ResolveProjectRoot_LiveGitRepo_ResolvesRealRoot()
-    {
+        string repo = Path.Combine(_root, "repo");
+        string nested = Path.Combine(repo, "src", "nested");
+        Directory.CreateDirectory(nested);
+        TestGit.Run(repo, "init", "-q");
+        string plain = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(plain);
         var resolver = new ProjectRootResolver();
-        string root = await resolver.ResolveProjectRootAsync(null, CancellationToken.None);
 
-        Assert.True(Directory.Exists(root));
-        Assert.True(Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git")));
+        // git reports the top level with symbolic links resolved, so that is the expected path.
+        string topLevel = Path.GetFullPath(TestGit.Run(repo, "rev-parse", "--show-toplevel").Trim());
+        Assert.Equal(topLevel, await resolver.ResolveProjectRootAsync(nested, CancellationToken.None));
+        Assert.Equal(Path.GetFullPath(plain), await resolver.ResolveProjectRootAsync(plain, CancellationToken.None));
     }
 }

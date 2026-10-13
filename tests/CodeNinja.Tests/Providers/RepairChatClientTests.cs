@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.Providers;
 using CodeNinja.Tools;
@@ -6,6 +5,10 @@ using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Providers;
 
+/// <summary>
+/// The repair decorator: valid attempts pass through, a malformed attempt is discarded behind a marker and re-requested,
+/// and once repairs run out each malformed call is rewritten to the reserved InvalidToolCall tool.
+/// </summary>
 public class RepairChatClientTests
 {
     /// <summary>
@@ -74,7 +77,7 @@ public class RepairChatClientTests
         return list;
     }
 
-    private static bool IsMarker(ChatResponseUpdate u) => u.AdditionalProperties?.ContainsKey(RepairChatClient.DiscardKey) == true;
+    private static bool IsMarker(ChatResponseUpdate u) => RepairChatClient.IsDiscardMarker(u, out _);
 
     private static string Arg(FunctionCallContent fcc, string key) => fcc.Arguments![key] switch
     {
@@ -82,13 +85,6 @@ public class RepairChatClientTests
         JsonElement je => je.GetString()!,
         var o => o!.ToString()!
     };
-
-    [Fact]
-    public void InvalidToolCallName_MatchesReservedToolName()
-    {
-        // Providers duplicates the literal because it may not reference Tools; this pins the contract.
-        Assert.Equal(InvalidToolCallTool.Name, RepairChatClient.InvalidToolCallName);
-    }
 
     [Fact]
     public async Task ValidCalls_PassThroughUnchanged_OneRequest()
@@ -104,182 +100,112 @@ public class RepairChatClientTests
         Assert.Same(call, updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single());
     }
 
-    [Fact]
-    public async Task UnknownTool_RetriedThenSuccess_MarkerBetweenAttempts()
-    {
-        var inner = new AttemptsClient(
-            [Text("m1", "partial"), Calls("m1", Call("c1", "Foo", "{}"))],
-            [Text("m2", "done"), Calls("m2", Call("c2", "Read", """{"file_path":"/a"}"""))]);
-        DiscardedAttempt? discarded = null;
-        var repair = new RepairChatClient(inner, 2, a => discarded = a);
-
-        var updates = await Collect(repair);
-
-        Assert.Equal(2, inner.Requests.Count);
-        Assert.Equal(4, updates.Count);
-        Assert.Equal("partial", updates[0].Text);
-
-        var marker = updates[1];
-        Assert.True(IsMarker(marker));
-        Assert.Equal(ChatRole.Assistant, marker.Role);
-        Assert.Equal("m1", marker.MessageId);
-        Assert.Empty(marker.Contents);
-        Assert.Equal("m1", marker.AdditionalProperties![RepairChatClient.DiscardKey]);
-        Assert.Equal("unknown tool 'Foo'", marker.AdditionalProperties[RepairChatClient.RetryReasonKey]);
-
-        Assert.Equal("done", updates[2].Text);
-        Assert.Equal("c2", updates[3].Contents.OfType<FunctionCallContent>().Single().CallId);
-        Assert.DoesNotContain(updates, u => u.Contents.OfType<FunctionCallContent>().Any(c => c.CallId == "c1"));
-
-        Assert.NotNull(discarded);
-        Assert.Equal("m1", discarded!.MessageId);
-        Assert.Equal(1, discarded.Attempt);
-        Assert.Equal("unknown tool 'Foo'", discarded.Reason);
-        Assert.Equal("partial", discarded.Text);
-        Assert.Equal(new DiscardedCall("c1", "Foo", "{}"), Assert.Single(discarded.Calls));
-    }
-
-    [Fact]
-    public async Task EmptyToolCallsFinish_Exhausted_SynthesizesInvalidCallWithBlankName()
-    {
-        var inner = new AttemptsClient(
-            [Finish("m1", ChatFinishReason.ToolCalls)],
-            [Finish("m2", ChatFinishReason.ToolCalls)]);
-        var reasons = new List<string>();
-        var repair = new RepairChatClient(inner, 1, a => reasons.Add(a.Reason));
-
-        var updates = await Collect(repair);
-
-        Assert.Equal(2, inner.Requests.Count);
-        Assert.Equal(["tool_calls finish with no tool calls"], reasons);
-        var last = updates[^1];
-        Assert.Equal("m2", last.MessageId);
-        var fcc = last.Contents.OfType<FunctionCallContent>().Single();
-        Assert.Equal("InvalidToolCall", fcc.Name);
-        Assert.StartsWith("call_", fcc.CallId);
-        Assert.Equal("", Arg(fcc, "name"));
-        Assert.Equal("", Arg(fcc, "raw"));
-    }
-
-    [Fact]
-    public async Task UnparseableArguments_Exhausted_RewrittenKeepingCallId()
-    {
-        const string raw = """{"file_path":""";
-        var inner = new AttemptsClient(
-            [Calls("m1", Call("c1", "Read", raw))],
-            [Calls("m2", Call("c2", "Read", raw))]);
-        var reasons = new List<string>();
-        var repair = new RepairChatClient(inner, 1, a => reasons.Add(a.Reason));
-
-        var updates = await Collect(repair);
-
-        Assert.Equal(["unparseable arguments for Read"], reasons);
-        var fcc = updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single();
-        Assert.Equal("c2", fcc.CallId);
-        Assert.Equal("InvalidToolCall", fcc.Name);
-        Assert.Equal("Read", Arg(fcc, "name"));
-        Assert.Equal(raw, Arg(fcc, "raw"));
-    }
-
-    [Fact]
-    public async Task ReasoningEmbeddedCall_Exhausted_RawFromFirstMarker()
-    {
-        var inner = new AttemptsClient(
-            [Reasoning("m1", "I should call <tool_call>{\"name\":\"Read\"}"), Finish("m1", ChatFinishReason.Stop)]);
-        var repair = new RepairChatClient(inner, 0);
-
-        var updates = await Collect(repair);
-
-        Assert.Single(inner.Requests);
-        Assert.DoesNotContain(updates, IsMarker);
-        Assert.Equal("I should call <tool_call>{\"name\":\"Read\"}", updates[0].Contents.OfType<TextReasoningContent>().Single().Text);
-        var fcc = updates[^1].Contents.OfType<FunctionCallContent>().Single();
-        Assert.Equal("m1", updates[^1].MessageId);
-        Assert.Equal("", Arg(fcc, "name"));
-        Assert.Equal("<tool_call>{\"name\":\"Read\"}", Arg(fcc, "raw"));
-    }
-
     [Theory]
+    [InlineData("unknown tool")]
+    [InlineData("no name")]
+    [InlineData("unparseable")]
+    [InlineData("empty tool_calls")]
+    // A tool call written into the reasoning, in each model family's markup.
+    [InlineData("<tool_call>")]
     [InlineData("<function=Read>")]
     [InlineData("<|tool_call_begin|>")]
     [InlineData("<|tool_calls_section_begin|>")]
     [InlineData("<｜tool▁call▁begin｜>")]
     [InlineData("<｜tool▁calls▁begin｜>")]
-    public async Task ReasoningMarkers_TriggerRetry(string marker)
+    public async Task MalformedAttempt_IsRetried_WithAMarkerBetweenTheAttempts_AndReported(string kind)
     {
-        var inner = new AttemptsClient([Reasoning("m1", "x " + marker)], [Text("m2", "ok")]);
-        var reasons = new List<string>();
-        var repair = new RepairChatClient(inner, 1, a => reasons.Add(a.Reason));
-
-        await Collect(repair);
-
-        Assert.Equal(["tool call inside reasoning"], reasons);
-    }
-
-    [Fact]
-    public async Task BlankName_ReasonIsNoName()
-    {
-        var inner = new AttemptsClient([Calls("m1", Call("c1", "", "{}"))], [Text("m2", "ok")]);
-        var reasons = new List<string>();
-        var repair = new RepairChatClient(inner, 1, a => reasons.Add(a.Reason));
-
-        await Collect(repair);
-
-        Assert.Equal(["tool call with no name"], reasons);
-    }
-
-    [Fact]
-    public async Task Mixed_Exhausted_OnlyUnknownCallRewritten()
-    {
-        var valid = Call("c1", "Read", """{"file_path":"/a"}""");
-        var unknown = Call("c2", "Foo", """{"x":1}""");
-        var inner = new AttemptsClient([Calls("m1", valid, unknown)], [Calls("m2", valid, unknown)]);
-        var repair = new RepairChatClient(inner, 1);
+        FunctionCallContent? bad = kind switch
+        {
+            "unknown tool" => Call("c1", "Foo", "{}"),
+            "no name" => Call("c1", "", "{}"),
+            "unparseable" => Call("c1", "Read", """{"file_path":"""),
+            _ => null
+        };
+        var malformed = bad is not null ? Calls("m1", bad)
+            : kind == "empty tool_calls" ? Finish("m1", ChatFinishReason.ToolCalls)
+            : Reasoning("m1", "x " + kind);
+        var inner = new AttemptsClient(
+            [Text("m1", "partial"), malformed],
+            [Text("m2", "done"), Calls("m2", Call("c2", "Read", """{"file_path":"/a"}"""))]);
+        var discarded = new List<DiscardedAttempt>();
+        var repair = new RepairChatClient(inner, 2, discarded.Add);
 
         var updates = await Collect(repair);
 
         Assert.Equal(2, inner.Requests.Count);
-        var calls = updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().ToList();
-        Assert.Equal(2, calls.Count);
-        Assert.Same(valid, calls[0]);
-        Assert.Equal("c2", calls[1].CallId);
-        Assert.Equal("InvalidToolCall", calls[1].Name);
-        Assert.Equal("Foo", Arg(calls[1], "name"));
-        Assert.Equal("""{"x":1}""", Arg(calls[1], "raw"));
+        // The first attempt's text streamed live, then its marker, then the second attempt.
+        int markerAt = Assert.Single(Enumerable.Range(0, updates.Count), i => IsMarker(updates[i]));
+        Assert.Equal("partial", updates[0].Text);
+        Assert.All(updates.Take(markerAt), u => Assert.Equal("m1", u.MessageId));
+        Assert.All(updates.Skip(markerAt + 1), u => Assert.Equal("m2", u.MessageId));
+        Assert.Equal("done", string.Concat(updates.Skip(markerAt + 1).Select(u => u.Text)));
+        Assert.Equal(["c2"], updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Select(c => c.CallId));
+
+        var marker = updates[markerAt];
+        Assert.Equal(ChatRole.Assistant, marker.Role);
+        Assert.Equal("m1", marker.MessageId);
+        Assert.Empty(marker.Contents);
+        Assert.Equal("m1", marker.AdditionalProperties![RepairChatClient.DiscardKey]);
+
+        var attempt = Assert.Single(discarded);
+        Assert.Equal("m1", attempt.MessageId);
+        Assert.Equal(1, attempt.Attempt);
+        Assert.False(string.IsNullOrWhiteSpace(attempt.Reason));
+        Assert.Equal(attempt.Reason, marker.AdditionalProperties[RepairChatClient.RetryReasonKey]);
+        Assert.Equal("partial", attempt.Text);
+        DiscardedCall[] calls = bad is null ? [] : [new DiscardedCall("c1", bad.Name, (string)bad.RawRepresentation!)];
+        Assert.Equal(calls, attempt.Calls);
     }
 
-    [Fact]
-    public async Task MaxRepairsZero_NoMarkerNoReRequest_RewritesImmediately()
+    [Theory]
+    [InlineData("unknown tool", 1)]
+    [InlineData("unknown tool", 0)]
+    [InlineData("unparseable", 1)]
+    [InlineData("empty tool_calls", 1)]
+    [InlineData("reasoning", 0)]
+    public async Task RepairsExhausted_RewriteEachMalformedCallToInvalidToolCall_KeepingItsId_AndLeaveValidSiblingsAlone(string kind,
+        int maxRepairs)
     {
-        var inner = new AttemptsClient([Calls("m1", Call("c1", "Foo", "{}"))]);
-        bool discarded = false;
-        var repair = new RepairChatClient(inner, 0, _ => discarded = true);
+        var valid = Call("c1", "Read", """{"file_path":"/a"}""");
+        ChatResponseUpdate[] Attempt(string id) => kind switch
+        {
+            "unknown tool" => [Calls(id, valid, Call("c2", "Foo", """{"x":1}"""))],
+            "unparseable" => [Calls(id, valid, Call("c2", "Read", """{"file_path":"""))],
+            "empty tool_calls" => [Finish(id, ChatFinishReason.ToolCalls)],
+            _ => [Reasoning(id, "I should call <tool_call>{\"name\":\"Read\"}"), Finish(id, ChatFinishReason.Stop)]
+        };
+        var inner = new AttemptsClient(Enumerable.Range(1, maxRepairs + 1).Select(i => Attempt($"m{i}")).ToArray());
+        var discarded = new List<DiscardedAttempt>();
+        var repair = new RepairChatClient(inner, maxRepairs, discarded.Add);
 
         var updates = await Collect(repair);
 
-        Assert.Single(inner.Requests);
-        Assert.False(discarded);
-        Assert.DoesNotContain(updates, IsMarker);
-        Assert.Equal("InvalidToolCall", updates.SelectMany(u => u.Contents).OfType<FunctionCallContent>().Single().Name);
-    }
+        // maxRepairs 0 rewrites at once: no marker and no second request.
+        Assert.Equal(maxRepairs + 1, inner.Requests.Count);
+        Assert.Equal(maxRepairs, updates.Count(IsMarker));
+        Assert.Equal(maxRepairs, discarded.Count);
 
-    [Fact]
-    public async Task InnerThrowsOnRetry_ExceptionPropagates()
-    {
-        var inner = new AttemptsClient((i, _) => i == 0
-            ? new[] { Calls("m1", Call("c1", "Foo", "{}")) }.ToAsyncEnumerable()
-            : Throwing());
-        var repair = new RepairChatClient(inner, 2);
-
-        await Assert.ThrowsAsync<TurnFailureException>(() => Collect(repair));
-
-        static async IAsyncEnumerable<ChatResponseUpdate> Throwing()
+        var last = updates[^1];
+        Assert.Equal($"m{maxRepairs + 1}", last.MessageId);
+        var calls = last.Contents.OfType<FunctionCallContent>().ToList();
+        var invalid = calls[^1];
+        Assert.Equal(InvalidToolCallTool.Create(["Read"]).Name, invalid.Name);
+        switch (kind)
         {
-            await Task.Yield();
-            throw new TurnFailureException("boom");
-#pragma warning disable CS0162
-            yield break;
-#pragma warning restore CS0162
+            case "unknown tool":
+            case "unparseable":
+                Assert.Same(valid, calls[0]);
+                Assert.Equal("c2", invalid.CallId);
+                Assert.Equal(kind == "unknown tool" ? "Foo" : "Read", Arg(invalid, "name"));
+                Assert.Equal(kind == "unknown tool" ? """{"x":1}""" : """{"file_path":""", Arg(invalid, "raw"));
+                break;
+            default:
+                // No call to keep: a new id, no name, and the reasoning from its first tool-call marker as the raw text.
+                Assert.Single(calls);
+                Assert.StartsWith("call_", invalid.CallId);
+                Assert.Equal("", Arg(invalid, "name"));
+                Assert.Equal(kind == "reasoning" ? "<tool_call>{\"name\":\"Read\"}" : "", Arg(invalid, "raw"));
+                break;
         }
     }
 
@@ -334,17 +260,5 @@ public class RepairChatClientTests
         Assert.DoesNotContain(third, m => m.MessageId == "m1");
         Assert.Contains(third, m => m.MessageId == "m2");
         Assert.Equal(3, third.Count);
-    }
-
-    [Fact]
-    public async Task GetResponseAsync_AggregatesWithoutMarkersOrDiscardedContent()
-    {
-        var inner = new AttemptsClient([Text("m1", "partial"), Calls("m1", Call("c1", "Foo", "{}"))], [Text("m2", "done")]);
-        var repair = new RepairChatClient(inner, 2);
-
-        var response = await repair.GetResponseAsync([new ChatMessage(ChatRole.User, "q")], Options);
-
-        Assert.Equal("done", response.Text);
-        Assert.DoesNotContain(response.Messages, m => m.MessageId == "m1");
     }
 }

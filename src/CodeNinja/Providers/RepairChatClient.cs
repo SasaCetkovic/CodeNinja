@@ -37,7 +37,7 @@ public sealed class RepairChatClient : DelegatingChatClient
     ///     Name of the reserved tool malformed calls are rewritten to. Must equal <c>CodeNinja.Tools.InvalidToolCallTool.Name</c>;
     ///     duplicated as a literal because Providers may not reference Tools (ARCHITECTURE-SPINE), and pinned by a test.
     /// </summary>
-    public const string InvalidToolCallName = "InvalidToolCall";
+    private const string InvalidToolCallName = "InvalidToolCall";
 
     private static readonly string[] ReasoningMarkers =
     [

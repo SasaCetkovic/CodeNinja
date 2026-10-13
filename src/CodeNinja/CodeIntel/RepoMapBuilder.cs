@@ -21,14 +21,8 @@ public sealed class RepoMapBuilder
         "test", "tests", "__tests__", "spec", "specs"
     };
 
-    private readonly CodeParser _parser;
-    private readonly LanguageRegistry _registry;
-
-    public RepoMapBuilder(LanguageRegistry? registry = null, CodeParser? parser = null)
-    {
-        _registry = registry ?? LanguageRegistry.Default;
-        _parser = parser ?? new CodeParser();
-    }
+    private readonly CodeParser _parser = new();
+    private readonly LanguageRegistry _registry = LanguageRegistry.Default;
 
     /// <summary>
     ///     Renders the ranked map within <paramref name="tokenBudget" /> estimated tokens (<see cref="TokenEstimator" />):
@@ -204,7 +198,7 @@ public sealed class RepoMapBuilder
         return included.Count == 0 ? RepoMapSnapshot.Empty : new RepoMapSnapshot(text.ToString(), included);
     }
 
-    public static bool IsTestPath(string relativePath)
+    private static bool IsTestPath(string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath)) return false;
         var normalized = relativePath.Replace('\\', '/');

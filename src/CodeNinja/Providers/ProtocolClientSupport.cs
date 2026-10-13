@@ -23,13 +23,13 @@ internal static class ProtocolClientSupport
     public const string OriginKey = "cn.origin";
 
     /// <summary>The protocol of a profile whose <c>protocol</c> is blank.</summary>
-    public const string DefaultProtocol = Profile.ChatCompletionsProtocol;
+    private const string DefaultProtocol = Profile.ChatCompletionsProtocol;
 
     /// <summary>The provider name of the ChatGPT subscription endpoint.</summary>
-    public const string ChatGptProvider = "chatgpt";
+    private const string ChatGptProvider = "chatgpt";
 
     /// <summary>The provider name of the Anthropic API host, <c>api.anthropic.com</c>.</summary>
-    public const string AnthropicProvider = "anthropic";
+    private const string AnthropicProvider = "anthropic";
 
     /// <summary>An error response body is cut to this many characters in the exception message.</summary>
     public const int MaxErrorBodyChars = 1000;
@@ -260,7 +260,7 @@ internal static class ProtocolClientSupport
     ///     The wait before retry number <paramref name="attempt" />: <c>Retry-After</c> when the response has one (a date
     ///     is measured on <paramref name="time" />, the system clock by default), else exponential.
     /// </summary>
-    public static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null,
+    private static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null,
         TimeProvider? time = null)
     {
         if (retryAfter != null)
@@ -459,7 +459,7 @@ internal static class ProtocolClientSupport
     ///     <paramref name="secret" />, the credential the request was signed with, is cut out of the body first, and
     ///     <paramref name="hint" /> (what to do next) is appended after <c>; </c>.
     /// </summary>
-    public static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken,
+    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken,
         string? secret = null, string? hint = null)
     {
         using (response)

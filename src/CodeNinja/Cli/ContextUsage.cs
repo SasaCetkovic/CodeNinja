@@ -20,16 +20,16 @@ public sealed record ContextPart(string Label, long Tokens);
 /// </summary>
 public static class ContextUsage
 {
-    public const string SystemPromptLabel = "system prompt";
-    public const string InstructionsLabel = "project instructions";
-    public const string CatalogLabel = "skill catalog";
-    public const string RepoMapLabel = "repo map";
-    public const string BuiltInToolsLabel = "built-in tools";
-    public const string HistoryLabel = "history";
-    public const string TotalLabel = "total";
-    public const string ProviderNote = "(provider-reported prompt tokens of the last request)";
-    public const string EstimateNote = "(estimate: no request has reported prompt tokens yet)";
-    public const string Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
+    private const string SystemPromptLabel = "system prompt";
+    private const string InstructionsLabel = "project instructions";
+    private const string CatalogLabel = "skill catalog";
+    private const string RepoMapLabel = "repo map";
+    private const string BuiltInToolsLabel = "built-in tools";
+    private const string HistoryLabel = "history";
+    private const string TotalLabel = "total";
+    private const string ProviderNote = "(provider-reported prompt tokens of the last request)";
+    private const string EstimateNote = "(estimate: no request has reported prompt tokens yet)";
+    private const string Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
 
     // The options ChatCompletionsClient serializes the request with, so a tool or an argument object estimates the
     // same compact JSON that is sent.
@@ -39,7 +39,7 @@ public static class ContextUsage
     };
 
     /// <summary>The <c>/context</c> label of an MCP server's row; the name is shown through <c>DisplayText.Safe</c>.</summary>
-    public static string McpServerLabel(string server)
+    private static string McpServerLabel(string server)
     {
         return $"MCP server '{DisplayText.Safe(server)}'";
     }
@@ -93,7 +93,7 @@ public static class ContextUsage
     ///     A tool's estimate: the compact JSON <c>{"name","description","parameters"}</c>, the <c>function</c> object
     ///     <c>ChatCompletionsClient</c> sends. A tool that is not an <see cref="AIFunction" /> is not sent, so it counts 0.
     /// </summary>
-    public static long EstimateTool(AITool tool)
+    private static long EstimateTool(AITool tool)
     {
         ArgumentNullException.ThrowIfNull(tool);
 
@@ -112,7 +112,7 @@ public static class ContextUsage
     ///     arguments, and each tool result's text. A string result counts as itself, a JSON string as its value and any
     ///     other result as compact JSON, as <c>ChatCompletionsClient</c> sends them.
     /// </summary>
-    public static long EstimateMessage(ChatMessage message)
+    private static long EstimateMessage(ChatMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
         long tokens = 0;

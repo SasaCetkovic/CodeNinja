@@ -26,7 +26,7 @@ public sealed class CodeParserException : Exception
     {
     }
 
-    public static string DescribeFailure(LanguageDefinition language, string stage, string detail)
+    private static string DescribeFailure(LanguageDefinition language, string stage, string detail)
     {
         return $"R5 TreeSitter.DotNet 1.3.0 contract failed for {language.Name} (grammar {language.GrammarName}) " +
                $"on {RuntimeInformation.RuntimeIdentifier} during {stage}: {detail}. " +

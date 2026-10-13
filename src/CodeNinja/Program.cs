@@ -9,41 +9,41 @@ namespace CodeNinja;
 
 public static class Program
 {
-    public static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
-    public static Func<bool>? IsInputRedirectedOverride { get; set; }
-    public static Func<CancellationToken>? CancellationTokenOverride { get; set; }
+    internal static Func<Profile, IChatClient>? ClientFactoryOverride { get; set; }
+    internal static Func<bool>? IsInputRedirectedOverride { get; set; }
+    internal static Func<CancellationToken>? CancellationTokenOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, the interactive and resume paths run the REPL through the terminal it returns,
     /// even when stdout is redirected. Unset in production (a real <see cref="ConsoleTerminal"/> is used).
     /// Program takes ownership of the returned terminal and disposes it when it implements <see cref="IDisposable"/>.
     /// </summary>
-    public static Func<ITerminal>? TerminalFactoryOverride { get; set; }
+    internal static Func<ITerminal>? TerminalFactoryOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, the session path checks runtime prerequisites (git, bash, rg) with the checker it returns
     /// instead of a default <see cref="EnvironmentChecker"/>. Unset in production.
     /// </summary>
-    public static Func<EnvironmentChecker>? EnvironmentCheckerFactoryOverride { get; set; }
+    internal static Func<EnvironmentChecker>? EnvironmentCheckerFactoryOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, <c>prompt show</c> writes its raw bytes to the stream it returns (and then disposes it)
     /// instead of <see cref="Console.OpenStandardOutput()"/>. Unset in production.
     /// </summary>
-    public static Func<Stream>? StandardOutputOverride { get; set; }
+    internal static Func<Stream>? StandardOutputOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, <c>login</c> and <c>logout</c> use the environment it returns (HTTP handler, issuer, callback
     /// ports, browser launcher and check, clock, poll delay and timeouts) instead of the real one. Unset in production.
     /// </summary>
-    public static Func<ChatGptLoginEnvironment>? ChatGptLoginOverride { get; set; }
+    internal static Func<ChatGptLoginEnvironment>? ChatGptLoginOverride { get; set; }
 
     /// <summary>
     /// Test seam: when set, the interactive new-session start (and only that path) builds its repository map with this
     /// function instead of the default builder; it receives the project root, the token budget and a cancellation
     /// token. Unset in production.
     /// </summary>
-    public static Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactoryOverride { get; set; }
+    internal static Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactoryOverride { get; set; }
 
     private static bool IsInputRedirected() => IsInputRedirectedOverride?.Invoke() ?? (Console.IsInputRedirected || Console.In is StringReader);
 
@@ -97,7 +97,7 @@ public static class Program
     }
 
     /// <summary>
-    /// The exit of a failure that reaches <see cref="Main(string[], CancellationToken)"/> or the session action: a
+    /// The exit of a failure that reaches <see cref="Main(string[])"/> or the session action: a
     /// cancellation, and Ctrl+C on an empty line (<see cref="SessionInterruptedException"/>), exit 1 with no message; a
     /// settings error, an unset <c>${VAR}</c> or an unknown profile prints its message and exits 2. The same failure
     /// wrapped one level deep counts too. Anything else is null and propagates.

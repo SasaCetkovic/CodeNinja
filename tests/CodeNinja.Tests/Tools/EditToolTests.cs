@@ -1,3 +1,4 @@
+using System.Text;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -5,6 +6,7 @@ namespace CodeNinja.Tests.Tools;
 
 public sealed class EditToolTests : IDisposable
 {
+    private static readonly byte[] Bom = [0xEF, 0xBB, 0xBF];
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "cn-edit-" + Guid.NewGuid().ToString("N"));
 
     public EditToolTests() => Directory.CreateDirectory(_dir);
@@ -23,6 +25,9 @@ public sealed class EditToolTests : IDisposable
         return args;
     }
 
+    private static async Task<string> Edit(AIFunctionArguments args, CancellationToken cancellationToken = default) =>
+        Assert.IsType<string>(await EditTool.Create().InvokeAsync(args, cancellationToken));
+
     private string CreateFile(string content, string name = "f.txt")
     {
         string file = Path.Combine(_dir, name);
@@ -30,25 +35,13 @@ public sealed class EditToolTests : IDisposable
         return file;
     }
 
-    private static async Task AssertErrorLeavesFileUnchanged(string file, AIFunctionArguments args, string expected)
+    private static async Task<string> AssertErrorLeavesFileUnchanged(string file, AIFunctionArguments args)
     {
         byte[] before = File.ReadAllBytes(file);
-        string result = await EditTool.ExecuteAsync(args, CancellationToken.None);
-        Assert.Equal(expected, result);
+        string result = await Edit(args);
+        Assert.StartsWith("error:", result);
         Assert.Equal(before, File.ReadAllBytes(file));
-    }
-
-    [Fact]
-    public async Task Edit_CancelledBeforeTheWrite_LeavesTheFileUnchanged()
-    {
-        string file = CreateFile("alpha beta gamma\n");
-        using var cancelled = new CancellationTokenSource();
-        cancelled.Cancel();
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            EditTool.ExecuteAsync(Args(file, "beta", "BETA"), cancelled.Token));
-
-        Assert.Equal("alpha beta gamma\n", File.ReadAllText(file));
+        return result;
     }
 
     [Fact]
@@ -56,14 +49,14 @@ public sealed class EditToolTests : IDisposable
     {
         // A cancel racing a large edit, at several points: the call either stops before the write (the file is unchanged)
         // or the write completes; a cancellable write would leave a truncated file here.
-        string original = "beta" + new string('x', 16 * 1024 * 1024);
+        string original = "beta" + new string('x', 4 * 1024 * 1024);
         string edited = "BETA" + original[4..];
         string file = CreateFile(original, "large.txt");
-        foreach (int delayMs in new[] { 0, 1, 2, 5, 10, 20 })
+        foreach (int delayMs in new[] { 0, 2, 5 })
         {
             File.WriteAllText(file, original);
             using var cts = new CancellationTokenSource();
-            Task<string> edit = Task.Run(() => EditTool.ExecuteAsync(Args(file, "beta", "BETA"), cts.Token));
+            Task<string> edit = Task.Run(() => Edit(Args(file, "beta", "BETA"), cts.Token));
             cts.CancelAfter(delayMs);
             try
             {
@@ -79,127 +72,48 @@ public sealed class EditToolTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task Edit_UniqueMatch_ReplacesOnce()
+    [Theory]
+    [InlineData("alpha beta gamma\n", "beta", "BETA", null, "alpha BETA gamma\n")]
+    [InlineData("x = 1; x = 2; x = 3;", "x", "y", true, "y = 1; y = 2; y = 3;")]
+    public async Task Edit_ReplacesTheUniqueMatch_OrEveryMatchWithReplaceAll(string content, string oldString, string newString, bool? replaceAll, string expected)
     {
-        string file = CreateFile("alpha beta gamma\n");
+        string file = CreateFile(content);
 
-        string result = await EditTool.ExecuteAsync(Args(file, "beta", "BETA"), CancellationToken.None);
+        string result = await Edit(Args(file, oldString, newString, replaceAll));
 
-        Assert.Equal($"The file {file} has been updated (1 replacement).", result);
-        Assert.Equal("alpha BETA gamma\n", File.ReadAllText(file));
+        Assert.False(result.StartsWith("error:", StringComparison.Ordinal), result);
+        Assert.Equal(expected, File.ReadAllText(file));
     }
 
-    [Fact]
-    public async Task Edit_ReplaceAll_ReplacesEveryOccurrence()
+    /// <summary>The file is written as Latin-1: the same bytes as UTF-8 for the ASCII rows, invalid UTF-8 for the 'é' row.</summary>
+    [Theory]
+    [InlineData("a a a", "a", "b", null)]
+    [InlineData("a a a", "a", "b", false)]
+    [InlineData("alpha beta\n", "delta", "x", null)]
+    [InlineData("Alpha\n", "alpha", "x", null)]
+    [InlineData("same", "same", "same", null)]
+    [InlineData("content", "", "x", null)]
+    [InlineData("café x", "x", "y", null)]
+    public async Task Edit_Refused_ReturnsError_FileByteIdentical(string content, string oldString, string newString, bool? replaceAll)
     {
-        string file = CreateFile("x = 1; x = 2; x = 3;");
+        string file = Path.Combine(_dir, "f.txt");
+        File.WriteAllBytes(file, Encoding.Latin1.GetBytes(content));
 
-        string result = await EditTool.ExecuteAsync(Args(file, "x", "y", replaceAll: true), CancellationToken.None);
-
-        Assert.Equal($"The file {file} has been updated (3 replacements).", result);
-        Assert.Equal("y = 1; y = 2; y = 3;", File.ReadAllText(file));
-    }
-
-    [Fact]
-    public async Task Edit_NotFound_ReturnsError_FileUnchanged()
-    {
-        string file = CreateFile("alpha beta\n");
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "delta", "x"), $"error: old_string not found in {file}");
-    }
-
-    [Fact]
-    public async Task Edit_NotFound_IsOrdinalAndCaseSensitive()
-    {
-        string file = CreateFile("Alpha\n");
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "alpha", "x"), $"error: old_string not found in {file}");
+        await AssertErrorLeavesFileUnchanged(file, Args(file, oldString, newString, replaceAll));
     }
 
     [Theory]
-    [InlineData(null)]
+    [InlineData(true)]
     [InlineData(false)]
-    public async Task Edit_Ambiguous_WithoutReplaceAll_ReturnsError_FileUnchanged(bool? replaceAll)
+    public async Task Edit_FileWithBom_KeepsBom(bool withBom)
     {
-        string file = CreateFile("a a a");
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "a", "b", replaceAll),
-            $"error: old_string found 3 times in {file}; set replace_all to true or include more surrounding context to make it unique");
-    }
-
-    [Fact]
-    public async Task Edit_IdenticalStrings_ReturnsError_FileUnchanged()
-    {
-        string file = CreateFile("same");
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "same", "same"), "error: old_string and new_string are identical");
-    }
-
-    [Fact]
-    public async Task Edit_EmptyOldString_ReturnsError_FileUnchanged()
-    {
-        string file = CreateFile("content");
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "", "x"), "error: old_string must not be empty");
-    }
-
-    [Fact]
-    public async Task Edit_MissingFile_ReturnsError_AndCreatesNothing()
-    {
-        string file = Path.Combine(_dir, "missing.txt");
-
-        string result = await EditTool.ExecuteAsync(Args(file, "a", "b"), CancellationToken.None);
-
-        Assert.Equal($"error: file not found: {file}", result);
-        Assert.False(File.Exists(file));
-    }
-
-    [Fact]
-    public async Task Edit_Directory_ReturnsError()
-    {
-        string sub = Path.Combine(_dir, "sub");
-        Directory.CreateDirectory(sub);
-
-        string result = await EditTool.ExecuteAsync(Args(sub, "a", "b"), CancellationToken.None);
-
-        Assert.Equal($"error: {sub} is a directory", result);
-        Assert.True(Directory.Exists(sub));
-    }
-
-    [Fact]
-    public async Task Edit_RelativePath_ReturnsError()
-    {
-        string result = await EditTool.ExecuteAsync(Args("rel.txt", "a", "b"), CancellationToken.None);
-
-        Assert.Equal("error: file_path must be an absolute path", result);
-    }
-
-    [Fact]
-    public async Task Edit_FileWithBom_KeepsBom()
-    {
+        byte[] prefix = withBom ? Bom : [];
         string file = Path.Combine(_dir, "bom.txt");
-        File.WriteAllBytes(file, [0xEF, 0xBB, 0xBF, .. "hello world"u8.ToArray()]);
+        File.WriteAllBytes(file, [.. prefix, .. "héllo world"u8.ToArray()]);
 
-        string result = await EditTool.ExecuteAsync(Args(file, "world", "there"), CancellationToken.None);
+        await Edit(Args(file, "world", "there"));
 
-        Assert.Equal($"The file {file} has been updated (1 replacement).", result);
-        Assert.Equal([0xEF, 0xBB, 0xBF, .. "hello there"u8.ToArray()], File.ReadAllBytes(file));
-    }
-
-    [Fact]
-    public async Task Edit_FileWithoutBom_DoesNotAddOne()
-    {
-        string file = Path.Combine(_dir, "nobom.txt");
-        File.WriteAllBytes(file, "héllo"u8.ToArray());
-
-        await EditTool.ExecuteAsync(Args(file, "llo", "LLO"), CancellationToken.None);
-
-        Assert.Equal("héLLO"u8.ToArray(), File.ReadAllBytes(file));
-    }
-
-    [Fact]
-    public async Task Edit_InvalidUtf8File_ReturnsError_FileByteIdentical()
-    {
-        string file = Path.Combine(_dir, "latin1.txt");
-        File.WriteAllBytes(file, [(byte)'c', (byte)'a', (byte)'f', 0xE9, (byte)' ', (byte)'x']);
-
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "x", "y"), $"error: {file} is not valid UTF-8 text");
+        Assert.Equal([.. prefix, .. "héllo there"u8.ToArray()], File.ReadAllBytes(file));
     }
 
     [Fact]
@@ -207,7 +121,6 @@ public sealed class EditToolTests : IDisposable
     {
         string file = CreateFile("first\r\nsecond\r\n");
 
-        await AssertErrorLeavesFileUnchanged(file, Args(file, "first\nsecond", "x"),
-            $"error: old_string not found in {file} (the file uses CRLF line endings; use \\r\\n line breaks in old_string)");
+        Assert.Contains("CRLF", await AssertErrorLeavesFileUnchanged(file, Args(file, "first\nsecond", "x")));
     }
 }

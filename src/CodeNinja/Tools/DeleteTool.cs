@@ -30,7 +30,7 @@ public static class DeleteTool
         return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
-    public static Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private static Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 

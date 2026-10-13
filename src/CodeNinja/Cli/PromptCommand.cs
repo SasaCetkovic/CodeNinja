@@ -13,7 +13,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 internal static class PromptCommand
 {
-    internal const string NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
+    private const string NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
 
     /// <summary>
     ///     Builds the real prompt library for <paramref name="projectRoot" /> (the XDG user folder and the project's
@@ -119,7 +119,7 @@ internal static class PromptCommand
         return 0;
     }
 
-    internal static string SourceLabel(PromptSource source)
+    private static string SourceLabel(PromptSource source)
     {
         return source switch
         {
@@ -129,7 +129,7 @@ internal static class PromptCommand
         };
     }
 
-    internal static string UserCopyLabel(UserCopyState state)
+    private static string UserCopyLabel(UserCopyState state)
     {
         return state switch
         {

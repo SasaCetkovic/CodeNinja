@@ -34,7 +34,7 @@ public static class SessionPaths
     ///     first 12 lowercase hex characters of the SHA-256 of the canonical path's UTF-8 bytes is appended.
     ///     The result contains only <c>[A-Za-z0-9-]</c> and is stable across processes and machines.
     /// </summary>
-    public static string SanitizeProjectRoot(string projectRoot)
+    private static string SanitizeProjectRoot(string projectRoot)
     {
         var canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));

@@ -13,7 +13,7 @@ namespace CodeNinja.Config;
 public static class TokenEstimator
 {
     /// <summary>UTF-8 bytes per estimated token.</summary>
-    public const int BytesPerToken = 4;
+    private const int BytesPerToken = 4;
 
     /// <summary>The estimated tokens of <paramref name="text" />: 0 for null or empty text, otherwise its UTF-8 byte count divided by four, rounded up.</summary>
     public static int Estimate(string? text)

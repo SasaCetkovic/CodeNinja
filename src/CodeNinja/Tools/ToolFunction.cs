@@ -12,7 +12,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 public sealed class ToolFunction : AIFunction
 {
-    public const string AccessKey = "cn.access";
+    private const string AccessKey = "cn.access";
     public const string PathArgsKey = "cn.pathArgs";
 
     private readonly Func<AIFunctionArguments, CancellationToken, Task<string>> _handler;
@@ -83,7 +83,7 @@ public sealed class ToolFunction : AIFunction
     /// <summary>
     ///     Parses schema JSON and rebuilds every object with its keys ordered ordinally (recursively); array order is kept.
     /// </summary>
-    public static JsonElement Canonicalize(string schemaJson)
+    private static JsonElement Canonicalize(string schemaJson)
     {
         var node = JsonNode.Parse(schemaJson);
 
@@ -116,7 +116,7 @@ public sealed class ToolFunction : AIFunction
 public static class ToolArgs
 {
     /// <summary>The result of a file tool whose <c>file_path</c> is not absolute.</summary>
-    public const string NotAbsoluteFilePath = "error: file_path must be an absolute path";
+    private const string NotAbsoluteFilePath = "error: file_path must be an absolute path";
 
     /// <summary>
     ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>) share: the

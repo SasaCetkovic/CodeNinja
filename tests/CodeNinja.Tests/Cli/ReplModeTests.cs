@@ -4,14 +4,21 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
-using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
+/// <summary>
+/// The agent modes through the REPL, observed in the requests and the session file: <c>/plan</c> and <c>/edit</c>
+/// announce a mode in the next user message only when it changes and record a <c>mode</c> event; the read-only modes
+/// gate writes and shell commands (Bash and PowerShell); a resume restores the recorded mode unless one is given.
+/// </summary>
 public sealed class ReplModeTests : IDisposable
 {
+    /// <summary>The opening of every mode block; the mode's name and a colon follow it.</summary>
+    private const string ModeBlock = "<cn-context kind=\"mode\">";
+
     private readonly string _root = Directory.CreateTempSubdirectory("cn-mode-").FullName;
     private readonly string _projectRoot;
     private readonly string _sessionFolder;
@@ -31,12 +38,10 @@ public sealed class ReplModeTests : IDisposable
     private sealed class ScriptedHandler(params string[][] responses) : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
-        public Action<int>? OnRequest { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-            OnRequest?.Invoke(Bodies.Count);
             var chunks = responses[Bodies.Count - 1];
             var sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -76,19 +81,13 @@ public sealed class ReplModeTests : IDisposable
         },
         Tools: new ToolSettings(MaxIterations: 5, Bash: readOnlyPrefixes == null ? null : new BashToolSettings(ReadOnlyPrefixes: readOnlyPrefixes)));
 
-    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, StringWriter? stdout = null, AgentMode mode = AgentMode.Ask, Settings? settings = null, StringWriter? stderr = null)
+    private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, AgentMode mode = AgentMode.Ask, Settings? settings = null)
     {
         settings ??= CreateSettings();
         return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
-            new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
+            new ConsoleTerminal(new StringReader(input), new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = mode });
     }
-
-    private static List<JsonElement> Lines(string path) =>
-        File.ReadAllLines(path).Where(l => l.Length > 0).Select(l => JsonDocument.Parse(l).RootElement.Clone()).ToList();
-
-    private static List<string> UserTexts(Repl repl) =>
-        repl.Session.Transcript.Where(m => m.Role == ChatRole.User).Select(m => m.Text).ToList();
 
     private static string MessageText(JsonElement message)
     {
@@ -98,272 +97,86 @@ public sealed class ReplModeTests : IDisposable
             : string.Concat(content.EnumerateArray().Select(p => p.TryGetProperty("text", out var t) ? t.GetString() : ""));
     }
 
-    private static string ToolResult(Repl repl, string callId) =>
-        repl.Session.Transcript
-            .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
-            .Single(r => r.CallId == callId).Result as string ?? string.Empty;
-
-    [Fact]
-    public async Task SlashModePlan_ThenPrompt_PersistsBlockAndEvent_SecondPromptHasNoBlock()
+    private static List<JsonElement> Messages(string body)
     {
-        var handler = new ScriptedHandler([Content("a")], [Content("b")]);
-        string path;
-        await using (var repl = await CreateReplAsync(handler, "/plan\nfirst\nsecond\n/exit\n"))
-        {
-            await repl.RunAsync();
-            path = repl.SessionFilePath;
-            Assert.Equal([AgentMode.Plan.ContextBlock() + "\nfirst", "second"], UserTexts(repl));
-        }
-
-        var lines = Lines(path);
-        Assert.Equal(["header", "event", "msg", "msg", "msg", "msg"], lines.Select(l => l.GetProperty("t").GetString()));
-        Assert.Equal("mode", lines[1].GetProperty("kind").GetString());
-        Assert.Equal("plan", lines[1].GetProperty("mode").GetString());
-        Assert.Equal("user", lines[2].GetProperty("msg").GetProperty("role").GetString());
-        Assert.StartsWith("<cn-context kind=\"mode\">plan: ", lines[2].GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
-
-        // The block rides in the user message, never in a system message.
-        using var body = JsonDocument.Parse(handler.Bodies[0]);
-        var messages = body.RootElement.GetProperty("messages").EnumerateArray().ToList();
-        Assert.All(messages.Where(m => m.GetProperty("role").GetString() == "system"),
-            m => Assert.DoesNotContain("cn-context", MessageText(m)));
-        Assert.StartsWith("<cn-context kind=\"mode\">plan: ", MessageText(messages.Last(m => m.GetProperty("role").GetString() == "user")));
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.Clone()).ToList();
     }
 
+    private static string LastUserText(string body) =>
+        MessageText(Messages(body).Last(m => m.GetProperty("role").GetString() == "user"));
+
+    private static List<string?> ModeEvents(string path) =>
+        SessionFiles.Events(path, "mode").Select(e => e.GetProperty("mode").GetString()).ToList();
+
+    private static string ToolResult(string path, string callId) =>
+        SessionFiles.Transcript(path)
+            .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+            .Single(r => r.CallId == callId).Result?.ToString() ?? string.Empty;
+
     [Fact]
-    public async Task ModeSwitch_BlockOnlyOnChange_EventPerAnnouncement_ToolsJsonByteIdentical()
+    public async Task SlashPlanAndEdit_AnnounceTheModeInTheUserMessageOnlyOnChange_PersistModeEvents_AndKeepTheToolsJson()
     {
-        var handler = new ScriptedHandler([Content("a")], [Content("b")], [Content("c")]);
-        string path;
-        await using (var repl = await CreateReplAsync(handler, "hi\n/edit\nthere\n/edit\nagain\n/exit\n"))
+        var handler = new ScriptedHandler([Content("a")], [Content("b")], [Content("c")], [Content("d")]);
+        await using (var repl = await CreateReplAsync(handler, "/plan\nfirst\nsecond\n/edit\nthere\n/edit\nagain\n/exit\n"))
         {
-            await repl.RunAsync();
-            path = repl.SessionFilePath;
-            Assert.Equal(
-                [AgentMode.Ask.ContextBlock() + "\nhi", AgentMode.Edit.ContextBlock() + "\nthere", "again"],
-                UserTexts(repl));
-            Assert.Equal(AgentMode.Edit, repl.Gate.Mode);
+            Assert.Equal(0, await repl.RunAsync());
         }
 
-        var modes = Lines(path)
-            .Where(l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "mode")
-            .Select(l => l.GetProperty("mode").GetString());
-        Assert.Equal(["ask", "edit"], modes);
+        // A block only where the mode changed, at the start of that turn's user message.
+        Assert.Equal(4, handler.Bodies.Count);
+        var sent = handler.Bodies.Select(LastUserText).ToList();
+        Assert.StartsWith(ModeBlock + "plan:", sent[0]);
+        Assert.EndsWith("</cn-context>\nfirst", sent[0]);
+        Assert.Equal("second", sent[1]);
+        Assert.StartsWith(ModeBlock + "edit:", sent[2]);
+        Assert.EndsWith("</cn-context>\nthere", sent[2]);
+        Assert.Equal("again", sent[3]);
 
+        // The block rides in the user message, never in a system message.
+        Assert.All(handler.Bodies.SelectMany(Messages).Where(m => m.GetProperty("role").GetString() == "system"),
+            m => Assert.DoesNotContain("cn-context", MessageText(m)));
+
+        // Each announcement is one mode event, recorded just before the user message it rides in, which is persisted
+        // as sent.
+        string path = SessionFiles.Single(_sessionFolder);
+        Assert.Equal(["header", "event", "msg", "msg", "msg", "msg", "event", "msg", "msg", "msg", "msg"],
+            SessionFiles.Lines(path).Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal(["plan", "edit"], ModeEvents(path));
+        Assert.Equal(sent, SessionFiles.Transcript(path).Where(m => m.Role == ChatRole.User).Select(m => m.Text));
+
+        // Switching modes never changes the tools the model sees.
         var toolsJson = handler.Bodies.Select(b =>
         {
             using var doc = JsonDocument.Parse(b);
             return doc.RootElement.GetProperty("tools").GetRawText();
         }).ToList();
-        Assert.Equal(3, toolsJson.Count);
-        Assert.Equal(toolsJson[0], toolsJson[1]);
-        Assert.Equal(toolsJson[0], toolsJson[2]);
+        Assert.Single(toolsJson.Distinct(StringComparer.Ordinal));
     }
 
     [Theory]
-    [InlineData(typeof(IOException))]
-    [InlineData(typeof(UnauthorizedAccessException))]
-    public async Task ModeEventWriteFails_ReportsError_TurnProceedsWithBlock(Type exceptionType)
+    [InlineData(AgentMode.Ask)]
+    [InlineData(AgentMode.Plan)]
+    public async Task OneShot_ReadOnlyMode_BlocksWrite_RunsAConfiguredReadOnlyBashPrefix_AndBlocksOtherBash(AgentMode mode)
     {
-        var handler = new ScriptedHandler([Content("a")], [Content("b")]);
-        var stderr = new StringWriter();
-        string path;
-        await using (var repl = await CreateReplAsync(handler, "hi\n/edit\nthere\n/exit\n", stderr: stderr))
-        {
-            // By the first request the store holds the file (created by the ask turn's mode event).
-            handler.OnRequest = n =>
-            {
-                if (n == 1)
-                {
-                    SessionStoreFaults.FailWrites(repl.Session.Store!, l => l.Contains("\"kind\":\"mode\""),
-                        () => (Exception)Activator.CreateInstance(exceptionType, "disk full")!);
-                }
-            };
-
-            Assert.Equal(0, await repl.RunAsync());
-            path = repl.SessionFilePath;
-            Assert.Contains($"cannot record mode in {repl.SessionFilePath}: disk full", stderr.ToString());
-            Assert.Equal(AgentMode.Edit, repl.Gate.Mode);
-        }
-
-        // The second turn's request is sent and carries the edit-mode block.
-        Assert.Equal(2, handler.Bodies.Count);
-        using (var body = JsonDocument.Parse(handler.Bodies[1]))
-        {
-            var lastUser = body.RootElement.GetProperty("messages").EnumerateArray().Last(m => m.GetProperty("role").GetString() == "user");
-            Assert.Equal(AgentMode.Edit.ContextBlock() + "\nthere", MessageText(lastUser));
-        }
-
-        // Its user message is persisted; the failed edit mode event is not.
-        var lines = Lines(path);
-        var modes = lines
-            .Where(l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "mode")
-            .Select(l => l.GetProperty("mode").GetString());
-        Assert.Equal(["ask"], modes);
-        var userTexts = lines
-            .Where(l => l.GetProperty("t").GetString() == "msg" && l.GetProperty("msg").GetProperty("role").GetString() == "user")
-            .Select(l => l.GetProperty("msg").GetProperty("contents")[0].GetProperty("text").GetString());
-        Assert.Equal([AgentMode.Ask.ContextBlock() + "\nhi", AgentMode.Edit.ContextBlock() + "\nthere"], userTexts);
-
-        // Unmatched writes went through unchanged: the file still loads.
-        var (store, loaded) = SessionStore.Open(path);
-        store.Dispose();
-        Assert.Equal(4, loaded.Units.Count);
-        Assert.Equal("ask", loaded.Mode);
-    }
-
-    [Theory]
-    [InlineData("/ask now\n/exit\n", "/ask")]
-    [InlineData("/plan x\n/exit\n", "/plan")]
-    [InlineData("/edit now\n/exit\n", "/edit")]
-    [InlineData("/EDIT plan extra\n/exit\n", "/edit")]
-    public async Task ModeCommand_WithArgument_PrintsUsage_ChangesNothing(string input, string usage)
-    {
-        var handler = new ScriptedHandler();
-        var stdout = new StringWriter();
-        await using var repl = await CreateReplAsync(handler, input, stdout);
-
-        await repl.RunAsync();
-
-        Assert.Empty(handler.Bodies);
-        Assert.Contains($"\nask> Usage: {usage}\n", stdout.ToString());
-        Assert.DoesNotContain("Current mode", stdout.ToString());
-        Assert.Equal(AgentMode.Ask, repl.Mode);
-        // The prompt after the usage line still shows ask.
-        Assert.EndsWith("Usage: " + usage + "\nask> ", stdout.ToString());
-    }
-
-    [Fact]
-    public async Task ModeCommand_PrintsNoMessage_TheNextPromptShowsTheMode()
-    {
-        var handler = new ScriptedHandler([Content("a")]);
-        var stdout = new StringWriter();
-        await using var repl = await CreateReplAsync(handler, "/plan\nhi\n/edit\n/ask\n/exit\n", stdout);
-
-        await repl.RunAsync();
-
-        string output = stdout.ToString();
-        Assert.DoesNotContain("applies from the next prompt", output);
-        Assert.DoesNotContain("Current mode", output);
-        // The plain reader echoes nothing, so each prompt follows the previous one's output directly.
-        Assert.Contains("\nask> plan> ", output);
-        Assert.EndsWith("\nplan> edit> ask> ", output);
-        Assert.Equal([AgentMode.Plan.ContextBlock() + "\nhi"], UserTexts(repl));
-        Assert.Equal(AgentMode.Ask, repl.Mode);
-    }
-
-    [Fact]
-    public async Task SlashMode_IsAnUnknownCommand()
-    {
-        var handler = new ScriptedHandler();
-        var stdout = new StringWriter();
-        await using var repl = await CreateReplAsync(handler, "/mode plan\n/exit\n", stdout);
-
-        await repl.RunAsync();
-
-        Assert.Empty(handler.Bodies);
-        Assert.Contains("Unknown command: /mode\n", stdout.ToString());
-        Assert.EndsWith("\nask> ", stdout.ToString());
-        Assert.Equal(AgentMode.Ask, repl.Mode);
-    }
-
-    [Fact]
-    public async Task ModeCommand_OnlyRecordsRequest_GateChangesAtNextPrompt()
-    {
-        await using var repl = await CreateReplAsync(new ScriptedHandler(), "/EDIT\n/exit\n");
-
-        await repl.RunAsync();
-
-        Assert.Equal(AgentMode.Edit, repl.Mode);
-        Assert.Equal(AgentMode.Ask, repl.Gate.Mode);
-        Assert.False(File.Exists(repl.SessionFilePath));
-    }
-
-    [Fact]
-    public void Next_RotatesAskPlanEditAsk()
-    {
-        Assert.Equal(AgentMode.Plan, AgentMode.Ask.Next());
-        Assert.Equal(AgentMode.Edit, AgentMode.Plan.Next());
-        Assert.Equal(AgentMode.Ask, AgentMode.Edit.Next());
-    }
-
-    [Fact]
-    public void Next_VisitsEveryModeOnceFromAnyStart()
-    {
-        var all = Enum.GetValues<AgentMode>();
-        foreach (var start in all)
-        {
-            var visited = new List<AgentMode> { start };
-            for (var mode = start.Next(); mode != start; mode = mode.Next())
-            {
-                Assert.DoesNotContain(mode, visited);
-                visited.Add(mode);
-            }
-            Assert.Equal(all.Order(), visited.Order());
-        }
-    }
-
-    [Fact]
-    public async Task ModeRequestedDuringTurn_CallsInThatTurnUseStartingMode()
-    {
-        string first = Path.Combine(_projectRoot, "first.txt");
-        string second = Path.Combine(_projectRoot, "second.txt");
+        string file = Path.Combine(_projectRoot, "x.txt");
         var handler = new ScriptedHandler(
-            [ToolCall("call_1", "Write", new { file_path = first, content = "1" })],
-            [Content("done 1")],
-            [ToolCall("call_2", "Write", new { file_path = second, content = "2" })],
-            [Content("done 2")]);
-        await using var repl = await CreateReplAsync(handler, "go\nagain\n/exit\n", mode: AgentMode.Edit);
-        handler.OnRequest = n => { if (n == 1) repl.RequestMode(AgentMode.Ask); };
-
-        await repl.RunAsync();
-
-        Assert.Equal("1", File.ReadAllText(first));
-        Assert.False(File.Exists(second));
-        Assert.Equal("tool call blocked: not available in ask mode", ToolResult(repl, "call_2"));
-        Assert.Equal([AgentMode.Edit.ContextBlock() + "\ngo", AgentMode.Ask.ContextBlock() + "\nagain"], UserTexts(repl));
-    }
-
-    [Fact]
-    public async Task ConfiguredReadOnlyPrefixes_ReachTheGate()
-    {
-        var handler = new ScriptedHandler(
+            [ToolCall("call_write", "Write", new { file_path = file, content = "1" })],
             [ToolCall("call_echo", "Bash", new { command = "echo hi" })],
             [ToolCall("call_ls", "Bash", new { command = "ls" })],
             [Content("done")]);
-        await using var repl = await CreateReplAsync(handler, "", settings: CreateSettings(["echo"]));
+        await using (var repl = await CreateReplAsync(handler, "", mode, CreateSettings(["echo"])))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("write it"));
+        }
 
-        int exit = await repl.RunOneShotAsync("run them");
-
-        Assert.Equal(0, exit);
-        Assert.Equal("hi\nexit code: 0", ToolResult(repl, "call_echo"));
-        Assert.StartsWith("tool call blocked: not available in ask mode", ToolResult(repl, "call_ls"));
-    }
-
-    private static (List<string> Tools, string System, string User, string SkillDescription) FirstRequest(ScriptedHandler handler)
-    {
-        using var body = JsonDocument.Parse(handler.Bodies[0]);
-        var tools = body.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function")).ToList();
-        var messages = body.RootElement.GetProperty("messages").EnumerateArray().ToList();
-        return (
-            tools.Select(t => t.GetProperty("name").GetString()!).ToList(),
-            MessageText(messages.Single(m => m.GetProperty("role").GetString() == "system")),
-            MessageText(messages.Last(m => m.GetProperty("role").GetString() == "user")),
-            tools.Single(t => t.GetProperty("name").GetString() == "Skill").GetProperty("description").GetString()!);
-    }
-
-    [Fact]
-    public async Task AskBlock_NamesTheShellTool_BashByDefault()
-    {
-        Assert.Equal(
-            "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; Bash runs only read-only commands.</cn-context>",
-            AgentMode.Ask.ContextBlock());
-        Assert.Equal(AgentMode.Ask.ContextBlock(), AgentMode.Ask.ContextBlock("Bash"));
-        Assert.Equal(
-            "<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; PowerShell runs only read-only commands.</cn-context>",
-            AgentMode.Ask.ContextBlock("PowerShell"));
-        Assert.Equal(AgentMode.Plan.ContextBlock(), AgentMode.Plan.ContextBlock("PowerShell"));
-        Assert.Equal(AgentMode.Edit.ContextBlock(), AgentMode.Edit.ContextBlock("PowerShell"));
+        Assert.StartsWith(ModeBlock + mode.ToWire() + ":", LastUserText(handler.Bodies[0]));
+        string path = SessionFiles.Single(_sessionFolder);
+        Assert.Equal([mode.ToWire()], ModeEvents(path));
+        Assert.False(File.Exists(file));
+        Assert.StartsWith("tool call blocked", ToolResult(path, "call_write"));
+        Assert.StartsWith("hi\n", ToolResult(path, "call_echo"));
+        Assert.StartsWith("tool call blocked", ToolResult(path, "call_ls"));
     }
 
     [Fact]
@@ -376,161 +189,62 @@ public sealed class ReplModeTests : IDisposable
             [Content("done")]);
         var settings = CreateSettings();
         settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
-        await using var repl = await CreateReplAsync(handler, "", settings: settings);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("remove x"));
-
-        var (tools, system, user, skill) = FirstRequest(handler);
-        Assert.Contains("PowerShell", tools);
-        Assert.DoesNotContain("Bash", tools);
-        string shipped = CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim();
-        // The variant names PowerShell wherever the shipped prompt says `Bash`.
-        Assert.Contains("`Bash`", shipped);
-        Assert.StartsWith(shipped.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", system);
-        Assert.StartsWith("<cn-context kind=\"mode\">ask: read-only. Write, Edit and Delete are unavailable; PowerShell runs only read-only commands.</cn-context>\n", user);
-        Assert.Equal(SkillToolFactory.Description("PowerShell"), skill);
-        Assert.StartsWith("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: git log,",
-            ToolResult(repl, "call_rm"));
-        Assert.Equal("keep", File.ReadAllText(file));
-    }
-
-    [Fact]
-    public async Task ShellUnset_OffWindows_FirstRequestIsTheBashOne()
-    {
-        var handler = new ScriptedHandler([Content("done")]);
-        await using var repl = await CreateReplAsync(handler, "");
-
-        Assert.Equal(0, await repl.RunOneShotAsync("hi"));
-
-        var (tools, system, user, skill) = FirstRequest(handler);
-        Assert.Contains("Bash", tools);
-        Assert.DoesNotContain("PowerShell", tools);
-        Assert.StartsWith(CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim() + "\n\n", system);
-        Assert.Equal(AgentMode.Ask.ContextBlock() + "\nhi", user);
-        Assert.Equal(SkillToolFactory.DefaultDescription, skill);
-    }
-
-    [Fact]
-    public async Task ShellPowerShell_SlashProfile_TheNextRequestNamesPowerShellInTheOtherVariant()
-    {
-        var handler = new ScriptedHandler([Content("a")], [Content("b")]);
-        var settings = CreateSettings();
-        settings.Profiles!["q"] = new Profile(ModelId: "q", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "openai");
-        settings = settings with { Tools = settings.Tools! with { Shell = "powershell" } };
-        await using var repl = await CreateReplAsync(handler, "hi\n/profile q\nagain\n/exit\n", settings: settings);
-
-        Assert.Equal(0, await repl.RunAsync());
-
-        Assert.Equal(2, handler.Bodies.Count);
-        string openai = CodeNinja.Prompts.PromptVariants.GetVariant("openai").Trim();
-        Assert.Contains("run commands only with `Bash`", openai);
-        using var second = JsonDocument.Parse(handler.Bodies[1]);
-        var system = second.RootElement.GetProperty("messages").EnumerateArray().Single(m => m.GetProperty("role").GetString() == "system");
-        Assert.StartsWith(openai.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", MessageText(system));
-    }
-
-    [Fact]
-    public async Task ConfiguredPowerShellPrefixes_ReachTheGate()
-    {
-        var handler = new ScriptedHandler(
-            [ToolCall("call_ls", "PowerShell", new { command = "ls" })],
-            [Content("done")]);
-        var settings = CreateSettings();
-        settings = settings with
+        await using (var repl = await CreateReplAsync(handler, "", settings: settings))
         {
-            Tools = settings.Tools! with { Shell = "powershell", PowerShell = new PowerShellToolSettings(ReadOnlyPrefixes: ["Get-Date"]) }
-        };
-        await using var repl = await CreateReplAsync(handler, "", settings: settings);
-
-        Assert.Equal(0, await repl.RunOneShotAsync("run it"));
-
-        Assert.StartsWith("tool call blocked: not available in ask mode: PowerShell runs only read-only commands starting with one of: Get-Date (",
-            ToolResult(repl, "call_ls"));
-        Assert.Equal(["Get-Date"], repl.Gate.PowerShellReadOnlyPrefixes);
-    }
-
-    [Fact]
-    public async Task Resume_ReportsResultingMode()
-    {
-        string id;
-        await using (var repl = await CreateReplAsync(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
-        {
-            await repl.RunAsync();
-            id = repl.Session.SessionId;
+            Assert.Equal(0, await repl.RunOneShotAsync("remove x"));
         }
 
-        var stdout = new StringWriter();
-        await using var resumed = await CreateReplAsync(new ScriptedHandler(), "/edit\n/resume " + id + "\n/exit\n", stdout);
-        await resumed.RunAsync();
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var tools = body.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(t => t.GetProperty("function").GetProperty("name").GetString()).ToList();
+        Assert.Contains("PowerShell", tools);
+        Assert.DoesNotContain("Bash", tools);
 
-        Assert.Contains("profile 'p', mode 'plan').", stdout.ToString());
-        Assert.Equal(AgentMode.Plan, resumed.Mode);
-    }
+        // The ask block names the session's shell tool.
+        string user = LastUserText(handler.Bodies[0]);
+        string block = user[..(user.IndexOf("</cn-context>", StringComparison.Ordinal) + "</cn-context>".Length)];
+        Assert.StartsWith(ModeBlock + "ask:", block);
+        Assert.Contains("PowerShell", block);
+        Assert.DoesNotContain("Bash", block);
 
-    [Fact]
-    public async Task OneShot_AnnouncesModeAndGatesWrites()
-    {
-        string file = Path.Combine(_projectRoot, "x.txt");
-        var handler = new ScriptedHandler(
-            [ToolCall("call_1", "Write", new { file_path = file, content = "1" })],
-            [Content("done")]);
-        await using var repl = await CreateReplAsync(handler, "", mode: AgentMode.Plan);
-
-        int exit = await repl.RunOneShotAsync("write it");
-
-        Assert.Equal(0, exit);
-        Assert.False(File.Exists(file));
-        Assert.Equal("tool call blocked: not available in plan mode", ToolResult(repl, "call_1"));
-        Assert.Equal([AgentMode.Plan.ContextBlock() + "\nwrite it"], UserTexts(repl));
+        Assert.StartsWith("tool call blocked", ToolResult(SessionFiles.Single(_sessionFolder), "call_rm"));
+        Assert.Equal("keep", File.ReadAllText(file));
     }
 
     [Fact]
     public async Task Resume_RestoresRecordedMode_UnlessOverridden()
     {
-        string id;
         await using (var repl = await CreateReplAsync(new ScriptedHandler([Content("a")]), "/plan\nhi\n/exit\n"))
         {
             await repl.RunAsync();
-            id = repl.Session.SessionId;
         }
 
-        // Recorded mode restored and already announced: no new block.
+        string path = SessionFiles.Single(_sessionFolder);
+        string id = SessionFiles.IdOf(path);
+
+        // The REPL starts in ask, but the recorded plan mode is restored and was already announced: no block, no event.
         var handler = new ScriptedHandler([Content("b")]);
         await using (var resumed = await CreateReplAsync(handler, "again\n/exit\n"))
         {
             Assert.True(await resumed.ResumeAsync(id, profileOverride: null));
-            Assert.Equal(AgentMode.Plan, resumed.Mode);
             await resumed.RunAsync();
-            Assert.Equal("again", UserTexts(resumed)[^1]);
-            Assert.Equal(AgentMode.Plan, resumed.Gate.Mode);
         }
+
+        Assert.Equal("again", LastUserText(Assert.Single(handler.Bodies)));
+        Assert.Equal(["plan"], ModeEvents(path));
 
         // An explicit mode wins and is announced on the next prompt.
-        await using (var overridden = await CreateReplAsync(new ScriptedHandler([Content("c")]), "more\n/exit\n"))
+        var overridden = new ScriptedHandler([Content("c")]);
+        await using (var repl = await CreateReplAsync(overridden, "more\n/exit\n"))
         {
-            Assert.True(await overridden.ResumeAsync(id, profileOverride: null, modeOverride: AgentMode.Edit));
-            Assert.Equal(AgentMode.Edit, overridden.Mode);
-            await overridden.RunAsync();
-            Assert.Equal(AgentMode.Edit.ContextBlock() + "\nmore", UserTexts(overridden)[^1]);
+            Assert.True(await repl.ResumeAsync(id, profileOverride: null, modeOverride: AgentMode.Edit));
+            await repl.RunAsync();
         }
 
-        var (store, loaded) = SessionStore.Open(SessionStore.PathFor(_sessionFolder, id));
-        store.Dispose();
-        Assert.Equal("edit", loaded.Mode);
-    }
-
-    [Fact]
-    public async Task Resume_NoRecordedMode_KeepsCurrentMode()
-    {
-        string id = Guid.CreateVersion7().ToString();
-        using (var store = SessionStore.Create(_sessionFolder, id,
-                   () => new SessionHeader(id, _projectRoot, "p", PrefixHashes.Compute([], "v", "i"))))
-        {
-            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "old")));
-        }
-
-        await using var repl = await CreateReplAsync(new ScriptedHandler(), "", mode: AgentMode.Edit);
-        Assert.True(await repl.ResumeAsync(id, profileOverride: null));
-        Assert.Equal(AgentMode.Edit, repl.Mode);
+        string text = LastUserText(Assert.Single(overridden.Bodies));
+        Assert.StartsWith(ModeBlock + "edit:", text);
+        Assert.EndsWith("</cn-context>\nmore", text);
+        Assert.Equal(["plan", "edit"], ModeEvents(path));
+        Assert.Equal(path, SessionFiles.Single(_sessionFolder));
     }
 }

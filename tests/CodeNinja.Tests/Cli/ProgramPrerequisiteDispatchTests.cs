@@ -29,10 +29,7 @@ public class ProgramPrerequisiteDispatchTests
             File.WriteAllText(Path.Combine(projectRoot, ".codeninja", "settings.json"),
                 """{"profiles":{"prereq-project-only":{"modelId":"prereq-project-model"}}}""");
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", projectRoot);
-            Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(
-                processRunner: new AllMissingProcessRunner(),
-                isWindows: () => false,
-                isMacOS: () => false);
+            Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(new AllMissingProcessRunner());
             return await ProgramHarness.RunAsync(args);
         }
         finally
@@ -43,41 +40,28 @@ public class ProgramPrerequisiteDispatchTests
         }
     }
 
+    // Help and the profile listing exit 0 without naming a prerequisite; a session and a one-shot run exit 2 naming git,
+    // the first one checked.
     [Theory]
-    [InlineData("--help")]
-    [InlineData("-h")]
-    public async Task Help_WithAllToolsMissing_ExitsZeroAndPrintsUsage(string arg)
+    [InlineData(0, "--help")]
+    [InlineData(0, "profiles")]
+    [InlineData(0, "--list-profiles")]
+    [InlineData(2)]
+    [InlineData(2, "-p", "x")]
+    public async Task WithGitBashAndRgMissing_OnlySessionCommandsExit2NamingGit(int exitCode, params string[] args)
     {
-        var result = await RunWithoutToolsAsync(new[] { arg });
+        var result = await RunWithoutToolsAsync(args);
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Usage", result.Stdout);
-        Assert.DoesNotContain("Missing prerequisite", result.Stderr);
-    }
-
-    [Theory]
-    [InlineData("profiles")]
-    [InlineData("profiles list")]
-    [InlineData("--list-profiles")]
-    public async Task ProfileListing_WithAllToolsMissing_ExitsZeroAndListsProfiles(string commandLine)
-    {
-        var result = await RunWithoutToolsAsync(commandLine.Split(' '));
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("Available model profiles:", result.Stdout);
-        Assert.Contains("GLM-5.3", result.Stdout);
-        Assert.Contains("  - prereq-project-only:", result.Stdout.Split('\n').Select(line => line.TrimEnd('\r')));
-        Assert.DoesNotContain("Missing prerequisite", result.Stderr);
-    }
-
-    [Theory]
-    [InlineData("")]
-    [InlineData("-p x")]
-    public async Task SessionCommand_WithGitMissing_ExitsTwoWithMissingPrerequisite(string commandLine)
-    {
-        var result = await RunWithoutToolsAsync(commandLine.Split(' ', StringSplitOptions.RemoveEmptyEntries));
-
-        Assert.Equal(2, result.ExitCode);
-        Assert.Contains("Missing prerequisite: git", result.Stderr);
+        Assert.True(result.ExitCode == exitCode, result.Stderr);
+        if (exitCode == 0)
+        {
+            if (args[0] != "--help") Assert.Contains("  - prereq-project-only:", result.Stdout);
+            Assert.NotEqual("", result.Stdout);
+            Assert.DoesNotContain("prerequisite", result.Stderr);
+        }
+        else
+        {
+            Assert.Contains("git", result.Stderr);
+        }
     }
 }

@@ -46,12 +46,7 @@ public sealed class SymbolsTool
         return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
     }
 
-    public List<string> BuildArguments()
-    {
-        return RepositoryFiles.BuildArguments(_projectRoot);
-    }
-
-    public async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         if (args.ContainsKey("file_path") == args.ContainsKey("name"))
             return "error: provide exactly one of file_path or name";

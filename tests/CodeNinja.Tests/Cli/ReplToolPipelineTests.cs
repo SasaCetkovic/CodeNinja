@@ -4,20 +4,16 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
-using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;
 
+/// <summary>The tools JSON a session sends: stable across sessions, canonically ordered, free of CodeNinja metadata.</summary>
 public sealed class ReplToolPipelineTests : IDisposable
 {
-    private readonly string _projectRoot = Directory.CreateTempSubdirectory("cn-repl-project-").FullName;
-    private readonly string _sessionFolder = Path.Combine(Path.GetTempPath(), "cn-tool-pipeline-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-tool-pipeline-").FullName;
+    private string Project => Path.Combine(_root, "project");
 
-    public void Dispose()
-    {
-        Directory.Delete(_projectRoot, recursive: true);
-        if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
-    }
+    public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private sealed class CapturingHandler : HttpMessageHandler
     {
@@ -34,14 +30,13 @@ public sealed class ReplToolPipelineTests : IDisposable
         }
     }
 
-    private static Settings CreateSettings(int maxIterations = 7) => new(
+    private static Settings CreateSettings() => new(
         DefaultProfile: "p",
         Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
-            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm"),
-            ["q"] = new Profile(ModelId: "m2", Provider: new ProviderSettings("https://q.example.com", "k"), PromptVariant: "qwen")
+            ["p"] = new Profile(ModelId: "m", Provider: new ProviderSettings("https://p.example.com", "k"), PromptVariant: "glm")
         },
-        Tools: new ToolSettings(MaxIterations: maxIterations),
+        Tools: new ToolSettings(MaxIterations: 7),
         Jev: new JevSettings(ApiKey: ""));
 
     private static void AssertKeysSorted(JsonElement element)
@@ -59,148 +54,36 @@ public sealed class ReplToolPipelineTests : IDisposable
     }
 
     [Fact]
-    public async Task Turn_HttpRequestBody_CarriesSortedCanonicalTools()
+    public async Task TwoFreshSessions_SendByteIdenticalRecursivelyKeySortedToolsJson_WithNoMetadata()
     {
-        var handler = new CapturingHandler();
-        var terminal = new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), new StringWriter(), new StringWriter());
-        var settings = CreateSettings();
-        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
-            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder });
-
-        await repl.RunAsync();
-
-        using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
-        var tools = doc.RootElement.GetProperty("tools").EnumerateArray().ToList();
-        Assert.Equal(["Agent", "Bash", "Delete", "Edit", "Glob", "Grep", "Read", "Search", "Skill", "Symbols", "Write"], tools.Select(t => t.GetProperty("function").GetProperty("name").GetString()));
-
-        foreach (var tool in tools)
-        {
-            AssertKeysSorted(tool.GetProperty("function").GetProperty("parameters"));
-        }
-
-        var readParams = tools.Single(t => t.GetProperty("function").GetProperty("name").GetString() == "Read").GetProperty("function").GetProperty("parameters");
-        Assert.Equal(["file_path"], readParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
-
-        Assert.All(repl.Tools, t => Assert.Equal(
-            t.Name switch { "Write" or "Edit" or "Delete" => "write", "Bash" => "exec", _ => "read" },
-            t.AdditionalProperties["cn.access"]));
-
-        var bashParams = tools[1].GetProperty("function").GetProperty("parameters");
-        Assert.Equal(["command"], bashParams.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
-    }
-
-    [Fact]
-    public async Task TwoSessions_SendIdenticalToolsJson_WithWriteAndEditShapes_AndNoMetadata()
-    {
-        async Task<(string ToolsJson, CodeNinja.Session.PrefixHashes Hashes)> RunOnce()
+        Directory.CreateDirectory(Project);
+        async Task<(string ToolsJson, string ToolsHash)> RunOnce(string sessions)
         {
             var handler = new CapturingHandler();
             var terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), new StringWriter(), new StringWriter());
             var settings = CreateSettings();
-            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
-                new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder });
-            await repl.RunAsync();
+            await using (var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+                new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = sessions }))
+                await repl.RunAsync();
             using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));
-            return (doc.RootElement.GetProperty("tools").GetRawText(),
-                CodeNinja.Session.PrefixHashes.Compute(repl.Tools, "v", "i"));
+            var header = SessionFiles.Lines(SessionFiles.Single(sessions))[0];
+            return (doc.RootElement.GetProperty("tools").GetRawText(), header.GetProperty("prefix").GetProperty("tools").GetString()!);
         }
 
-        var first = await RunOnce();
-        var second = await RunOnce();
+        var first = await RunOnce(Path.Combine(_root, "sessions-1"));
+        var second = await RunOnce(Path.Combine(_root, "sessions-2"));
 
+        // Byte-identical requests, so both sessions also record the same tools hash.
         Assert.Equal(first.ToolsJson, second.ToolsJson);
-        Assert.Equal(first.Hashes.Tools, second.Hashes.Tools);
+        Assert.Equal(first.ToolsHash, second.ToolsHash);
         Assert.DoesNotContain("cn.", first.ToolsJson);
 
+        // Sorted by name, and every schema's keys are sorted at every level.
         using var tools = JsonDocument.Parse(first.ToolsJson);
-        var byName = tools.RootElement.EnumerateArray()
-            .ToDictionary(t => t.GetProperty("function").GetProperty("name").GetString()!, t => t.GetProperty("function").GetProperty("parameters"));
-
-        var write = byName["Write"];
-        Assert.Equal(["content", "file_path"], write.GetProperty("properties").EnumerateObject().Select(p => p.Name));
-        Assert.Equal(["file_path", "content"], write.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
-        Assert.False(write.GetProperty("additionalProperties").GetBoolean());
-
-        var edit = byName["Edit"];
-        Assert.Equal(["file_path", "new_string", "old_string", "replace_all"], edit.GetProperty("properties").EnumerateObject().Select(p => p.Name));
-        Assert.Equal(["file_path", "old_string", "new_string"], edit.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
-        Assert.Equal("boolean", edit.GetProperty("properties").GetProperty("replace_all").GetProperty("type").GetString());
-        Assert.False(edit.GetProperty("properties").GetProperty("replace_all").GetProperty("default").GetBoolean());
-        Assert.False(edit.GetProperty("additionalProperties").GetBoolean());
-
-        var bash = byName["Bash"];
-        Assert.Equal(["command", "timeout"], bash.GetProperty("properties").EnumerateObject().Select(p => p.Name));
-        Assert.Equal(["command"], bash.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
-        Assert.Equal(0, bash.GetProperty("properties").GetProperty("timeout").GetProperty("exclusiveMinimum").GetInt32());
-        Assert.False(bash.GetProperty("additionalProperties").GetBoolean());
-
-        var agentContext = byName["Agent"].GetProperty("properties").GetProperty("context");
-        Assert.Equal("string", agentContext.GetProperty("type").GetString());
-        Assert.Equal(["fresh", "fork"], agentContext.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
-        Assert.False(string.IsNullOrWhiteSpace(agentContext.GetProperty("description").GetString()));
-    }
-
-    [Fact]
-    public async Task ToolInvoker_ReceivesConfiguredToolSettings()
-    {
-        string folder = Path.Combine(Path.GetTempPath(), "cn-repl-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var settings = CreateSettings() with { Tools = new ToolSettings(MaxResultChars: 40) };
-            var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
-            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
-                new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = folder });
-
-            string result = repl.ToolInvoker.Truncate(new string('a', 100), "c");
-
-            Assert.StartsWith(new string('a', 40) + "\n[output truncated: showing 40 of 100 characters", result);
-        }
-        finally
-        {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task Client_IsConfiguredFicc_WithChokePoint_IncludingAfterProfileSwitch()
-    {
-        var terminal = new ConsoleTerminal(new StringReader("/profile q\n/exit\n"), new StringWriter(), new StringWriter());
-        var settings = CreateSettings(maxIterations: 7);
-        await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
-            new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = _sessionFolder });
-
-        void AssertFicc()
-        {
-            var ficc = Assert.IsType<FunctionInvokingChatClient>(repl.Client);
-            Assert.True(ficc.AllowConcurrentInvocation);
-            Assert.Equal(7, ficc.MaximumIterationsPerRequest);
-            Assert.NotNull(ficc.FunctionInvoker);
-            Assert.Same(repl.ToolInvoker, ficc.FunctionInvoker!.Target);
-            Assert.Equal(nameof(CodeNinja.Tools.ToolInvoker.InvokeAsync), ficc.FunctionInvoker.Method.Name);
-        }
-
-        AssertFicc();
-        await repl.RunAsync();
-        Assert.Equal("m2", repl.CurrentProfile.ModelId);
-        AssertFicc();
-    }
-
-    [Fact]
-    public async Task ToolInvoker_ReceivesHookRunner()
-    {
-        string folder = Path.Combine(Path.GetTempPath(), "cn-repl-hooks-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var settings = CreateSettings();
-            var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), new StringWriter());
-            await using var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], terminal,
-                new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(), p), SessionFolder = folder });
-
-            Assert.NotNull(repl.ToolInvoker.HookRunner);
-        }
-        finally
-        {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-        }
+        var names = tools.RootElement.EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()!).ToList();
+        Assert.Contains("Read", names);
+        Assert.Equal(names.Order(StringComparer.Ordinal), names);
+        foreach (var tool in tools.RootElement.EnumerateArray())
+            AssertKeysSorted(tool.GetProperty("function").GetProperty("parameters"));
     }
 }

@@ -25,9 +25,9 @@ public sealed record SearchRerankChoice(IReadOnlyList<string> Order, bool NoRele
 /// </summary>
 public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, SearchRerankChoice>
 {
-    public const string RankQuestionId = "rank";
-    public const string RelevantQuestionId = "relevant";
-    public const int MaxSnippetChars = 200;
+    private const string RankQuestionId = "rank";
+    private const string RelevantQuestionId = "relevant";
+    private const int MaxSnippetChars = 200;
     public const string Ellipsis = "…";
 
     private const string RankInstructions =
@@ -52,7 +52,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     }
 
     /// <summary>The id of the hit at zero-based Grep-order <paramref name="index" />.</summary>
-    public static string HitId(int index)
+    private static string HitId(int index)
     {
         return "h" + (index + 1).ToString(CultureInfo.InvariantCulture);
     }
@@ -142,7 +142,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     }
 
     /// <summary>Collapses whitespace runs, trims, and caps at <paramref name="cap" /> chars with an ellipsis, never splitting a surrogate pair.</summary>
-    public static string Snippet(string? text, int cap)
+    private static string Snippet(string? text, int cap)
     {
         var collapsed = JevText.Collapse(text);
 

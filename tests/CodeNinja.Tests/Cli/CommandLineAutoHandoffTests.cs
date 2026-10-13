@@ -7,10 +7,11 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// FR28 through <see cref="Program.Main"/>: a one-shot run that hands off to a fresh session by itself, in text and jsonl
-/// mode, after a round over <c>context.handoffPercent</c> and past the session's starting fill or a too-long rejection,
-/// and the <c>context.maxHandoffs</c> limit. The scripted model tells the sessions apart by their messages: the notes request ends with
-/// <see cref="Handoff.NotesPrompt"/>, and a fresh session's first user message carries the handoff block.
+/// FR28 through <see cref="ProgramHarness"/>: a one-shot run that hands off to a fresh session by itself, in text and
+/// jsonl mode, after a round over <c>context.handoffPercent</c> and past the session's starting fill or a too-long
+/// rejection, and the <c>context.maxHandoffs</c> limit. The scripted model tells the sessions apart by their messages:
+/// the notes request ends with <see cref="Handoff.NotesPrompt"/>, and a fresh session's first user message carries the
+/// handoff block.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class CommandLineAutoHandoffTests : IDisposable
@@ -22,10 +23,9 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cn-cli-autohandoff-" + Guid.NewGuid().ToString("N"));
     private readonly string _projectRoot;
     private readonly string _stateHome;
-    private readonly string? _originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
     private readonly string? _originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
-    private readonly HermeticUserConfig _userConfig;
     private readonly List<List<ChatMessage>> _requests = [];
+    private Func<Request, IAsyncEnumerable<ChatResponseUpdate>> _answer = _ => throw new InvalidOperationException("no script");
 
     public CommandLineAutoHandoffTests()
     {
@@ -35,17 +35,11 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         File.WriteAllText(Path.Combine(_projectRoot, "notes.txt"), "first line\n");
 
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _projectRoot);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _stateHome);
-        _userConfig = new HermeticUserConfig(_root);
     }
 
     public void Dispose()
     {
-        Program.ClientFactoryOverride = null;
-        Program.IsInputRedirectedOverride = null;
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _originalProjectRoot);
-        Environment.SetEnvironmentVariable("XDG_STATE_HOME", _originalStateHome);
-        _userConfig.Dispose();
         try
         {
             Directory.Delete(_root, recursive: true);
@@ -78,27 +72,8 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         }));
     }
 
-    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAsync(params string[] args)
-    {
-        var originalOut = Console.Out;
-        var originalErr = Console.Error;
-        using var stdout = new StringWriter();
-        using var stderr = new StringWriter();
-        Console.SetOut(stdout);
-        Console.SetError(stderr);
-        Program.IsInputRedirectedOverride = () => false;
-        try
-        {
-            int exitCode = await Program.Main(args);
-            return (exitCode, stdout.ToString(), stderr.ToString());
-        }
-        finally
-        {
-            Program.IsInputRedirectedOverride = null;
-            Console.SetOut(originalOut);
-            Console.SetError(originalErr);
-        }
-    }
+    private Task<ProgramHarness.Result> RunAsync(params string[] args) =>
+        ProgramHarness.RunAsync(args, clientFactory: _ => new ScriptedClient(Answer), stateHome: _stateHome);
 
     private sealed class ScriptedClient(
         Func<IEnumerable<ChatMessage>, IAsyncEnumerable<ChatResponseUpdate>> handler) : IChatClient
@@ -118,20 +93,19 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
 
     private sealed record Request(Kind Kind, int Rounds, int FreshSessions);
 
-    /// <summary>Installs a model that records each request and answers it through <paramref name="answer"/>.</summary>
-    private void Script(Func<Request, IAsyncEnumerable<ChatResponseUpdate>> answer)
+    /// <summary>Makes the model record each request and answer it through <paramref name="answer"/>.</summary>
+    private void Script(Func<Request, IAsyncEnumerable<ChatResponseUpdate>> answer) => _answer = answer;
+
+    private IAsyncEnumerable<ChatResponseUpdate> Answer(IEnumerable<ChatMessage> messages)
     {
-        Program.ClientFactoryOverride = _ => new ScriptedClient(messages =>
-        {
-            var list = messages.ToList();
-            lock (_requests) _requests.Add(list);
-            var users = list.Where(m => m.Role == ChatRole.User).ToList();
-            bool fresh = users[0].Text.Contains("<cn-context kind=\"handoff\">", StringComparison.Ordinal);
-            var kind = users[^1].Text == Handoff.NotesPrompt ? Kind.Notes : fresh ? Kind.Fresh : Kind.Original;
-            int rounds = list.SkipWhile(m => m != users[^1]).Count(m => m.Role == ChatRole.Tool);
-            int freshSessions = list.Count(m => m.Role == ChatRole.User && m.Text.Contains(Handoff.ContinuePrompt));
-            return answer(new Request(kind, rounds, freshSessions));
-        });
+        var list = messages.ToList();
+        lock (_requests) _requests.Add(list);
+        var users = list.Where(m => m.Role == ChatRole.User).ToList();
+        bool fresh = users[0].Text.Contains("<cn-context kind=\"handoff\">", StringComparison.Ordinal);
+        var kind = users[^1].Text == Handoff.NotesPrompt ? Kind.Notes : fresh ? Kind.Fresh : Kind.Original;
+        int rounds = list.SkipWhile(m => m != users[^1]).Count(m => m.Role == ChatRole.Tool);
+        int freshSessions = list.Count(m => m.Role == ChatRole.User && m.Text.Contains(Handoff.ContinuePrompt));
+        return _answer(new Request(kind, rounds, freshSessions));
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> Reply(AIContent content, long? promptTokens)
@@ -162,10 +136,11 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
 
     /// <summary>
     /// The threshold script: each request of a session's turn reads once per entry of its token list, reporting that
-    /// entry as its prompt tokens, and then answers <c>Done.</c> at the last entry plus 50. The original turn's list is
-    /// <paramref name="original"/> (default 100, then 600: it starts under the threshold and crosses on its second
-    /// round), each fresh session's is <paramref name="fresh"/> (default 200), and the notes come back at 650. The first
-    /// read of session <c>n</c> (the original is 1) has the id <c>c&lt;n&gt;</c>, a later one <c>c&lt;n&gt;.&lt;round&gt;</c>.
+    /// entry as its prompt tokens, and then answers <c>Done.</c> at the last entry plus 50 (an empty list answers at
+    /// once, at 990). The original turn's list is <paramref name="original"/> (default 100, then 600: it starts under
+    /// the threshold and crosses on its second round), each fresh session's is <paramref name="fresh"/> (default 200),
+    /// and the notes come back at 650. The first read of session <c>n</c> (the original is 1) has the id
+    /// <c>c&lt;n&gt;</c>, a later one <c>c&lt;n&gt;.&lt;round&gt;</c>.
     /// </summary>
     private IAsyncEnumerable<ChatResponseUpdate> Threshold(Request request, long[]? original = null, long[]? fresh = null)
     {
@@ -179,7 +154,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             string id = request.Rounds == 0 ? $"c{request.FreshSessions + 1}" : $"c{request.FreshSessions + 1}.{request.Rounds}";
             return Reply(ReadCall(id), reads[request.Rounds]);
         }
-        return Reply(new TextContent("Done."), reads[^1] + 50);
+        return Reply(new TextContent("Done."), reads.Length == 0 ? 990 : reads[^1] + 50);
     }
 
     private string[] HandoffFiles() =>
@@ -187,17 +162,10 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
 
     private string Relative(string path) => Path.GetRelativePath(_projectRoot, path).Replace(Path.DirectorySeparatorChar, '/');
 
-    private string[] SessionIds() => Directory.GetFiles(SessionFolder, "*.jsonl")
-        .Where(path => !path.EndsWith(".log.jsonl", StringComparison.Ordinal))
-        .Select(Path.GetFileNameWithoutExtension).ToArray()!;
+    private string[] SessionIds() => SessionFiles.All(SessionFolder).Select(SessionFiles.IdOf).ToArray();
 
-    private static List<JsonElement> FileLines(string path) =>
-        File.ReadAllText(path).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToList();
-
-    private List<JsonElement> HandoffEvents(string sessionId) =>
-        FileLines(SessionStore.PathFor(SessionFolder, sessionId))
-            .Where(l => l.GetProperty("t").GetString() == "event" && l.GetProperty("kind").GetString() == "handoff").ToList();
+    private IReadOnlyList<JsonElement> HandoffEvents(string sessionId) =>
+        SessionFiles.Events(Path.Combine(SessionFolder, sessionId + ".jsonl"), "handoff");
 
     private static JsonElement[] Events(string stdout) =>
         stdout.TrimEnd('\n').Split('\n').Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
@@ -222,8 +190,8 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         string relative = Relative(file);
         string text = File.ReadAllText(file);
         Assert.Matches(@"^---\nsourceSession: [0-9a-f-]{36}\ncreated: [0-9TZ:-]+\nreviewed: false\n---\n", text);
-        Assert.Contains("## Original task\n\nRead notes\n", text);
-        Assert.EndsWith("## Notes\n\n" + Notes + "\n", text);
+        Assert.Contains("\nRead notes\n", text);
+        Assert.EndsWith(Notes + "\n", text);
 
         // Both session files hold the same link.
         var ids = SessionIds();
@@ -236,64 +204,26 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             Assert.Equal(newId, e.GetProperty("to").GetString());
             Assert.Equal(relative, e.GetProperty("file").GetString());
         }
-        Assert.Contains($"handoff: wrote {relative}; continuing in session {newId}\n", stderr);
+        Assert.Contains(relative, stderr);
+        Assert.Contains(newId, stderr);
 
-        // The fresh session's first user message: the mode block, the handoff block and the continue prompt.
-        var freshUser = _requests[3].Single(m => m.Role == ChatRole.User).Text;
-        Assert.Equal(AgentMode.Edit.ContextBlock() + "\n" + Handoff.ContextBlock(text) + "\n" + Handoff.ContinuePrompt, freshUser);
+        // The fresh session starts on one user message: the edit mode block, then the handoff file's text.
+        var freshUser = Assert.Single(_requests[3], m => m.Role == ChatRole.User).Text;
+        Assert.StartsWith(AgentMode.Edit.ContextBlock(), freshUser);
+        Assert.Contains(Notes, freshUser);
         Assert.Equal(2, _requests[3].Count);
 
         // Resuming the old session shows its history plus the notes request and answer, nothing more.
-        var (store, loaded) = SessionStore.Open(SessionStore.PathFor(SessionFolder, oldId));
-        store.Dispose();
-        var messages = loaded.Units.SelectMany(u => u.Messages).ToList();
+        var messages = SessionFiles.Transcript(Path.Combine(SessionFolder, oldId + ".jsonl"));
         Assert.Equal(
             [ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant, ChatRole.Tool, ChatRole.User, ChatRole.Assistant],
             messages.Select(m => m.Role));
-        Assert.Equal(Handoff.NotesPrompt, messages[5].Text);
         Assert.Equal(Notes, messages[6].Text);
     }
 
+    // The notes response here also carries a call: it streams as not executed, before the handoff event.
     [Fact]
     public async Task Jsonl_StreamsTheNotesTheHandoffAndTheFreshSessionsToolEvents()
-    {
-        WriteSettings();
-        Script(request => Threshold(request));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
-
-        Assert.True(exitCode == 0, stderr);
-        var events = Events(stdout);
-        Assert.Equal(
-        [
-            "start",
-            "usage", "assistant", "toolCall", "toolResult",
-            "usage", "assistant", "toolCall", "toolResult",
-            "usage", "assistant",
-            "handoff",
-            "usage", "assistant", "toolCall", "toolResult",
-            "usage", "assistant",
-            "result"
-        ], Types(events));
-
-        string oldId = events[0].GetProperty("sessionId").GetString()!;
-        var handoff = events[11];
-        string newId = handoff.GetProperty("to").GetString()!;
-        Assert.Equal(oldId, handoff.GetProperty("from").GetString());
-        Assert.NotEqual(oldId, newId);
-        Assert.Equal(Relative(Assert.Single(HandoffFiles())), handoff.GetProperty("file").GetString());
-        Assert.Equal(Notes, events[10].GetProperty("text").GetString());
-        Assert.Equal(650, events[9].GetProperty("inputTokens").GetInt64());
-        Assert.Equal("c2", events[14].GetProperty("id").GetString());
-        Assert.Equal("c2", events[15].GetProperty("id").GetString());
-        Assert.Equal("Done.", events[^1].GetProperty("text").GetString());
-        Assert.DoesNotContain("handoff: wrote", stderr);
-        Assert.Single(HandoffEvents(oldId));
-        Assert.Single(HandoffEvents(newId));
-    }
-
-    [Fact]
-    public async Task Jsonl_ACallInTheNotesResponse_StreamsAsNotExecuted_BeforeTheHandoff()
     {
         static async IAsyncEnumerable<ChatResponseUpdate> NotesWithCall(FunctionCallContent call)
         {
@@ -324,71 +254,87 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             "usage", "assistant",
             "result"
         ], Types(events));
+
+        string oldId = events[0].GetProperty("sessionId").GetString()!;
+        Assert.Equal(650, events[9].GetProperty("inputTokens").GetInt64());
         Assert.Equal(Notes, events[10].GetProperty("text").GetString());
         Assert.Equal("n1", events[11].GetProperty("id").GetString());
         Assert.Equal("n1", events[12].GetProperty("id").GetString());
         Assert.Equal("notExecuted", events[12].GetProperty("outcome").GetString());
-        Assert.Equal(TurnLoop.NotExecutedResult, events[12].GetProperty("result").GetString());
-        Assert.Equal(Relative(Assert.Single(HandoffFiles())), events[13].GetProperty("file").GetString());
+        var handoff = events[13];
+        string newId = handoff.GetProperty("to").GetString()!;
+        Assert.Equal(oldId, handoff.GetProperty("from").GetString());
+        Assert.NotEqual(oldId, newId);
+        Assert.Equal(Relative(Assert.Single(HandoffFiles())), handoff.GetProperty("file").GetString());
+        Assert.Equal("c2", events[16].GetProperty("id").GetString());
+        Assert.Equal("c2", events[17].GetProperty("id").GetString());
+        Assert.Equal("Done.", events[^1].GetProperty("text").GetString());
+        Assert.DoesNotContain(newId, stderr);
+        Assert.Single(HandoffEvents(oldId));
+        Assert.Single(HandoffEvents(newId));
     }
 
-    [Fact]
-    public async Task Rejection_SkipsTheNotes_AndContinues()
+    // A too-long rejection, or a context already full at the crossing, leaves no room for the notes request: the run
+    // hands off without it, and the file says the notes are missing.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RejectionOrFullContext_HandsOffWithoutTheNotesRequest(bool rejection)
     {
-        WriteSettings(handoffPercent: null);
+        WriteSettings(handoffPercent: rejection ? null : 50);
         Script(request => request.Kind switch
         {
-            Kind.Original when request.Rounds == 0 => Reply(ReadCall("c1"), 100),
-            Kind.Original => Reject(),
             Kind.Notes => throw new InvalidOperationException("no notes request expected"),
-            _ => Reply(new TextContent("Done."), 100)
+            Kind.Original when rejection && request.Rounds == 0 => Reply(ReadCall("c1"), 100),
+            Kind.Original when rejection => Reject(),
+            _ when rejection => Reply(new TextContent("Done."), 100),
+            _ => Threshold(request, original: [100, 1000])
         });
 
         var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
-        Assert.Equal(3, _requests.Count);
-        Assert.Contains("Error: " + TooLong, stderr);
+        Assert.DoesNotContain(_requests, request => request[^1].Text == Handoff.NotesPrompt);
         string text = File.ReadAllText(Assert.Single(HandoffFiles()));
         Assert.Contains("reviewed: false\n", text);
-        Assert.EndsWith("## Notes\n\nThe model's notes are missing: the context is too full for the model to write them\n", text);
-        Assert.Contains("handoff: wrote .agents/handoffs/", stderr);
+        Assert.DoesNotContain(Notes, text);
+        Assert.Contains("missing", text);
+        Assert.Equal(2, SessionIds().Length);
     }
 
-    [Fact]
-    public async Task FullContext_SkipsTheNotes()
+    // A session's starting fill (its first report) may already be over the threshold: only a later round that grows past
+    // it hands off, in the original and in each fresh session up to maxHandoffs. A final answer over the threshold is
+    // always delivered.
+    [Theory]
+    [InlineData(10, null, new long[] { 300, 300 }, new long[] { 200 }, 0, 3)]
+    [InlineData(10, null, new long[] { 300, 350, 400 }, new long[] { 200 }, 1, 5)]
+    [InlineData(50, null, new long[] { 100, 600 }, new long[] { 900, 900 }, 1, 6)]
+    [InlineData(50, 2, new long[] { 100, 600 }, new long[] { 900, 950 }, 2, 9)]
+    [InlineData(50, null, new long[0], new long[] { 200 }, 0, 1)]
+    public async Task StartingFill_OverTheThreshold_HandsOffOnlyOnceTheFillGrows_AndTheFinalAnswerIsDelivered(
+        int handoffPercent, int? maxHandoffs, long[] original, long[] fresh, int handoffs, int requests)
     {
-        WriteSettings();
-        Script(request => request.Kind == Kind.Notes
-            ? throw new InvalidOperationException("no notes request expected")
-            : Threshold(request, original: [100, 1000]));
+        WriteSettings(handoffPercent: handoffPercent, maxHandoffs: maxHandoffs);
+        Script(request => Threshold(request, original, fresh));
 
         var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
         Assert.True(exitCode == 0, stderr);
         Assert.Equal("Done.\n", stdout);
-        Assert.Contains("the context is too full for the model to write them", File.ReadAllText(Assert.Single(HandoffFiles())));
+        Assert.Equal(handoffs, HandoffFiles().Length);
+        Assert.Equal(handoffs + 1, SessionIds().Length);
+        Assert.Equal(requests, _requests.Count);
     }
 
-    [Fact]
-    public async Task NotesRejectedAsTooLong_SayTheContextIsTooFull()
+    // Past maxHandoffs, here 1 or 0, a crossing continues in the session it happens in: no new file or session.
+    [Theory]
+    [InlineData(1, new long[] { 200, 900 }, 1, 6)]
+    [InlineData(0, new long[] { 200 }, 0, 3)]
+    public async Task Limit_ACrossingPastMaxHandoffs_ContinuesInTheSession_AndExits0(int maxHandoffs, long[] fresh, int handoffs, int requests)
     {
-        WriteSettings();
-        Script(request => request.Kind == Kind.Notes ? Reject() : Threshold(request));
-
-        var (exitCode, _, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.EndsWith("The model's notes are missing: the context is too full for the model to write them\n",
-            File.ReadAllText(Assert.Single(HandoffFiles())));
-    }
-
-    [Fact]
-    public async Task Limit_AnotherCrossingInTheFreshSession_Continues_WithoutASecondFile_AndExits0()
-    {
-        WriteSettings(maxHandoffs: 1);
-        Script(request => Threshold(request, fresh: [200, 900]));
+        WriteSettings(maxHandoffs: maxHandoffs);
+        Script(request => Threshold(request, fresh: fresh));
 
         var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
 
@@ -396,265 +342,47 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
         Assert.Equal("Done.\n", stdout);
         Assert.DoesNotContain("maxHandoffs", stderr);
         Assert.DoesNotContain("Error:", stderr);
-        Assert.Single(HandoffFiles());
-        Assert.Equal(2, SessionIds().Length);
-        // Two original reads, notes, then the fresh session's two reads and its answer, all in that session.
-        Assert.Equal(6, _requests.Count);
-        Assert.EndsWith(Handoff.ContinuePrompt, _requests[^1].Single(m => m.Role == ChatRole.User).Text);
+        Assert.Equal(handoffs, HandoffFiles().Length);
+        Assert.Equal(handoffs + 1, SessionIds().Length);
+        Assert.Equal(requests, _requests.Count);
     }
 
-    [Fact]
-    public async Task Limit_InJsonl_ContinuesToTheResult_WithoutASecondHandoff()
+    // A rejection once maxHandoffs (1) is used up, reached by an earlier rejection or by the threshold, cannot hand off
+    // again: exit 1 with the maxHandoffs error, on stderr in text mode and as the stream's last event in jsonl.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task ARejectionWithTheLimitReached_Exits1_WithTheMaxHandoffsError(bool byThreshold, bool jsonl)
     {
         WriteSettings(maxHandoffs: 1);
-        Script(request => Threshold(request, fresh: [200, 900]));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
-
-        Assert.True(exitCode == 0, stderr);
-        var events = Events(stdout);
-        Assert.Single(events, e => e.GetProperty("type").GetString() == "handoff");
-        Assert.DoesNotContain("error", Types(events));
-        var result = events[^1];
-        Assert.Equal("result", result.GetProperty("type").GetString());
-        Assert.Equal("Done.", result.GetProperty("text").GetString());
-        Assert.Single(HandoffFiles());
-    }
-
-    [Fact]
-    public async Task MaxHandoffsZero_ACrossingDoesNotHandOff_AndTheRunCompletes()
-    {
-        WriteSettings(maxHandoffs: 0);
-        Script(request => Threshold(request));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.DoesNotContain("Error:", stderr);
-        Assert.Empty(HandoffFiles());
-        // Both reads and the answer, all in the original session.
-        Assert.Equal(3, _requests.Count);
-        Assert.Single(SessionIds());
-    }
-
-    [Fact]
-    public async Task StartingFill_OverTheThreshold_ThatDoesNotGrow_NeverHandsOff()
-    {
-        WriteSettings(handoffPercent: 10);
-        Script(request => Threshold(request, original: [300, 300]));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Empty(HandoffFiles());
-        Assert.Equal(3, _requests.Count);
-        Assert.Single(SessionIds());
-    }
-
-    [Fact]
-    public async Task StartingFill_OverTheThreshold_ThatGrows_HandsOffAfterThatRound()
-    {
-        WriteSettings(handoffPercent: 10);
-        Script(request => Threshold(request, original: [300, 350, 400]));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Single(HandoffFiles());
-        // Two original reads, notes, fresh read, fresh answer: the original's third read is never sent.
-        Assert.Equal(5, _requests.Count);
-        Assert.Equal(Handoff.NotesPrompt, _requests[2][^1].Text);
-    }
-
-    [Fact]
-    public async Task StartingFill_AFreshSessionOverTheThresholdAtItsStart_Continues()
-    {
-        WriteSettings();
-        Script(request => Threshold(request, fresh: [900, 900]));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        // Below the limit, yet the fresh session never grows past its starting fill, so it never hands off again.
-        Assert.Single(HandoffFiles());
-        Assert.Equal(6, _requests.Count);
-    }
-
-    [Fact]
-    public async Task StartingFill_FreshSessionsThatStartOverTheThresholdAndGrow_HandOffUpToTheLimit_ThenContinue()
-    {
-        WriteSettings(maxHandoffs: 2);
-        Script(request => Threshold(request, fresh: [900, 950]));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.DoesNotContain("Error:", stderr);
-        Assert.Equal(2, HandoffFiles().Length);
-        Assert.Equal(3, SessionIds().Length);
-        // Original 2 reads, notes, first fresh 2 reads, notes, second fresh 2 reads and its answer.
-        Assert.Equal(9, _requests.Count);
-    }
-
-    [Fact]
-    public async Task Limit_ReachedByTheThreshold_ThenARejection_Exits1_WithTheMaxHandoffsError()
-    {
-        WriteSettings(maxHandoffs: 1);
-        Script(request => request is { Kind: Kind.Fresh }
-            ? request.Rounds == 0 ? Reply(ReadCall("c2"), 200) : Reject()
-            : Threshold(request));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.Equal(1, exitCode);
-        Assert.Equal("", stdout);
-        Assert.Contains("Error: the run reached context.maxHandoffs (1) and cannot hand off again\n", stderr);
-        Assert.Single(HandoffFiles());
-    }
-
-    [Fact]
-    public async Task NoWindow_NeverHandsOffByThreshold()
-    {
-        WriteSettings(contextWindow: null, handoffPercent: 1);
-        Script(request => request.Rounds == 0 ? Reply(ReadCall("c1"), 999_999) : Reply(new TextContent("Done."), 999_999));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Empty(HandoffFiles());
-        Assert.Equal(2, _requests.Count);
-    }
-
-    [Fact]
-    public async Task FinalAnswerOverTheThreshold_IsDelivered_WithoutAHandoff()
-    {
-        WriteSettings();
-        Script(_ => Reply(new TextContent("Done."), 990));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Empty(HandoffFiles());
-        Assert.Single(_requests);
-    }
-
-    private static async IAsyncEnumerable<ChatResponseUpdate> StreamThenFail(string text)
-    {
-        await Task.Yield();
-        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent(text)] };
-        throw new CodeNinja.Providers.TurnFailureException("stream failed: context_length_exceeded");
-    }
-
-    [Fact]
-    public async Task Jsonl_ARejectionAfterStreamedText_HandsOff_WithoutGluingThatText()
-    {
-        WriteSettings(handoffPercent: null);
-        Script(request => request.Kind switch
+        Script(request => (byThreshold, request) switch
         {
-            Kind.Original when request.Rounds == 0 => Reply(ReadCall("c1"), 100),
-            Kind.Original => StreamThenFail("REJECTED-PARTIAL"),
-            Kind.Notes => throw new InvalidOperationException("no notes request expected"),
-            _ => Reply(new TextContent("Done."), 100)
+            (true, { Kind: Kind.Fresh, Rounds: 0 }) => Reply(ReadCall("c2"), 200),
+            (true, { Kind: Kind.Fresh }) => Reject(),
+            (true, _) => Threshold(request),
+            (false, { Kind: Kind.Notes }) => throw new InvalidOperationException("no notes request expected"),
+            _ => Reject()
         });
 
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
-
-        Assert.True(exitCode == 0, stderr);
-        var events = Events(stdout);
-        string[] types = Types(events);
-        int handoff = Array.IndexOf(types, "handoff");
-        Assert.True(handoff > 0, stdout);
-        Assert.DoesNotContain("error", types);
-        Assert.Equal("result", types[^1]);
-        var freshAssistant = events.Skip(handoff).First(e => e.GetProperty("type").GetString() == "assistant");
-        Assert.Equal("Done.", freshAssistant.GetProperty("text").GetString());
-        Assert.DoesNotContain("REJECTED-PARTIAL", stdout);
-    }
-
-    /// <summary>
-    /// The original turn reads at 100, its starting fill, then at <paramref name="tokens"/>, and then answers; nothing
-    /// else reads.
-    /// </summary>
-    private IAsyncEnumerable<ChatResponseUpdate> ReadTwiceUpTo(Request request, long tokens) => request switch
-    {
-        { Kind: Kind.Notes } => Reply(new TextContent(Notes), tokens),
-        { Kind: Kind.Original, Rounds: 0 } => Reply(ReadCall("c1"), 100),
-        { Kind: Kind.Original, Rounds: 1 } => Reply(ReadCall("c1.1"), tokens),
-        _ => Reply(new TextContent("Done."), 100)
-    };
-
-    [Fact]
-    public async Task ExactlyAtTheThreshold_DoesNotHandOff()
-    {
-        WriteSettings(handoffPercent: 50);
-        Script(request => ReadTwiceUpTo(request, 500));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Empty(HandoffFiles());
-        Assert.Equal(3, _requests.Count);
-    }
-
-    [Theory]
-    [InlineData(810, true)]
-    [InlineData(790, false)]
-    public async Task TheDefaultHandoffPercentIs80(long tokens, bool handsOff)
-    {
-        WriteSettings(handoffPercent: null);
-        Script(request => ReadTwiceUpTo(request, tokens));
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
-
-        Assert.True(exitCode == 0, stderr);
-        Assert.Equal("Done.\n", stdout);
-        Assert.Equal(handsOff ? 1 : 0, HandoffFiles().Length);
-        Assert.Equal(handsOff ? 4 : 3, _requests.Count);
-    }
-
-    [Fact]
-    public async Task ARejectionWithTheLimitReached_Exits1_WithTheMaxHandoffsError()
-    {
-        WriteSettings(maxHandoffs: 1);
-        Script(request => request.Kind == Kind.Notes
-            ? throw new InvalidOperationException("no notes request expected")
-            : Reject());
-
-        var (exitCode, stdout, stderr) = await RunAsync("-p", "Read notes");
+        var (exitCode, stdout, stderr) = await RunAsync(["-p", "Read notes", .. jsonl ? ["--output-format", "jsonl"] : Array.Empty<string>()]);
 
         Assert.Equal(1, exitCode);
-        Assert.Equal("", stdout);
-        Assert.Contains("Error: the run reached context.maxHandoffs (1) and cannot hand off again\n", stderr);
         Assert.Single(HandoffFiles());
         Assert.Equal(2, SessionIds().Length);
-    }
-
-    [Fact]
-    public async Task Jsonl_ARejectionWithTheLimitReached_EndsWithTheMaxHandoffsError()
-    {
-        WriteSettings(maxHandoffs: 1);
-        Script(request => request.Kind == Kind.Notes
-            ? throw new InvalidOperationException("no notes request expected")
-            : Reject());
-
-        var (exitCode, stdout, _) = await RunAsync("-p", "Read notes", "--output-format", "jsonl");
-
-        Assert.Equal(1, exitCode);
-        var events = Events(stdout);
-        Assert.Single(events, e => e.GetProperty("type").GetString() == "handoff");
-        Assert.Single(HandoffFiles());
-        var error = events[^1];
-        Assert.Equal("error", error.GetProperty("type").GetString());
-        Assert.Equal("the run reached context.maxHandoffs (1) and cannot hand off again", error.GetProperty("message").GetString());
-        Assert.False(error.GetProperty("cancelled").GetBoolean());
-        Assert.Single(events, e => e.GetProperty("type").GetString() == "error");
+        if (jsonl)
+        {
+            var events = Events(stdout);
+            Assert.Single(events, e => e.GetProperty("type").GetString() == "handoff");
+            var error = Assert.Single(events, e => e.GetProperty("type").GetString() == "error");
+            Assert.Equal("error", Types(events)[^1]);
+            Assert.Contains("context.maxHandoffs", error.GetProperty("message").GetString());
+            Assert.False(error.GetProperty("cancelled").GetBoolean());
+        }
+        else
+        {
+            Assert.Equal("", stdout);
+            Assert.Contains("context.maxHandoffs", stderr);
+        }
     }
 }

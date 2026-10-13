@@ -96,13 +96,13 @@ public sealed class ChatGptDeviceCodeTimeoutException(TimeSpan timeout)
 public sealed class ChatGptOAuth
 {
     public const string DefaultIssuer = "https://auth.openai.com";
-    public const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
+    private const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 
     /// <summary>
     ///     The four base scopes. Codex also asks for its own connector scopes, which CodeNinja does not need; if the issuer
     ///     ever rejects this narrower set, switch to Codex's exact string.
     /// </summary>
-    public const string Scope = "openid profile email offline_access";
+    private const string Scope = "openid profile email offline_access";
 
     public const string Originator = "codex_cli_rs";
 
@@ -157,7 +157,7 @@ public sealed class ChatGptOAuth
     }
 
     /// <summary>The base64url-no-pad SHA-256 of the verifier's ASCII bytes.</summary>
-    public static string ComputeChallenge(string verifier)
+    private static string ComputeChallenge(string verifier)
     {
         ArgumentNullException.ThrowIfNull(verifier);
 
@@ -251,7 +251,7 @@ public sealed class ChatGptOAuth
     ///     and 404 mean the code is still pending (null), 2xx returns the authorization code and verifier, and any other
     ///     status is a failure.
     /// </summary>
-    public async Task<ChatGptDeviceAuthorization?> PollDeviceCodeAsync(ChatGptDeviceCode deviceCode,
+    private async Task<ChatGptDeviceAuthorization?> PollDeviceCodeAsync(ChatGptDeviceCode deviceCode,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(deviceCode);

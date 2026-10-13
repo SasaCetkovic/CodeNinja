@@ -34,9 +34,9 @@ namespace CodeNinja.Cli;
 public partial class Repl : IAsyncDisposable
 {
     /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
-    public const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
-    public const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
-    public const string DefaultPlanPrompt = "Implement the plan.";
+    private const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
+    private const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
+    private const string DefaultPlanPrompt = "Implement the plan.";
     private readonly JevAskBrake _askBrake;
     private readonly Lazy<ChatGptSignIn> _chatGptSignIn;
     private readonly IChildRouter _childRouter;
@@ -47,10 +47,6 @@ public partial class Repl : IAsyncDisposable
     // the fill falls below the threshold after a prompt, or right after a /profile switch that puts it there, through the
     // new profile's window or, for an estimated fill, its prompt (DW-170).
     private readonly ContextWarningLatch _contextWarning = new();
-    private readonly HookRunner? _customHookRunner;
-
-    /// <summary>The display-read budget given to every tool invoker this REPL builds; null means <see cref="DisplayReadBudget.Shared" />.</summary>
-    private readonly DisplayReadBudget? _displayReads;
 
     private readonly BufferedHookDiagnostics? _earlyDiagnostics;
     private readonly IHookProcessExecutor? _hookExecutor;
@@ -164,7 +160,6 @@ public partial class Repl : IAsyncDisposable
         // DW-153: a given name is stored as its settings key, like the switch line and resume.
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
         _hookExecutor = options.HookExecutor;
-        _customHookRunner = options.HookRunner;
         _earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = startup.McpDiagnostics;
 
@@ -175,14 +170,13 @@ public partial class Repl : IAsyncDisposable
             : JevDecisions.Create(_settings, _mcpDiagnostics);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
-        _childRouter = options.ChildRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
+        _childRouter = new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
         _skillHinter = new JevSkillHinter(_jevDecisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
         _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
         _userHomeOverride = options.UserHomeOverride;
         _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
         _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
-        _displayReads = options.DisplayReads;
         _resolveExecutable = options.ResolveExecutable ?? ExternalRunner.DefaultResolver;
 
         // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
@@ -231,7 +225,7 @@ public partial class Repl : IAsyncDisposable
 
             Mode = initialMode;
 
-            _repoMapFactory = options.RepoMapFactory ?? BuildRepoMapAsync;
+            _repoMapFactory = options.RepoMapFactory ?? RepoMapHelper.BuildAsync;
 
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
             // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.
@@ -313,46 +307,41 @@ public partial class Repl : IAsyncDisposable
         }
     }
 
-    public Session.Session Session { get; private set; }
+    private Session.Session Session { get; set; }
 
-    public Profile CurrentProfile { get; private set; }
+    private Profile CurrentProfile { get; set; }
 
     /// <summary>
     ///     The name (settings key) of the current profile, as recorded in the session file.
     /// </summary>
-    public string CurrentProfileName { get; private set; }
+    private string CurrentProfileName { get; set; }
 
     /// <summary>
     ///     The client turns run through: the profile's protocol client wrapped in the repair decorator and FICC with the choke point.
     /// </summary>
-    public IChatClient Client { get; private set; }
+    private IChatClient Client { get; set; }
 
     /// <summary>
     ///     The session's tools parameter (part of the stable prefix), sorted by name.
     /// </summary>
-    public IReadOnlyList<AITool> Tools { get; private set; }
+    private IReadOnlyList<AITool> Tools { get; set; }
 
-    public ToolInvoker ToolInvoker { get; private set; }
+    private ToolInvoker ToolInvoker { get; set; }
 
     /// <summary>
     ///     The session's hook runner executing lifecycle and tool hooks.
     /// </summary>
-    public HookRunner HookRunner { get; private set; } = null!;
+    private HookRunner HookRunner { get; set; } = null!;
 
     /// <summary>
     ///     The requested mode: the one the next prompt's turn runs in (a mode command or Shift+Tab applies at the next prompt).
     /// </summary>
-    public AgentMode Mode { get; private set; }
+    private AgentMode Mode { get; set; }
 
     /// <summary>
     ///     The session's mode gate, shared by every choke point this REPL builds; its mode is set at the start of each turn.
     /// </summary>
-    public ModeGate Gate { get; }
-
-    /// <summary>
-    ///     Path of the current session's JSONL file (it exists once the first unit or event is written).
-    /// </summary>
-    public string SessionFilePath => _store.FilePath;
+    private ModeGate Gate { get; }
 
     /// <summary>
     ///     The current session's tool-call id set (DW-2): passed to every provider client created by the default factory or
@@ -360,7 +349,7 @@ public partial class Repl : IAsyncDisposable
     ///     Clients from the legacy <c>clientFactory</c> never receive it. A resume starts a new set seeded with the restored
     ///     calls' and results' ids.
     /// </summary>
-    public ISet<string> SessionCallIds { get; private set; }
+    private ISet<string> SessionCallIds { get; set; }
 
     /// <summary>The effective <c>context.warnPercent</c>: the setting, or its default.</summary>
     private int WarnPercent => _settings.Context?.WarnPercent ?? ContextSettings.DefaultWarnPercent;
@@ -1089,7 +1078,7 @@ public partial class Repl : IAsyncDisposable
     ///     The edit turn's prompt for an offer answer, or null for a decline: empty/<c>y</c>/<c>yes</c> →
     ///     <see cref="DefaultPlanPrompt" />; <c>n</c>/<c>no</c> or EOF → null; any other text → that text, trimmed.
     /// </summary>
-    internal static string? ParsePlanAnswer(string? answer)
+    private static string? ParsePlanAnswer(string? answer)
     {
         if (answer == null) return null;
 
@@ -1106,7 +1095,7 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Records the mode for the next prompt's turn; a turn in progress keeps the mode it started with.
     /// </summary>
-    public void RequestMode(AgentMode mode)
+    private void RequestMode(AgentMode mode)
     {
         Mode = mode;
     }
@@ -1568,9 +1557,9 @@ public partial class Repl : IAsyncDisposable
     private BoundSession BindSession(Session.Session session, Profile profile, string profileName, ISet<string> callIds)
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
-        var hookRunner = _customHookRunner ?? new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
+        var hookRunner = new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
         var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, Gate, hookRunner,
-            displayReads: _displayReads, diagnostics: diagnostics);
+            diagnostics: diagnostics);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.CallStarted += _toolActivity.Started;
@@ -1660,14 +1649,6 @@ public partial class Repl : IAsyncDisposable
             _toolActivity.WriteStatus(message);
             diagnostics?.Write("skill-warning", new { message });
         };
-    }
-
-    /// <summary>
-    ///     Delegating forwarder to <see cref="RepoMapHelper.BuildAsync" /> so callers continue working without breakage.
-    /// </summary>
-    public static Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken = default)
-    {
-        return RepoMapHelper.BuildAsync(projectRoot, tokenBudget, cancellationToken);
     }
 
     private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure)

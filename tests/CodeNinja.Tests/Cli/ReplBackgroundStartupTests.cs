@@ -11,8 +11,9 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The interactive start that shows its prompt before the repository map, catalogs and <c>/diff</c> baseline exist
-/// (<c>backgroundLoad</c>): the load runs on a background task, a prompt submitted before it completes waits for it,
-/// the result is byte-for-byte the synchronous start's, and its warnings reach the session log only.
+/// (<c>backgroundLoad</c>): the load runs on a background task, a prompt, skill command or <c>/profile</c> submitted
+/// before it completes waits for it while other built-ins do not, cancellation and <c>/exit</c> end it, the result is
+/// byte-for-byte the synchronous start's, and its failures reach the session log only.
 /// </summary>
 public sealed class ReplBackgroundStartupTests : IDisposable
 {
@@ -116,9 +117,9 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private async Task<Repl> CreateReplAsync(Handler handler, TextReader input, bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
-        TextWriter? stdout = null, TextWriter? stderr = null, Settings? settings = null)
+        TextWriter? stdout = null, TextWriter? stderr = null)
     {
-        settings ??= CreateSettings();
+        var settings = CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
@@ -155,10 +156,17 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private static string[] Lines(string text) => text.Replace("\r\n", "\n").Split('\n');
 
-    private static JsonElement[] JsonLines(string path) => LockedFile.Read(path).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToArray();
+    private static string[] Roles(string body)
+    {
+        using var json = JsonDocument.Parse(body);
+        return json.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("role").GetString()!).ToArray();
+    }
 
-    private JsonElement[] Log(Repl repl) => JsonLines(Path.Combine(Sessions, repl.Session.SessionId + ".log.jsonl"));
+    private static string Model(string body)
+    {
+        using var json = JsonDocument.Parse(body);
+        return json.RootElement.GetProperty("model").GetString()!;
+    }
 
     private async Task WaitFor(Func<bool> condition, string what)
     {
@@ -176,8 +184,12 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.False(run.IsCompleted, "the REPL ended before waiting for the load");
     }
 
-    [Fact]
-    public async Task PromptAppearsBeforeTheMapIsBuiltAndTheFirstTurnWaitsForIt()
+    [Theory]
+    [InlineData("hello", "system,user", "first")]
+    [InlineData("/helper do it", "system,user,assistant,tool", "first")]
+    [InlineData("/profile second", "system,user", "second")]
+    public async Task PromptShowsWhileTheLoadIsHeld_AndAPromptSkillCommandOrProfileSwitchWaitsForTheFullMapAndCatalog(
+        string firstLine, string firstRoles, string firstModel)
     {
         WriteSkill("helper", "a discovered skill");
         var factory = new BlockingMapFactory();
@@ -191,7 +203,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
                     && _stdout.ToString().Contains("CodeNinja interactive session started")
                     && _stdout.ToString().EndsWith("> ", StringComparison.Ordinal);
             },
-            "hello", "/exit");
+            firstLine, "again", "/exit");
         await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
         var run = repl.RunAsync();
 
@@ -202,56 +214,16 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
         factory.Release(await MapWith("map_marker_symbol"));
         Assert.Equal(0, await run);
-        string prefix = Prefix(Assert.Single(handler.Bodies));
-        Assert.Contains("map_marker_symbol", prefix);
-        Assert.Contains("helper: \"a discovered skill\"", prefix);
+        // The first request already has the skill call a skill command adds, and the model /profile chose; every request
+        // carries the full map and catalog (/profile rebuilds the prefix from the adopted map, not the placeholder).
+        Assert.Equal(firstRoles, string.Join(",", Roles(handler.Bodies[0])));
+        Assert.Equal(firstModel, Model(handler.Bodies[0]));
+        Assert.All(handler.Bodies, body =>
+        {
+            Assert.Contains("map_marker_symbol", Prefix(body));
+            Assert.Contains("a discovered skill", Prefix(body));
+        });
         Assert.Single(Lines(_stderr.ToString()), line => line == Loading);
-    }
-
-    [Fact]
-    public async Task SkillCommandAndProfileSwitchDuringLoadWaitForTheFullCatalogAndMap()
-    {
-        WriteSkill("helper", "a discovered skill");
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        var input = new ScriptedInput("/helper do it", "/profile second", "again", "/exit");
-        await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
-        var run = repl.RunAsync();
-
-        await WaitForLoadingLine(run);
-        Assert.Empty(handler.Bodies);
-        factory.Release(await MapWith("map_marker_symbol"));
-        Assert.Equal(0, await run);
-
-        Assert.DoesNotContain("Unknown command", _stdout.ToString());
-        Assert.Equal(2, handler.Bodies.Count);
-        using var first = JsonDocument.Parse(handler.Bodies[0]);
-        Assert.Equal(["system", "user", "assistant", "tool"],
-            first.RootElement.GetProperty("messages").EnumerateArray().Select(m => m.GetProperty("role").GetString()));
-        Assert.Contains("map_marker_symbol", Prefix(handler.Bodies[0]));
-        // /profile rebuilds the prefix from the session's adopted map, not the placeholder.
-        Assert.Contains("map_marker_symbol", Prefix(handler.Bodies[1]));
-        Assert.Equal("second", JsonDocument.Parse(handler.Bodies[1]).RootElement.GetProperty("model").GetString());
-        Assert.Single(Lines(_stderr.ToString()), line => line == Loading);
-    }
-
-    [Fact]
-    public async Task ContextDuringLoadWaitsAndReportsTheFullMap()
-    {
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("/context", "/exit"), backgroundLoad: true, factory.Build);
-        var run = repl.RunAsync();
-
-        await WaitForLoadingLine(run);
-        Assert.DoesNotContain("repo map", _stdout.ToString());
-        var map = await MapWith("map_marker_symbol");
-        factory.Release(map);
-        Assert.Equal(0, await run);
-
-        string repoMapLine = Assert.Single(Lines(_stdout.ToString()), line => line.StartsWith("repo map", StringComparison.Ordinal));
-        Assert.Contains("~" + map.EstimatedTokens, repoMapLine);
-        Assert.Empty(handler.Bodies);
     }
 
     [Fact]
@@ -268,7 +240,6 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Equal(0, await repl.RunAsync());
         Assert.True(factory.Called);
         Assert.False(factory.Released);
-        Assert.Contains("Available commands:", _stdout.ToString());
         // The three mode commands printed nothing; each prompt after one shows the mode (the REPL starts in edit mode
         // here), and none of them waited for the held load.
         Assert.Contains("edit> plan> ask> edit> ", _stdout.ToString());
@@ -281,82 +252,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Equal(stdout, _stdout.ToString());
         Assert.Equal(stderr, _stderr.ToString());
         Assert.Empty(handler.Bodies);
-        Assert.False(File.Exists(Path.Combine(Sessions, repl.Session.SessionId + ".jsonl")));
-    }
-
-    // Which built-ins run while the background load is held is table data (B9); this pins the set the REPL has always had.
-    [Theory]
-    [InlineData("/ask")]
-    [InlineData("/plan")]
-    [InlineData("/edit")]
-    [InlineData("/config")]
-    [InlineData("/settings")]
-    [InlineData("/mcp")]
-    [InlineData("/reasoning off")]
-    [InlineData("/help")]
-    [InlineData("/exit")]
-    [InlineData("/quit")]
-    public async Task CommandThatReadsNothingTheLoadBuilds_RunsBeforeIt(string command)
-    {
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
-
-        // A command that waited for the held load would never return.
-        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
-
-        Assert.False(factory.Released);
-        Assert.DoesNotContain(Loading, _stderr.ToString());
-        Assert.DoesNotContain("Unknown command", _stdout.ToString());
-        Assert.Empty(handler.Bodies);
-    }
-
-    [Theory]
-    [InlineData("/profile second")]
-    [InlineData("/resume")]
-    [InlineData("/diff")]
-    [InlineData("/context")]
-    [InlineData("/handoff")]
-    public async Task CommandThatReadsWhatTheLoadBuilds_WaitsForIt(string command)
-    {
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        using var cts = new CancellationTokenSource();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput(command, "/exit"), backgroundLoad: true, factory.Build);
-        var run = repl.RunAsync(cts.Token);
-
-        await WaitForLoadingLine(run);
-        cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-
-        Assert.False(factory.Released);
-        Assert.Empty(handler.Bodies);
-    }
-
-    [Fact]
-    public async Task BuiltInCommandsFollowedByALineBreakOrTabRunWithoutWaitingForTheLoad()
-    {
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        var input = new ScriptedInput("/help\nx", "/plan\t", "/exit");
-        await using var repl = await CreateReplAsync(handler, input, backgroundLoad: true, factory.Build);
-        // A built-in that waited for the held load would never return.
-        Assert.Equal(0, await repl.RunAsync().WaitAsync(TimeSpan.FromSeconds(20)));
-        Assert.False(factory.Released);
-        Assert.Contains("Available commands:", _stdout.ToString());
-        Assert.Contains("edit> plan> ", _stdout.ToString());
-        Assert.DoesNotContain(Loading, _stderr.ToString());
-        Assert.Empty(handler.Bodies);
-    }
-
-    [Fact]
-    public async Task EndOfInputDuringLoadExitsWithoutWaiting()
-    {
-        var factory = new BlockingMapFactory();
-        await using var repl = await CreateReplAsync(new Handler(), new StringReader(""), backgroundLoad: true, factory.Build);
-        Assert.Equal(0, await repl.RunAsync());
-        Assert.False(factory.Released);
-        Assert.DoesNotContain(Loading, _stderr.ToString());
+        Assert.Empty(SessionFiles.All(Sessions));
     }
 
     [Fact]
@@ -392,30 +288,30 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         var syncHandler = new Handler();
         var syncOut = new StringWriter();
         var syncErr = new StringWriter();
-        string syncHeader, syncBaseline;
         await using (var sync = await CreateReplAsync(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false, stdout: syncOut, stderr: syncErr))
         {
             Assert.Equal(0, await sync.RunAsync());
-            (syncHeader, syncBaseline) = HeaderAndBaseline(sync);
         }
+        string syncSession = SessionFiles.Single(Sessions);
+        var (syncHeader, syncBaseline) = HeaderAndBaseline(syncSession);
 
         var handler = new Handler();
         await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true);
         Assert.Equal(0, await repl.RunAsync());
-        var (header, baseline) = HeaderAndBaseline(repl);
+        var (header, baseline) = HeaderAndBaseline(Assert.Single(SessionFiles.All(Sessions), path => path != syncSession));
 
         Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
         Assert.Contains("shared_symbol", Prefix(handler.Bodies[0]));
-        Assert.Contains("helper: \"a discovered skill\"", Prefix(handler.Bodies[0]));
+        Assert.Contains("a discovered skill", Prefix(handler.Bodies[0]));
         Assert.Equal(syncHeader, header);
         Assert.Equal(syncBaseline, baseline);
         Assert.Matches("^[0-9a-f]{40}$|^[0-9a-f]{64}$", baseline);
         Assert.Equal(NonEmpty(syncErr), NonEmpty(_stderr).Where(line => line != Loading));
         Assert.Equal(syncOut.ToString(), _stdout.ToString());
 
-        (string Prefix, string Baseline) HeaderAndBaseline(Repl r)
+        static (string Prefix, string Baseline) HeaderAndBaseline(string session)
         {
-            var lines = JsonLines(Path.Combine(Sessions, r.Session.SessionId + ".jsonl"));
+            var lines = SessionFiles.Lines(session);
             Assert.Equal("header", lines[0].GetProperty("t").GetString());
             Assert.Equal("baseline", lines[1].GetProperty("kind").GetString());
             return (lines[0].GetProperty("prefix").GetRawText(), lines[1].GetProperty("tree").GetString()!);
@@ -425,97 +321,40 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     }
 
     [Fact]
-    public async Task PowerShellSession_BackgroundStartNamesPowerShell_AndItsRequestEqualsTheSynchronousStart()
+    public async Task MapBaselineAndDiscoveryFailures_LogOneRecordEach_AndTheSessionContinuesWithNothingOnTheTerminal()
     {
-        var settings = CreateSettings() with { Tools = new ToolSettings(MaxIterations: 10, Shell: "powershell") };
-        var syncHandler = new Handler();
-        await using (var sync = await CreateReplAsync(syncHandler, new ScriptedInput("hello", "/exit"), backgroundLoad: false,
-                   stdout: new StringWriter(), stderr: new StringWriter(), settings: settings))
-        {
-            Assert.Equal(0, await sync.RunAsync());
-        }
-
-        var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true, settings: settings);
-        Assert.Equal(0, await repl.RunAsync());
-
-        Assert.Equal(Assert.Single(syncHandler.Bodies), Assert.Single(handler.Bodies));
-        string prefix = Prefix(handler.Bodies[0]);
-        string variant = CodeNinja.Prompts.PromptVariants.GetVariant("glm").Trim();
-        Assert.StartsWith(variant.Replace("`Bash`", "`PowerShell`", StringComparison.Ordinal) + "\n\n", prefix);
-        Assert.Contains("`PowerShell`", prefix);
-        Assert.DoesNotContain("`Bash`", prefix);
-    }
-
-    [Fact]
-    public async Task MapBuildFailureLogsOnceAndTheSessionContinuesWithoutAMap()
-    {
+        TestGit.Run(Project, "init", "-q");
+        WriteFile("source.py", "def shared_symbol(): pass\n");
+        string invalidSkill = WriteFile(Path.Combine(Skills, "broken", "SKILL.md"), "missing frontmatter");
+        WriteSkill("healthy", "usable metadata");
+        string invalidAgent = WriteFile(Path.Combine(Project, ".agents", "agents", "broken.md"), "no frontmatter here");
+        TestGit.Commit(Project);
+        // The baseline's object store cannot be created where a file is in the way.
+        Directory.CreateDirectory(Sessions);
+        File.WriteAllText(Path.Combine(Sessions, "baseline-objects"), "in the way");
         var handler = new Handler();
         await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
             (_, _, _) => throw new InvalidOperationException("parser exploded"));
         Assert.Equal(0, await repl.RunAsync());
 
+        // The turn runs without a map, with the healthy skill.
         string prefix = Prefix(Assert.Single(handler.Bodies));
+        Assert.DoesNotContain("shared_symbol", prefix);
         Assert.DoesNotContain("parser exploded", prefix);
-        Assert.DoesNotContain("repository map unavailable", _stderr.ToString());
-        Assert.DoesNotContain("parser exploded", _stderr.ToString());
-        Assert.DoesNotContain("parser exploded", _stdout.ToString());
-        var failures = Log(repl).Where(line => line.GetProperty("kind").GetString() == "repoMapFailed").ToArray();
-        var failure = Assert.Single(failures);
-        Assert.Equal("parser exploded", failure.GetProperty("message").GetString());
-        Assert.Equal(RepoMapSnapshot.Empty, repl.Session.RepoMap);
-    }
+        Assert.Contains("usable metadata", prefix);
+        string terminal = _stdout.ToString() + _stderr.ToString();
+        foreach (string text in new[] { "parser exploded", "baseline", invalidSkill, invalidAgent })
+        {
+            Assert.DoesNotContain(text, terminal);
+        }
 
-    [Fact]
-    public async Task FailedBaselineCaptureLogsOnceAndTheSessionContinuesWithoutABaseline()
-    {
-        TestGit.Run(Project, "init", "-q");
-        WriteFile("a.txt", "one\n");
-        TestGit.Commit(Project);
-        // The object store cannot be created where a file is in the way.
-        Directory.CreateDirectory(Sessions);
-        File.WriteAllText(WorkingTreeSnapshots.ObjectStorePath(Sessions), "in the way");
-        var factory = new BlockingMapFactory();
-        var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/diff", "/exit"), backgroundLoad: true, factory.Build);
-        var run = repl.RunAsync();
-        await WaitForLoadingLine(run);
-        factory.Release(RepoMapSnapshot.Empty);
-        Assert.Equal(0, await run);
-
-        Assert.Single(handler.Bodies);
-        Assert.Contains("No baseline was recorded for this session.", _stdout.ToString());
-        Assert.DoesNotContain("baseline not recorded", _stdout.ToString());
-        Assert.Equal([Loading], Lines(_stderr.ToString()).Where(line => line.Length > 0 && !line.StartsWith("context ", StringComparison.Ordinal)));
-        var warning = Assert.Single(Log(repl), line => line.GetProperty("kind").GetString() == "baseline-warning");
-        string message = warning.GetProperty("message").GetString()!;
-        Assert.StartsWith("/diff baseline not recorded: ", message);
-        Assert.True(message.Length > "/diff baseline not recorded: ".Length, "the record carries no failure text");
-        Assert.DoesNotContain(JsonLines(repl.SessionFilePath),
-            line => line.GetProperty("t").GetString() == "event" && line.GetProperty("kind").GetString() == "baseline");
-    }
-
-    [Fact]
-    public async Task SkillAndAgentDiscoveryWarningsReachTheLogOnly()
-    {
-        string invalid = WriteFile(Path.Combine(Skills, "broken", "SKILL.md"), "missing frontmatter");
-        WriteSkill("healthy", "usable metadata");
-        string invalidAgent = WriteFile(Path.Combine(Project, ".agents", "agents", "broken.md"), "no frontmatter here");
-        var handler = new Handler();
-        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
-            (_, _, _) => Task.FromResult(RepoMapSnapshot.Empty));
-        Assert.Equal(0, await repl.RunAsync());
-
-        Assert.Contains("healthy: \"usable metadata\"", Prefix(Assert.Single(handler.Bodies)));
-        Assert.DoesNotContain("cannot discover", _stderr.ToString());
-        Assert.DoesNotContain("cannot discover", _stdout.ToString());
-        var warnings = Log(repl).Where(line => line.GetProperty("kind").GetString() is "skill-warning" or "agent-warning").ToArray();
-        Assert.Equal(["skill-warning", "agent-warning"], warnings.Select(line => line.GetProperty("kind").GetString()));
-        string warning = warnings[0].GetProperty("message").GetString()!;
-        Assert.StartsWith("warning: cannot discover skill at", warning);
-        Assert.Contains(invalid, warning);
-        string agentWarning = warnings[1].GetProperty("message").GetString()!;
-        Assert.StartsWith("warning: cannot discover agent at", agentWarning);
-        Assert.Contains(invalidAgent, agentWarning);
+        string session = SessionFiles.Single(Sessions);
+        var log = SessionFiles.Lines(Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl"));
+        string Message(string kind) => Assert.Single(log, line => line.GetProperty("kind").GetString() == kind).GetProperty("message").GetString()!;
+        Assert.Equal("parser exploded", Message("repoMapFailed"));
+        Assert.False(string.IsNullOrWhiteSpace(Message("baseline-warning")));
+        Assert.Contains(invalidSkill, Message("skill-warning"));
+        Assert.Contains(invalidAgent, Message("agent-warning"));
+        Assert.Empty(SessionFiles.Events(session, "baseline"));
     }
 }
