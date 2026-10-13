@@ -391,11 +391,9 @@ public sealed class ToolInvoker
                 Raise(CallStarted, new ToolCallStarted(context, function, arguments));
 
                 // Deleting a symbolic link removes the link, not the text a read would follow it to.
-                if (CallCompleted != null && EditTarget(function, arguments) is { } target &&
-                    !(function.Name == DeleteTool.Name && IsLink(target)))
+                if (CallCompleted != null && EditTarget(function, arguments) is { } target && !(function.Name == DeleteTool.Name && IsLink(target)))
                 {
-                    var (read, before) = await _displayReads.TryReadTextAsync(target, true, cancellationToken)
-                        ;
+                    var (read, before) = await _displayReads.TryReadTextAsync(target, true, cancellationToken);
 
                     if (read)
                     {
@@ -412,8 +410,7 @@ public sealed class ToolInvoker
             {
                 // A deleted file reads as missing and diffs as all of its lines removed.
                 var deleted = function.Name == DeleteTool.Name;
-                var (read, after) = await _displayReads.TryReadTextAsync(changed, deleted, cancellationToken)
-                    ;
+                var (read, after) = await _displayReads.TryReadTextAsync(changed, deleted, cancellationToken);
 
                 if (read && (after != null || (deleted && report.Before != null))) report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
             }
@@ -433,7 +430,6 @@ public sealed class ToolInvoker
                 try
                 {
                     var postContext = ToolHookContext(function.Name, arguments) with { ToolResponse = output };
-
                     postResult = await HookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -559,19 +555,16 @@ public sealed class ToolInvoker
         {
             // WaitAsync also bounds tools that ignore their token.
             var result = await invocation.WaitAsync(callCts.Token);
-
             return ResultToString(result);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && callCts.IsCancellationRequested)
         {
             ObserveLater(invocation);
-
             throw new TimeoutException();
         }
         catch (OperationCanceledException)
         {
             ObserveLater(invocation);
-
             throw;
         }
     }
@@ -716,8 +709,7 @@ public sealed class ToolInvoker
 
         if (rest is ["$ref"]) return "$ref";
 
-        return rest is [var keyword, var index] && keyword is "allOf" or "anyOf" or "oneOf" &&
-               index.Length > 0 && index.All(char.IsAsciiDigit)
+        return rest is [var keyword, var index] && keyword is "allOf" or "anyOf" or "oneOf" && index.Length > 0 && index.All(char.IsAsciiDigit)
             ? keyword
             : null;
     }

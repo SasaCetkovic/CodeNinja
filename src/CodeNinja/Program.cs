@@ -71,19 +71,6 @@ public static class Program
     }
 
     /// <summary>
-    /// Test entry: <see cref="Main(string[])"/> with a caller token the shutdown token is linked to
-    /// (<see cref="CancellationTokenOverride"/> wins when set).
-    /// </summary>
-#pragma warning disable CS0028 // Overload has wrong signature to be an entry point, intentional
-    public static async Task<int> Main(string[] args, CancellationToken cancellationToken)
-#pragma warning restore CS0028
-    {
-        using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(CancellationTokenOverride?.Invoke() ?? cancellationToken);
-
-        return await RunMainAsync(args, shutdown);
-    }
-
-    /// <summary>
     /// Parses and invokes the command line with <paramref name="shutdown"/>'s token, then cancels that token. By then the
     /// invocation has returned and System.CommandLine has dropped its link, so the cancel reaches only what was linked to
     /// the shutdown token directly.
@@ -369,7 +356,7 @@ public static class Program
         }
         finally
         {
-            session.Cancel();
+            await session.CancelAsync();
         }
     }
 }

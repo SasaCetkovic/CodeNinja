@@ -9,8 +9,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 public static class SkillToolFactory
 {
-    public const string DefaultDescription =
-        "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
+    public const string DefaultDescription = "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
 
     /// <summary>
     ///     The description for a session whose shell tool is <paramref name="shellTool" />: <see cref="DefaultDescription" />

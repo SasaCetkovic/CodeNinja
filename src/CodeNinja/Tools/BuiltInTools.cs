@@ -15,8 +15,7 @@ public static class BuiltInTools
     ///     The index Search and Symbols share; null creates one (the composition root may pass its own
     ///     to share it with further Search instances).
     /// </param>
-    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null,
-        ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null)
+    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null, ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -72,11 +71,9 @@ public static class BuiltInTools
     ///     <paramref name="sensitiveFiles" />, the denylist is built from <paramref name="projectRoot" /> and
     ///     <c>search.sensitiveFiles</c>.
     /// </summary>
-    internal static ToolFunction CreateSearch(string projectRoot, Settings settings, ISearchRanker? ranker, SymbolIndex symbolIndex,
-        SensitiveFiles? sensitiveFiles = null)
+    internal static ToolFunction CreateSearch(string projectRoot, Settings settings, ISearchRanker? ranker, SymbolIndex symbolIndex, SensitiveFiles? sensitiveFiles = null)
     {
-        return new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex,
-            sensitiveFiles: sensitiveFiles ?? SensitiveFiles.FromSettings(projectRoot, settings)).Create();
+        return new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex, sensitiveFiles: sensitiveFiles ?? SensitiveFiles.FromSettings(projectRoot, settings)).Create();
     }
 
     /// <summary>

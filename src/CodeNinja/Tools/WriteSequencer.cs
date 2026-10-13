@@ -26,10 +26,7 @@ public sealed class WriteSequencer
     /// <summary>
     ///     Waits for this call's turn. Disposing the result marks the call finished; it must be disposed in a <c>finally</c>.
     /// </summary>
-    public async Task<IDisposable> EnterAsync(
-        FunctionInvocationContext context,
-        CancellationToken cancellationToken,
-        TimeSpan? timeout = null)
+    public async Task<IDisposable> EnterAsync(FunctionInvocationContext context, CancellationToken cancellationToken, TimeSpan? timeout = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 

@@ -121,9 +121,7 @@ internal static class ProgramHarness
                 };
             }
 
-            int exitCode = cancellationToken.CanBeCanceled
-                ? await Program.Main(args, cancellationToken)
-                : await Program.Main(args);
+            int exitCode = await Program.Main(args);
             return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = rawStdout.ToArray() };
         }
         finally

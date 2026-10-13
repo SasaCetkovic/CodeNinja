@@ -35,7 +35,6 @@ public partial class Repl : IAsyncDisposable
 {
     /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
     public const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
-
     public const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
     public const string DefaultPlanPrompt = "Implement the plan.";
     private readonly JevAskBrake _askBrake;
@@ -487,8 +486,7 @@ public partial class Repl : IAsyncDisposable
     ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
     ///     background load and the file listing.
     /// </param>
-    public static async Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal,
-        ReplOptions? options = null, CancellationToken cancellationToken = default)
+    public static async Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -508,13 +506,7 @@ public partial class Repl : IAsyncDisposable
 
         if (connections is null)
         {
-            connections = await McpConnections.ConnectAsync(
-                projectRoot,
-                settings.Mcp,
-                terminal.WriteError,
-                mcpDiagnostics,
-                cancellationToken);
-
+            connections = await McpConnections.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, mcpDiagnostics, cancellationToken);
             ownsConnections = true;
         }
 
@@ -586,8 +578,7 @@ public partial class Repl : IAsyncDisposable
 
         await EnsureSessionStartAsync("startup", cancellationToken);
 
-        // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it
-        // answered has finished.
+        // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
         string? pending = null;
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -609,7 +600,6 @@ public partial class Repl : IAsyncDisposable
             if (line == null)
             {
                 _terminal.WriteLine();
-
                 break;
             }
 
@@ -670,7 +660,6 @@ public partial class Repl : IAsyncDisposable
                 if (command != null && TryParseSkillCommand(command, out _, out _))
                 {
                     pending = command;
-
                     break;
                 }
 
@@ -802,7 +791,6 @@ public partial class Repl : IAsyncDisposable
         if (result.StartsWith("error:", StringComparison.Ordinal))
         {
             _terminal.WriteError(DisplayText.Safe(result));
-
             return null;
         }
 
@@ -862,7 +850,8 @@ public partial class Repl : IAsyncDisposable
         var fill = CurrentContextFill();
         _terminal.WriteError(ContextMeter.MeterLine(fill));
         var warnPercent = WarnPercent;
-        if (fill.Percent is long percent && _contextWarning.ShouldWarn(percent, warnPercent)) _terminal.WriteError(ContextMeter.WarningLine(percent, warnPercent));
+        if (fill.Percent is long percent && _contextWarning.ShouldWarn(percent, warnPercent))
+            _terminal.WriteError(ContextMeter.WarningLine(percent, warnPercent));
     }
 
     /// <summary>
@@ -946,8 +935,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <param name="skillHint">The turn's <c>skill-hint</c> block, appended after every other block.</param>
-    private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null,
-        string? skillHint = null)
+    private List<string> PrepareTurnContextBlocks(MergedHookResult? promptHookResult = null, string? extraBlock = null, string? skillHint = null)
     {
         var contextBlocks = BeginTurn().ToList();
 
@@ -975,9 +963,7 @@ public partial class Repl : IAsyncDisposable
     ///     The root session's <c>Stop</c> hooks after a successful turn (AD-8), each blocking one continuing the turn with its
     ///     reason as the prompt. The result carries the latest plan path any of those turns wrote.
     /// </summary>
-    private async Task<TurnResult> HandleStopHooksAsync(
-        TurnResult initialResult,
-        CancellationToken cancellationToken)
+    private async Task<TurnResult> HandleStopHooksAsync(TurnResult initialResult, CancellationToken cancellationToken)
     {
         if (!initialResult.IsSuccess || initialResult.IsCancelled) return initialResult;
 
@@ -1160,9 +1146,7 @@ public partial class Repl : IAsyncDisposable
     ///     Also gets each request's record: root-session pipelines pass one for the context meter
     ///     (FR26) and the jsonl <c>usage</c> events, and a child's pipeline passes one for its own <c>usage</c> events.
     /// </param>
-    private (IChatClient Pipeline, IChatClient Provider) CreateClient(
-        Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics,
-        Action<ProviderCallRecord>? onProviderCall = null)
+    private (IChatClient Pipeline, IChatClient Provider) CreateClient(Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics, Action<ProviderCallRecord>? onProviderCall = null)
     {
         var provider = _clientFactory(profile, callIds)
                        ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
@@ -1187,7 +1171,6 @@ public partial class Repl : IAsyncDisposable
         catch
         {
             DisposeIfNotCurrent(provider);
-
             throw;
         }
     }
@@ -1222,8 +1205,7 @@ public partial class Repl : IAsyncDisposable
             resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
 
             if (SignInProblem(resolved) is { } signInProblem) throw signInProblem;
-            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text,
-                prompts: _prompts, shellTool: _shellTool);
+            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
 
             prefix = PromptAssembler.BuildStablePrefix(parts);
             (pipeline, newProvider) = CreateClient(resolved, SessionCallIds, ToolInvoker, _diagnostics, RecordRootProviderCall);
@@ -1254,7 +1236,6 @@ public partial class Repl : IAsyncDisposable
             {
                 DisposeIfNotCurrent(newProvider);
                 _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
-
                 return;
             }
 
@@ -1367,14 +1348,12 @@ public partial class Repl : IAsyncDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _terminal.WriteError($"cannot list sessions in {_sessionFolder}: {ex.Message}");
-
                 return false;
             }
 
             if (latest == null)
             {
                 _terminal.WriteError("no session to resume");
-
                 return false;
             }
 
@@ -1422,6 +1401,7 @@ public partial class Repl : IAsyncDisposable
         Session.Session session;
         string chosenName;
         IReadOnlyList<string> changed;
+
         try
         {
             var recordedName = loaded.ProfileName;
@@ -1429,7 +1409,6 @@ public partial class Repl : IAsyncDisposable
             if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
             {
                 _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles?.Keys ?? Enumerable.Empty<string>()).Select(DisplayText.Safe))}");
-
                 return false;
             }
 
@@ -1442,14 +1421,12 @@ public partial class Repl : IAsyncDisposable
             catch (Exception ex)
             {
                 _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
-
                 return false;
             }
 
             if (SignInProblem(profile) is { } signInProblem)
             {
                 _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {DisplayText.Safe(signInProblem.Message)}");
-
                 return false;
             }
 
@@ -1588,8 +1565,7 @@ public partial class Repl : IAsyncDisposable
     ///     The invoker reports its calls to the tool activity renderer and stops repeats at the profile's <c>loopLimit</c>;
     ///     children build their own, unobserved invokers.
     /// </summary>
-    private BoundSession BindSession(
-        Session.Session session, Profile profile, string profileName, ISet<string> callIds)
+    private BoundSession BindSession(Session.Session session, Profile profile, string profileName, ISet<string> callIds)
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = _customHookRunner ?? new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
@@ -1611,8 +1587,7 @@ public partial class Repl : IAsyncDisposable
     ///     <paramref name="committed" /> turns true, <paramref name="adopt" /> sets the caller's own fields, the buffered MCP
     ///     diagnostics drain into the new log, and the old store and the provider it replaced are released.
     /// </summary>
-    private void SwitchSession(SessionStore store, Session.Session session, ISet<string> callIds, PrefixHashes hashes,
-        BoundSession bound, ref bool committed, Action? adopt = null)
+    private void SwitchSession(SessionStore store, Session.Session session, ISet<string> callIds, PrefixHashes hashes, BoundSession bound, ref bool committed, Action? adopt = null)
     {
         var previousStore = _store;
         var previousProvider = _provider;
@@ -1655,24 +1630,20 @@ public partial class Repl : IAsyncDisposable
     }
 
     // DW-72: discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
-    private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools,
-        SkillCatalog skills, IHookDiagnostics? diagnostics)
+    private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools, SkillCatalog skills, IHookDiagnostics? diagnostics)
     {
-        agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name),
-            AgentWarningLog(diagnostics));
+        agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name), AgentWarningLog(diagnostics));
     }
 
     // DW-187: discovery and reference warnings are written to the session log only, never to the terminal.
     private static Action<string> AgentWarningLog(IHookDiagnostics? diagnostics)
     {
-        return message =>
-            diagnostics?.Write("agent-warning", new { message });
+        return message => diagnostics?.Write("agent-warning", new { message });
     }
 
     private static Action<string> SkillWarningLog(IHookDiagnostics? diagnostics)
     {
-        return message =>
-            diagnostics?.Write("skill-warning", new { message });
+        return message => diagnostics?.Write("skill-warning", new { message });
     }
 
     private SkillCatalog DiscoverSkills(Action<string> warning)
@@ -1694,8 +1665,7 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Delegating forwarder to <see cref="RepoMapHelper.BuildAsync" /> so callers continue working without breakage.
     /// </summary>
-    public static Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget,
-        CancellationToken cancellationToken = default)
+    public static Task<RepoMapSnapshot> BuildRepoMapAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken = default)
     {
         return RepoMapHelper.BuildAsync(projectRoot, tokenBudget, cancellationToken);
     }
@@ -1710,11 +1680,9 @@ public partial class Repl : IAsyncDisposable
     ///     tool is replaced); the single source of truth for the resume and background-load fill-ins. Discovery warnings
     ///     are collected, not printed; a failed map build prints through <paramref name="repoMapWarning" /> only (DW-43).
     /// </summary>
-    private async Task<DeferredParts> BuildDeferredPartsAsync(Profile profile, IReadOnlyList<AITool> tools,
-        Action<string> repoMapWarning, CancellationToken cancellationToken)
+    private async Task<DeferredParts> BuildDeferredPartsAsync(Profile profile, IReadOnlyList<AITool> tools, Action<string> repoMapWarning, CancellationToken cancellationToken)
     {
-        var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot,
-            _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
+        var (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(_repoMapFactory, _projectRoot, _settings.CodeIntel?.RepoMapTokens ?? 4096, repoMapWarning, cancellationToken);
 
         var skillWarnings = new List<string>();
         var skillCatalog = DiscoverSkills(skillWarnings.Add);
@@ -1722,14 +1690,12 @@ public partial class Repl : IAsyncDisposable
         var agentCatalog = DiscoverAgents(agentWarnings.Add);
         var newTools = PromptAssembler.BuildToolsParameter(tools.Select(t => t.Name == "Agent" ? CreateAgentTool(agentCatalog) : t));
         agentCatalog.WarnUnknownReferences(newTools.Select(t => t.Name), skillCatalog.Entries.Select(s => s.Name), agentWarnings.Add);
-        var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text,
-            prompts: _prompts, shellTool: _shellTool);
+        var parts = PromptAssembler.BuildPrefixParts(_projectRoot, profile, _userHomeOverride, snapshot, skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
 
         var prefix = PromptAssembler.BuildStablePrefix(parts);
         var hashes = PrefixHashes.Compute(newTools, parts);
 
-        return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings,
-            newTools, parts, prefix, hashes);
+        return new DeferredParts(snapshot, repoMapFailure, skillCatalog, skillWarnings, agentCatalog, agentWarnings, newTools, parts, prefix, hashes);
     }
 
     /// <summary>

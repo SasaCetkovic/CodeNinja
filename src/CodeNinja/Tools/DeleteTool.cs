@@ -40,16 +40,20 @@ public static class DeleteTool
         var info = new FileInfo(filePath);
         var isLink = info.LinkTarget != null;
 
-        if (!isLink && Directory.Exists(filePath)) return Task.FromResult($"error: {filePath} is a directory; Delete removes files only");
-
-        if (!isLink && !info.Exists) return Task.FromResult($"error: {filePath} does not exist");
-
-        if (isLink && info.Attributes.HasFlag(FileAttributes.Directory))
-
-            // A link to a directory is a directory entry on Windows; Directory.Delete removes only the link.
-            Directory.Delete(filePath);
-        else
-            File.Delete(filePath);
+        switch (isLink)
+        {
+            case false when Directory.Exists(filePath):
+                return Task.FromResult($"error: {filePath} is a directory; Delete removes files only");
+            case false when !info.Exists:
+                return Task.FromResult($"error: {filePath} does not exist");
+            case true when info.Attributes.HasFlag(FileAttributes.Directory):
+                // A link to a directory is a directory entry on Windows; Directory.Delete removes only the link.
+                Directory.Delete(filePath);
+                break;
+            default:
+                File.Delete(filePath);
+                break;
+        }
 
         return Task.FromResult($"Deleted {filePath}");
     }
