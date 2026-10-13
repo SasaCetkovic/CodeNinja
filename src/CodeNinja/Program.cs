@@ -105,7 +105,7 @@ public static class Program
         }
         finally
         {
-            shutdown.Cancel();
+            await shutdown.CancelAsync();
         }
     }
 
