@@ -11,13 +11,9 @@
     <ToolCommandName>codeninja</ToolCommandName>
     <PackageId>codeninja</PackageId>
     <Version>0.1.0</Version>
-    <Description>CodeNinja CLI coding agent for .NET 10</Description>
+    <Description>CodeNinja CLI coding agent</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
-
-  <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-  </ItemGroup>
 
   <ItemGroup>
     <!-- Internal test seams, such as ReplSuggestions.FileListing. -->
@@ -37,10 +33,8 @@
     <EmbeddedResource Include="Prompts\*.md" Exclude="Prompts\claude-variant.md" />
     <!-- A claude.md source file is a CLAUDE.md on a case-insensitive file system, which Claude Code loads as repo instructions. -->
     <EmbeddedResource Include="Prompts\claude-variant.md" LogicalName="CodeNinja.Prompts.claude.md" />
-    <EmbeddedResource Include="CodeIntel/Queries/**/tags.scm"
-                      LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
-    <None Update="CodeIntel/Queries/**/LICENSE;CodeIntel/Queries/**/provenance.json"
-          CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="CodeIntel/Queries/**/tags.scm" LogicalName="$([System.String]::Copy('CodeNinja.%(Identity)').Replace('/', '.').Replace('\', '.'))" />
+    <None Update="CodeIntel/Queries/**/LICENSE;CodeIntel/Queries/**/provenance.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="CodeIntel/NativeLicenses/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
