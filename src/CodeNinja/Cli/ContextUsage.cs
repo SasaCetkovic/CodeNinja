@@ -20,20 +20,20 @@ public sealed record ContextPart(string Label, long Tokens);
 /// </summary>
 public static class ContextUsage
 {
-    private const string SystemPromptLabel = "system prompt";
-    private const string InstructionsLabel = "project instructions";
-    private const string CatalogLabel = "skill catalog";
-    private const string RepoMapLabel = "repo map";
-    private const string BuiltInToolsLabel = "built-in tools";
-    private const string HistoryLabel = "history";
-    private const string TotalLabel = "total";
-    private const string ProviderNote = "(provider-reported prompt tokens of the last request)";
-    private const string EstimateNote = "(estimate: no request has reported prompt tokens yet)";
-    private const string Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
+    private const string _SystemPromptLabel = "system prompt";
+    private const string _InstructionsLabel = "project instructions";
+    private const string _CatalogLabel = "skill catalog";
+    private const string _RepoMapLabel = "repo map";
+    private const string _BuiltInToolsLabel = "built-in tools";
+    private const string _HistoryLabel = "history";
+    private const string _TotalLabel = "total";
+    private const string _ProviderNote = "(provider-reported prompt tokens of the last request)";
+    private const string _EstimateNote = "(estimate: no request has reported prompt tokens yet)";
+    private const string _Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
 
     // The options ChatCompletionsClient serializes the request with, so a tool or an argument object estimates the
     // same compact JSON that is sent.
-    private static readonly JsonSerializerOptions WireJsonOptions = new()
+    private static readonly JsonSerializerOptions _wireJsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
@@ -66,19 +66,19 @@ public static class ContextUsage
 
         var parts = new List<ContextPart>
         {
-            new(SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) +
+            new(_SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) +
                                    TokenEstimator.Estimate(prefix.TypePrompt)),
-            new(InstructionsLabel, TokenEstimator.Estimate(prefix.Instructions)),
-            new(CatalogLabel, TokenEstimator.Estimate(prefix.Catalog)),
-            new(RepoMapLabel, TokenEstimator.Estimate(prefix.RepoMap)),
-            new(BuiltInToolsLabel, toolList.Where(t => !mcpNames.Contains(t.Name)).Sum(EstimateTool))
+            new(_InstructionsLabel, TokenEstimator.Estimate(prefix.Instructions)),
+            new(_CatalogLabel, TokenEstimator.Estimate(prefix.Catalog)),
+            new(_RepoMapLabel, TokenEstimator.Estimate(prefix.RepoMap)),
+            new(_BuiltInToolsLabel, toolList.Where(t => !mcpNames.Contains(t.Name)).Sum(EstimateTool))
         };
 
         foreach (var server in mcpList.GroupBy(d => d.Server, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
             parts.Add(new ContextPart(McpServerLabel(server.Key),
                 server.Sum(d => toolsByName.TryGetValue(d.Name, out var tool) ? EstimateTool(tool) : 0)));
 
-        parts.Add(new ContextPart(HistoryLabel, history.Sum(EstimateMessage)));
+        parts.Add(new ContextPart(_HistoryLabel, history.Sum(EstimateMessage)));
 
         return parts;
     }
@@ -103,7 +103,7 @@ public static class ContextUsage
                 name = function.Name,
                 description = function.Description,
                 parameters = function.JsonSchema
-            }, WireJsonOptions))
+            }, _wireJsonOptions))
             : 0;
     }
 
@@ -152,7 +152,7 @@ public static class ContextUsage
     {
         try
         {
-            return JsonSerializer.Serialize(value, WireJsonOptions);
+            return JsonSerializer.Serialize(value, _wireJsonOptions);
         }
         catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
         {
@@ -182,8 +182,8 @@ public static class ContextUsage
         };
 
         var rows = parts.Select(p => (p.Label, Count: "~" + Count(p.Tokens), Share: Share(p.Tokens, window), Note: ""))
-            .Append((Label: TotalLabel, Count: (fill.Estimated ? "~" : "") + Count(fill.Tokens), Share: Share(fill.Tokens, window),
-                Note: fill.Estimated ? EstimateNote : ProviderNote))
+            .Append((Label: _TotalLabel, Count: (fill.Estimated ? "~" : "") + Count(fill.Tokens), Share: Share(fill.Tokens, window),
+                Note: fill.Estimated ? _EstimateNote : _ProviderNote))
             .ToList();
 
         var labelWidth = rows.Max(r => DisplayWidth.Of(r.Label));
@@ -197,7 +197,7 @@ public static class ContextUsage
             lines.Add(line);
         }
 
-        lines.Add(Footer);
+        lines.Add(_Footer);
 
         return lines;
     }

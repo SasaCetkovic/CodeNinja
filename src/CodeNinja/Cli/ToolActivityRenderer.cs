@@ -25,19 +25,19 @@ namespace CodeNinja.Cli;
 ///     is written again before its outcome or diff, so each sits under its own call. Call and outcome lines pass through
 ///     <see cref="DisplayText.Safe" /> and are cut to <see cref="ITerminal.Width" /> columns (<see cref="DisplayWidth" />: a
 ///     wide character counts two, a combining mark none); diff lines are not cut. A change over the
-///     <see cref="UnifiedDiff" /> budget (<see cref="UnifiedDiff.MaxInputLines" />, <see cref="UnifiedDiff.MaxInputChars" />)
+///     <see cref="UnifiedDiff" /> budget (<see cref="UnifiedDiff._MaxInputLines" />, <see cref="UnifiedDiff._MaxInputChars" />)
 ///     prints no diff and no note, the same as a change that could not be read, so a started call without an outcome line
 ///     writes nothing more.
 /// </remarks>
 public sealed class ToolActivityRenderer
 {
     /// <summary>The most diff lines shown for one call; the rest are counted in a <c>… N more lines</c> line.</summary>
-    private const int MaxDiffLines = 16;
+    private const int _MaxDiffLines = 16;
 
-    private const string Indent = "  ";
+    private const string _Indent = "  ";
 
     // AIJsonUtilities.DefaultOptions indents; an argument shown on one line needs compact JSON.
-    private static readonly JsonSerializerOptions CompactJson = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
+    private static readonly JsonSerializerOptions _compactJson = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
     private readonly Lock _lock = new();
     private readonly string _projectRoot;
 
@@ -80,7 +80,7 @@ public sealed class ToolActivityRenderer
         ArgumentNullException.ThrowIfNull(call);
         var width = _terminal.Width;
         var body = new StringBuilder();
-        if (OutcomeText(call) is { } outcome) body.Append(Fit(Indent + outcome, width)).Append('\n');
+        if (OutcomeText(call) is { } outcome) body.Append(Fit(_Indent + outcome, width)).Append('\n');
         if (call.Change is { } change) AppendDiff(body, UnifiedDiff.Lines(change.Before, change.After));
 
         if (call.Started && body.Length == 0) return;
@@ -225,7 +225,7 @@ public sealed class ToolActivityRenderer
                 default:
                     try
                     {
-                        return JsonSerializer.Serialize(value, CompactJson);
+                        return JsonSerializer.Serialize(value, _compactJson);
                     }
                     catch
                     {
@@ -250,12 +250,12 @@ public sealed class ToolActivityRenderer
 
     private static void AppendDiff(StringBuilder body, IReadOnlyList<string> lines)
     {
-        var shown = Math.Min(lines.Count, MaxDiffLines);
-        for (var i = 0; i < shown; i++) body.Append(Indent).Append(lines[i]).Append('\n');
+        var shown = Math.Min(lines.Count, _MaxDiffLines);
+        for (var i = 0; i < shown; i++) body.Append(_Indent).Append(lines[i]).Append('\n');
 
         var more = lines.Count - shown;
         if (more > 0)
-            body.Append(Indent).Append("… ").Append(more.ToString(CultureInfo.InvariantCulture))
+            body.Append(_Indent).Append("… ").Append(more.ToString(CultureInfo.InvariantCulture))
                 .Append(more == 1 ? " more line" : " more lines").Append('\n');
     }
 
@@ -294,7 +294,7 @@ public static class ErrorLineRewritable
     /// <summary><c>ESC[1A</c> <c>\r</c> <c>ESC[2K</c>: up one line, to its start, and clear it.</summary>
     public const string Replace = "\u001b[1A\r\u001b[2K";
 
-    private static readonly Lazy<bool> Rewritable = new(() =>
+    private static readonly Lazy<bool> _rewritable = new(() =>
     {
         try
         {
@@ -307,7 +307,7 @@ public static class ErrorLineRewritable
     });
 
     /// <summary>The process's stderr, evaluated once.</summary>
-    public static bool Value => Rewritable.Value;
+    public static bool Value => _rewritable.Value;
 
     /// <summary>
     ///     False when stderr is redirected, or when <paramref name="term" /> is unset, empty or <c>dumb</c> (an unknown

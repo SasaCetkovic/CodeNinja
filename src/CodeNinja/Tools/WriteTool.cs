@@ -10,12 +10,12 @@ public static class WriteTool
 {
     public const string Name = "Write";
 
-    private const string Description =
+    private const string _Description =
         "Writes a file to the local filesystem. This tool will overwrite the existing file if there is one at the provided path. " +
         "The file_path parameter must be an absolute path, not a relative path. Missing parent directories are created. " +
         "Prefer the Edit tool for changing existing files; use Write for new files or complete rewrites.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -27,11 +27,11 @@ public static class WriteTool
                                   }
                                   """;
 
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly UTF8Encoding _utf8NoBom = new(false);
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, _Description, _Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
     /// <summary>
@@ -54,7 +54,7 @@ public static class WriteTool
         // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
         // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and
         // a Ctrl+C still release the call while a slow write finishes.
-        await Task.Run(() => File.WriteAllText(filePath, content, Utf8NoBom), cancellationToken);
+        await Task.Run(() => File.WriteAllText(filePath, content, _utf8NoBom), cancellationToken);
 
         return existed
             ? $"The file {filePath} has been updated successfully."

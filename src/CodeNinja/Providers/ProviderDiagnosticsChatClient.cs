@@ -29,7 +29,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 {
     public const string Ok = "ok";
     public const string Error = "error";
-    private const int MaxErrorChars = 500;
+    private const int _MaxErrorChars = 500;
 
     private readonly Action<ProviderCallRecord>? _onCall;
 
@@ -119,7 +119,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
     private void ReportError(string? model, string? finishReason, UsageDetails? usage, Exception ex)
     {
         var message = ex.Message;
-        if (message.Length > MaxErrorChars) message = message[..MaxErrorChars];
+        if (message.Length > _MaxErrorChars) message = message[.._MaxErrorChars];
 
         Report(new ProviderCallRecord(
             model,

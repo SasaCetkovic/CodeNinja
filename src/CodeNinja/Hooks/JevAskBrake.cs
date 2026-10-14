@@ -20,16 +20,16 @@ public sealed record AskBrakeInput(string? ToolName, string? HookReason, object?
 /// </summary>
 public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
 {
-    private const string RiskyQuestionId = "risky";
-    private const int MaxHookReasonBytes = 2_000;
-    private const int MaxInputStringBytes = 4_000;
+    private const string _RiskyQuestionId = "risky";
+    private const int _MaxHookReasonBytes = 2_000;
+    private const int _MaxInputStringBytes = 4_000;
     public const string Ellipsis = "…";
-    private const string InputOmitted = "[input omitted: too large]";
+    private const string _InputOmitted = "[input omitted: too large]";
 
     /// <summary>Replaces every top-level input value except <c>file_path</c> when <c>file_path</c> is a sensitive file.</summary>
-    private const string SensitiveFileWithheld = "[withheld: sensitive file]";
+    private const string _SensitiveFileWithheld = "[withheld: sensitive file]";
 
-    private const string FilePathKey = "file_path";
+    private const string _FilePathKey = "file_path";
 
     public const string Instructions =
         "The state holds a tool call a coding agent wants to make (\"tool\" and \"input\") and the reason a safety hook " +
@@ -42,9 +42,9 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
 
     public const string FalseCriteria = "The action is routine and easy to undo, and nothing in it suggests lasting harm.";
 
-    private const string DenyPrefix = "Jev judged this action risky: ";
+    private const string _DenyPrefix = "Jev judged this action risky: ";
 
-    private static readonly NoulQuestion RiskyQuestion = new(RiskyQuestionId, Instructions, TrueCriteria, FalseCriteria);
+    private static readonly NoulQuestion _riskyQuestion = new(_RiskyQuestionId, Instructions, TrueCriteria, FalseCriteria);
 
     private readonly SensitiveFiles _sensitiveFiles;
 
@@ -64,25 +64,25 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     public static string DenyReason(string? hookReason)
     {
         return string.IsNullOrWhiteSpace(hookReason)
-            ? DenyPrefix + TrueCriteria
-            : DenyPrefix + TrueCriteria + " Hook reason: " + hookReason.Trim();
+            ? _DenyPrefix + TrueCriteria
+            : _DenyPrefix + TrueCriteria + " Hook reason: " + hookReason.Trim();
     }
 
     public override JevRequest BuildRequest(AskBrakeInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var questionBytes = JevLimits.QuestionBytes(RiskyQuestion);
-        var hookReason = input.HookReason == null ? null : Cut(input.HookReason, MaxHookReasonBytes);
+        var questionBytes = JevLimits.QuestionBytes(_riskyQuestion);
+        var hookReason = input.HookReason == null ? null : Cut(input.HookReason, _MaxHookReasonBytes);
         var toolInput = WithSensitiveValuesWithheld(ToNode(input.ToolInput));
 
         // Halve the string cap (down to 0) until state plus the question fits; then replace the input with a marker so
         // the state stays whole JSON. JevLimits.Enforce remains the last resort.
-        var state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, MaxInputStringBytes));
-        for (var cap = MaxInputStringBytes / 2; cap >= 0 && !Fits(state, questionBytes); cap = cap == 0 ? -1 : cap / 2) state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, cap));
+        var state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, _MaxInputStringBytes));
+        for (var cap = _MaxInputStringBytes / 2; cap >= 0 && !Fits(state, questionBytes); cap = cap == 0 ? -1 : cap / 2) state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, cap));
 
-        if (!Fits(state, questionBytes)) state = BuildState(input.ToolName, hookReason, JsonValue.Create(InputOmitted));
+        if (!Fits(state, questionBytes)) state = BuildState(input.ToolName, hookReason, JsonValue.Create(_InputOmitted));
 
-        return new JevRequest(state, [RiskyQuestion]);
+        return new JevRequest(state, [_riskyQuestion]);
     }
 
     public override bool Fallback(AskBrakeInput input)
@@ -95,7 +95,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Answers == null
-            || !result.Answers.TryGetValue(RiskyQuestionId, out var risky) || risky == null
+            || !result.Answers.TryGetValue(_RiskyQuestionId, out var risky) || risky == null
             || risky.Noul is not { } p || double.IsNaN(p))
             return null;
 
@@ -105,20 +105,20 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     /// <summary>
     ///     The state filter for withheld content (Story 9.2): when <paramref name="node" /> is an object whose top-level
     ///     <c>file_path</c> is a string naming a sensitive file, a copy with every other top-level value replaced by
-    ///     <see cref="SensitiveFileWithheld" />; property names, their order and <c>file_path</c> are kept. Anything else is
+    ///     <see cref="_SensitiveFileWithheld" />; property names, their order and <c>file_path</c> are kept. Anything else is
     ///     returned unchanged.
     /// </summary>
     private JsonNode? WithSensitiveValuesWithheld(JsonNode? node)
     {
         if (node is not JsonObject obj
-            || !obj.TryGetPropertyValue(FilePathKey, out var filePath)
+            || !obj.TryGetPropertyValue(_FilePathKey, out var filePath)
             || filePath is not JsonValue value
             || value.GetValueKind() != JsonValueKind.String
             || !_sensitiveFiles.IsSensitive(value.GetValue<string>()))
             return node;
 
         var withheld = new JsonObject();
-        foreach (var (key, item) in obj) withheld[key] = key == FilePathKey ? item?.DeepClone() : JsonValue.Create(SensitiveFileWithheld);
+        foreach (var (key, item) in obj) withheld[key] = key == _FilePathKey ? item?.DeepClone() : JsonValue.Create(_SensitiveFileWithheld);
 
         return withheld;
     }

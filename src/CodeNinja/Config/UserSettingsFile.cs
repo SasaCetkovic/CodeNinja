@@ -17,7 +17,7 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class UserSettingsFile
 {
-    private static readonly JsonSerializerOptions WriteOptions = new()
+    private static readonly JsonSerializerOptions _writeOptions = new()
     {
         TypeInfoResolver = SettingsJsonContext.Resolver,
         WriteIndented = true,
@@ -87,7 +87,7 @@ public static class UserSettingsFile
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands)
         };
 
-        return JsonSerializer.Serialize(settings, WriteOptions) + "\n";
+        return JsonSerializer.Serialize(settings, _writeOptions) + "\n";
     }
 
     /// <summary>

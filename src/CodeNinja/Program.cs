@@ -107,8 +107,7 @@ public static class Program
         OperationCanceledException or SessionInterruptedException => (1, null),
         SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException => (2, ex.Message),
         { InnerException: OperationCanceledException } => (1, null),
-        { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } =>
-            (2, ex.InnerException.Message),
+        { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } => (2, ex.InnerException.Message),
         _ => null
     };
 

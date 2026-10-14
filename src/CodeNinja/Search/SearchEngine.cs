@@ -10,9 +10,9 @@ namespace CodeNinja.Search;
 /// </summary>
 public sealed class SearchEngine
 {
-    private const int MaxShortlistEntries = 255;
-    private const int FilesPerBatch = 256;
-    private const int MaxCommandLineCharacters = 30_000;
+    private const int _MaxShortlistEntries = 255;
+    private const int _FilesPerBatch = 256;
+    private const int _MaxCommandLineCharacters = 30_000;
 
     private readonly string _projectRoot;
     private readonly ISearchRanker _ranker;
@@ -88,7 +88,7 @@ public sealed class SearchEngine
             else kept.AddRange(byLine.Values);
 
         var candidates = FallbackSearchRanker.GrepOrder(kept)
-            .Take(MaxShortlistEntries)
+            .Take(_MaxShortlistEntries)
             .ToList();
 
         var ranking = await _ranker.RankAsync(query, candidates, cancellationToken);
@@ -157,10 +157,10 @@ public sealed class SearchEngine
         {
             var fileLength = QuotedLength(file);
 
-            if (fixedLength + fileLength > MaxCommandLineCharacters)
+            if (fixedLength + fileLength > _MaxCommandLineCharacters)
                 throw new SearchException("search arguments are too long");
 
-            if (batch.Count == FilesPerBatch || length + fileLength > MaxCommandLineCharacters)
+            if (batch.Count == _FilesPerBatch || length + fileLength > _MaxCommandLineCharacters)
             {
                 yield return batch;
                 batch = [];

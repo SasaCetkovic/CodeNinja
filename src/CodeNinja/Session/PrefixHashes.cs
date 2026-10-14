@@ -10,7 +10,7 @@ namespace CodeNinja.Session;
 ///     Hashes of the stable-prefix parts recorded in the session file (AD-14). Each hash is the lowercase hex
 ///     SHA-256 of the part's UTF-8 text; absent parts (type prompt, skill catalog, optional repo map) hash the empty text.
 ///     <see cref="ProjectRoot" /> hashes the project-root line (DW-112); a session file written before that part existed
-///     has no <c>projectRoot</c> key, which reads as <see cref="EmptyHash" />.
+///     has no <c>projectRoot</c> key, which reads as <see cref="_emptyHash" />.
 /// </summary>
 public sealed record PrefixHashes(
     string Tools,
@@ -21,7 +21,7 @@ public sealed record PrefixHashes(
     string Catalog,
     string RepoMap)
 {
-    private static readonly string EmptyHash = Hash(string.Empty);
+    private static readonly string _emptyHash = Hash(string.Empty);
 
     /// <summary>
     ///     Hashes every part of <paramref name="parts" />, so no part is dropped.
@@ -82,7 +82,7 @@ public sealed record PrefixHashes(
 
     /// <summary>
     ///     Reads a recorded <c>prefix</c> object. Every part is required except <c>projectRoot</c>, which session files
-    ///     written before DW-112 lack: a missing one reads as <see cref="EmptyHash" />, so it reports as changed on resume.
+    ///     written before DW-112 lack: a missing one reads as <see cref="_emptyHash" />, so it reports as changed on resume.
     ///     A present part that is not a string throws <see cref="FormatException" />.
     /// </summary>
     public static PrefixHashes FromJson(JsonElement element)
@@ -96,7 +96,7 @@ public sealed record PrefixHashes(
 
         string GetOptional(string name)
         {
-            return !element.TryGetProperty(name, out var value) ? EmptyHash
+            return !element.TryGetProperty(name, out var value) ? _emptyHash
                 : value.ValueKind == JsonValueKind.String ? value.GetString()!
                 : throw new FormatException($"prefix '{name}' is not a string");
         }

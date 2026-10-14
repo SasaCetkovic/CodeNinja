@@ -39,10 +39,10 @@ public sealed record ContextFill(long Tokens, bool Estimated, int? Window)
 public static class ContextMeter
 {
     /// <summary>The settings key the context warning names by default.</summary>
-    private const string WarnPercentKey = "context.warnPercent";
+    private const string _WarnPercentKey = "context.warnPercent";
 
     /// <summary>What the warning line ends with: the offer to hand off (FR28).</summary>
-    private const string HandoffOfferSuffix = "; type /handoff to continue in a fresh session";
+    private const string _HandoffOfferSuffix = "; type /handoff to continue in a fresh session";
 
     /// <summary>
     ///     A compact token count: below 1000, the plain number; then <c>k</c>, then <c>M</c>. Below 10 of a unit it has one
@@ -93,12 +93,12 @@ public static class ContextMeter
 
     /// <summary>
     ///     The warning line: <c>warning: the context is &lt;percent&gt;% full (&lt;settingKey&gt; is &lt;threshold&gt;)</c>
-    ///     followed by <see cref="HandoffOfferSuffix" />.
+    ///     followed by <see cref="_HandoffOfferSuffix" />.
     /// </summary>
-    public static string WarningLine(long percent, int threshold, string settingKey = WarnPercentKey)
+    public static string WarningLine(long percent, int threshold, string settingKey = _WarnPercentKey)
     {
         return string.Create(CultureInfo.InvariantCulture,
-            $"warning: the context is {percent}% full ({settingKey} is {threshold}){HandoffOfferSuffix}");
+            $"warning: the context is {percent}% full ({settingKey} is {threshold}){_HandoffOfferSuffix}");
     }
 }
 

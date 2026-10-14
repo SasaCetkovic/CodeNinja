@@ -150,11 +150,11 @@ public class Session
 /// </summary>
 internal sealed class AppendOnlyList<T>
 {
-    private static readonly ReadOnlyCollection<T> Empty = new([]);
+    private static readonly ReadOnlyCollection<T> _empty = new([]);
 
     private T[] _items = [];
     private int _count;
-    private ReadOnlyCollection<T> _snapshot = Empty;
+    private ReadOnlyCollection<T> _snapshot = _empty;
 
     public IReadOnlyList<T> Snapshot => Volatile.Read(ref _snapshot);
 

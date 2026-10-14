@@ -19,8 +19,8 @@ namespace CodeNinja.Session;
 /// </remarks>
 public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly ConcurrentDictionary<string, Lock> FileLocks = new(ProjectPaths.Comparer);
+    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly ConcurrentDictionary<string, Lock> _fileLocks = new(ProjectPaths.Comparer);
 
     private readonly Lock _lock;
     private readonly string _sessionFolder;
@@ -35,7 +35,7 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
         _sessionFolder = sessionFolder;
         _sessionId = sessionId;
         FilePath = Path.Combine(_sessionFolder, _sessionId + ".log.jsonl");
-        _lock = FileLocks.GetOrAdd(Path.GetFullPath(FilePath), static _ => new Lock());
+        _lock = _fileLocks.GetOrAdd(Path.GetFullPath(FilePath), static _ => new Lock());
     }
 
     public string FilePath { get; }
@@ -113,7 +113,7 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
             writer.WriteString("session", _sessionId);
             writer.WriteString("kind", kind);
 
-            using var extra = JsonSerializer.SerializeToDocument(fields, fields?.GetType() ?? typeof(object), JsonOptions);
+            using var extra = JsonSerializer.SerializeToDocument(fields, fields?.GetType() ?? typeof(object), _jsonOptions);
             if (extra.RootElement.ValueKind == JsonValueKind.Object)
                 foreach (var property in extra.RootElement.EnumerateObject())
                     if (!property.NameEquals("ts") && !property.NameEquals("session") && !property.NameEquals("kind"))

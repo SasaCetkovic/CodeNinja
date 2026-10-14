@@ -9,7 +9,7 @@ namespace CodeNinja.Providers;
 public static class ContextOverflow
 {
     /// <summary>The phrases, matched ignoring case, that mark a too-long rejection.</summary>
-    private static readonly IReadOnlyList<string> Phrases =
+    private static readonly IReadOnlyList<string> _phrases =
     [
         "context_length_exceeded",
         "context length",
@@ -22,7 +22,7 @@ public static class ContextOverflow
 
     /// <summary>
     ///     Whether <paramref name="error" /> or one of its inner exceptions is an <see cref="HttpRequestException" /> or a
-    ///     <see cref="TurnFailureException" /> whose message contains one of <see cref="Phrases" />, ignoring case. An
+    ///     <see cref="TurnFailureException" /> whose message contains one of <see cref="_phrases" />, ignoring case. An
     ///     <see cref="HttpRequestException" /> with a transient status (<see cref="ProtocolClientSupport.IsTransientStatusCode" />)
     ///     never counts: a rate limit such as "too many tokens per minute" is not a context too long.
     /// </summary>
@@ -33,7 +33,7 @@ public static class ContextOverflow
             if (current is HttpRequestException { StatusCode: { } status } && ProtocolClientSupport.IsTransientStatusCode(status)) continue;
 
             if (current is HttpRequestException or TurnFailureException &&
-                Phrases.Any(phrase => current.Message.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+                _phrases.Any(phrase => current.Message.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
                 return true;
         }
 

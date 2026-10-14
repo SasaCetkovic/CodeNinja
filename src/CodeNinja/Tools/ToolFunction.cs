@@ -12,7 +12,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 public sealed class ToolFunction : AIFunction
 {
-    private const string AccessKey = "cn.access";
+    private const string _AccessKey = "cn.access";
     public const string PathArgsKey = "cn.pathArgs";
 
     private readonly Func<AIFunctionArguments, CancellationToken, Task<string>> _handler;
@@ -38,7 +38,7 @@ public sealed class ToolFunction : AIFunction
         ManagesOwnTimeout = managesOwnTimeout;
         PreserveSuccessfulResult = preserveSuccessfulResult;
         InvocationCompleted = invocationCompleted;
-        var properties = new Dictionary<string, object?> { [AccessKey] = access };
+        var properties = new Dictionary<string, object?> { [_AccessKey] = access };
         if (pathArgs is { Count: > 0 }) properties[PathArgsKey] = pathArgs.ToArray();
         AdditionalProperties = properties;
     }
@@ -70,7 +70,7 @@ public sealed class ToolFunction : AIFunction
     {
         ArgumentNullException.ThrowIfNull(function);
 
-        return function.AdditionalProperties.TryGetValue(AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
+        return function.AdditionalProperties.TryGetValue(_AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
             ? access
             : "exec";
     }
@@ -116,7 +116,7 @@ public sealed class ToolFunction : AIFunction
 public static class ToolArgs
 {
     /// <summary>The result of a file tool whose <c>file_path</c> is not absolute.</summary>
-    private const string NotAbsoluteFilePath = "error: file_path must be an absolute path";
+    private const string _NotAbsoluteFilePath = "error: file_path must be an absolute path";
 
     /// <summary>
     ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>) share: the
@@ -126,7 +126,7 @@ public static class ToolArgs
     public static string AbsoluteFilePath(AIFunctionArguments args, out string? error)
     {
         var filePath = GetString(args, "file_path") ?? string.Empty;
-        error = Path.IsPathFullyQualified(filePath) ? null : NotAbsoluteFilePath;
+        error = Path.IsPathFullyQualified(filePath) ? null : _NotAbsoluteFilePath;
 
         return filePath;
     }

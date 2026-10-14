@@ -36,20 +36,20 @@ public static partial class Handoff
     /// <summary>The folder handoff files are written to, relative to the project root.</summary>
     public const string Folder = ".agents/handoffs";
 
-    /// <summary>Lines of the latest test output the file keeps, at most <see cref="TailChars" /> characters.</summary>
-    private const int TailLines = 40;
+    /// <summary>Lines of the latest test output the file keeps, at most <see cref="_TailChars" /> characters.</summary>
+    private const int _TailLines = 40;
 
-    private const int TailChars = 4000;
+    private const int _TailChars = 4000;
 
     /// <summary>The longest slug in a file name.</summary>
-    private const int MaxSlugLength = 40;
+    private const int _MaxSlugLength = 40;
 
-    private const string OriginalTaskHeading = "## Original task";
-    private const string FilesChangedHeading = "## Files changed";
-    private const string CommandsRunHeading = "## Commands run";
-    private const string LatestTestHeading = "## Latest test output";
-    private const string ActivePlanHeading = "## Active plan";
-    private const string NotesHeading = "## Notes";
+    private const string _OriginalTaskHeading = "## Original task";
+    private const string _FilesChangedHeading = "## Files changed";
+    private const string _CommandsRunHeading = "## Commands run";
+    private const string _LatestTestHeading = "## Latest test output";
+    private const string _ActivePlanHeading = "## Active plan";
+    private const string _NotesHeading = "## Notes";
 
     /// <summary>The user prompt of the notes request: the model's part of the file.</summary>
     public const string NotesPrompt =
@@ -72,9 +72,9 @@ public static partial class Handoff
     /// </summary>
     public const string NotesTooFull = "the context is too full for the model to write them";
 
-    private const string ContextOpen = "<cn-context";
-    private const string ContextClose = "</cn-context>";
-    private const string HandoffBlockOpen = "<cn-context kind=\"handoff\">";
+    private const string _ContextOpen = "<cn-context";
+    private const string _ContextClose = "</cn-context>";
+    private const string _HandoffBlockOpen = "<cn-context kind=\"handoff\">";
 
     [GeneratedRegex(@"^exit code: (-?\d+)\r?$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
     private static partial Regex ExitCodeLine();
@@ -151,15 +151,15 @@ public static partial class Handoff
         ArgumentNullException.ThrowIfNull(userText);
         var rest = userText;
         string? chained = null;
-        while (rest.StartsWith(ContextOpen, StringComparison.Ordinal))
+        while (rest.StartsWith(_ContextOpen, StringComparison.Ordinal))
         {
-            var close = rest.IndexOf(ContextClose, StringComparison.Ordinal);
+            var close = rest.IndexOf(_ContextClose, StringComparison.Ordinal);
 
             if (close < 0) break;
 
             var block = rest[..close];
-            if (chained == null && block.StartsWith(HandoffBlockOpen, StringComparison.Ordinal)) chained = OriginalTaskSection(block[HandoffBlockOpen.Length..]);
-            rest = rest[(close + ContextClose.Length)..];
+            if (chained == null && block.StartsWith(_HandoffBlockOpen, StringComparison.Ordinal)) chained = OriginalTaskSection(block[_HandoffBlockOpen.Length..]);
+            rest = rest[(close + _ContextClose.Length)..];
             if (rest.StartsWith('\n')) rest = rest[1..];
         }
 
@@ -175,11 +175,11 @@ public static partial class Handoff
     private static string? OriginalTaskSection(string text)
     {
         var lines = text.Replace("\r\n", "\n").Split('\n');
-        var start = Array.FindIndex(lines, line => line.TrimEnd() == OriginalTaskHeading);
+        var start = Array.FindIndex(lines, line => line.TrimEnd() == _OriginalTaskHeading);
 
         if (start < 0) return null;
 
-        var end = Array.FindIndex(lines, start + 1, line => line.TrimEnd() == FilesChangedHeading);
+        var end = Array.FindIndex(lines, start + 1, line => line.TrimEnd() == _FilesChangedHeading);
 
         return string.Join('\n', lines[(start + 1)..(end < 0 ? lines.Length : end)]).Trim();
     }
@@ -250,15 +250,15 @@ public static partial class Handoff
             : new HandoffCommand(command, text[..newline].TrimEnd('\r'), text[(newline + 1)..]);
     }
 
-    /// <summary>The last <see cref="TailLines" /> lines of <paramref name="output" />, at most <see cref="TailChars" /> characters.</summary>
+    /// <summary>The last <see cref="_TailLines" /> lines of <paramref name="output" />, at most <see cref="_TailChars" /> characters.</summary>
     private static string Tail(string output)
     {
         ArgumentNullException.ThrowIfNull(output);
         var lines = output.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
-        var tail = string.Join('\n', lines.Skip(Math.Max(0, lines.Length - TailLines)));
-        if (tail.Length > TailChars)
+        var tail = string.Join('\n', lines.Skip(Math.Max(0, lines.Length - _TailLines)));
+        if (tail.Length > _TailChars)
         {
-            tail = tail[^TailChars..];
+            tail = tail[^_TailChars..];
             if (char.IsLowSurrogate(tail[0])) tail = tail[1..];
         }
 
@@ -297,7 +297,7 @@ public static partial class Handoff
 
     /// <summary>
     ///     The slug of a file name: the lowercase ASCII letter and digit runs of <paramref name="task" /> joined by
-    ///     <c>-</c>, whole words while they fit in <see cref="MaxSlugLength" /> characters (a longer first word is cut), and
+    ///     <c>-</c>, whole words while they fit in <see cref="_MaxSlugLength" /> characters (a longer first word is cut), and
     ///     <c>handoff</c> when there are none.
     /// </summary>
     public static string Slug(string task)
@@ -308,8 +308,8 @@ public static partial class Handoff
 
         foreach (var word in words)
             if (slug.Length == 0)
-                slug.Append(word.Length > MaxSlugLength ? word[..MaxSlugLength] : word);
-            else if (slug.Length + 1 + word.Length <= MaxSlugLength)
+                slug.Append(word.Length > _MaxSlugLength ? word[.._MaxSlugLength] : word);
+            else if (slug.Length + 1 + word.Length <= _MaxSlugLength)
                 slug.Append('-').Append(word);
             else
                 break;
@@ -402,9 +402,9 @@ public static partial class Handoff
             .Append(reviewed ? "reviewed: true\n" : "reviewed: false\n")
             .Append("---\n\n");
 
-        Section(text, OriginalTaskHeading, facts.OriginalTask.Length > 0 ? facts.OriginalTask : "None.");
-        Section(text, FilesChangedHeading, filesChanged);
-        Section(text, CommandsRunHeading, facts.Commands.Count == 0
+        Section(text, _OriginalTaskHeading, facts.OriginalTask.Length > 0 ? facts.OriginalTask : "None.");
+        Section(text, _FilesChangedHeading, filesChanged);
+        Section(text, _CommandsRunHeading, facts.Commands.Count == 0
             ? "None."
             : string.Join('\n', facts.Commands.Select(c => $"- {CodeSpan(c.Command)} ({OneLine(c.Outcome)})")));
 
@@ -412,16 +412,16 @@ public static partial class Handoff
         {
             var tail = Tail(test.Output);
             var fence = Fence(tail);
-            Section(text, LatestTestHeading, $"{CodeSpan(test.Command)} ({OneLine(test.Outcome)})\n\n" +
+            Section(text, _LatestTestHeading, $"{CodeSpan(test.Command)} ({OneLine(test.Outcome)})\n\n" +
                                              (tail.Length == 0 ? "No output." : $"{fence}text\n{tail}\n{fence}"));
         }
         else
         {
-            Section(text, LatestTestHeading, "No test command was run.");
+            Section(text, _LatestTestHeading, "No test command was run.");
         }
 
-        Section(text, ActivePlanHeading, facts.ActivePlan ?? "None.");
-        text.Append(NotesHeading).Append("\n\n")
+        Section(text, _ActivePlanHeading, facts.ActivePlan ?? "None.");
+        text.Append(_NotesHeading).Append("\n\n")
             .Append(notes?.Trim() is { Length: > 0 } written ? written : $"The model's notes are missing: {OneLine(notesMissingReason ?? "the model wrote nothing")}")
             .Append('\n');
 
@@ -566,6 +566,6 @@ public static partial class Handoff
             fileText = fileText[..^2];
         else if (fileText.EndsWith('\n')) fileText = fileText[..^1];
 
-        return HandoffBlockOpen + "\n" + HookModels.EscapeContextTags(fileText) + "\n" + ContextClose;
+        return _HandoffBlockOpen + "\n" + HookModels.EscapeContextTags(fileText) + "\n" + _ContextClose;
     }
 }

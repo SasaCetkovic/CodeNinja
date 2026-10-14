@@ -11,20 +11,20 @@ public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 /// </summary>
 public partial class EnvironmentChecker
 {
-    private readonly Func<bool> _isMacOS;
+    private readonly Func<bool> _isMacOs;
     private readonly Func<bool> _isWindows;
     private readonly IProcessRunner _processRunner;
 
     /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
-    /// <param name="isMacOS">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
+    /// <param name="isMacOs">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
     public EnvironmentChecker(
         IProcessRunner? processRunner = null,
         Func<bool>? isWindows = null,
-        Func<bool>? isMacOS = null)
+        Func<bool>? isMacOs = null)
     {
         _processRunner = processRunner ?? new DefaultProcessRunner();
         _isWindows = isWindows ?? OperatingSystem.IsWindows;
-        _isMacOS = isMacOS ?? OperatingSystem.IsMacOS;
+        _isMacOs = isMacOs ?? OperatingSystem.IsMacOS;
     }
 
     /// <summary>Checks git, then bash, then rg; the first that fails is the result.</summary>
@@ -113,7 +113,7 @@ public partial class EnvironmentChecker
                 _ => $"Install hint: winget install {tool}"
             };
 
-        if (_isMacOS())
+        if (_isMacOs())
             return tool switch
             {
                 "rg" => "Install hint: brew install ripgrep",
@@ -140,7 +140,7 @@ public partial class EnvironmentChecker
                 _ => $"Install hint: winget upgrade {tool}"
             };
 
-        if (_isMacOS())
+        if (_isMacOs())
             return tool switch
             {
                 "rg" => "Install hint: brew upgrade ripgrep",

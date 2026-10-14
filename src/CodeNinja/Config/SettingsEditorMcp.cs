@@ -26,7 +26,7 @@ public sealed record McpServerChange(string Name, string Path, string? Overridde
 public sealed partial class SettingsEditor
 {
     /// <summary>The source label of a server that the project's <c>.mcp.json</c> defines.</summary>
-    private const string ProjectMcpSource = ".mcp.json";
+    private const string _ProjectMcpSource = ".mcp.json";
 
     private string ProjectMcpPath => Path.Combine(_projectRoot, ".mcp.json");
 
@@ -43,7 +43,7 @@ public sealed partial class SettingsEditor
         var entries = new List<McpServerEntry>();
         foreach (var (name, definition) in mcp?.Servers ?? Enumerable.Empty<KeyValuePair<string, McpServerSettings>>())
         {
-            var source = native.Contains(name) ? ProjectMcpSource
+            var source = native.Contains(name) ? _ProjectMcpSource
                 : layers.LastOrDefault(layer => Defines(layer.Settings.Mcp, name)) is { } layer ? LayerLabel(layer.Kind)
                 : "default";
 

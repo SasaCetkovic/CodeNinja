@@ -13,7 +13,7 @@ namespace CodeNinja.CodeIntel;
 public sealed class CodeParser
 {
     // Keyed by registration, so a test's throwaway definitions take their pool with them.
-    private static readonly ConditionalWeakTable<LanguageDefinition, NativePool> Pools = new();
+    private static readonly ConditionalWeakTable<LanguageDefinition, NativePool> _pools = new();
 
     /// <summary>Parse syntax independently of embedded tags queries and query capture limits.</summary>
     public IReadOnlyList<SyntaxDiagnostic> ParseSyntax(LanguageDefinition language, string source)
@@ -122,7 +122,7 @@ public sealed class CodeParser
     /// <summary>A pooled grammar with its parser, or a new one (which can fail: the grammar loading stage).</summary>
     private static NativeGrammar Rent(LanguageDefinition language)
     {
-        return Pools.GetValue(language, static _ => new NativePool()).TryTake(out var native)
+        return _pools.GetValue(language, static _ => new NativePool()).TryTake(out var native)
             ? native
             : new NativeGrammar(language.GrammarName);
     }
@@ -135,7 +135,7 @@ public sealed class CodeParser
     {
         if (native is null) return;
 
-        if (succeeded) Pools.GetValue(language, static _ => new NativePool()).Add(native);
+        if (succeeded) _pools.GetValue(language, static _ => new NativePool()).Add(native);
         else native.Dispose();
     }
 

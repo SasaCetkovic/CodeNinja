@@ -16,7 +16,7 @@ namespace CodeNinja.Tools;
 public sealed class ModeGate
 {
     public static readonly IReadOnlyList<string> PlanScope = [".agents/plans/**"];
-    private static readonly IReadOnlyList<string> DefaultEditScope = ["**"];
+    private static readonly IReadOnlyList<string> _defaultEditScope = ["**"];
     private readonly HashSet<string>? _allowedTools;
     private readonly IReadOnlyList<Regex> _editScope;
     private readonly IReadOnlyList<IReadOnlyList<Regex>> _inheritedScopes;
@@ -33,7 +33,7 @@ public sealed class ModeGate
         ReadOnlyPrefixes = (readOnlyPrefixes ?? BashToolSettings.DefaultReadOnlyPrefixes).ToList();
         PowerShellReadOnlyPrefixes = (powerShellReadOnlyPrefixes ?? PowerShellToolSettings.DefaultReadOnlyPrefixes).ToList();
         _planScope = PlanScope.Select(GlobToRegex).ToList();
-        var ownScope = (editScope ?? DefaultEditScope).ToArray();
+        var ownScope = (editScope ?? _defaultEditScope).ToArray();
         _editScope = ownScope.Select(GlobToRegex).ToList();
         IReadOnlyList<string>[] writeScopes = [ownScope, .. (inheritedScopes ?? []).Select(s => (IReadOnlyList<string>)s.ToArray())];
         WriteScopes = writeScopes;

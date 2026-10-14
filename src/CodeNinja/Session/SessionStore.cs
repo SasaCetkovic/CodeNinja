@@ -70,10 +70,10 @@ public sealed class SessionStore : IDisposable
     public const string Schema = "codeninja.session";
     public const int Version = 1;
 
-    private static readonly JsonSerializerOptions MessageOptions = AIJsonUtilities.DefaultOptions;
+    private static readonly JsonSerializerOptions _messageOptions = AIJsonUtilities.DefaultOptions;
 
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
-    private static readonly DateTime MissingFileTime = DateTime.FromFileTimeUtc(0);
+    private static readonly DateTime _missingFileTime = DateTime.FromFileTimeUtc(0);
 
     private readonly Func<SessionHeader>? _headerFactory;
     private readonly Lock _lock = new();
@@ -228,7 +228,7 @@ public sealed class SessionStore : IDisposable
             .Select(f => new SessionFileInfo(f.Id, f.Path, File.GetLastWriteTimeUtc(f.Path)))
 
             // A file deleted since it was listed reports the "does not exist" time.
-            .Where(f => f.LastWriteUtc != MissingFileTime)
+            .Where(f => f.LastWriteUtc != _missingFileTime)
             .OrderByDescending(f => f.LastWriteUtc)
             .ThenByDescending(f => f.SessionId, StringComparer.Ordinal)
             .Take(max)
@@ -247,7 +247,7 @@ public sealed class SessionStore : IDisposable
             WriteLine(buffer, "msg", w =>
             {
                 w.WritePropertyName("msg");
-                JsonSerializer.Serialize(w, message, MessageOptions);
+                JsonSerializer.Serialize(w, message, _messageOptions);
             });
 
         Append(buffer);
@@ -576,7 +576,7 @@ public sealed class SessionStore : IDisposable
                     {
                         // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
                         if (shape.MessageLength < 0) throw new KeyNotFoundException();
-                        message = JsonSerializer.Deserialize<ChatMessage>(lineBytes.Slice(shape.MessageStart, shape.MessageLength), MessageOptions)
+                        message = JsonSerializer.Deserialize<ChatMessage>(lineBytes.Slice(shape.MessageStart, shape.MessageLength), _messageOptions)
                                   ?? throw new JsonException("null message");
                     }
                     catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
@@ -714,10 +714,10 @@ public sealed class SessionStore : IDisposable
     /// <summary>A SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters, the only baseline ids written or loaded.</summary>
     internal static bool IsTreeId(string? tree)
     {
-        return tree is { Length: 40 or 64 } && !tree.AsSpan().ContainsAnyExcept(LowerHex);
+        return tree is { Length: 40 or 64 } && !tree.AsSpan().ContainsAnyExcept(_lowerHex);
     }
 
-    private static readonly SearchValues<char> LowerHex = SearchValues.Create("0123456789abcdef");
+    private static readonly SearchValues<char> _lowerHex = SearchValues.Create("0123456789abcdef");
 
     /// <summary>
     ///     Reads one line's shape without building a document: the string value of its last top-level <c>t</c> (null when

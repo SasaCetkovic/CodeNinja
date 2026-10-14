@@ -24,7 +24,7 @@ public enum EditorOutcome
 public static class ExternalEditor
 {
     /// <summary>The shell that runs the editor command.</summary>
-    private const string ShellPath = "/bin/sh";
+    private const string _ShellPath = "/bin/sh";
 
     /// <summary>The first of <c>VISUAL</c> and <c>EDITOR</c> that is set and not whitespace; null when neither is.</summary>
     public static string? Resolve()
@@ -78,7 +78,7 @@ public static class ExternalEditor
     {
         Console.Out.Flush();
         Console.Error.Flush();
-        var startInfo = new ProcessStartInfo(ShellPath) { UseShellExecute = false };
+        var startInfo = new ProcessStartInfo(_ShellPath) { UseShellExecute = false };
         startInfo.ArgumentList.Add("-c");
         startInfo.ArgumentList.Add(editor + " \"$@\"");
         startInfo.ArgumentList.Add("codeninja");

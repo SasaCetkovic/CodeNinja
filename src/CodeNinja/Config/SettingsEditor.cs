@@ -56,13 +56,13 @@ public sealed class SettingsEditException(string message) : Exception(message);
 /// </summary>
 public sealed partial class SettingsEditor
 {
-    private const string None = "(none)";
+    private const string _None = "(none)";
 
     // The settings as the serializer's defaults write them, from the source-generated metadata.
-    private static readonly JsonSerializerOptions MergedOptions = new() { TypeInfoResolver = SettingsJsonContext.Resolver };
+    private static readonly JsonSerializerOptions _mergedOptions = new() { TypeInfoResolver = SettingsJsonContext.Resolver };
 
     // Hand-edited files stay readable: characters such as '<', '&' and non-ASCII letters are written as they are.
-    private static readonly JsonSerializerOptions WriteOptions = new()
+    private static readonly JsonSerializerOptions _writeOptions = new()
     {
         WriteIndented = true,
         IndentSize = 2,
@@ -261,7 +261,7 @@ public sealed partial class SettingsEditor
             var root = current is null ? new JsonObject() : JsonNode.Parse(current)!.AsObject();
             change(root);
 
-            return root.ToJsonString(WriteOptions) + "\n";
+            return root.ToJsonString(_writeOptions) + "\n";
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or JsonException)
         {
@@ -494,7 +494,7 @@ public sealed partial class SettingsEditor
     /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
-        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, MergedOptions);
+        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions);
     }
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
@@ -561,7 +561,7 @@ public sealed partial class SettingsEditor
         var claude = new ClaudeSettings();
         var keys = new List<SettingsKey>
         {
-            new("defaultProfile", false, None),
+            new("defaultProfile", false, _None),
             new("providers.maxRepairs", false, Json(ProvidersSettings.DefaultMaxRepairs)),
             new("tools.maxResultChars", false, Json(ToolSettings.DefaultMaxResultChars)),
             new("tools.maxIterations", false, Json(ToolSettings.DefaultMaxIterations)),
@@ -591,7 +591,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("mcp.connectTimeout", false, Json(McpSettings.DefaultConnectTimeout)),
             new SettingsKey("codeIntel.repoMapTokens", false, Json(new CodeIntelSettings().RepoMapTokens)),
             new SettingsKey("search.respectIgnore", false, Json(search.RespectIgnore)),
-            new SettingsKey("search.sensitiveFiles", false, None, true),
+            new SettingsKey("search.sensitiveFiles", false, _None, true),
             new SettingsKey("claude.hooks", false, Json(claude.Hooks)),
             new SettingsKey("claude.skills", false, Json(claude.Skills)),
             new SettingsKey("claude.agents", false, Json(claude.Agents)),

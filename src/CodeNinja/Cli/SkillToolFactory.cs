@@ -9,17 +9,17 @@ namespace CodeNinja.Cli;
 /// </summary>
 public static class SkillToolFactory
 {
-    private const string DefaultDescription = "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
+    private const string _DefaultDescription = "Activate a skill from the available skills catalog. Returns its complete instructions and base directory. Read resources with Read and execute scripts with Bash when needed.";
 
     /// <summary>
-    ///     The description for a session whose shell tool is <paramref name="shellTool" />: <see cref="DefaultDescription" />
+    ///     The description for a session whose shell tool is <paramref name="shellTool" />: <see cref="_DefaultDescription" />
     ///     for <c>Bash</c>, otherwise the same text naming that tool.
     /// </summary>
     public static string Description(string shellTool)
     {
         return shellTool == BashTool.Name
-            ? DefaultDescription
-            : DefaultDescription.Replace($"with {BashTool.Name} when", $"with {shellTool} when", StringComparison.Ordinal);
+            ? _DefaultDescription
+            : _DefaultDescription.Replace($"with {BashTool.Name} when", $"with {shellTool} when", StringComparison.Ordinal);
     }
 
     public static ToolFunction Create(
@@ -35,7 +35,7 @@ public static class SkillToolFactory
 
         return new ToolFunction(
             SkillActivation.Name,
-            description ?? DefaultDescription,
+            description ?? _DefaultDescription,
             SkillActivation.Schema,
             "read",
             (args, ct) =>

@@ -9,7 +9,7 @@ public sealed class SymbolsTool
 {
     public const string Name = "Symbols";
 
-    private const string Description =
+    private const string _Description =
         "Lists definitions captured by registered tags queries in a file, including nested definitions, " +
         "or finds every captured repository definition of an exact name. " +
         "Some declaration kinds are not indexed, and malformed source may produce incomplete results. " +
@@ -18,7 +18,7 @@ public sealed class SymbolsTool
         "Supports C#, Go, Python, Rust, TypeScript/TSX and JavaScript/JSX. Repository lookup always respects ignore files. " +
         "Reads current disk content on each call.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -43,7 +43,7 @@ public sealed class SymbolsTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

@@ -13,7 +13,7 @@ public sealed record SkillMetadata(string Name, string Description, string FileP
 /// <summary>An immutable, metadata-only snapshot of the available skills.</summary>
 public sealed partial class SkillCatalog
 {
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(false, true);
 
     private SkillCatalog(IEnumerable<SkillMetadata> entries)
     {
@@ -71,7 +71,7 @@ public sealed partial class SkillCatalog
         if (new FileInfo(path).Length == 0) throw new FormatException("empty skill metadata file");
 
         // Reads exactly through the closing delimiter, without decoding any skill body.
-        var split = Frontmatter.ReadHeader(path, Utf8);
+        var split = Frontmatter.ReadHeader(path, _utf8);
         var mapping = Frontmatter.Mapping(HeaderOf(split));
 
         string RequiredScalar(string key)

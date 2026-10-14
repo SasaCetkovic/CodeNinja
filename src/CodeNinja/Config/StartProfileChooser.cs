@@ -9,7 +9,7 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class StartProfileChooser
 {
-    private const string SignInNeed = "codeninja login chatgpt";
+    private const string _SignInNeed = "codeninja login chatgpt";
 
     /// <param name="settings">The merged settings.</param>
     /// <param name="hasSignIn">
@@ -44,7 +44,7 @@ public static class StartProfileChooser
                     return new Choice(name, resolved, note);
                 }
 
-                need = SignInNeed;
+                need = _SignInNeed;
                 reason ??= $"there is no usable ChatGPT sign-in for '{DisplayText.Safe(name)}'";
             }
             catch (UnsetEnvironmentVariableException ex)

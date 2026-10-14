@@ -17,9 +17,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    private const string HandoffOffer = "Start a fresh session from it? [Y/e/n]";
+    private const string _HandoffOffer = "Start a fresh session from it? [Y/e/n]";
 
-    private const string HandoffUsage = "Usage: /handoff, or /handoff review <file>";
+    private const string _HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
     private async Task HandoffAsync(CancellationToken cancellationToken)
     {
@@ -218,7 +218,7 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Asks <see cref="HandoffOffer" /> until it gets an answer. Returns the file's text, as read once the answer is
+    ///     Asks <see cref="_HandoffOffer" /> until it gets an answer. Returns the file's text, as read once the answer is
     ///     complete, for <c>Y</c>, <c>y</c>, <c>yes</c> or Enter, and for <c>e</c>/<c>edit</c> after the file was edited in
     ///     <c>$VISUAL</c>, else <c>$EDITOR</c>; null, keeping the current session, for <c>n</c>, <c>no</c>, end of input, a
     ///     Ctrl+C in the editor or a file that cannot be read. No editor, or one that fails, prints one line and asks again,
@@ -228,7 +228,7 @@ public partial class Repl
     {
         while (true)
         {
-            _terminal.Write(HandoffOffer + " ");
+            _terminal.Write(_HandoffOffer + " ");
             var answer = _terminal.ReadLine();
             switch (answer?.Trim().ToLowerInvariant())
             {

@@ -96,18 +96,18 @@ public sealed class ChatGptDeviceCodeTimeoutException(TimeSpan timeout)
 public sealed class ChatGptOAuth
 {
     public const string DefaultIssuer = "https://auth.openai.com";
-    private const string ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
+    private const string _ClientId = "app_EMoamEEZ73f0CkXaXp7hrann";
 
     /// <summary>
     ///     The four base scopes. Codex also asks for its own connector scopes, which CodeNinja does not need; if the issuer
     ///     ever rejects this narrower set, switch to Codex's exact string.
     /// </summary>
-    private const string Scope = "openid profile email offline_access";
+    private const string _Scope = "openid profile email offline_access";
 
     public const string Originator = "codex_cli_rs";
 
     /// <summary>Server-provided error fields are cut to this many characters in messages.</summary>
-    private const int MaxErrorFieldLength = 200;
+    private const int _MaxErrorFieldLength = 200;
 
     /// <summary>The only ports on Codex's redirect allow-list, tried in this order, on 127.0.0.1 only.</summary>
     public static readonly IReadOnlyList<int> CallbackPorts = [1455, 1457];
@@ -116,11 +116,11 @@ public sealed class ChatGptOAuth
     public static readonly TimeSpan DeviceCodeTimeout = TimeSpan.FromMinutes(15);
 
     /// <summary>The poll interval when the device-code response names none (RFC 8628's default).</summary>
-    private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _defaultPollInterval = TimeSpan.FromSeconds(5);
 
-    private static readonly TimeSpan MinimumPollInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _minimumPollInterval = TimeSpan.FromSeconds(1);
 
-    private static readonly string[] PermanentRefreshCodes =
+    private static readonly string[] _permanentRefreshCodes =
         ["refresh_token_expired", "refresh_token_reused", "refresh_token_invalidated"];
 
     private readonly HttpClient _http;
@@ -176,9 +176,9 @@ public sealed class ChatGptOAuth
         var query = new (string Name, string Value)[]
         {
             ("response_type", "code"),
-            ("client_id", ClientId),
+            ("client_id", _ClientId),
             ("redirect_uri", redirectUri),
-            ("scope", Scope),
+            ("scope", _Scope),
             ("code_challenge", codeChallenge),
             ("code_challenge_method", "S256"),
             ("id_token_add_organizations", "true"),
@@ -205,7 +205,7 @@ public sealed class ChatGptOAuth
         var content = new FormUrlEncodedContent(
         [
             new KeyValuePair<string, string>("grant_type", "authorization_code"),
-            new KeyValuePair<string, string>("client_id", ClientId),
+            new KeyValuePair<string, string>("client_id", _ClientId),
             new KeyValuePair<string, string>("code", code),
             new KeyValuePair<string, string>("redirect_uri", redirectUri),
             new KeyValuePair<string, string>("code_verifier", codeVerifier)
@@ -233,7 +233,7 @@ public sealed class ChatGptOAuth
     /// </summary>
     public async Task<ChatGptDeviceCode> RequestDeviceCodeAsync(CancellationToken cancellationToken)
     {
-        var content = JsonContent(writer => writer.WriteString("client_id", ClientId));
+        var content = JsonContent(writer => writer.WriteString("client_id", _ClientId));
         using var document = await PostAsync("the device code request", "/api/accounts/deviceauth/usercode", content,
             false, cancellationToken);
 
@@ -314,7 +314,7 @@ public sealed class ChatGptOAuth
         ArgumentException.ThrowIfNullOrEmpty(refreshToken);
         var content = JsonContent(writer =>
         {
-            writer.WriteString("client_id", ClientId);
+            writer.WriteString("client_id", _ClientId);
             writer.WriteString("grant_type", "refresh_token");
             writer.WriteString("refresh_token", refreshToken);
         });
@@ -346,7 +346,7 @@ public sealed class ChatGptOAuth
 
     private static TimeSpan ReadInterval(JsonElement root)
     {
-        if (!root.TryGetProperty("interval", out var interval)) return DefaultPollInterval;
+        if (!root.TryGetProperty("interval", out var interval)) return _defaultPollInterval;
         double? seconds = interval.ValueKind switch
         {
             JsonValueKind.Number when interval.TryGetDouble(out var n) => n,
@@ -355,10 +355,10 @@ public sealed class ChatGptOAuth
             _ => null
         };
 
-        if (seconds is not { } value || double.IsNaN(value) || double.IsInfinity(value)) return DefaultPollInterval;
+        if (seconds is not { } value || double.IsNaN(value) || double.IsInfinity(value)) return _defaultPollInterval;
 
         // Clamp before converting: TimeSpan.FromSeconds overflows for values such as -1e300.
-        if (value < MinimumPollInterval.TotalSeconds) return MinimumPollInterval;
+        if (value < _minimumPollInterval.TotalSeconds) return _minimumPollInterval;
 
         return TimeSpan.FromSeconds(Math.Min(value, 3600));
     }
@@ -480,7 +480,7 @@ public sealed class ChatGptOAuth
         var code = codes.FirstOrDefault();
         var permanent = refresh && (status == 401
                                     || (status == 400 && codes.Contains("invalid_grant", StringComparer.Ordinal))
-                                    || codes.Any(c => PermanentRefreshCodes.Contains(c, StringComparer.Ordinal)));
+                                    || codes.Any(c => _permanentRefreshCodes.Contains(c, StringComparer.Ordinal)));
 
         var detail = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(code)) detail.Append(Clip(code));
@@ -500,7 +500,7 @@ public sealed class ChatGptOAuth
     {
         var safe = DisplayText.Safe(value.Trim());
 
-        return safe.Length <= MaxErrorFieldLength ? safe : safe[..MaxErrorFieldLength] + "...";
+        return safe.Length <= _MaxErrorFieldLength ? safe : safe[.._MaxErrorFieldLength] + "...";
     }
 
     private sealed class ResponseDocument(JsonDocument document, JsonElement root) : IDisposable

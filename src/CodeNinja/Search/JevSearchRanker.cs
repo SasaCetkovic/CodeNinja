@@ -25,23 +25,23 @@ public sealed record SearchRerankChoice(IReadOnlyList<string> Order, bool NoRele
 /// </summary>
 public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, SearchRerankChoice>
 {
-    private const string RankQuestionId = "rank";
-    private const string RelevantQuestionId = "relevant";
-    private const int MaxSnippetChars = 200;
+    private const string _RankQuestionId = "rank";
+    private const string _RelevantQuestionId = "relevant";
+    private const int _MaxSnippetChars = 200;
     public const string Ellipsis = "…";
 
-    private const string RankInstructions =
+    private const string _RankInstructions =
         "The state is a code search: \"query\" is what the developer searched for, and \"hits\" lists the matching " +
         "lines, each with an \"id\", its location \"at\" (file:line) and its line \"text\". " +
         "Pick the hit that best answers the query.";
 
-    private const string RelevantInstructions =
+    private const string _RelevantInstructions =
         "The state is a code search: \"query\" is what the developer searched for, and \"hits\" lists the matching " +
         "lines, each with an \"id\", its location \"at\" (file:line) and its line \"text\". " +
         "Does at least one hit answer the query?";
 
-    private const string RelevantTrue = "At least one listed hit is what the query is looking for.";
-    private const string RelevantFalse = "None of the listed hits is what the query is looking for.";
+    private const string _RelevantTrue = "At least one listed hit is what the query is looking for.";
+    private const string _RelevantFalse = "None of the listed hits is what the query is looking for.";
 
     private readonly string _projectRoot;
 
@@ -69,15 +69,15 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
         JevQuestion[] questions =
         [
-            new ChoiceQuestion(RankQuestionId, RankInstructions, options),
-            new NoulQuestion(RelevantQuestionId, RelevantInstructions, RelevantTrue, RelevantFalse)
+            new ChoiceQuestion(_RankQuestionId, _RankInstructions, options),
+            new NoulQuestion(_RelevantQuestionId, _RelevantInstructions, _RelevantTrue, _RelevantFalse)
         ];
 
         var questionBytes = questions.Max(JevLimits.QuestionBytes);
 
         // Halve the snippet cap until state plus the longest question fits; JevLimits.Enforce truncates as a last resort.
-        var state = BuildState(input, MaxSnippetChars);
-        for (var cap = MaxSnippetChars / 2;
+        var state = BuildState(input, _MaxSnippetChars);
+        for (var cap = _MaxSnippetChars / 2;
              cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > JevLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
             state = BuildState(input, cap);
@@ -96,8 +96,8 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Answers == null
-            || !result.Answers.TryGetValue(RankQuestionId, out var rank) || rank == null
-            || !result.Answers.TryGetValue(RelevantQuestionId, out var relevant) || relevant == null
+            || !result.Answers.TryGetValue(_RankQuestionId, out var rank) || rank == null
+            || !result.Answers.TryGetValue(_RelevantQuestionId, out var relevant) || relevant == null
             || rank.Confidence is not { } choiceConfidence || rank.Probabilities == null
             || relevant.Noul is not { } p
             || double.IsNaN(choiceConfidence) || double.IsNaN(p))

@@ -37,16 +37,16 @@ public sealed class ChatGptSignIn
     internal const string CodexHint = "run codeninja login chatgpt or refresh the sign-in through the Codex CLI";
 
     /// <summary>A token that expires within this window is refreshed (own) or re-read (Codex).</summary>
-    private static readonly TimeSpan RefreshWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan _refreshWindow = TimeSpan.FromMinutes(5);
 
     /// <summary>An own sign-in without a known expiry is refreshed once its last refresh is older than this.</summary>
-    private static readonly TimeSpan UnknownExpiryRefreshAge = TimeSpan.FromDays(8);
+    private static readonly TimeSpan _unknownExpiryRefreshAge = TimeSpan.FromDays(8);
 
     /// <summary>How long a refresh waits for another process that holds the refresh lock.</summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(2);
 
     /// <summary>Never disposed: it lives as long as the process, like the sign-ins that refresh through it.</summary>
-    private static readonly Lazy<HttpClient> SharedHttpClient = new(() =>
+    private static readonly Lazy<HttpClient> _sharedHttpClient = new(() =>
         new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
         {
             Timeout = TimeSpan.FromSeconds(60)
@@ -93,7 +93,7 @@ public sealed class ChatGptSignIn
     public static ChatGptSignIn CreateDefault(Action<string>? warn = null)
     {
         return new ChatGptSignIn(new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile()), AuthPaths.CodexHome(),
-            new ChatGptOAuth(SharedHttpClient.Value), TimeProvider.System, warn);
+            new ChatGptOAuth(_sharedHttpClient.Value), TimeProvider.System, warn);
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class ChatGptSignIn
             // A Codex token in hand that is not close to expiry is used as it is; once it is, the whole order is
             // checked again, so a sign-in made meanwhile with codeninja login chatgpt takes over.
             if (_own is null && _codex is { State: CodexAuthState.Usable, ExpiresAt: { } codexExpiry, AccessToken: { } codexToken }
-                             && codexExpiry - _time.GetUtcNow() > RefreshWindow)
+                             && codexExpiry - _time.GetUtcNow() > _refreshWindow)
                 return new ChatGptAccess(codexToken, _codex.AccountId, ChatGptSource.Codex);
 
             if (await GetOwnCoreAsync(cancellationToken) is { } own) return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
@@ -181,9 +181,9 @@ public sealed class ChatGptSignIn
     {
         ArgumentNullException.ThrowIfNull(credentials);
 
-        if (credentials.ExpiresAt is { } expiresAt) return expiresAt - now <= RefreshWindow;
+        if (credentials.ExpiresAt is { } expiresAt) return expiresAt - now <= _refreshWindow;
 
-        return credentials.LastRefresh is not { } lastRefresh || now - lastRefresh > UnknownExpiryRefreshAge;
+        return credentials.LastRefresh is not { } lastRefresh || now - lastRefresh > _unknownExpiryRefreshAge;
     }
 
     private async Task<ChatGptCredentials?> GetOwnCoreAsync(CancellationToken cancellationToken)
@@ -278,7 +278,7 @@ public sealed class ChatGptSignIn
         // A token read earlier that now expires within the window is never refreshed (a rotated token would sign the
         // Codex CLI out): the file is read again instead, in case Codex refreshed it meanwhile. A token read just now
         // is used while it is unexpired.
-        var codex = _codex is { State: CodexAuthState.Usable } held && held.ExpiresAt!.Value - now > RefreshWindow
+        var codex = _codex is { State: CodexAuthState.Usable } held && held.ExpiresAt!.Value - now > _refreshWindow
             ? held
             : CodexAuthReader.Read(CodexHome);
 

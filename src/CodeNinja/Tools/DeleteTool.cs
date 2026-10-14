@@ -10,11 +10,11 @@ public static class DeleteTool
 {
     public const string Name = "Delete";
 
-    private const string Description =
+    private const string _Description =
         "Deletes a file from the local filesystem. The file_path parameter must be an absolute path, not a relative path. " +
         "Only files can be deleted: a symbolic link is removed itself, not its target, and directories are refused.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -27,7 +27,7 @@ public static class DeleteTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, _Description, _Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
     private static Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

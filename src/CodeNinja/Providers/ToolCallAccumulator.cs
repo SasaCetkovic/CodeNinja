@@ -13,7 +13,7 @@ namespace CodeNinja.Providers;
 /// </summary>
 public sealed class ToolCallAccumulator
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         AllowTrailingCommas = true
     };
@@ -96,7 +96,7 @@ public sealed class ToolCallAccumulator
             if (!string.IsNullOrWhiteSpace(rawArguments))
                 try
                 {
-                    arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, JsonOptions);
+                    arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, _jsonOptions);
                     parsedSuccessfully = arguments != null;
                     if (!parsedSuccessfully) parseError = new JsonException("Tool call arguments are not a JSON object.");
                 }

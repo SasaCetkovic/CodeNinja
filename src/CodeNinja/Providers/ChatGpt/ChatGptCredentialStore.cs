@@ -37,9 +37,9 @@ public sealed class ChatGptStoreException(string message, Exception? inner = nul
 /// </summary>
 public sealed class ChatGptCredentialStore
 {
-    private const UnixFileMode FileMode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-    private const UnixFileMode FolderMode0700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-    private static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(25);
+    private const UnixFileMode _FileMode0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode _FolderMode0700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    private static readonly TimeSpan _lockRetryDelay = TimeSpan.FromMilliseconds(25);
 
     private readonly TimeProvider _time;
 
@@ -118,7 +118,7 @@ public sealed class ChatGptCredentialStore
                 Share = FileShare.None
             };
 
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = FileMode0600;
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = _FileMode0600;
             using (var stream = new FileStream(temp, options))
             {
                 stream.Write(bytes);
@@ -176,7 +176,7 @@ public sealed class ChatGptCredentialStore
                     Share = FileShare.None
                 };
 
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = FileMode0600;
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = _FileMode0600;
 
                 return new FileStream(LockPath, options);
             }
@@ -193,7 +193,7 @@ public sealed class ChatGptCredentialStore
                 throw new ChatGptStoreException($"cannot lock {LockPath}: {ex.Message}", ex);
             }
 
-            await Task.Delay(LockRetryDelay, _time, cancellationToken);
+            await Task.Delay(_lockRetryDelay, _time, cancellationToken);
         }
     }
 
@@ -296,7 +296,7 @@ public sealed class ChatGptCredentialStore
         while (missing.TryPop(out var folder))
 
             // Directory.CreateDirectory(path, mode) gives only the last folder the mode, so each is created on its own.
-            Directory.CreateDirectory(folder, FolderMode0700);
+            Directory.CreateDirectory(folder, _FolderMode0700);
     }
 
     private static void TryDelete(string path)

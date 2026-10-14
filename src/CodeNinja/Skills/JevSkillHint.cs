@@ -16,23 +16,23 @@ public sealed record SkillHintInput(string Prompt, IReadOnlyList<SkillMetadata> 
 /// </summary>
 public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
 {
-    private const string SkillQuestionId = "skill";
-    private const string FitsQuestionId = "fits";
-    private const int MaxPromptBytes = 8_000;
-    private const int MaxDescriptionChars = 1024;
+    private const string _SkillQuestionId = "skill";
+    private const string _FitsQuestionId = "fits";
+    private const int _MaxPromptBytes = 8_000;
+    private const int _MaxDescriptionChars = 1024;
     public const string Ellipsis = "…";
 
-    private const string Preamble =
+    private const string _Preamble =
         "The state holds a developer's request to a coding agent (\"request\") and the agent's available skills " +
         "(\"skills\"), each with a \"name\" and a \"description\".";
 
-    private const string SkillInstructions = Preamble + " Pick the skill that best fits the request.";
+    private const string _SkillInstructions = _Preamble + " Pick the skill that best fits the request.";
 
-    private const string FitsInstructions =
-        Preamble + " Does one of the listed skills clearly fit the request, so the agent should use it?";
+    private const string _FitsInstructions =
+        _Preamble + " Does one of the listed skills clearly fit the request, so the agent should use it?";
 
-    private const string FitsTrue = "A listed skill is clearly meant for this kind of request.";
-    private const string FitsFalse = "No listed skill is clearly meant for this request.";
+    private const string _FitsTrue = "A listed skill is clearly meant for this kind of request.";
+    private const string _FitsFalse = "No listed skill is clearly meant for this request.";
 
     public SkillHintPoint() : base(JevPoint.SkillHint)
     {
@@ -65,16 +65,16 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
 
         JevQuestion[] questions =
         [
-            new ChoiceQuestion(SkillQuestionId, SkillInstructions, options),
-            new NoulQuestion(FitsQuestionId, FitsInstructions, FitsTrue, FitsFalse)
+            new ChoiceQuestion(_SkillQuestionId, _SkillInstructions, options),
+            new NoulQuestion(_FitsQuestionId, _FitsInstructions, _FitsTrue, _FitsFalse)
         ];
 
         var questionBytes = questions.Max(JevLimits.QuestionBytes);
         var request = CutPrompt(input.Prompt);
 
         // Halve the description cap until state plus the longest question fits; JevLimits.Enforce truncates as a last resort.
-        var state = BuildState(request, candidates, MaxDescriptionChars);
-        for (var cap = MaxDescriptionChars / 2;
+        var state = BuildState(request, candidates, _MaxDescriptionChars);
+        for (var cap = _MaxDescriptionChars / 2;
              cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > JevLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
             state = BuildState(request, candidates, cap);
@@ -105,8 +105,8 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Answers == null
-            || !result.Answers.TryGetValue(SkillQuestionId, out var skill) || skill == null
-            || !result.Answers.TryGetValue(FitsQuestionId, out var fits) || fits == null
+            || !result.Answers.TryGetValue(_SkillQuestionId, out var skill) || skill == null
+            || !result.Answers.TryGetValue(_FitsQuestionId, out var fits) || fits == null
             || skill.Confidence is not { } choiceConfidence || double.IsNaN(choiceConfidence)
             || fits.Noul is not { } p || double.IsNaN(p))
             return null;
@@ -122,7 +122,7 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     }
 
     /// <summary>Collapses whitespace, trims, and cuts rune-safe to at most <paramref name="maxBytes" /> UTF-8 bytes with an ellipsis.</summary>
-    private static string CutPrompt(string? prompt, int maxBytes = MaxPromptBytes)
+    private static string CutPrompt(string? prompt, int maxBytes = _MaxPromptBytes)
     {
         var collapsed = JevText.Collapse(prompt);
 

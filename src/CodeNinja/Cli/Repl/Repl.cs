@@ -34,9 +34,9 @@ namespace CodeNinja.Cli;
 public partial class Repl : IAsyncDisposable
 {
     /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
-    private const string ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
-    private const string PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
-    private const string DefaultPlanPrompt = "Implement the plan.";
+    private const string _ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
+    private const string _PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
+    private const string _DefaultPlanPrompt = "Implement the plan.";
     private readonly JevAskBrake _askBrake;
     private readonly Lazy<ChatGptSignIn> _chatGptSignIn;
     private readonly IChildRouter _childRouter;
@@ -48,7 +48,6 @@ public partial class Repl : IAsyncDisposable
     // new profile's window or, for an estimated fill, its prompt (DW-170).
     private readonly ContextWarningLatch _contextWarning = new();
 
-    private readonly BufferedHookDiagnostics? _earlyDiagnostics;
     private readonly IHookProcessExecutor? _hookExecutor;
     private readonly AITool _invalidToolCall;
     private readonly JevDecisions _jevDecisions;
@@ -160,7 +159,7 @@ public partial class Repl : IAsyncDisposable
         // DW-153: a given name is stored as its settings key, like the switch line and resume.
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
         _hookExecutor = options.HookExecutor;
-        _earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
+        var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = startup.McpDiagnostics;
 
         // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12, hook.askBrake FR7) log through the
@@ -212,7 +211,7 @@ public partial class Repl : IAsyncDisposable
                 () => Session?.Transcript ?? [],
                 SkillToolFactory.Description(_shellTool));
 
-            _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(_earlyDiagnostics);
+            _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             Tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat,
                     searchRanker, _symbolIndex)
@@ -233,8 +232,8 @@ public partial class Repl : IAsyncDisposable
 
             // DW-96/DW-187: startup skill warnings stay off the terminal; they are buffered with the startup agent
             // warnings, so they drain into the new session log when _mcpDiagnostics binds.
-            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(_earlyDiagnostics));
-            if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, _earlyDiagnostics);
+            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyDiagnostics));
+            if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
                 prompts: _prompts, shellTool: _shellTool);
 
@@ -663,7 +662,7 @@ public partial class Repl : IAsyncDisposable
             else if (!result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error))
 
                 // FR28: TurnLoop has printed the error; only offer the handoff, never start one here.
-                _terminal.WriteError(ContextTooLongOffer);
+                _terminal.WriteError(_ContextTooLongOffer);
         }
 
         return 0;
@@ -991,7 +990,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     The plan→edit handoff (FR17): asks <see cref="PlanOffer" />; on acceptance reads the plan, switches to edit mode,
+    ///     The plan→edit handoff (FR17): asks <see cref="_PlanOffer" />; on acceptance reads the plan, switches to edit mode,
     ///     records <c>planAccepted</c> after the <c>mode</c> event and runs an edit turn whose user message carries the plan
     ///     in a <c>&lt;cn-context kind="plan"&gt;</c> block, returning that turn's result. A decline (or EOF) leaves the mode
     ///     unchanged and runs nothing; a <c>/</c>-prefixed answer declines too and is returned as the slash command to handle.
@@ -999,7 +998,7 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task<(TurnResult? Result, string? Command)> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
     {
-        _terminal.Write(PlanOffer + " ");
+        _terminal.Write(_PlanOffer + " ");
         var answer = _terminal.ReadLine();
 
         if (answer?.Trim() is { } command && command.StartsWith('/')) return (null, command);
@@ -1076,7 +1075,7 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     The edit turn's prompt for an offer answer, or null for a decline: empty/<c>y</c>/<c>yes</c> →
-    ///     <see cref="DefaultPlanPrompt" />; <c>n</c>/<c>no</c> or EOF → null; any other text → that text, trimmed.
+    ///     <see cref="_DefaultPlanPrompt" />; <c>n</c>/<c>no</c> or EOF → null; any other text → that text, trimmed.
     /// </summary>
     private static string? ParsePlanAnswer(string? answer)
     {
@@ -1086,7 +1085,7 @@ public partial class Repl : IAsyncDisposable
 
         return trimmed.ToLowerInvariant() switch
         {
-            "" or "y" or "yes" => DefaultPlanPrompt,
+            "" or "y" or "yes" => _DefaultPlanPrompt,
             "n" or "no" => null,
             _ => trimmed
         };

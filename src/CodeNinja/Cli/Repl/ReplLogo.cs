@@ -5,7 +5,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    private static readonly string[] LogoLines =
+    private static readonly string[] _logoLines =
     [
         $"{Environment.NewLine}{Environment.NewLine}",
         @"  ___|           |       \  |_)      _)",
@@ -15,17 +15,17 @@ public partial class Repl
         @"                                  ___/"
     ];
 
-    private static readonly int LogoWidth = LogoLines.Max(line => line.Length);
+    private static readonly int _logoWidth = _logoLines.Max(line => line.Length);
 
     /// <summary>
-    ///     Writes the logo and a blank line on an interactive terminal at least <see cref="LogoWidth" /> columns wide;
+    ///     Writes the logo and a blank line on an interactive terminal at least <see cref="_logoWidth" /> columns wide;
     ///     elsewhere (piped output, a narrower terminal, where it would wrap) writes nothing.
     /// </summary>
     private void ShowLogo()
     {
-        if (!_terminal.IsInteractive || _terminal.Width < LogoWidth) return;
+        if (!_terminal.IsInteractive || _terminal.Width < _logoWidth) return;
 
-        foreach (var line in LogoLines) _terminal.WriteLine(line);
+        foreach (var line in _logoLines) _terminal.WriteLine(line);
         _terminal.WriteLine(string.Empty);
     }
 }

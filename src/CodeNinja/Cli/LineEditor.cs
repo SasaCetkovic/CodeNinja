@@ -99,20 +99,20 @@ public sealed class LineEditor
     public const int MaxRows = 8;
 
     // The fewest input columns kept beside a long prompt.
-    private const int MinInputColumns = 8;
+    private const int _MinInputColumns = 8;
 
-    private const string Inverse = "\u001b[7m";
-    private const string Dim = "\u001b[2m";
-    private const string Reset = "\u001b[0m";
-    private const string ClearLineEnd = "\u001b[K";
-    private const string ClearScreenEnd = "\u001b[J";
+    private const string _Inverse = "\u001b[7m";
+    private const string _Dim = "\u001b[2m";
+    private const string _Reset = "\u001b[0m";
+    private const string _ClearLineEnd = "\u001b[K";
+    private const string _ClearScreenEnd = "\u001b[J";
 
-    private const string PasteStart = "[200~";
+    private const string _PasteStart = "[200~";
 
-    private const string PasteEnd = "[201~";
+    private const string _PasteEnd = "[201~";
 
     // The back-tab sequence terminals send for Shift+Tab when it does not arrive as a Tab key with the Shift modifier.
-    private const string BackTab = "[Z";
+    private const string _BackTab = "[Z";
     private readonly Func<string, string?>? _editor;
     private readonly IReadOnlyList<string> _history;
     private readonly Func<bool>? _keyAvailable;
@@ -234,7 +234,7 @@ public sealed class LineEditor
             {
                 if (ReadPasteKey(key, escape, control)) continue;
             }
-            else if (escape && ReadMarker(PasteStart, false))
+            else if (escape && ReadMarker(_PasteStart, false))
             {
                 _pasting = true;
                 _pastedReturn = false;
@@ -242,7 +242,7 @@ public sealed class LineEditor
 
                 continue;
             }
-            else if ((escape && ReadMarker(BackTab, false))
+            else if ((escape && ReadMarker(_BackTab, false))
                      || (key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0))
             {
                 // Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.
@@ -257,7 +257,7 @@ public sealed class LineEditor
                 if (_editor is null) continue;
 
                 // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
-                _write("\r" + ClearScreenEnd);
+                _write("\r" + _ClearScreenEnd);
                 var saved = _editor(Text);
                 if (saved is null)
                 {
@@ -434,7 +434,7 @@ public sealed class LineEditor
         {
             // An Esc that does not start the end marker is a control character, and dropped. The rest of the marker may
             // arrive in a later chunk of a large paste, so it is waited for.
-            if (!ReadMarker(PasteEnd, true)) return true;
+            if (!ReadMarker(_PasteEnd, true)) return true;
             var block = _paste.ToString();
             Text = Text.Insert(Cursor, block);
             Cursor += block.Length;
@@ -623,7 +623,7 @@ public sealed class LineEditor
     {
         var width = Math.Max(2, _width());
         var prompt = _prompt;
-        var maxPrompt = Math.Max(0, width - 1 - MinInputColumns);
+        var maxPrompt = Math.Max(0, width - 1 - _MinInputColumns);
         if (DisplayWidth.Of(prompt) > maxPrompt) prompt = prompt[..DisplayWidth.PrefixLength(prompt, maxPrompt)];
         var promptColumns = DisplayWidth.Of(prompt);
         var columns = Math.Max(1, width - 1 - promptColumns);
@@ -635,7 +635,7 @@ public sealed class LineEditor
         var visible = rest[..shown].ToString();
 
         var output = new StringBuilder();
-        output.Append('\r').Append(prompt).Append(visible).Append(ClearLineEnd);
+        output.Append('\r').Append(prompt).Append(visible).Append(_ClearLineEnd);
         var rows = 0;
         if (List is { } list)
         {
@@ -643,12 +643,12 @@ public sealed class LineEditor
             var itemWidth = items.Max(s => DisplayWidth.Of(SuggestionText(s.Item)));
             for (var i = Top; i < Top + items.Length; i++)
             {
-                output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width - 1, i == Highlight)).Append(ClearLineEnd);
+                output.Append("\r\n").Append(Row(list.Items[i], itemWidth, width - 1, i == Highlight)).Append(_ClearLineEnd);
                 rows++;
             }
         }
 
-        output.Append(ClearScreenEnd);
+        output.Append(_ClearScreenEnd);
         if (rows > 0) output.Append("\u001b[").Append(rows).Append('A');
         output.Append('\r');
 
@@ -875,10 +875,10 @@ public sealed class LineEditor
 
         line = ToolActivityRenderer.Fit(line, width);
 
-        if (highlighted) return Inverse + line + Reset;
+        if (highlighted) return _Inverse + line + _Reset;
 
         var split = Math.Min(item.Length, line.Length);
 
-        return split == line.Length ? line : line[..split] + Dim + line[split..] + Reset;
+        return split == line.Length ? line : line[..split] + _Dim + line[split..] + _Reset;
     }
 }

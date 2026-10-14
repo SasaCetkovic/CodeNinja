@@ -17,7 +17,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 internal sealed class RepeatedCallGuard
 {
-    private static readonly Decision Runs = new(false, 0, 0, null);
+    private static readonly Decision _runs = new(false, 0, 0, null);
     private readonly ConditionalWeakTable<FunctionCallContent, Decision> _decisions = new();
 
     private readonly Lock _lock = new();
@@ -121,7 +121,7 @@ internal sealed class RepeatedCallGuard
             _run = 1;
         }
 
-        return _limit is int limit && _run > limit ? new Decision(true, _run, limit, _profileName) : Runs;
+        return _limit is int limit && _run > limit ? new Decision(true, _run, limit, _profileName) : _runs;
     }
 
     /// <summary>

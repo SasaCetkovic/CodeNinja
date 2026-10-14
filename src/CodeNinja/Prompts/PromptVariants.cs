@@ -17,14 +17,14 @@ public static partial class PromptVariants
     /// <summary>The variant a null or blank <c>promptVariant</c> means.</summary>
     public const string DefaultName = "default";
 
-    private const string ResourcePrefix = "CodeNinja.Prompts.";
-    private const string ResourceSuffix = ".md";
+    private const string _ResourcePrefix = "CodeNinja.Prompts.";
+    private const string _ResourceSuffix = ".md";
 
     // The shipped names in ordinal order and their texts, read once, on first use.
-    private static readonly Lazy<(string[] Names, FrozenDictionary<string, string> Texts)> Shipped = new(LoadShipped);
+    private static readonly Lazy<(string[] Names, FrozenDictionary<string, string> Texts)> _shipped = new(LoadShipped);
 
     /// <summary>The shipped prompt names, in ordinal order.</summary>
-    public static IReadOnlyList<string> ShippedNames => Shipped.Value.Names;
+    public static IReadOnlyList<string> ShippedNames => _shipped.Value.Names;
 
     /// <summary>
     ///     A prompt name as every tier uses it: null or blank means <see cref="DefaultName" />, anything else is trimmed and
@@ -49,7 +49,7 @@ public static partial class PromptVariants
     {
         var normalized = Normalize(name);
 
-        return IsValidName(normalized) && Shipped.Value.Texts.ContainsKey(normalized);
+        return IsValidName(normalized) && _shipped.Value.Texts.ContainsKey(normalized);
     }
 
     /// <summary>The shipped text for a normalized name, when it is valid and shipped.</summary>
@@ -57,22 +57,22 @@ public static partial class PromptVariants
     {
         text = null;
 
-        return IsValidName(normalized) && Shipped.Value.Texts.TryGetValue(normalized, out text);
+        return IsValidName(normalized) && _shipped.Value.Texts.TryGetValue(normalized, out text);
     }
 
     private static (string[] Names, FrozenDictionary<string, string> Texts) LoadShipped()
     {
         var assembly = typeof(PromptVariants).Assembly;
         var names = assembly.GetManifestResourceNames()
-            .Where(r => r.StartsWith(ResourcePrefix, StringComparison.Ordinal) && r.EndsWith(ResourceSuffix, StringComparison.Ordinal))
-            .Select(r => r[ResourcePrefix.Length..^ResourceSuffix.Length])
+            .Where(r => r.StartsWith(_ResourcePrefix, StringComparison.Ordinal) && r.EndsWith(_ResourceSuffix, StringComparison.Ordinal))
+            .Select(r => r[_ResourcePrefix.Length..^_ResourceSuffix.Length])
             .Where(IsValidName)
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         return (names, names.ToFrozenDictionary(name => name, name =>
         {
-            using var stream = assembly.GetManifestResourceStream(ResourcePrefix + name + ResourceSuffix)!;
+            using var stream = assembly.GetManifestResourceStream(_ResourcePrefix + name + _ResourceSuffix)!;
             using var reader = new StreamReader(stream, Encoding.UTF8);
 
             return reader.ReadToEnd();

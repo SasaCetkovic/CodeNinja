@@ -10,14 +10,14 @@ public sealed class SearchTool
 {
     public const string Name = "Search";
 
-    private const string Description =
+    private const string _Description =
         "Searches file contents and symbol definitions with a case-sensitive regular expression. " +
         "Escape regex metacharacters for literal matching. Returns at most 255 deduplicated entries " +
         "with absolute paths and one-based line numbers, in path and line order by default. " +
         "Text includes gitignored files unless respectIgnore is true; symbol discovery always honors repository ignore rules. " +
         "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -48,7 +48,7 @@ public sealed class SearchTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

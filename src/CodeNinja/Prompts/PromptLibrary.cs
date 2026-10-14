@@ -77,18 +77,18 @@ public sealed record PromptListing(IReadOnlyList<PromptListEntry> Entries, IRead
 public sealed partial class PromptLibrary
 {
     /// <summary>The manifest file name in the user folder.</summary>
-    private const string ManifestFileName = ".written.json";
+    private const string _ManifestFileName = ".written.json";
 
     /// <summary>The lock file name in the user folder.</summary>
-    private const string LockFileName = ManifestFileName + ".lock";
+    private const string _LockFileName = _ManifestFileName + ".lock";
 
-    private const string Extension = ".md";
+    private const string _Extension = ".md";
 
-    private const int EEXIST = 17; // Linux and macOS.
+    private const int _Eexist = 17; // Linux and macOS.
 
-    private static readonly TimeSpan LockRetryDelay = TimeSpan.FromMilliseconds(25);
+    private static readonly TimeSpan _lockRetryDelay = TimeSpan.FromMilliseconds(25);
 
-    private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private static readonly UTF8Encoding _utf8NoBom = new(false);
 
     /// <param name="userDirectory">The user prompt folder, or null when it is unknown.</param>
     /// <param name="projectDirectory">The project prompt folder, or null when it is unknown.</param>
@@ -106,10 +106,10 @@ public sealed partial class PromptLibrary
     public string? ProjectDirectory { get; }
 
     /// <summary>The manifest path, or null when the user folder is unknown.</summary>
-    private string? ManifestPath => UserDirectory is null ? null : Path.Combine(UserDirectory, ManifestFileName);
+    private string? ManifestPath => UserDirectory is null ? null : Path.Combine(UserDirectory, _ManifestFileName);
 
     /// <summary>The lock file's path, or null when the user folder is unknown.</summary>
-    public string? LockPath => UserDirectory is null ? null : Path.Combine(UserDirectory, LockFileName);
+    public string? LockPath => UserDirectory is null ? null : Path.Combine(UserDirectory, _LockFileName);
 
     /// <summary>How long a writer of the user folder waits for the lock another writer holds.</summary>
     public TimeSpan LockTimeout { get; init; } = TimeSpan.FromSeconds(5);
@@ -118,14 +118,14 @@ public sealed partial class PromptLibrary
     /// <exception cref="ArgumentException">The name is invalid.</exception>
     private string? UserPath(string name)
     {
-        return UserDirectory is null ? null : Path.Combine(UserDirectory, ValidName(name) + Extension);
+        return UserDirectory is null ? null : Path.Combine(UserDirectory, ValidName(name) + _Extension);
     }
 
     /// <summary>The project copy's path for a name (normalized first), or null when the project folder is unknown.</summary>
     /// <exception cref="ArgumentException">The name is invalid.</exception>
     public string? ProjectPath(string name)
     {
-        return ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, ValidName(name) + Extension);
+        return ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, ValidName(name) + _Extension);
     }
 
     /// <summary>Whether the project has its own copy of a prompt (normalized first), which overrides the user copy.</summary>
@@ -153,13 +153,13 @@ public sealed partial class PromptLibrary
             foreach (var (directory, source) in new[] { (ProjectDirectory, PromptSource.Project), (UserDirectory, PromptSource.User) })
             {
                 if (directory is null) continue;
-                var path = Path.Combine(directory, normalized + Extension);
+                var path = Path.Combine(directory, normalized + _Extension);
                 var bytes = ReadIfExists(path);
 
                 if (bytes is not null) return new ResolvedPrompt(normalized, Decode(bytes), bytes, source, path);
             }
 
-            if (PromptVariants.TryGetShipped(normalized, out var shipped)) return new ResolvedPrompt(normalized, shipped, Utf8NoBom.GetBytes(shipped), PromptSource.BuiltIn, null);
+            if (PromptVariants.TryGetShipped(normalized, out var shipped)) return new ResolvedPrompt(normalized, shipped, _utf8NoBom.GetBytes(shipped), PromptSource.BuiltIn, null);
         }
 
         throw new UnknownPromptException(normalized, ProjectDirectory, UserDirectory);
@@ -202,7 +202,7 @@ public sealed partial class PromptLibrary
         {
             PromptVariants.TryGetShipped(name, out var text);
 
-            return (Name: name, Path: Path.Combine(UserDirectory, name + Extension), Bytes: Utf8NoBom.GetBytes(text!));
+            return (Name: name, Path: Path.Combine(UserDirectory, name + _Extension), Bytes: _utf8NoBom.GetBytes(text!));
         }).ToList();
 
         var planned = ReadManifest();
@@ -314,8 +314,8 @@ public sealed partial class PromptLibrary
         var entries = new List<PromptListEntry>(names.Count);
         foreach (var name in names)
         {
-            var projectPath = ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, name + Extension);
-            var userPath = UserDirectory is null ? null : Path.Combine(UserDirectory, name + Extension);
+            var projectPath = ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, name + _Extension);
+            var userPath = UserDirectory is null ? null : Path.Combine(UserDirectory, name + _Extension);
             var hasUser = userPath is not null && IsListedFile(userPath, warnings);
             var source = projectPath is not null && IsListedFile(projectPath, warnings) ? PromptSource.Project
                 : hasUser ? PromptSource.User
@@ -345,7 +345,7 @@ public sealed partial class PromptLibrary
         if (!PromptVariants.TryGetShipped(normalized, out var text)) throw new ArgumentException($"'{normalized}' is not a shipped prompt.", nameof(name));
 
         var path = RequireUserPath(normalized);
-        var bytes = Utf8NoBom.GetBytes(text);
+        var bytes = _utf8NoBom.GetBytes(text);
         CreateFolder(UserDirectory!);
         using (AcquireLock())
         {
@@ -383,7 +383,7 @@ public sealed partial class PromptLibrary
             }
             else
             {
-                var bytes = Utf8NoBom.GetBytes(text);
+                var bytes = _utf8NoBom.GetBytes(text);
                 if (WritePrompt(path, bytes, Publication.CreateOnly) || Holds(path, bytes)) Record(path, normalized, bytes);
             }
         }
@@ -496,7 +496,7 @@ public sealed partial class PromptLibrary
                 throw new PromptException($"cannot lock prompt folder '{UserDirectory}': {ex.Message}", ex);
             }
 
-            Thread.Sleep(LockRetryDelay);
+            Thread.Sleep(_lockRetryDelay);
         }
     }
 
@@ -530,7 +530,7 @@ public sealed partial class PromptLibrary
         if (userPath is null) return UserCopyState.Missing;
         if (!PromptVariants.TryGetShipped(name, out var text)) return UserCopyState.Added;
 
-        var shipped = Utf8NoBom.GetBytes(text);
+        var shipped = _utf8NoBom.GetBytes(text);
         byte[]? current;
         try
         {
@@ -555,12 +555,12 @@ public sealed partial class PromptLibrary
         if (directory is null || !Directory.Exists(directory)) return [];
         try
         {
-            return Directory.EnumerateFiles(directory, "*" + Extension)
+            return Directory.EnumerateFiles(directory, "*" + _Extension)
                 .Select(Path.GetFileName)
-                .Where(file => file!.EndsWith(Extension, StringComparison.Ordinal))
-                .Select(file => file![..^Extension.Length])
+                .Where(file => file!.EndsWith(_Extension, StringComparison.Ordinal))
+                .Select(file => file![..^_Extension.Length])
                 .Where(PromptVariants.IsValidName)
-                .Where(name => IsListedFile(Path.Combine(directory, name + Extension), warnings))
+                .Where(name => IsListedFile(Path.Combine(directory, name + _Extension), warnings))
                 .ToList();
         }
         catch (Exception ex) when (IsFileSystemFailure(ex))
@@ -659,7 +659,7 @@ public sealed partial class PromptLibrary
         ReadOnlySpan<byte> bom = [0xEF, 0xBB, 0xBF];
         if (span.StartsWith(bom)) span = span[bom.Length..];
 
-        return Utf8NoBom.GetString(span);
+        return _utf8NoBom.GetString(span);
     }
 
     /// <summary>
@@ -753,7 +753,7 @@ public sealed partial class PromptLibrary
             try
             {
                 if (Link(temp, target) == 0) return true;
-                if (Marshal.GetLastPInvokeError() == EEXIST) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                if (Marshal.GetLastPInvokeError() == _Eexist) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {

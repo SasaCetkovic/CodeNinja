@@ -47,7 +47,7 @@ public static class PowerShellReadOnlyCheck
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        if (command.AsSpan().ContainsAny(RejectedAnywhere) || HasStopParsing(command)) return null;
+        if (command.AsSpan().ContainsAny(_rejectedAnywhere) || HasStopParsing(command)) return null;
 
         var tokens = new List<string>();
         var current = new StringBuilder();
@@ -138,7 +138,7 @@ public static class PowerShellReadOnlyCheck
     ///     The backtick (PowerShell's escape), every line break PowerShell knows, and the curly quotes it reads as quotes
     ///     (U+2018 to U+201E).
     /// </summary>
-    private static readonly SearchValues<char> RejectedAnywhere =
+    private static readonly SearchValues<char> _rejectedAnywhere =
         SearchValues.Create("`\r\n\u0085\u2028\u2029\u2018\u2019\u201A\u201B\u201C\u201D\u201E");
 
     /// <summary>

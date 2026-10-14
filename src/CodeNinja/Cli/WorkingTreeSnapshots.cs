@@ -59,21 +59,21 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
 ///     (<c>diff.&lt;driver&gt;.cachetextconv</c>) writes no notes ref or reflog under <c>.git</c>. A submodule is always
 ///     shown as <c>Subproject commit</c> lines, whatever <c>diff.submodule</c> says, and no diff runs inside it. Git runs
 ///     in the project root with an argument list; stdout and stderr are read concurrently, and each process has a timeout
-///     (<see cref="GitTimeout" />) and the caller's cancellation token. A timeout or cancellation kills the
+///     (<see cref="_gitTimeout" />) and the caller's cancellation token. A timeout or cancellation kills the
 ///     process tree; a timeout is a failure and a cancellation throws.
 /// </remarks>
 public static class WorkingTreeSnapshots
 {
     /// <summary>The folder name of the object store inside the session folder.</summary>
-    private const string ObjectStoreName = "baseline-objects";
+    private const string _ObjectStoreName = "baseline-objects";
 
     /// <summary>How long one git process may run.</summary>
-    private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan _gitTimeout = TimeSpan.FromSeconds(30);
 
-    private static readonly UTF8Encoding Utf8 = new(false);
+    private static readonly UTF8Encoding _utf8 = new(false);
 
     // Keep a snapshot's index operations out of the repository's .git directory, and its hooks from running (see the remarks).
-    private static readonly string[] SnapshotConfig =
+    private static readonly string[] _snapshotConfig =
         ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
     /// <summary>The object store snapshots of a project with this session folder are written to.</summary>
@@ -81,7 +81,7 @@ public static class WorkingTreeSnapshots
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
 
-        return Path.GetFullPath(Path.Combine(sessionFolder, ObjectStoreName));
+        return Path.GetFullPath(Path.Combine(sessionFolder, _ObjectStoreName));
     }
 
     /// <summary>
@@ -92,7 +92,7 @@ public static class WorkingTreeSnapshots
     public static async Task<SnapshotResult> CheckAsync(string projectRoot, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
-        var (status, _) = await LocateAsync(projectRoot, GitTimeout, cancellationToken);
+        var (status, _) = await LocateAsync(projectRoot, _gitTimeout, cancellationToken);
 
         return status.Status == SnapshotStatus.Ok ? SnapshotResult.Ok(string.Empty) : status;
     }
@@ -107,7 +107,7 @@ public static class WorkingTreeSnapshots
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = GitTimeout;
+        var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -136,7 +136,7 @@ public static class WorkingTreeSnapshots
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = GitTimeout;
+        var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -172,7 +172,7 @@ public static class WorkingTreeSnapshots
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
         var store = ObjectStorePath(sessionFolder);
-        var timeout = GitTimeout;
+        var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
         if (repository == null) return status;
@@ -284,13 +284,13 @@ public static class WorkingTreeSnapshots
 
             // Exit 1: some paths could not be indexed and are left out; any other failure (128 is fatal and can leave
             // a stale index) fails the snapshot.
-            var add = await RunGitAsync(projectRoot, "add", [.. SnapshotConfig, "add", "-A", "--ignore-errors"], environment,
+            var add = await RunGitAsync(projectRoot, "add", [.. _snapshotConfig, "add", "-A", "--ignore-errors"], environment,
                     timeout, cancellationToken)
                 ;
 
             if (add.Failure != null || add.ExitCode is not (0 or 1)) return FailureOf(add, "add");
 
-            var write = await RunGitAsync(projectRoot, "write-tree", [.. SnapshotConfig, "write-tree"], environment,
+            var write = await RunGitAsync(projectRoot, "write-tree", [.. _snapshotConfig, "write-tree"], environment,
                     timeout, cancellationToken)
                 ;
 
@@ -362,8 +362,8 @@ public static class WorkingTreeSnapshots
         var start = new ProcessStartInfo("git")
         {
             WorkingDirectory = projectRoot,
-            StandardOutputEncoding = Utf8,
-            StandardErrorEncoding = Utf8
+            StandardOutputEncoding = _utf8,
+            StandardErrorEncoding = _utf8
         };
 
         foreach (var argument in arguments) start.ArgumentList.Add(argument);

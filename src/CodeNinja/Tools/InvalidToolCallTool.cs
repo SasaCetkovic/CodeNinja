@@ -8,9 +8,9 @@ public static class InvalidToolCallTool
 {
     public const string Name = "InvalidToolCall";
 
-    private const string Description = "Reports a malformed tool call back to the model as an error.";
+    private const string _Description = "Reports a malformed tool call back to the model as an error.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -27,7 +27,7 @@ public static class InvalidToolCallTool
         ArgumentNullException.ThrowIfNull(toolNames);
         var known = toolNames.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
-        return new ToolFunction(Name, Description, Schema, "read", (args, _) =>
+        return new ToolFunction(Name, _Description, _Schema, "read", (args, _) =>
         {
             var name = ToolArgs.GetString(args, "name") ?? string.Empty;
             var raw = ToolArgs.GetString(args, "raw") ?? string.Empty;

@@ -16,7 +16,7 @@ namespace CodeNinja.CodeIntel;
 /// </summary>
 public sealed class RepoMapBuilder
 {
-    private static readonly HashSet<string> TestDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> _testDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "test", "tests", "__tests__", "spec", "specs"
     };
@@ -207,7 +207,7 @@ public sealed class RepoMapBuilder
         if (segments.Length == 0) return false;
 
         for (var i = 0; i < segments.Length - 1; i++)
-            if (TestDirectoryNames.Contains(segments[i]))
+            if (_testDirectoryNames.Contains(segments[i]))
                 return true;
 
         var fileName = segments[^1];

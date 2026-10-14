@@ -7,7 +7,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     The hunks of a unified diff between two texts of one file, for display (FR21): <c>@@ -a,b +c,d @@</c> headers (a
 ///     count of 1 is left out, and an empty side starts at the line before it, so a new file is <c>@@ -0,0 +1,N @@</c>),
-///     <see cref="ContextLines" /> lines of context, merged hunks when at most twice that many unchanged lines separate two
+///     <see cref="_ContextLines" /> lines of context, merged hunks when at most twice that many unchanged lines separate two
 ///     changes, <c>-</c>/<c>+</c>/space prefixes and <c>\ No newline at end of file</c> after a last line without one. There
 ///     are no <c>---</c>/<c>+++</c> file headers.
 /// </summary>
@@ -16,40 +16,40 @@ namespace CodeNinja.Cli;
 ///     change. Shown lines leave out their <c>\n</c> or <c>\r\n</c> break, and every other Control, Format, line separator or
 ///     paragraph separator character in them, except tab, becomes <c>_</c>; lines are never cut. After the common leading
 ///     and trailing lines are set aside, a line-level Myers diff finds a shortest edit script for the rest; when that needs
-///     more than <see cref="MaxEditDistance" /> deleted and added lines, every remaining old line is shown deleted and every
+///     more than <see cref="_MaxEditDistance" /> deleted and added lines, every remaining old line is shown deleted and every
 ///     new one added instead. Within a change, deleted lines come before added ones.
 ///     <para>
 ///         The diff is for display, so its cost is bounded: when the two texts together have more than
-///         <see cref="MaxInputLines" /> lines or more than <see cref="MaxInputChars" /> characters, there are no hunks. That check
+///         <see cref="_MaxInputLines" /> lines or more than <see cref="_MaxInputChars" /> characters, there are no hunks. That check
 ///         comes before the texts are split, so an input over the budget costs no line arrays, edit script or hunks.
 ///     </para>
 /// </remarks>
 public static class UnifiedDiff
 {
-    private const int ContextLines = 3;
+    private const int _ContextLines = 3;
 
     /// <summary>The largest edit distance the Myers search looks for before it falls back to replacing the middle.</summary>
-    private const int MaxEditDistance = 2000;
+    private const int _MaxEditDistance = 2000;
 
     /// <summary>
     ///     The most lines of both texts together that are diffed, counted as they are split: one per <c>\n</c>, plus a last
     ///     line without one.
     /// </summary>
-    private const int MaxInputLines = 40_000;
+    private const int _MaxInputLines = 40_000;
 
     /// <summary>The most characters of both texts together that are diffed.</summary>
-    private const int MaxInputChars = 2_097_152;
+    private const int _MaxInputChars = 2_097_152;
 
-    private const string NoNewlineMarker = "\\ No newline at end of file";
+    private const string _NoNewlineMarker = "\\ No newline at end of file";
 
     // Tab and printable ASCII, which a shown line keeps as they are.
-    private static readonly SearchValues<char> Plain = SearchValues.Create(
+    private static readonly SearchValues<char> _plain = SearchValues.Create(
         "\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~");
 
     /// <summary>
     ///     The hunk lines turning <paramref name="before" /> into <paramref name="after" />; empty when the texts are equal,
-    ///     both have no lines, or together have more than <see cref="MaxInputLines" /> lines or more than
-    ///     <see cref="MaxInputChars" /> characters.
+    ///     both have no lines, or together have more than <see cref="_MaxInputLines" /> lines or more than
+    ///     <see cref="_MaxInputChars" /> characters.
     /// </summary>
     /// <param name="before">The old text; null for a new file, which diffs like an empty one.</param>
     /// <param name="after">The new text.</param>
@@ -59,8 +59,8 @@ public static class UnifiedDiff
         before ??= string.Empty;
 
         if (string.Equals(before, after, StringComparison.Ordinal) ||
-            (long)before.Length + after.Length > MaxInputChars ||
-            LineCount(before) + LineCount(after) > MaxInputLines)
+            (long)before.Length + after.Length > _MaxInputChars ||
+            LineCount(before) + LineCount(after) > _MaxInputLines)
             return [];
 
         var oldLines = SplitLines(before);
@@ -122,7 +122,7 @@ public static class UnifiedDiff
         for (var i = 0; i < prefix; i++) ops.Add(new Op(Kind.Equal, i, i));
 
         int aEnd = a.Length - suffix, bEnd = b.Length - suffix;
-        var middle = Myers(a, prefix, aEnd, b, prefix, bEnd, MaxEditDistance);
+        var middle = Myers(a, prefix, aEnd, b, prefix, bEnd, _MaxEditDistance);
         if (middle == null)
         {
             for (var i = prefix; i < aEnd; i++) ops.Add(new Op(Kind.Delete, i, -1));
@@ -292,7 +292,7 @@ public static class UnifiedDiff
 
             if (index == ops.Count) break;
 
-            var start = Math.Max(0, index - ContextLines);
+            var start = Math.Max(0, index - _ContextLines);
             var end = index;
             while (true)
             {
@@ -300,14 +300,14 @@ public static class UnifiedDiff
                 var equalRun = 0;
                 while (end + equalRun < ops.Count && ops[end + equalRun].Kind == Kind.Equal) equalRun++;
                 var more = end + equalRun < ops.Count;
-                if (more && equalRun <= 2 * ContextLines)
+                if (more && equalRun <= 2 * _ContextLines)
                 {
                     end += equalRun;
 
                     continue;
                 }
 
-                end = Math.Min(ops.Count, end + ContextLines);
+                end = Math.Min(ops.Count, end + _ContextLines);
 
                 break;
             }
@@ -321,7 +321,7 @@ public static class UnifiedDiff
                 var line = op.Kind == Kind.Insert ? after.AsSpan()[newLines[op.New]] : before.AsSpan()[oldLines[op.Old]];
                 var prefix = op.Kind switch { Kind.Delete => "-", Kind.Insert => "+", _ => " " };
                 lines.Add(Shown(prefix, WithoutBreak(line)));
-                if (!line.EndsWith('\n')) lines.Add(NoNewlineMarker);
+                if (!line.EndsWith('\n')) lines.Add(_NoNewlineMarker);
             }
 
             index = end;
@@ -362,7 +362,7 @@ public static class UnifiedDiff
     internal static string Shown(string prefix, ReadOnlySpan<char> content)
     {
         // Tab and printable ASCII stay as they are: a line made only of them is copied once.
-        var first = content.IndexOfAnyExcept(Plain);
+        var first = content.IndexOfAnyExcept(_plain);
 
         if (first < 0) return string.Concat(prefix, content);
 

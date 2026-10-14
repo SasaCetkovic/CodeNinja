@@ -21,10 +21,10 @@ public interface IBrowserLauncher
 /// </summary>
 public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrowserLauncher
 {
-    private static readonly TimeSpan DefaultExitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _defaultExitTimeout = TimeSpan.FromSeconds(5);
 
-    /// <summary>How long to wait for the launcher to exit: <see cref="DefaultExitTimeout" /> unless given.</summary>
-    public TimeSpan ExitTimeout { get; } = exitTimeout ?? DefaultExitTimeout;
+    /// <summary>How long to wait for the launcher to exit: <see cref="_defaultExitTimeout" /> unless given.</summary>
+    public TimeSpan ExitTimeout { get; } = exitTimeout ?? _defaultExitTimeout;
 
     public async Task<string?> LaunchAsync(string url, CancellationToken cancellationToken)
     {
@@ -108,11 +108,11 @@ public sealed record ChatGptLoginEnvironment
     ///     Whether a browser can be opened: on macOS unless <c>SSH_CONNECTION</c> or <c>SSH_TTY</c> is set, on Linux when
     ///     <c>DISPLAY</c> or <c>WAYLAND_DISPLAY</c> is non-blank, and never elsewhere.
     /// </summary>
-    private static bool BrowserAvailable(Func<string, string?> getVariable, bool isMacOS, bool isLinux)
+    private static bool BrowserAvailable(Func<string, string?> getVariable, bool isMacOs, bool isLinux)
     {
         ArgumentNullException.ThrowIfNull(getVariable);
 
-        if (isMacOS) return string.IsNullOrEmpty(getVariable("SSH_CONNECTION")) && string.IsNullOrEmpty(getVariable("SSH_TTY"));
+        if (isMacOs) return string.IsNullOrEmpty(getVariable("SSH_CONNECTION")) && string.IsNullOrEmpty(getVariable("SSH_TTY"));
 
         return isLinux && (!string.IsNullOrWhiteSpace(getVariable("DISPLAY"))
                            || !string.IsNullOrWhiteSpace(getVariable("WAYLAND_DISPLAY")));
@@ -129,7 +129,7 @@ public sealed record ChatGptLoginEnvironment
 /// </summary>
 internal static class LoginCommand
 {
-    private const string UnofficialWarning =
+    private const string _UnofficialWarning =
         "warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.";
 
     /// <summary>The <c>login</c> command's name.</summary>
@@ -138,7 +138,7 @@ internal static class LoginCommand
     /// <summary>The <c>logout</c> command's name.</summary>
     internal const string LogoutName = "logout";
 
-    private const string DeviceFallback = "signing in with a device code instead";
+    private const string _DeviceFallback = "signing in with a device code instead";
 
     /// <summary>
     ///     Builds the <c>login</c> and <c>logout</c> commands. Their actions use the invocation's token only; a Ctrl+C
@@ -180,7 +180,7 @@ internal static class LoginCommand
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,
         CancellationToken cancellationToken)
     {
-        stderr.WriteLine(UnofficialWarning);
+        stderr.WriteLine(_UnofficialWarning);
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
         var codexHome = AuthPaths.CodexHome();
         using var http = CreateHttpClient(environment);
@@ -292,7 +292,7 @@ internal static class LoginCommand
         {
             if (!environment.IsBrowserAvailable())
             {
-                Write(stderr, $"No browser is available here; {DeviceFallback}");
+                Write(stderr, $"No browser is available here; {_DeviceFallback}");
             }
             else
             {
@@ -328,7 +328,7 @@ internal static class LoginCommand
         catch (CallbackPortsBusyException ex)
         {
             Write(stderr, $"Ports {string.Join(" and ", ex.Ports)} on 127.0.0.1 are in use, so the browser sign-in " +
-                          $"can't receive its callback; {DeviceFallback}");
+                          $"can't receive its callback; {_DeviceFallback}");
 
             return default;
         }
@@ -339,7 +339,7 @@ internal static class LoginCommand
             var url = oauth.BuildAuthorizeUrl(redirectUri, pkce.Challenge, state);
             if (await environment.BrowserLauncher.LaunchAsync(url, cancellationToken) is { } failure)
             {
-                Write(stderr, $"Cannot open a browser ({failure}); {DeviceFallback}");
+                Write(stderr, $"Cannot open a browser ({failure}); {_DeviceFallback}");
 
                 return default;
             }

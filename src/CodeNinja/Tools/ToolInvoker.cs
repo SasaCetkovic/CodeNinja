@@ -34,9 +34,9 @@ namespace CodeNinja.Tools;
 public sealed class ToolInvoker
 {
     // A tool's schema never changes, so each function's is built once, for every invoker (A16).
-    private static readonly ConditionalWeakTable<AIFunction, JsonSchema> Schemas = new();
-    private static readonly EvaluationOptions ListOutput = new() { OutputFormat = OutputFormat.List };
-    private static readonly SearchValues<char> InvalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
+    private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
+    private static readonly EvaluationOptions _listOutput = new() { OutputFormat = OutputFormat.List };
+    private static readonly SearchValues<char> _invalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
 
     private readonly IHookDiagnostics? _diagnostics;
     private readonly DisplayReadBudget _displayReads;
@@ -584,13 +584,13 @@ public sealed class ToolInvoker
 
         if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
 
-        var schema = Schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
+        var schema = _schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
 
         var instance = JsonSerializer.SerializeToElement(
             new Dictionary<string, object?>(arguments, StringComparer.Ordinal),
             AIJsonUtilities.DefaultOptions);
 
-        var results = schema.Evaluate(instance, ListOutput);
+        var results = schema.Evaluate(instance, _listOutput);
 
         if (results.IsValid) return null;
 
@@ -772,11 +772,11 @@ public sealed class ToolInvoker
     {
         var name = string.IsNullOrWhiteSpace(callId) ? Guid.CreateVersion7().ToString() : callId;
 
-        if (!name.AsSpan().ContainsAny(InvalidFileNameChars)) return name;
+        if (!name.AsSpan().ContainsAny(_invalidFileNameChars)) return name;
 
         return string.Create(name.Length, name, static (chars, source) =>
         {
-            for (var i = 0; i < source.Length; i++) chars[i] = InvalidFileNameChars.Contains(source[i]) ? '_' : source[i];
+            for (var i = 0; i < source.Length; i++) chars[i] = _invalidFileNameChars.Contains(source[i]) ? '_' : source[i];
         });
     }
 

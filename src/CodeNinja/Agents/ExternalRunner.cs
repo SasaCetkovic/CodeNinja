@@ -45,7 +45,7 @@ public static class ExternalRunner
     public const string Claude = "claude";
     public const string Agy = "agy";
 
-    private const int StderrTailLines = 20;
+    private const int _StderrTailLines = 20;
 
     /// <summary>
     ///     Finds a runner's binary when no resolver is passed explicitly: <see cref="FindOnPath(string)" />. The test suite
@@ -189,7 +189,7 @@ public static class ExternalRunner
                     lock (stderr)
                     {
                         stderr.Enqueue(line);
-                        if (stderr.Count > StderrTailLines) stderr.Dequeue();
+                        if (stderr.Count > _StderrTailLines) stderr.Dequeue();
                     }
 
                     return ValueTask.CompletedTask;

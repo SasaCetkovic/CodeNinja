@@ -6,7 +6,7 @@ namespace CodeNinja.Config;
 
 /// <summary>
 ///     The sensitive-file denylist (FR20, Story 9.2): the one matcher <c>Grep</c>, <c>Glob</c>, <c>Search</c> and the
-///     <c>hook.askBrake</c> state filter share. It holds the fixed <see cref="DefaultPatterns" /> plus the patterns
+///     <c>hook.askBrake</c> state filter share. It holds the fixed <see cref="_defaultPatterns" /> plus the patterns
 ///     <c>search.sensitiveFiles</c> adds; patterns only accumulate, so nothing can remove a default.
 /// </summary>
 /// <remarks>
@@ -19,14 +19,14 @@ namespace CodeNinja.Config;
 /// </remarks>
 public sealed class SensitiveFiles
 {
-    private const string EnvPattern = ".env*";
+    private const string _EnvPattern = ".env*";
 
     /// <summary>The built-in patterns, always applied.</summary>
-    private static readonly IReadOnlyList<string> DefaultPatterns =
+    private static readonly IReadOnlyList<string> _defaultPatterns =
         [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"];
 
     /// <summary>Env templates exempt from the default <c>.env*</c> only; a pattern a user or project adds still applies.</summary>
-    private static readonly IReadOnlyList<string> TemplateExceptions = [".env.example", ".env.sample", ".env.template"];
+    private static readonly IReadOnlyList<string> _templateExceptions = [".env.example", ".env.sample", ".env.template"];
 
     private readonly string[] _extraNamePatterns;
     private readonly string[] _extraPathPatterns;
@@ -79,8 +79,8 @@ public sealed class SensitiveFiles
 
         if (name.Length == 0) return false;
 
-        foreach (var pattern in DefaultPatterns)
-            if (Matches(pattern, name) && !(pattern == EnvPattern && IsTemplate(name)))
+        foreach (var pattern in _defaultPatterns)
+            if (Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)))
                 return true;
 
         foreach (var pattern in _extraNamePatterns)
@@ -106,7 +106,7 @@ public sealed class SensitiveFiles
 
     private static bool IsTemplate(string name)
     {
-        return TemplateExceptions.Any(template => string.Equals(template, name, ProjectPaths.Comparison));
+        return _templateExceptions.Any(template => string.Equals(template, name, ProjectPaths.Comparison));
     }
 
     private static bool Matches(string pattern, string text)

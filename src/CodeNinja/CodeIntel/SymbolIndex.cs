@@ -25,7 +25,7 @@ public sealed record SymbolDefinition(
 public sealed class SymbolIndex
 {
     /// <summary>Last-write times this close to the stat time are not trusted for caching ("racy git").</summary>
-    private static readonly TimeSpan RacyWindow = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _racyWindow = TimeSpan.FromSeconds(2);
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(ProjectPaths.Comparer);
 
@@ -73,7 +73,7 @@ public sealed class SymbolIndex
     ///     Reads and extracts one file, serving cached definitions while the file's
     ///     <c>(LastWriteTimeUtc, Length)</c> stamp is unchanged. The stamp is taken before the read, so a
     ///     write racing the read can only cause an extra reparse. Entries whose last-write time is within
-    ///     <see cref="RacyWindow" /> of the stat time are never stored (coarse timestamps), and any read or
+    ///     <see cref="_racyWindow" /> of the stat time are never stored (coarse timestamps), and any read or
     ///     parse failure evicts the file's entry.
     /// </summary>
     public async Task<IReadOnlyList<SymbolDefinition>> ReadFileAsync(string filePath, CancellationToken cancellationToken)
@@ -95,7 +95,7 @@ public sealed class SymbolIndex
             cancellationToken.ThrowIfCancellationRequested();
             var definitions = Extract(filePath, source);
             cancellationToken.ThrowIfCancellationRequested();
-            if (stamp is not null && statTime - stamp.LastWriteTimeUtc > RacyWindow)
+            if (stamp is not null && statTime - stamp.LastWriteTimeUtc > _racyWindow)
                 _cache[key] = new CacheEntry(stamp, definitions);
             else
                 _cache.TryRemove(key, out _);

@@ -13,7 +13,7 @@ public sealed class GrepTool
 {
     public const string Name = "Grep";
 
-    private const string Description =
+    private const string _Description =
         "Searches file contents with a regular expression. Supports full regex syntax (e.g. \"log.*Error\", \"function\\s+\\w+\"). " +
         "Filter files with the glob parameter (e.g. \"*.js\", \"**/*.tsx\") or the type parameter (e.g. \"js\", \"py\", \"rust\"). " +
         "output_mode: \"files_with_matches\" (default) lists matching file paths, \"content\" shows matching lines, \"count\" shows match counts per file. " +
@@ -21,7 +21,7 @@ public sealed class GrepTool
         "Use multiline: true for patterns that span lines. " +
         "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -45,21 +45,21 @@ public sealed class GrepTool
                                   """;
 
     /// <summary>The longest path any file system accepts (Windows' extended-length limit), in UTF-16 units.</summary>
-    private const int LongestPath = 32_767;
+    private const int _LongestPath = 32_767;
 
-    private const string NoticeOffset = " (found \"\\0\" byte around offset ";
+    private const string _NoticeOffset = " (found \"\\0\" byte around offset ";
 
-    private const int FilesPerBatch = 500;
+    private const int _FilesPerBatch = 500;
 
     /// <summary>
     ///     How much backend output one call reads (A9): the backend is stopped there, and the result ends with
     ///     <see cref="CappedMarker" />. <c>Glob</c>, <c>Search</c> and file discovery read their whole output.
     /// </summary>
-    private const int MaxOutputChars = 1_000_000;
+    private const int _MaxOutputChars = 1_000_000;
 
     internal const string CappedMarker = "[output capped: further output discarded]";
 
-    private static readonly string[] NoticeKinds =
+    private static readonly string[] _noticeKinds =
         [": binary file matches", ": WARNING: stopped searching binary file after match"];
 
     private readonly string _projectRoot;
@@ -77,7 +77,7 @@ public sealed class GrepTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
     }
 
     /// <summary>
@@ -163,7 +163,7 @@ public sealed class GrepTool
         var result = respectIgnore && !string.IsNullOrEmpty(glob)
             ? await SearchListedFilesAsync(argv, glob, ToolArgs.GetString(args, "type"),
                 mode is not ("content" or "count"), cancellationToken)
-            : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: MaxOutputChars)
+            : await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, maxOutputChars: _MaxOutputChars)
                 ;
 
         // A capped run may end inside a record: line-based output keeps its whole lines, and the NUL-terminated paths
@@ -272,7 +272,7 @@ public sealed class GrepTool
                 }
 
                 // No path is longer than LongestPath, so a longer run is never an existing file.
-                var longerExists = nulAfter < output.Length && nulAfter - start <= LongestPath &&
+                var longerExists = nulAfter < output.Length && nulAfter - start <= _LongestPath &&
                                    IsExistingFile(output[start..nulAfter]);
 
                 var noticePath = output[start..(lineStart + suffix)];
@@ -329,10 +329,10 @@ public sealed class GrepTool
         var digits = line.Length - 1;
         while (digits > 0 && char.IsAsciiDigit(line[digits - 1])) digits--;
 
-        if (digits == line.Length - 1 || !line[..digits].EndsWith(NoticeOffset, StringComparison.Ordinal)) return -1;
-        var head = line[..(digits - NoticeOffset.Length)];
+        if (digits == line.Length - 1 || !line[..digits].EndsWith(_NoticeOffset, StringComparison.Ordinal)) return -1;
+        var head = line[..(digits - _NoticeOffset.Length)];
 
-        foreach (var kind in NoticeKinds)
+        foreach (var kind in _noticeKinds)
             if (head.EndsWith(kind, StringComparison.Ordinal))
                 return head.Length - kind.Length;
 
@@ -398,13 +398,13 @@ public sealed class GrepTool
         var output = new List<string>();
         var errors = new List<string>();
         var exitCode = 1;
-        var room = MaxOutputChars;
+        var room = _MaxOutputChars;
         var capped = false;
 
-        for (var start = 0; start < files.Count && !capped; start += FilesPerBatch)
+        for (var start = 0; start < files.Count && !capped; start += _FilesPerBatch)
         {
             var batchArgv = argv.Take(argv.Count - 1).ToList();
-            batchArgv.AddRange(files.Skip(start).Take(FilesPerBatch));
+            batchArgv.AddRange(files.Skip(start).Take(_FilesPerBatch));
             var batch = await RipgrepRunner.RunAsync(batchArgv, _projectRoot, cancellationToken,
                 maxOutputChars: Math.Max(room, 0));
 

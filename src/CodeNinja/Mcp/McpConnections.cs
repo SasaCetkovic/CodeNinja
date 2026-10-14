@@ -29,7 +29,7 @@ public sealed record McpStderrDiagnostic(string Server)
 /// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
 public sealed partial class McpConnections : IAsyncDisposable
 {
-    private static readonly TimeSpan ShutdownGrace = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan _shutdownGrace = TimeSpan.FromMilliseconds(250);
     private readonly Connected[] _connections;
     private int _disposed;
 
@@ -176,7 +176,7 @@ public sealed partial class McpConnections : IAsyncDisposable
                     Arguments = settings.Args?.Select(Expand).ToArray(),
                     EnvironmentVariables = settings.Env?.ToDictionary(p => p.Key, p => (string?)Expand(p.Value)),
                     WorkingDirectory = Path.GetFullPath(root),
-                    ShutdownTimeout = ShutdownGrace,
+                    ShutdownTimeout = _shutdownGrace,
 
                     // Untrusted stderr may contain secrets. Record its presence, never its payload.
                     StandardErrorLines = _ => diagnostics?.Write("mcp", new McpStderrDiagnostic(label))
@@ -302,7 +302,7 @@ public sealed partial class McpConnections : IAsyncDisposable
     {
         if (abort && transport is not null) await DisposeSafelyAsync(transport);
         var cleanup = DisposeSafelyAsync(client);
-        if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(ShutdownGrace)) != cleanup)
+        if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(_shutdownGrace)) != cleanup)
             await DisposeSafelyAsync(transport);
 
         await cleanup;

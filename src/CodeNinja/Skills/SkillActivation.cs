@@ -12,9 +12,9 @@ public sealed class SkillActivation
 {
     public const string Name = "Skill";
     public const string Schema = """{"type":"object","properties":{"name":{"type":"string","description":"Name from the available skills catalog."}},"required":["name"],"additionalProperties":false}""";
-    private const string SuccessPrefix = "Skill activated: ";
+    private const string _SuccessPrefix = "Skill activated: ";
 
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(false, true);
 
     private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly Func<SkillCatalog> _catalog;
@@ -64,7 +64,7 @@ public sealed class SkillActivation
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
 
             if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
-            var text = await File.ReadAllTextAsync(skill.FilePath, Utf8, cancellationToken);
+            var text = await File.ReadAllTextAsync(skill.FilePath, _utf8, cancellationToken);
             var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
             var max = _maxResultChars();
@@ -79,7 +79,7 @@ public sealed class SkillActivation
                 {
                 }
 
-            return SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
+            return _SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
                    JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), JsonText.Relaxed) + "\n\n" + body;
         }
         catch (OperationCanceledException)
@@ -139,7 +139,7 @@ public sealed class SkillActivation
 
     private static string? SuccessfulIdentity(string? text)
     {
-        if (text is null || !text.StartsWith(SuccessPrefix, StringComparison.Ordinal)) return null;
+        if (text is null || !text.StartsWith(_SuccessPrefix, StringComparison.Ordinal)) return null;
         var end = text.IndexOf('\n');
 
         if (end < 0 || !text.AsSpan(end + 1).StartsWith("Base directory: ")) return null;
@@ -147,7 +147,7 @@ public sealed class SkillActivation
         // Decoding accepts both relaxed markers and legacy default-escaped markers from resumed transcripts.
         try
         {
-            return JsonSerializer.Deserialize<string>(text[SuccessPrefix.Length..end]);
+            return JsonSerializer.Deserialize<string>(text[_SuccessPrefix.Length..end]);
         }
         catch (JsonException)
         {

@@ -24,22 +24,22 @@ namespace CodeNinja.Providers;
 public sealed class ResponsesClient : ProtocolChatClient
 {
     /// <summary>The endpoint of a profile with the ChatGPT sign-in and no <c>provider.endpoint</c>.</summary>
-    private const string DefaultChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
+    private const string _DefaultChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
     /// <summary>The endpoint of an API-key profile with no <c>provider.endpoint</c>.</summary>
-    private const string DefaultApiEndpoint = "https://api.openai.com/v1";
+    private const string _DefaultApiEndpoint = "https://api.openai.com/v1";
 
     /// <summary>The header that names the ChatGPT account (workspace) a request is billed to.</summary>
-    private const string AccountIdHeader = "ChatGPT-Account-ID";
+    private const string _AccountIdHeader = "ChatGPT-Account-ID";
 
-    private const string OriginatorHeader = "originator";
+    private const string _OriginatorHeader = "originator";
 
     /// <summary>The header that carries <see cref="SessionId" />.</summary>
-    private const string SessionIdHeader = "session-id";
+    private const string _SessionIdHeader = "session-id";
 
-    private const string ParallelToolCallsExtra = "parallel_tool_calls";
+    private const string _ParallelToolCallsExtra = "parallel_tool_calls";
 
-    private static readonly string UserAgent = "codeninja/" + ProductVersion();
+    private static readonly string _userAgent = "codeninja/" + ProductVersion();
     private readonly Func<CancellationToken, Task<ChatGptAccess>>? _access;
     private readonly bool _chatGptAuth;
     private readonly Profile _profile;
@@ -114,11 +114,11 @@ public sealed class ResponsesClient : ProtocolChatClient
 
         if (!string.IsNullOrWhiteSpace(secret)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
 
-        if (!string.IsNullOrWhiteSpace(access?.AccountId)) request.Headers.TryAddWithoutValidation(AccountIdHeader, access.AccountId);
+        if (!string.IsNullOrWhiteSpace(access?.AccountId)) request.Headers.TryAddWithoutValidation(_AccountIdHeader, access.AccountId);
 
-        request.Headers.TryAddWithoutValidation(OriginatorHeader, ChatGptOAuth.Originator);
-        request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
-        request.Headers.TryAddWithoutValidation(SessionIdHeader, SessionId);
+        request.Headers.TryAddWithoutValidation(_OriginatorHeader, ChatGptOAuth.Originator);
+        request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+        request.Headers.TryAddWithoutValidation(_SessionIdHeader, SessionId);
 
         // Header extras last, so a profile can replace any of the headers above.
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile, true);
@@ -144,7 +144,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         if (tools.Count > 0) body["tools"] = tools;
 
         body["tool_choice"] = BuildToolChoice(options);
-        body[ParallelToolCallsExtra] = true;
+        body[_ParallelToolCallsExtra] = true;
 
         var reasoning = new JsonObject();
         if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort)) reasoning["effort"] = _profile.ReasoningEffort;
@@ -169,9 +169,9 @@ public sealed class ResponsesClient : ProtocolChatClient
             {
                 if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key)) continue;
 
-                if (string.Equals(key, ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (ProtocolClientSupport.TryConvertBool(value, out var parallel)) body[ParallelToolCallsExtra] = parallel;
+                    if (ProtocolClientSupport.TryConvertBool(value, out var parallel)) body[_ParallelToolCallsExtra] = parallel;
                 }
                 else if (ProtocolClientSupport.IsSupportedJsonType(value))
                 {
@@ -327,7 +327,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     {
         var endpoint = profile.Provider?.Endpoint;
         var trimmed = string.IsNullOrWhiteSpace(endpoint)
-            ? chatGptAuth ? DefaultChatGptEndpoint : DefaultApiEndpoint
+            ? chatGptAuth ? _DefaultChatGptEndpoint : _DefaultApiEndpoint
             : endpoint.Trim().TrimEnd('/');
 
         return trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)

@@ -23,35 +23,35 @@ internal static class ProtocolClientSupport
     public const string OriginKey = "cn.origin";
 
     /// <summary>The protocol of a profile whose <c>protocol</c> is blank.</summary>
-    private const string DefaultProtocol = Profile.ChatCompletionsProtocol;
+    private const string _DefaultProtocol = Profile.ChatCompletionsProtocol;
 
     /// <summary>The provider name of the ChatGPT subscription endpoint.</summary>
-    private const string ChatGptProvider = "chatgpt";
+    private const string _ChatGptProvider = "chatgpt";
 
     /// <summary>The provider name of the Anthropic API host, <c>api.anthropic.com</c>.</summary>
-    private const string AnthropicProvider = "anthropic";
+    private const string _AnthropicProvider = "anthropic";
 
     /// <summary>An error response body is cut to this many characters in the exception message.</summary>
     public const int MaxErrorBodyChars = 1000;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
     /// <summary>The extras keys that set the session-affinity headers, matched ignoring case.</summary>
-    private static readonly FrozenSet<string> AffinitySpellings =
+    private static readonly FrozenSet<string> _affinitySpellings =
         new[] { "sessionAffinity", "session-affinity", "session_affinity", "x-session-affinity" }
             .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The characters a wire id may hold where the API requires <c>^[a-zA-Z0-9_-]+$</c>.</summary>
-    private static readonly SearchValues<char> IdChars =
+    private static readonly SearchValues<char> _idChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
-    /// <summary>The profile's protocol as written, or <see cref="DefaultProtocol" /> when it is blank.</summary>
+    /// <summary>The profile's protocol as written, or <see cref="_DefaultProtocol" /> when it is blank.</summary>
     public static string ProtocolOf(Profile profile)
     {
-        return string.IsNullOrWhiteSpace(profile.Protocol) ? DefaultProtocol : profile.Protocol;
+        return string.IsNullOrWhiteSpace(profile.Protocol) ? _DefaultProtocol : profile.Protocol;
     }
 
     /// <summary>Whether <paramref name="profile" /> selects the Responses protocol client (the value is matched ignoring case).</summary>
@@ -140,8 +140,8 @@ internal static class ProtocolClientSupport
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
             // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
-            if (IsOnChatGptHost(endpoint)) return ChatGptProvider;
-            if (IsOnHost(endpoint, "api.anthropic.com")) return AnthropicProvider;
+            if (IsOnChatGptHost(endpoint)) return _ChatGptProvider;
+            if (IsOnHost(endpoint, "api.anthropic.com")) return _AnthropicProvider;
             if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu")) return "zhipu";
             if (endpoint.Contains("deepseek.com")) return "deepseek";
             if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi")) return "moonshot";
@@ -153,7 +153,7 @@ internal static class ProtocolClientSupport
         else if (UsesChatGptSignIn(profile))
         {
             // No endpoint with the ChatGPT sign-in means the subscription endpoint.
-            return ChatGptProvider;
+            return _ChatGptProvider;
         }
 
         return "custom";
@@ -205,7 +205,7 @@ internal static class ProtocolClientSupport
         {
             if (value == null) continue;
 
-            if (AffinitySpellings.Contains(key))
+            if (_affinitySpellings.Contains(key))
             {
                 var strVal = value.ToString() ?? string.Empty;
                 Add("session-affinity", strVal);
@@ -236,7 +236,7 @@ internal static class ProtocolClientSupport
     /// <summary>Extras that become request headers; they are never copied into the request body.</summary>
     public static bool IsHeaderExtra(string key)
     {
-        return AffinitySpellings.Contains(key)
+        return _affinitySpellings.Contains(key)
                || key.StartsWith("x-", StringComparison.OrdinalIgnoreCase)
                || key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
                || string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase);
@@ -439,17 +439,17 @@ internal static class ProtocolClientSupport
         var span = id.AsSpan();
         if (span.EndsWith('\n')) span = span[..^1];
 
-        return span.Length > 0 && !span.ContainsAnyExcept(IdChars);
+        return span.Length > 0 && !span.ContainsAnyExcept(_idChars);
     }
 
     /// <summary><paramref name="id" /> with every character outside <c>[a-zA-Z0-9_-]</c> (each UTF-16 unit) replaced by <c>_</c>.</summary>
     public static string ReplaceInvalidIdChars(string id)
     {
-        if (!id.AsSpan().ContainsAnyExcept(IdChars)) return id;
+        if (!id.AsSpan().ContainsAnyExcept(_idChars)) return id;
 
         return string.Create(id.Length, id, static (chars, source) =>
         {
-            for (var i = 0; i < source.Length; i++) chars[i] = IdChars.Contains(source[i]) ? source[i] : '_';
+            for (var i = 0; i < source.Length; i++) chars[i] = _idChars.Contains(source[i]) ? source[i] : '_';
         });
     }
 
@@ -541,7 +541,7 @@ internal static class ProtocolClientSupport
             // A result restored from a session file comes back as a JsonElement string.
             return strElement.GetString() ?? string.Empty;
 
-        if (result.Result != null) return JsonSerializer.Serialize(result.Result, JsonOptions);
+        if (result.Result != null) return JsonSerializer.Serialize(result.Result, _jsonOptions);
 
         return string.Empty;
     }
@@ -549,7 +549,7 @@ internal static class ProtocolClientSupport
     /// <summary>A call's arguments as the JSON string a provider is sent; the raw text when they never parsed, else <c>{}</c>.</summary>
     public static string ArgumentsJson(FunctionCallContent call)
     {
-        if (call.Arguments != null) return JsonSerializer.Serialize(call.Arguments, JsonOptions);
+        if (call.Arguments != null) return JsonSerializer.Serialize(call.Arguments, _jsonOptions);
 
         if (call.RawRepresentation is string rawArgs && !string.IsNullOrWhiteSpace(rawArgs)) return rawArgs;
 

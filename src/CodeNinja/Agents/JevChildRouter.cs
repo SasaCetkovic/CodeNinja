@@ -20,16 +20,16 @@ public sealed record SubagentRouteInput(ChildRouteRequest Request, IReadOnlyList
 /// </summary>
 public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, ChildRouteOpinion>
 {
-    private const string ProfileQuestionId = "profile";
-    private const string EffortQuestionId = "effort";
+    private const string _ProfileQuestionId = "profile";
+    private const string _EffortQuestionId = "effort";
     public const string Ellipsis = "…";
 
-    private const string ProfileInstructions =
+    private const string _ProfileInstructions =
         "Pick the model profile best suited to the delegated task in the state: the cheapest, fastest one that can still do it well.";
 
-    private const string EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
+    private const string _EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
 
-    private static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high"];
+    private static readonly IReadOnlyList<string> _effortLevels = ["low", "medium", "high"];
 
     public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
     {
@@ -87,8 +87,8 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
         JevQuestion[] questions =
         [
-            new ChoiceQuestion(ProfileQuestionId, ProfileInstructions, options),
-            new ScoreQuestion(EffortQuestionId, EffortInstructions, EffortLevels)
+            new ChoiceQuestion(_ProfileQuestionId, _ProfileInstructions, options),
+            new ScoreQuestion(_EffortQuestionId, _EffortInstructions, _effortLevels)
         ];
 
         var budget = JevLimits.MaxStateAndQuestionBytes - questions.Max(JevLimits.QuestionBytes);
@@ -107,8 +107,8 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Answers == null
-            || !result.Answers.TryGetValue(ProfileQuestionId, out var profile) || profile == null
-            || !result.Answers.TryGetValue(EffortQuestionId, out var effort) || effort == null
+            || !result.Answers.TryGetValue(_ProfileQuestionId, out var profile) || profile == null
+            || !result.Answers.TryGetValue(_EffortQuestionId, out var effort) || effort == null
             || profile.Confidence is not { } profileConfidence || double.IsNaN(profileConfidence)
             || effort.Confidence is not { } effortConfidence || double.IsNaN(effortConfidence)
             || effort.Score is not { } score || double.IsNaN(score)
@@ -127,7 +127,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     /// <summary>Maps Jev's 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
     private static string EffortFor(double score)
     {
-        return EffortLevels[(int)Math.Floor(Math.Clamp(score, 0, EffortLevels.Count - 1) + 0.5)];
+        return _effortLevels[(int)Math.Floor(Math.Clamp(score, 0, _effortLevels.Count - 1) + 0.5)];
     }
 
     /// <summary>

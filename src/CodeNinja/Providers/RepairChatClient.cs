@@ -37,9 +37,9 @@ public sealed class RepairChatClient : DelegatingChatClient
     ///     Name of the reserved tool malformed calls are rewritten to. Must equal <c>CodeNinja.Tools.InvalidToolCallTool.Name</c>;
     ///     duplicated as a literal because Providers may not reference Tools (ARCHITECTURE-SPINE), and pinned by a test.
     /// </summary>
-    private const string InvalidToolCallName = "InvalidToolCall";
+    private const string _InvalidToolCallName = "InvalidToolCall";
 
-    private static readonly string[] ReasoningMarkers =
+    private static readonly string[] _reasoningMarkers =
     [
         "<tool_call>",
         "<function=",
@@ -259,7 +259,7 @@ public sealed class RepairChatClient : DelegatingChatClient
     private static string? ExtractReasoningCall(string reasoning)
     {
         var first = -1;
-        foreach (var marker in ReasoningMarkers)
+        foreach (var marker in _reasoningMarkers)
         {
             var index = reasoning.IndexOf(marker, StringComparison.Ordinal);
             if (index >= 0 && (first < 0 || index < first)) first = index;
@@ -275,7 +275,7 @@ public sealed class RepairChatClient : DelegatingChatClient
 
     private static FunctionCallContent CreateInvalidCall(string callId, string name, string raw)
     {
-        return new FunctionCallContent(callId, InvalidToolCallName, new Dictionary<string, object?>
+        return new FunctionCallContent(callId, _InvalidToolCallName, new Dictionary<string, object?>
         {
             ["name"] = name ?? string.Empty,
             ["raw"] = raw

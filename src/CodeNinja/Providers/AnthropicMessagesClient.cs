@@ -31,22 +31,22 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     public const string BaseUrlVariable = "ANTHROPIC_BASE_URL";
 
     /// <summary>The header that carries the profile's key.</summary>
-    private const string ApiKeyHeader = "x-api-key";
+    private const string _ApiKeyHeader = "x-api-key";
 
-    private const string VersionHeader = "anthropic-version";
+    private const string _VersionHeader = "anthropic-version";
 
-    private const string ApiVersion = "2023-06-01";
+    private const string _ApiVersion = "2023-06-01";
 
     /// <summary><c>max_tokens</c> when the request sets no <see cref="ChatOptions.MaxOutputTokens" />: room for thinking plus the answer.</summary>
-    private const int DefaultMaxTokens = 32000;
+    private const int _DefaultMaxTokens = 32000;
 
-    private const string MessagesPath = "/v1/messages";
+    private const string _MessagesPath = "/v1/messages";
 
     /// <summary>Anthropic's "overloaded" status, retried like 429 and 500–504 by this client only.</summary>
-    private const int OverloadedStatusCode = 529;
+    private const int _OverloadedStatusCode = 529;
 
     /// <summary>Schema keywords the API refuses at the top level of a tool's <c>input_schema</c>.</summary>
-    private static readonly string[] TopLevelCombinators = ["oneOf", "allOf", "anyOf"];
+    private static readonly string[] _topLevelCombinators = ["oneOf", "allOf", "anyOf"];
 
     private readonly Profile _profile;
 
@@ -83,7 +83,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     /// <summary>429, 500–504, and Anthropic's 529 (overloaded).</summary>
     private protected override bool IsTransient(HttpStatusCode statusCode)
     {
-        return ProtocolClientSupport.IsTransientStatusCode(statusCode) || (int)statusCode == OverloadedStatusCode;
+        return ProtocolClientSupport.IsTransientStatusCode(statusCode) || (int)statusCode == _OverloadedStatusCode;
     }
 
     private protected override ProtocolStreamState CreateStreamState(string? secret)
@@ -96,9 +96,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         var request = new HttpRequestMessage(HttpMethod.Post, RequestUri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-        if (!string.IsNullOrWhiteSpace(secret)) request.Headers.TryAddWithoutValidation(ApiKeyHeader, secret);
+        if (!string.IsNullOrWhiteSpace(secret)) request.Headers.TryAddWithoutValidation(_ApiKeyHeader, secret);
 
-        request.Headers.TryAddWithoutValidation(VersionHeader, ApiVersion);
+        request.Headers.TryAddWithoutValidation(_VersionHeader, _ApiVersion);
 
         // Header extras last, so a profile can replace any of the headers above.
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile, true);
@@ -115,7 +115,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         var body = new JsonObject
         {
             ["model"] = effectiveModelId,
-            ["max_tokens"] = options?.MaxOutputTokens ?? DefaultMaxTokens,
+            ["max_tokens"] = options?.MaxOutputTokens ?? _DefaultMaxTokens,
             ["stream"] = true,
 
             // Automatic prompt caching: the provider places the breakpoint at the end of the cacheable prefix.
@@ -375,7 +375,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     {
         var node = JsonSerializer.SerializeToNode(schema);
         if (node is JsonObject root)
-            foreach (var combinator in TopLevelCombinators)
+            foreach (var combinator in _topLevelCombinators)
                 root.Remove(combinator);
 
         return node;
@@ -399,9 +399,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         var endpoint = ProtocolClientSupport.EffectiveEndpoint(profile);
         var trimmed = (string.IsNullOrWhiteSpace(endpoint) ? DefaultEndpoint : endpoint.Trim()).TrimEnd('/');
 
-        return trimmed.EndsWith(MessagesPath, StringComparison.OrdinalIgnoreCase)
+        return trimmed.EndsWith(_MessagesPath, StringComparison.OrdinalIgnoreCase)
             ? new Uri(trimmed, UriKind.RelativeOrAbsolute)
-            : new Uri(trimmed + MessagesPath, UriKind.RelativeOrAbsolute);
+            : new Uri(trimmed + _MessagesPath, UriKind.RelativeOrAbsolute);
     }
 
     /// <summary>A <c>thinking</c> or <c>redacted_thinking</c> block as it arrived: its start, plus the deltas of a thinking block.</summary>

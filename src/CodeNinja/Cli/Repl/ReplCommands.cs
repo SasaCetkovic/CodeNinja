@@ -42,9 +42,9 @@ internal sealed record SlashCommand(
 public partial class Repl
 {
     // Between /reasoning and /help in /help: skills are commands too, but no row of the table.
-    private const string SkillCommandHelp = "  /<skill-name> [text]  Run a skill (Tab after / lists them)";
+    private const string _SkillCommandHelp = "  /<skill-name> [text]  Run a skill (Tab after / lists them)";
 
-    private static readonly Task<bool> Continue = Task.FromResult(false);
+    private static readonly Task<bool> _continue = Task.FromResult(false);
 
     /// <summary>
     ///     The built-in commands, in <c>/help</c> and suggestion order: the one table that the suggestions, the built-in
@@ -106,25 +106,25 @@ public partial class Repl
     ];
 
     // Exact lower-case names and aliases, as the dispatch has always compared them (after ToLowerInvariant).
-    private static readonly FrozenDictionary<string, SlashCommand> SlashCommandsByWord = SlashCommands
+    private static readonly FrozenDictionary<string, SlashCommand> _slashCommandsByWord = SlashCommands
         .SelectMany(command => (command.Alias is null ? [command.Name] : new[] { command.Name, command.Alias })
             .Select(word => KeyValuePair.Create(word, command)))
         .ToFrozenDictionary(StringComparer.Ordinal);
 
     // Names and aliases ignoring case, for the built-in check that skills and suggestions use.
-    private static readonly FrozenSet<string> BuiltInWords =
-        SlashCommandsByWord.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+    private static readonly FrozenSet<string> _builtInWords =
+        _slashCommandsByWord.Keys.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The built-in command named by <paramref name="word" /> in lower case (a name or alias); null when none is.</summary>
     internal static SlashCommand? FindSlashCommand(string word)
     {
-        return SlashCommandsByWord.GetValueOrDefault(word);
+        return _slashCommandsByWord.GetValueOrDefault(word);
     }
 
     /// <summary>Whether <paramref name="word" /> names a built-in command or alias, ignoring case.</summary>
     internal static bool IsBuiltInSlashCommand(string word)
     {
-        return BuiltInWords.Contains(word);
+        return _builtInWords.Contains(word);
     }
 
     /// <summary>
@@ -156,7 +156,7 @@ public partial class Repl
         _terminal.WriteLine("Available commands:");
         foreach (var command in SlashCommands)
         {
-            if (command.Name == "/help") _terminal.WriteLine(SkillCommandHelp);
+            if (command.Name == "/help") _terminal.WriteLine(_SkillCommandHelp);
             foreach (var line in command.Help) _terminal.WriteLine(line);
         }
 
@@ -169,7 +169,7 @@ public partial class Repl
     {
         command();
 
-        return Continue;
+        return _continue;
     }
 
     private Task<bool> ReasoningCommand(CommandInput input)
@@ -190,7 +190,7 @@ public partial class Repl
             _terminal.WriteLine("Usage: /reasoning on|off");
         }
 
-        return Continue;
+        return _continue;
     }
 
     private Task<bool> ProfileCommand(CommandInput input)
@@ -201,19 +201,19 @@ public partial class Repl
             _terminal.WriteLine("Usage: /profile <name>");
             _terminal.WriteLine($"Current profile: {DisplayText.Safe(CurrentProfileName)} ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)})");
 
-            return Continue;
+            return _continue;
         }
 
         SwitchProfile(profileArg);
 
-        return Continue;
+        return _continue;
     }
 
     private Task<bool> ModeCommand(AgentMode mode, CommandInput input)
     {
         HandleModeCommand(mode, input.Words);
 
-        return Continue;
+        return _continue;
     }
 
     private async Task<bool> DiffCommandAsync(CommandInput input, CancellationToken cancellationToken)
@@ -237,7 +237,7 @@ public partial class Repl
         else
             ShowContext();
 
-        return Continue;
+        return _continue;
     }
 
     private async Task<bool> HandoffCommandAsync(CommandInput input, CancellationToken cancellationToken)
@@ -252,7 +252,7 @@ public partial class Repl
 
         if (words.Length > 1)
         {
-            _terminal.WriteLine(HandoffUsage);
+            _terminal.WriteLine(_HandoffUsage);
 
             return false;
         }

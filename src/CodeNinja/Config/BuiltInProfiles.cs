@@ -10,11 +10,11 @@ namespace CodeNinja.Config;
 ///     checked 2026-10-04) and is set here only, never in other code. It is provider-level because Fireworks serves some
 ///     models with a different window than their vendor. A window a provider gives as "1M" is 1,000,000 tokens, the lower
 ///     reading.
-///     It also ships one ChatGPT subscription profile, <see cref="ChatGptGpt61Sol" /> (FR32): the Responses protocol signed
+///     It also ships one ChatGPT subscription profile, <see cref="_ChatGptGpt61Sol" /> (FR32): the Responses protocol signed
 ///     with the ChatGPT sign-in (<c>codeninja login chatgpt</c>) instead of an API key, with the <c>openai</c> prompt
 ///     variant.
-///     It also ships four Claude profiles (<see cref="ClaudeOpus55" />, <see cref="ClaudeFable51" />,
-///     <see cref="ClaudeSonnet55" />, <see cref="ClaudeHaiku55" />) on the Anthropic Messages protocol with
+///     It also ships four Claude profiles (<see cref="_ClaudeOpus55" />, <see cref="_ClaudeFable51" />,
+///     <see cref="_ClaudeSonnet55" />, <see cref="_ClaudeHaiku55" />) on the Anthropic Messages protocol with
 ///     <c>${ANTHROPIC_API_KEY}</c> and no endpoint, so they reach the default Anthropic provider
 ///     (<c>ANTHROPIC_BASE_URL</c>, else <c>https://api.anthropic.com</c>), with the <c>claude</c> prompt variant and no
 ///     sampling: the Claude 5 models reject a non-default <c>temperature</c>, <c>top_p</c> or <c>top_k</c>.
@@ -27,32 +27,32 @@ namespace CodeNinja.Config;
 /// </summary>
 public static class BuiltInProfiles
 {
-    private const string Glm53 = "GLM-5.3";
-    private const string DeepSeekV41Flash = "DeepSeek-V4.1-Flash";
-    private const string KimiK3 = "Kimi K3";
-    private const string Qwen38 = "Qwen3.8";
+    private const string _Glm53 = "GLM-5.3";
+    private const string _DeepSeekV41Flash = "DeepSeek-V4.1-Flash";
+    private const string _KimiK3 = "Kimi K3";
+    private const string _Qwen38 = "Qwen3.8";
 
-    private const string FireworksGlm53 = "fireworks/glm-5.3";
-    private const string FireworksDeepSeekV41Flash = "fireworks/deepseek-v4.1-flash";
-    private const string FireworksKimiK3 = "fireworks/kimi-k3";
-    private const string FireworksQwen38 = "fireworks/qwen3.8";
+    private const string _FireworksGlm53 = "fireworks/glm-5.3";
+    private const string _FireworksDeepSeekV41Flash = "fireworks/deepseek-v4.1-flash";
+    private const string _FireworksKimiK3 = "fireworks/kimi-k3";
+    private const string _FireworksQwen38 = "fireworks/qwen3.8";
 
-    private const string ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
+    private const string _ChatGptGpt61Sol = "chatgpt/gpt-6.1-sol";
 
-    private const string ClaudeOpus55 = "Claude Opus 5.5";
-    private const string ClaudeFable51 = "Claude Fable 5.1";
-    private const string ClaudeSonnet55 = "Claude Sonnet 5.5";
-    private const string ClaudeHaiku55 = "Claude Haiku 5.5";
+    private const string _ClaudeOpus55 = "Claude Opus 5.5";
+    private const string _ClaudeFable51 = "Claude Fable 5.1";
+    private const string _ClaudeSonnet55 = "Claude Sonnet 5.5";
+    private const string _ClaudeHaiku55 = "Claude Haiku 5.5";
 
     /// <summary>The profile a start without a chosen profile uses when it is usable.</summary>
-    public const string DefaultName = Glm53;
+    public const string DefaultName = _Glm53;
 
     /// <summary>The ChatGPT subscription endpoint the Codex CLI uses; the Responses client appends <c>/responses</c>.</summary>
-    private const string ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
+    private const string _ChatGptEndpoint = "https://chatgpt.com/backend-api/codex";
 
-    private const string FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
-    private const string FireworksApiKey = "${FIREWORKS_API_KEY}";
-    private const string AnthropicApiKey = "${ANTHROPIC_API_KEY}";
+    private const string _FireworksEndpoint = "https://api.fireworks.ai/inference/v1";
+    private const string _FireworksApiKey = "${FIREWORKS_API_KEY}";
+    private const string _AnthropicApiKey = "${ANTHROPIC_API_KEY}";
 
     /// <summary>
     ///     The profiles a start without a chosen profile tries, in order: <see cref="DefaultName" /> first, then each vendor
@@ -60,17 +60,17 @@ public static class BuiltInProfiles
     /// </summary>
     public static IReadOnlyList<string> StartCandidates { get; } =
     [
-        Glm53, DeepSeekV41Flash, KimiK3, Qwen38,
-        FireworksGlm53, FireworksDeepSeekV41Flash, FireworksKimiK3, FireworksQwen38,
-        ChatGptGpt61Sol,
-        ClaudeOpus55, ClaudeFable51, ClaudeSonnet55, ClaudeHaiku55
+        _Glm53, _DeepSeekV41Flash, _KimiK3, _Qwen38,
+        _FireworksGlm53, _FireworksDeepSeekV41Flash, _FireworksKimiK3, _FireworksQwen38,
+        _ChatGptGpt61Sol,
+        _ClaudeOpus55, _ClaudeFable51, _ClaudeSonnet55, _ClaudeHaiku55
     ];
 
     private static Dictionary<string, Profile> GetBuiltInProfiles()
     {
         var profiles = new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
-            [Glm53] = new(
+            [_Glm53] = new(
                 "glm-5.3",
                 new ProviderSettings(
                     "https://open.bigmodel.cn/api/paas/v4/",
@@ -90,7 +90,7 @@ public static class BuiltInProfiles
                 ContextWindow: 1_000_000,
                 LoopLimit: 3
             ),
-            [DeepSeekV41Flash] = new(
+            [_DeepSeekV41Flash] = new(
                 "deepseek-flash",
                 new ProviderSettings(
                     "https://api.deepseek.com/v1",
@@ -112,7 +112,7 @@ public static class BuiltInProfiles
                 ContextWindow: 1_000_000,
                 LoopLimit: 3
             ),
-            [KimiK3] = new(
+            [_KimiK3] = new(
                 "kimi-k3",
                 new ProviderSettings(
                     "https://api.moonshot.cn/v1",
@@ -134,7 +134,7 @@ public static class BuiltInProfiles
                 ContextWindow: 1_048_576,
                 LoopLimit: 3
             ),
-            [Qwen38] = new(
+            [_Qwen38] = new(
                 "qwen3.8",
                 new ProviderSettings(
                     "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -160,19 +160,19 @@ public static class BuiltInProfiles
         // Fireworks serves all four models and accepts replayed reasoning_content, but rejects preserve_thinking
         // (HTTP 400 "Extra inputs are not permitted"), so its profiles carry the vendor extras without it.
         // Windows: the contextLength of each model in the Fireworks model API.
-        profiles[FireworksGlm53] = OnFireworks(profiles[Glm53], "accounts/fireworks/models/glm-5p3", 1_048_576);
-        profiles[FireworksDeepSeekV41Flash] = OnFireworks(profiles[DeepSeekV41Flash], "accounts/fireworks/models/deepseek-v4p1-flash", 1_048_576);
-        profiles[FireworksKimiK3] = OnFireworks(profiles[KimiK3], "accounts/fireworks/models/kimi-k3", 1_048_576);
-        profiles[FireworksQwen38] = OnFireworks(profiles[Qwen38], "accounts/fireworks/models/qwen3p8-2p4t-a95b", 262_144);
+        profiles[_FireworksGlm53] = OnFireworks(profiles[_Glm53], "accounts/fireworks/models/glm-5p3", 1_048_576);
+        profiles[_FireworksDeepSeekV41Flash] = OnFireworks(profiles[_DeepSeekV41Flash], "accounts/fireworks/models/deepseek-v4p1-flash", 1_048_576);
+        profiles[_FireworksKimiK3] = OnFireworks(profiles[_KimiK3], "accounts/fireworks/models/kimi-k3", 1_048_576);
+        profiles[_FireworksQwen38] = OnFireworks(profiles[_Qwen38], "accounts/fireworks/models/qwen3p8-2p4t-a95b", 262_144);
 
         // The ChatGPT subscription profile (no alias). Source: openai/codex main, commit
         // afb436df8b70bb5bc57b86d9a3e829968988cd21, codex-rs/models-manager/models.json, checked 2026-10-04:
         // gpt-6.1-sol has priority 1 (the default model), is available in every ChatGPT plan, and has
         // context_window 272000 and default_reasoning_level "high". Codex sends no temperature or top_p, so the profile
         // has no sampling. Unverified against the live service: see docs/model-profiles.md.
-        profiles[ChatGptGpt61Sol] = new Profile(
+        profiles[_ChatGptGpt61Sol] = new Profile(
             "gpt-6.1-sol",
-            new ProviderSettings(ChatGptEndpoint, Auth: ProviderSettings.ChatGptAuth),
+            new ProviderSettings(_ChatGptEndpoint, Auth: ProviderSettings.ChatGptAuth),
             Profile.ResponsesProtocol,
             ReasoningEffort: "high",
             PromptVariant: "openai",
@@ -184,20 +184,20 @@ public static class BuiltInProfiles
         // The Claude profiles. Source: Anthropic Models API, GET /v1/models, checked 2026-10-08: each model has
         // max_input_tokens 1000000, supports adaptive thinking only, and takes effort low through max. No endpoint, so
         // requests go to ANTHROPIC_BASE_URL when it is set, else https://api.anthropic.com.
-        profiles[ClaudeOpus55] = Claude("claude-opus-5-5");
-        profiles[ClaudeFable51] = Claude("claude-fable-5-1");
-        profiles[ClaudeSonnet55] = Claude("claude-sonnet-5-5");
-        profiles[ClaudeHaiku55] = Claude("claude-haiku-5-5");
+        profiles[_ClaudeOpus55] = Claude("claude-opus-5-5");
+        profiles[_ClaudeFable51] = Claude("claude-fable-5-1");
+        profiles[_ClaudeSonnet55] = Claude("claude-sonnet-5-5");
+        profiles[_ClaudeHaiku55] = Claude("claude-haiku-5-5");
 
         // Add standard kebab-case aliases
-        profiles["glm-5.3"] = profiles[Glm53];
-        profiles["deepseek-v4.1-flash"] = profiles[DeepSeekV41Flash];
-        profiles["deepseek-flash"] = profiles[DeepSeekV41Flash];
-        profiles["kimi-k3"] = profiles[KimiK3];
-        profiles["qwen3.8"] = profiles[Qwen38];
+        profiles["glm-5.3"] = profiles[_Glm53];
+        profiles["deepseek-v4.1-flash"] = profiles[_DeepSeekV41Flash];
+        profiles["deepseek-flash"] = profiles[_DeepSeekV41Flash];
+        profiles["kimi-k3"] = profiles[_KimiK3];
+        profiles["qwen3.8"] = profiles[_Qwen38];
 
         // Each Claude profile is also reachable by its model id.
-        foreach (var name in new[] { ClaudeOpus55, ClaudeFable51, ClaudeSonnet55, ClaudeHaiku55 })
+        foreach (var name in new[] { _ClaudeOpus55, _ClaudeFable51, _ClaudeSonnet55, _ClaudeHaiku55 })
             profiles[profiles[name].ModelId!] = profiles[name];
 
         return profiles;
@@ -217,21 +217,21 @@ public static class BuiltInProfiles
         return vendor with
         {
             ModelId = modelId,
-            Provider = new ProviderSettings(FireworksEndpoint, FireworksApiKey),
+            Provider = new ProviderSettings(_FireworksEndpoint, _FireworksApiKey),
             Extras = extras,
             ContextWindow = contextWindow
         };
     }
 
     /// <summary>
-    ///     A Claude profile: the Anthropic Messages protocol with <see cref="AnthropicApiKey" /> and no endpoint, no sampling
+    ///     A Claude profile: the Anthropic Messages protocol with <see cref="_AnthropicApiKey" /> and no endpoint, no sampling
     ///     and no extras (the models reject non-default sampling), <c>reasoningEffort</c> high and the <c>claude</c> prompt.
     /// </summary>
     private static Profile Claude(string modelId)
     {
         return new Profile(
             modelId,
-            new ProviderSettings(ApiKey: AnthropicApiKey),
+            new ProviderSettings(ApiKey: _AnthropicApiKey),
             Profile.AnthropicProtocol,
             ReasoningEffort: "high",
             PromptVariant: "claude",

@@ -16,7 +16,7 @@ namespace CodeNinja.Cli;
 
 public partial class Repl
 {
-    private const string DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
+    private const string _DefaultSubagentPrompt = "You are a fresh sub-agent working on an independent delegated task. " +
                                                   "You have no parent conversation history. Complete the task using the available tools and return a final answer " +
                                                   "for the parent agent. Respect the supplied mode and write scope. You cannot spawn further sub-agents.";
 
@@ -170,7 +170,7 @@ public partial class Repl
             {
                 // Read fresh, like every prefix build; an unknown or unreadable prompt becomes this call's error: result.
                 Variant = PromptAssembler.ResolveVariant(profile, _prompts, _shellTool),
-                TypePrompt = type?.Body ?? DefaultSubagentPrompt,
+                TypePrompt = type?.Body ?? _DefaultSubagentPrompt,
                 Catalog = catalog.Text
             };
 

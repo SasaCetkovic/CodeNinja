@@ -12,13 +12,13 @@ public static class EditTool
 {
     public const string Name = "Edit";
 
-    private const string Description =
+    private const string _Description =
         "Performs exact string replacements in files. The file_path parameter must be an absolute path. " +
         "old_string must match the file's text exactly, including whitespace and indentation. " +
         "The edit fails if old_string is not unique in the file; either include more surrounding context to make it unique " +
         "or set replace_all to true to replace every occurrence. new_string must differ from old_string.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -32,12 +32,12 @@ public static class EditTool
                                   }
                                   """;
 
-    private static readonly UTF8Encoding Utf8Strict = new(false, true);
-    private static readonly byte[] Bom = [0xEF, 0xBB, 0xBF];
+    private static readonly UTF8Encoding _utf8Strict = new(false, true);
+    private static readonly byte[] _bom = [0xEF, 0xBB, 0xBF];
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "write", ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, _Description, _Schema, "write", ExecuteAsync, ["file_path"]);
     }
 
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
@@ -57,11 +57,11 @@ public static class EditTool
         if (ToolArgs.ExistingFileError(filePath) is { } missing) return missing;
 
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
-        var hasBom = bytes.AsSpan().StartsWith(Bom);
+        var hasBom = bytes.AsSpan().StartsWith(_bom);
         string text;
         try
         {
-            text = Utf8Strict.GetString(bytes, hasBom ? Bom.Length : 0, bytes.Length - (hasBom ? Bom.Length : 0));
+            text = _utf8Strict.GetString(bytes, hasBom ? _bom.Length : 0, bytes.Length - (hasBom ? _bom.Length : 0));
         }
         catch (DecoderFallbackException)
         {
@@ -89,8 +89,8 @@ public static class EditTool
             ? text.Replace(oldString, newString, StringComparison.Ordinal)
             : ReplaceFirst(text, oldString, newString);
 
-        var body = Utf8Strict.GetBytes(updated);
-        var output = hasBom ? [.. Bom, .. body] : body;
+        var body = _utf8Strict.GetBytes(updated);
+        var output = hasBom ? [.. _bom, .. body] : body;
 
         // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
         // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and

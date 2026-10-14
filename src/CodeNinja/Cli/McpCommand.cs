@@ -20,16 +20,16 @@ namespace CodeNinja.Cli;
 /// </summary>
 public static partial class McpCommand
 {
-    private const string ReplUsage =
+    private const string _ReplUsage =
         "Usage: /mcp [list] | /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local] | " +
         "/mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...] | " +
         "/mcp remove <name> [--project|--local]";
 
-    private const string NoServers = "No MCP servers configured.";
+    private const string _NoServers = "No MCP servers configured.";
 
-    private const string NextStart = "Applies from the next start.";
-    private const int Failed = 1;
-    private const int UsageError = 2;
+    private const string _NextStart = "Applies from the next start.";
+    private const int _Failed = 1;
+    private const int _UsageError = 2;
 
     // The charset of mcp__<server>__<tool> aliases, so a new server's tool names show its name unchanged, unless the
     // alias passes 64 characters.
@@ -53,7 +53,7 @@ public static partial class McpCommand
     ///     Runs <c>/mcp &lt;arguments&gt;</c>: splits <paramref name="arguments" /> into words as a POSIX shell would
     ///     (<see cref="TrySplitWords" />) and parses <c>mcp</c> followed by them with the command of <see cref="Create" />.
     ///     System.CommandLine's own errors and help are captured and forwarded line by line; a usage error also prints
-    ///     <see cref="ReplUsage" />. It runs inside a session, so System.CommandLine's process-termination handler stays off
+    ///     <see cref="_ReplUsage" />. It runs inside a session, so System.CommandLine's process-termination handler stays off
     ///     and a Ctrl+C keeps the session's meaning.
     /// </summary>
     /// <param name="editor">Returns the settings editor of the session's project.</param>
@@ -65,9 +65,9 @@ public static partial class McpCommand
         if (!TrySplitWords(arguments, out var words, out var problem))
         {
             stderr(problem);
-            stdout(ReplUsage);
+            stdout(_ReplUsage);
 
-            return UsageError;
+            return _UsageError;
         }
 
         var root = new Command("codeninja") { new HelpOption(), Build(editor, stdout, stderr, null) };
@@ -75,9 +75,9 @@ public static partial class McpCommand
         if (parseResult.Errors.Count > 0)
         {
             foreach (var error in parseResult.Errors) stderr(DisplayText.Safe(error.Message));
-            stdout(ReplUsage);
+            stdout(_ReplUsage);
 
-            return UsageError;
+            return _UsageError;
         }
 
         using var output = new StringWriter();
@@ -86,7 +86,7 @@ public static partial class McpCommand
             new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
         Forward(output, stdout);
         Forward(errors, stderr);
-        if (code == UsageError) stdout(ReplUsage);
+        if (code == _UsageError) stdout(_ReplUsage);
 
         return code;
     }
@@ -145,7 +145,7 @@ public static partial class McpCommand
             {
                 stderr(DisplayText.Safe(problem));
 
-                return Task.FromResult(UsageError);
+                return Task.FromResult(_UsageError);
             }
 
             return RunAsync(prepare, stderr, async () =>
@@ -172,7 +172,7 @@ public static partial class McpCommand
             {
                 stderr(DisplayText.Safe(problem));
 
-                return Task.FromResult(UsageError);
+                return Task.FromResult(_UsageError);
             }
 
             var name = parseResult.GetValue(removeName) ?? string.Empty;
@@ -204,12 +204,12 @@ public static partial class McpCommand
         prepare?.Invoke();
 
         return CommandFailures.RunAsync(action,
-            ex => ex is SettingsEditException ? (Failed, DisplayText.Safe(ex.Message)) : null, stderr);
+            ex => ex is SettingsEditException ? (Failed: _Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)
     {
-        stdout(DisplayText.Safe($"{line} {NextStart}"));
+        stdout(DisplayText.Safe($"{line} {_NextStart}"));
         if (change.SkippedBy is { } skippedBy)
             stderr(DisplayText.Safe(
                 $"note: {skippedBy} skips its own {change.Name} for an unknown key, so no {change.Name} is configured."));
@@ -227,7 +227,7 @@ public static partial class McpCommand
         Forward(warnings, stderr);
         if (servers.Count == 0)
         {
-            stdout(NoServers);
+            stdout(_NoServers);
 
             return 0;
         }

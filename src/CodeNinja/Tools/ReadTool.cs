@@ -10,16 +10,16 @@ namespace CodeNinja.Tools;
 public static class ReadTool
 {
     public const string Name = "Read";
-    private const int DefaultLimit = 2000;
-    private const int MaxLineLength = 2000;
+    private const int _DefaultLimit = 2000;
+    private const int _MaxLineLength = 2000;
 
-    private const string Description =
+    private const string _Description =
         "Reads a file from the local filesystem. The file_path parameter must be an absolute path, not a relative path. " +
         "By default, it reads up to 2000 lines starting from the beginning of the file. You can optionally specify a line offset " +
         "(1-based) and limit, which is especially handy for long files. Any lines longer than 2000 characters will be truncated. " +
         "Results are returned using cat -n format, with line numbers starting at 1.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -34,7 +34,7 @@ public static class ReadTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
     }
 
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
@@ -44,8 +44,8 @@ public static class ReadTool
         if ((error ?? ToolArgs.ExistingFileError(filePath)) is { } failure) return failure;
 
         var offset = Math.Max(1, ToolArgs.GetInt(args, "offset") ?? 1);
-        var limit = ToolArgs.GetInt(args, "limit") ?? DefaultLimit;
-        if (limit < 1) limit = DefaultLimit;
+        var limit = ToolArgs.GetInt(args, "limit") ?? _DefaultLimit;
+        if (limit < 1) limit = _DefaultLimit;
 
         var sb = new StringBuilder();
         var lineNumber = 0;
@@ -58,7 +58,7 @@ public static class ReadTool
 
             if (emitted >= limit) continue; // keep counting so the reply can say how much is left
 
-            var text = line.Length > MaxLineLength ? line[..MaxLineLength] : line;
+            var text = line.Length > _MaxLineLength ? line[.._MaxLineLength] : line;
             sb.Append(lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append('\t').Append(text).Append('\n');
             emitted++;
         }

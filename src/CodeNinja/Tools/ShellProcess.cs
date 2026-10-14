@@ -14,12 +14,12 @@ namespace CodeNinja.Tools;
 /// </summary>
 internal static class ShellProcess
 {
-    private const string CappedMarker = "[output capped: further output discarded]";
+    private const string _CappedMarker = "[output capped: further output discarded]";
 
     /// <summary>
     ///     <see cref="CancellationTokenSource.CancelAfter(TimeSpan)" /> rejects delays above uint.MaxValue - 1 ms.
     /// </summary>
-    private const double MaxTimeoutMs = uint.MaxValue - 1.0;
+    private const double _MaxTimeoutMs = uint.MaxValue - 1.0;
 
     /// <summary>
     ///     The <c>{command, timeout}</c> schema both shell tools take.
@@ -75,7 +75,7 @@ internal static class ShellProcess
         int defaultCallTimeoutMs, CancellationToken cancellationToken)
     {
         var requestedMs = GetDouble(args, "timeout") ?? defaultCallTimeoutMs;
-        var effectiveMs = Math.Min(Math.Min(requestedMs, capSeconds * 1000.0), MaxTimeoutMs);
+        var effectiveMs = Math.Min(Math.Min(requestedMs, capSeconds * 1000.0), _MaxTimeoutMs);
 
         if (effectiveMs <= 0) return "error: timeout must be greater than 0";
 
@@ -85,8 +85,8 @@ internal static class ShellProcess
 
         var text = run.StdoutCapped
             ? run.StandardOutput.Length == 0 || run.StandardOutput.EndsWith('\n')
-                ? run.StandardOutput + CappedMarker
-                : run.StandardOutput + "\n" + CappedMarker
+                ? run.StandardOutput + _CappedMarker
+                : run.StandardOutput + "\n" + _CappedMarker
             : run.StandardOutput;
 
         if (run.TimedOut)

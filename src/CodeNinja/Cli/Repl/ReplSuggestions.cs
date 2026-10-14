@@ -24,15 +24,15 @@ namespace CodeNinja.Cli;
 /// </remarks>
 public sealed class ReplSuggestions : ISuggestionSource
 {
-    private const string SignInNeed = "codeninja login chatgpt";
+    private const string _SignInNeed = "codeninja login chatgpt";
 
     // The most file matches offered, which bounds sorting and rendering in a large repository.
-    private const int MaxFileSuggestions = 200;
+    private const int _MaxFileSuggestions = 200;
 
-    private static readonly IReadOnlyList<Suggestion> ReasoningValues =
+    private static readonly IReadOnlyList<Suggestion> _reasoningValues =
         [new("on", "show reasoning"), new("off", "hide reasoning")];
 
-    private static readonly IReadOnlyList<Suggestion> McpSubcommands =
+    private static readonly IReadOnlyList<Suggestion> _mcpSubcommands =
     [
         new("list", "List the MCP servers"),
         new("add", "Add an MCP server"),
@@ -40,9 +40,9 @@ public sealed class ReplSuggestions : ISuggestionSource
     ];
 
     // How long a prompt's file listing may run before it is cancelled and the prompt shows no file suggestions.
-    private static readonly TimeSpan FileDiscoveryTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan _fileDiscoveryTimeout = TimeSpan.FromSeconds(2);
 
-    private static readonly Task<IReadOnlyList<string>?> NoListing = Task.FromResult<IReadOnlyList<string>?>(null);
+    private static readonly Task<IReadOnlyList<string>?> _noListing = Task.FromResult<IReadOnlyList<string>?>(null);
     private readonly Func<string?> _currentSessionId;
     private readonly Func<CancellationToken, Task<List<string>>> _discoverFiles;
     private readonly Func<Settings> _effectiveSettings;
@@ -57,7 +57,7 @@ public sealed class ReplSuggestions : ISuggestionSource
 
     // The current prompt's file listing: the relative paths once it succeeded, null after a failure, a cancellation or
     // the timeout; it never faults. Its token source is cancelled when the next prompt begins.
-    private Task<IReadOnlyList<string>?> _listing = NoListing;
+    private Task<IReadOnlyList<string>?> _listing = _noListing;
     private CancellationTokenSource? _listingCts;
 
     private IReadOnlyList<Suggestion>? _profiles;
@@ -131,7 +131,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         }
 
         _listingCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime);
-        _listingCts.CancelAfter(FileDiscoveryTimeout);
+        _listingCts.CancelAfter(_fileDiscoveryTimeout);
         var token = _listingCts.Token;
         _listing = Task.Run(() => ListFilesAsync(token));
     }
@@ -211,10 +211,10 @@ public sealed class ReplSuggestions : ISuggestionSource
         return Repl.FindSlashCommand(command)?.Arguments switch
         {
             SlashArguments.Profiles => () => _profiles ??= ProfileItems(),
-            SlashArguments.ReasoningValues => () => ReasoningValues,
+            SlashArguments.ReasoningValues => () => _reasoningValues,
             SlashArguments.Sessions => () => _sessions ??= SessionItems(),
             SlashArguments.SettingKeys => () => _settingKeys ??= SettingItems(),
-            SlashArguments.McpSubcommands => () => McpSubcommands,
+            SlashArguments.McpSubcommands => () => _mcpSubcommands,
             _ => null
         };
     }
@@ -229,7 +229,7 @@ public sealed class ReplSuggestions : ISuggestionSource
             try
             {
                 var profile = ProfileResolver.ResolveProfile(_settings, name);
-                description = _hasSignIn(profile) ? profile.ModelId ?? string.Empty : "needs " + SignInNeed;
+                description = _hasSignIn(profile) ? profile.ModelId ?? string.Empty : "needs " + _SignInNeed;
             }
             catch (UnsetEnvironmentVariableException ex)
             {
@@ -283,12 +283,12 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         // The best MaxFileSuggestions matches, kept in a heap whose root is the worst kept one, so a keystroke over a
         // large repository never sorts every match (A5).
-        var best = new PriorityQueue<FileMatch, FileMatch>(MaxFileSuggestions + 1, FileMatchWorstFirst.Instance);
+        var best = new PriorityQueue<FileMatch, FileMatch>(_MaxFileSuggestions + 1, FileMatchWorstFirst.Instance);
         foreach (var path in files)
         {
             if (Match(path, query, pieces) is not { } segmentStart) continue;
             var match = new FileMatch(path, segmentStart);
-            if (best.Count < MaxFileSuggestions)
+            if (best.Count < _MaxFileSuggestions)
                 best.Enqueue(match, match);
             else if (FileMatchWorstFirst.Instance.Compare(match, best.Peek()) > 0)
                 best.DequeueEnqueue(match, match);

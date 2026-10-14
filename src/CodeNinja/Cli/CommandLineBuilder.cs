@@ -30,9 +30,9 @@ public sealed record CliRequest(
 
 public static partial class CommandLineBuilder
 {
-    private const string RedactedPlaceholder = "[redacted]";
+    private const string _RedactedPlaceholder = "[redacted]";
 
-    private static readonly string[] SecretKeyFragments =
+    private static readonly string[] _secretKeyFragments =
         ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
 
     /// <summary>
@@ -369,19 +369,19 @@ public static partial class CommandLineBuilder
     private static bool IsSecretKey(string key)
     {
         return key.StartsWith("header:", StringComparison.OrdinalIgnoreCase)
-               || SecretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
+               || _secretKeyFragments.Any(fragment => key.Contains(fragment, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
     ///     Masks a secret string for display: null stays empty, a value that is exactly one <c>${NAME}</c> reference, with
     ///     nothing before or after it, not even a line ending, is shown unchanged (it names a variable and holds no
-    ///     secret), anything else prints <see cref="RedactedPlaceholder" />.
+    ///     secret), anything else prints <see cref="_RedactedPlaceholder" />.
     /// </summary>
     private static string RedactSecret(string? value)
     {
         if (value == null) return string.Empty;
 
-        return PureEnvReference().IsMatch(value) ? value : RedactedPlaceholder;
+        return PureEnvReference().IsMatch(value) ? value : _RedactedPlaceholder;
     }
 
     [GeneratedRegex(@"^\$\{[A-Za-z_][A-Za-z0-9_]*\}\z")]
@@ -400,7 +400,7 @@ public static partial class CommandLineBuilder
                 string text => RedactSecret(text),
                 JsonElement { ValueKind: JsonValueKind.String } element => RedactSecret(element.GetString()),
                 JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => string.Empty,
-                _ => RedactedPlaceholder
+                _ => _RedactedPlaceholder
             };
 
         return FormatValue(value);

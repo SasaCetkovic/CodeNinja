@@ -13,7 +13,7 @@ namespace CodeNinja.Cli;
 /// </summary>
 internal static class PromptCommand
 {
-    private const string NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
+    private const string _NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
 
     /// <summary>
     ///     Builds the real prompt library for <paramref name="projectRoot" /> (the XDG user folder and the project's
@@ -176,7 +176,7 @@ internal static class PromptCommand
         var editor = ExternalEditor.Resolve();
         if (editor is null)
         {
-            stderr.WriteLine(NoEditorMessage);
+            stderr.WriteLine(_NoEditorMessage);
 
             return 2;
         }

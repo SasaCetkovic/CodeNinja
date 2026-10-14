@@ -13,9 +13,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
-    private const string ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
+    private const string _ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
 
-    private const string ConfigHint =
+    private const string _ConfigHint =
         "/config <key> shows it in each layer; /config <key> <value> sets it in user settings, or with --project or " +
         "--local in the project's; --unset removes it.";
 
@@ -68,7 +68,7 @@ public partial class Repl
     {
         if (!TryParseConfigArguments(input, out var arguments))
         {
-            _terminal.WriteLine(ConfigUsage);
+            _terminal.WriteLine(_ConfigUsage);
 
             return;
         }
@@ -105,7 +105,7 @@ public partial class Repl
         var rows = ConfigEditor.List();
         var width = rows.Max(row => row.Key.Name.Length);
         foreach (var row in rows) _terminal.WriteLine(DisplayText.Safe($"{row.Key.Name.PadRight(width)}  {row.Value}  ({LayerName(row.Source)})"));
-        _terminal.WriteLine(ConfigHint);
+        _terminal.WriteLine(_ConfigHint);
     }
 
     private void ShowSetting(SettingsKey key)

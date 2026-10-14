@@ -109,8 +109,8 @@ public sealed class JevInvalidRequestException : Exception
 public static partial class JevLimits
 {
     public const int MaxChoiceOptions = 255;
-    private const int MinScoreLevels = 2;
-    private const int MaxScoreLevels = 10;
+    private const int _MinScoreLevels = 2;
+    private const int _MaxScoreLevels = 10;
 
     /// <summary>
     ///     Budget for the state plus the longest serialized question, in UTF-8 bytes. Bytes are a conservative upper bound
@@ -119,7 +119,7 @@ public static partial class JevLimits
     /// </summary>
     public const int MaxStateAndQuestionBytes = 32_000;
 
-    private const string TruncationMarker = "…[truncated]";
+    private const string _TruncationMarker = "…[truncated]";
 
     [GeneratedRegex(@"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -164,9 +164,9 @@ public static partial class JevLimits
                 case ScoreQuestion score:
                     var levels = score.Levels?.Count ?? 0;
 
-                    if (levels < MinScoreLevels || levels > MaxScoreLevels)
+                    if (levels < _MinScoreLevels || levels > _MaxScoreLevels)
                         throw new JevInvalidRequestException(
-                            $"Jev score '{question.Id}' has {levels} levels; expected {MinScoreLevels}–{MaxScoreLevels}.");
+                            $"Jev score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
 
                     break;
             }
@@ -175,7 +175,7 @@ public static partial class JevLimits
         }
 
         var stateBudget = MaxStateAndQuestionBytes - longestQuestionBytes;
-        var markerBytes = Encoding.UTF8.GetByteCount(TruncationMarker);
+        var markerBytes = Encoding.UTF8.GetByteCount(_TruncationMarker);
 
         if (stateBudget < markerBytes) throw new JevInvalidRequestException("A Jev question alone exceeds the request byte budget.");
 
@@ -195,6 +195,6 @@ public static partial class JevLimits
     {
         if (Encoding.UTF8.GetByteCount(state) <= budget) return state;
 
-        return string.Concat(JevText.CutUtf8(state, budget - markerBytes), TruncationMarker);
+        return string.Concat(JevText.CutUtf8(state, budget - markerBytes), _TruncationMarker);
     }
 }

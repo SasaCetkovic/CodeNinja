@@ -72,8 +72,8 @@ public sealed record ChatGptIdentity(string? AccountId, string? Email, string? P
 /// </summary>
 public static class ChatGptJwt
 {
-    private const string AuthClaim = "https://api.openai.com/auth";
-    private const string ProfileClaim = "https://api.openai.com/profile";
+    private const string _AuthClaim = "https://api.openai.com/auth";
+    private const string _ProfileClaim = "https://api.openai.com/profile";
 
     /// <summary>The access token's <c>exp</c> claim, or null when the token or the claim cannot be read.</summary>
     public static DateTimeOffset? ReadExpiry(string? jwt)
@@ -108,14 +108,14 @@ public static class ChatGptJwt
 
         string? accountId = null;
         string? plan = null;
-        if (root.TryGetProperty(AuthClaim, out var auth) && auth.ValueKind == JsonValueKind.Object)
+        if (root.TryGetProperty(_AuthClaim, out var auth) && auth.ValueKind == JsonValueKind.Object)
         {
             accountId = NonBlankString(auth, "chatgpt_account_id");
             plan = NonBlankString(auth, "chatgpt_plan_type");
         }
 
         var email = NonBlankString(root, "email");
-        if (email is null && root.TryGetProperty(ProfileClaim, out var profile) && profile.ValueKind == JsonValueKind.Object) email = NonBlankString(profile, "email");
+        if (email is null && root.TryGetProperty(_ProfileClaim, out var profile) && profile.ValueKind == JsonValueKind.Object) email = NonBlankString(profile, "email");
 
         return new ChatGptIdentity(accountId, email, plan);
     }

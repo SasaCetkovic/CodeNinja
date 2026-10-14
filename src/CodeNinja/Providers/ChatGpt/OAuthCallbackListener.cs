@@ -31,21 +31,21 @@ public sealed record OAuthCallbackResult(string? Code, string? Error, string? Er
 /// </summary>
 public sealed class OAuthCallbackListener : IAsyncDisposable
 {
-    private const string CallbackPath = "/auth/callback";
+    private const string _CallbackPath = "/auth/callback";
 
-    private const int MaxRequestBytes = 16 * 1024;
+    private const int _MaxRequestBytes = 16 * 1024;
 
-    private const string SuccessPage =
+    private const string _SuccessPage =
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>CodeNinja</title></head>" +
         "<body style=\"font-family: sans-serif; margin: 3em;\"><h1>CodeNinja received your sign-in</h1>" +
         "<p>Return to the terminal to see whether signing in finished. You can close this tab.</p></body></html>";
 
-    private const string ErrorPage =
+    private const string _ErrorPage =
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>CodeNinja</title></head>" +
         "<body style=\"font-family: sans-serif; margin: 3em;\"><h1>Sign-in was not completed</h1>" +
         "<p>You can close this tab; the terminal says what happened.</p></body></html>";
 
-    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan _readTimeout = TimeSpan.FromSeconds(10);
     private readonly Task _acceptLoop;
 
     private readonly TcpListener _listener;
@@ -159,9 +159,9 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         // browser still gets its page after the sign-in has moved on.
         using (client)
         using (var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
-        using (var writeTimeout = new CancellationTokenSource(ReadTimeout))
+        using (var writeTimeout = new CancellationTokenSource(_readTimeout))
         {
-            readTimeout.CancelAfter(ReadTimeout);
+            readTimeout.CancelAfter(_readTimeout);
             try
             {
                 var stream = client.GetStream();
@@ -175,7 +175,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
 
                 var queryStart = target.IndexOf('?');
                 var path = queryStart < 0 ? target : target[..queryStart];
-                if (!string.Equals(path, CallbackPath, StringComparison.Ordinal))
+                if (!string.Equals(path, _CallbackPath, StringComparison.Ordinal))
                 {
                     await WriteAsync(stream, 404, "Not Found", "text/plain", "Not found", writeTimeout.Token);
 
@@ -193,7 +193,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 if (query.TryGetValue("error", out var error) && !string.IsNullOrEmpty(error))
                 {
                     _result.TrySetResult(new OAuthCallbackResult(null, error, query.GetValueOrDefault("error_description")));
-                    await WriteAsync(stream, 400, "Bad Request", "text/html; charset=utf-8", ErrorPage, writeTimeout.Token)
+                    await WriteAsync(stream, 400, "Bad Request", "text/html; charset=utf-8", _ErrorPage, writeTimeout.Token)
                         ;
 
                     return;
@@ -208,7 +208,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 }
 
                 _result.TrySetResult(new OAuthCallbackResult(code, null, null));
-                await WriteAsync(stream, 200, "OK", "text/html; charset=utf-8", SuccessPage, writeTimeout.Token);
+                await WriteAsync(stream, 200, "OK", "text/html; charset=utf-8", _SuccessPage, writeTimeout.Token);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException
                                            or ObjectDisposedException)
@@ -221,7 +221,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
     /// <summary>The request target of a <c>GET</c> request line, or null for anything else.</summary>
     private static async Task<string?> ReadRequestTargetAsync(NetworkStream stream, CancellationToken cancellationToken)
     {
-        var buffer = new byte[MaxRequestBytes];
+        var buffer = new byte[_MaxRequestBytes];
         var length = 0;
         while (length < buffer.Length)
         {

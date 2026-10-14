@@ -31,14 +31,14 @@ public sealed record AgentTypeDefinition(
 /// <summary>Immutable startup/resume snapshot, independent of tool and skill runtime namespaces.</summary>
 public sealed class AgentTypeCatalog
 {
-    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(false, true);
 
-    private static readonly AgentTypeDefinition Reviewer = new("reviewer",
+    private static readonly AgentTypeDefinition _reviewer = new("reviewer",
         "Independently review a change for correctness, risks and missing verification.",
         "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
         Mode: "ask", Context: "fresh");
 
-    private static readonly AgentTypeDefinition[] RunnerTypes =
+    private static readonly AgentTypeDefinition[] _runnerTypes =
     [
         new(ExternalRunner.Claude,
             "Delegate the task to Claude Code (claude -p) with its own tools and models; read-only unless the session is in edit mode.",
@@ -60,7 +60,7 @@ public sealed class AgentTypeCatalog
             Text += $"\nCalls without subagent_type run in {defaultRunner}: model and effort are {defaultRunner}'s own values, not profile names";
     }
 
-    public static AgentTypeCatalog Default { get; } = new([Reviewer]);
+    public static AgentTypeCatalog Default { get; } = new([_reviewer]);
     public IReadOnlyList<AgentTypeDefinition> Entries { get; }
     public string Text { get; }
 
@@ -145,9 +145,9 @@ public sealed class AgentTypeCatalog
                     entries.TryAdd(definition.Name, definition);
                 },
                 (path, reason) => Warn(warning, path, reason));
-        entries.TryAdd(Reviewer.Name, Reviewer);
+        entries.TryAdd(_reviewer.Name, _reviewer);
         resolveExecutable ??= ExternalRunner.DefaultResolver;
-        foreach (var runnerType in RunnerTypes)
+        foreach (var runnerType in _runnerTypes)
             if (resolveExecutable(runnerType.Runner!) is not null)
                 entries.TryAdd(runnerType.Name, runnerType);
 
@@ -166,10 +166,10 @@ public sealed class AgentTypeCatalog
         foreach (var name in runners.Keys.Where(n => n != AgentsSettings.AllTypes && !entries.ContainsKey(n)).Order(StringComparer.Ordinal))
             warning?.Invoke($"warning: agents.runners names agent type '{name}', which was not found".ReplaceLineEndings(" "));
 
-        if (ReferenceEquals(entries[Reviewer.Name], Reviewer))
-            entries[Reviewer.Name] = Reviewer with { Runner = EffectiveRunner(runners, Reviewer.Name, null) };
+        if (ReferenceEquals(entries[_reviewer.Name], _reviewer))
+            entries[_reviewer.Name] = _reviewer with { Runner = EffectiveRunner(runners, _reviewer.Name, null) };
 
-        foreach (var runnerType in RunnerTypes)
+        foreach (var runnerType in _runnerTypes)
             if (entries.TryGetValue(runnerType.Name, out var entry) && ReferenceEquals(entry, runnerType) &&
                 EffectiveRunner(runners, runnerType.Name, runnerType.Runner) != runnerType.Runner)
                 entries.Remove(runnerType.Name);
@@ -195,7 +195,7 @@ public sealed class AgentTypeCatalog
     {
         // Avoid opening empty files and special files such as named pipes.
         if (new FileInfo(path).Length == 0) throw new FormatException("empty agent definition");
-        var source = File.ReadAllText(path, Utf8);
+        var source = File.ReadAllText(path, _utf8);
         var split = Frontmatter.Split(source);
 
         if (split.Status != FrontmatterStatus.Found) throw new FormatException("missing or unclosed YAML frontmatter");

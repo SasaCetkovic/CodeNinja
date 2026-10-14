@@ -13,21 +13,21 @@ namespace CodeNinja.Hooks;
 /// </summary>
 public class HookRunner
 {
-    private const RegexOptions MatcherOptions = RegexOptions.IgnoreCase | RegexOptions.Singleline;
+    private const RegexOptions _MatcherOptions = RegexOptions.IgnoreCase | RegexOptions.Singleline;
 
-    private static readonly TimeSpan MatcherTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan _matcherTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary>
     ///     The stdin payload's options: source-generated metadata for <see cref="HookStdinPayload" />, and reflection for
     ///     the runtime types its <c>object?</c> members hold.
     /// </summary>
-    private static readonly JsonSerializerOptions StdinOptions = new()
+    private static readonly JsonSerializerOptions _stdinOptions = new()
     {
         TypeInfoResolver = JsonTypeInfoResolver.Combine(HookJsonContext.Default, new DefaultJsonTypeInfoResolver())
     };
 
     /// <summary>Each configured matcher compiled once (A12); null when the pattern is not a valid regex.</summary>
-    private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> Matchers = new();
+    private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> _matchers = new();
 
     private readonly JevAskBrake? _askBrake;
     private readonly IHookDiagnostics? _diagnostics;
@@ -114,7 +114,7 @@ public class HookRunner
 
         if (target is null) return false;
 
-        var pattern = Matchers.GetValue(entry, static e => new CompiledMatcher(e.Matcher!)).Pattern;
+        var pattern = _matchers.GetValue(entry, static e => new CompiledMatcher(e.Matcher!)).Pattern;
         try
         {
             if (pattern is not null) return pattern.IsMatch(target);
@@ -151,7 +151,7 @@ public class HookRunner
 
         try
         {
-            var node = JsonSerializer.SerializeToNode(payload, StdinOptions) as JsonObject ?? new JsonObject();
+            var node = JsonSerializer.SerializeToNode(payload, _stdinOptions) as JsonObject ?? new JsonObject();
             if (context.ExtraFields != null)
                 foreach (var (k, v) in context.ExtraFields)
                     if (!node.ContainsKey(k))
@@ -177,7 +177,7 @@ public class HookRunner
                 AgentType: context.AgentType
             );
 
-            return JsonSerializer.Serialize(safePayload, StdinOptions);
+            return JsonSerializer.Serialize(safePayload, _stdinOptions);
         }
     }
 
@@ -648,7 +648,7 @@ public class HookRunner
         {
             try
             {
-                Pattern = new Regex($"^({text})$", MatcherOptions, MatcherTimeout);
+                Pattern = new Regex($"^({text})$", _MatcherOptions, _matcherTimeout);
             }
             catch
             {

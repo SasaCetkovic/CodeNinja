@@ -60,16 +60,16 @@ public static class JevFallbackReasons
 /// </summary>
 public sealed class JevDecisions
 {
-    private const string PreviewModel = "jev-preview";
-    private const string LatestModel = "jev-latest";
-    private const string DefaultApiKey = "${TYPESAFE_API_KEY}";
+    private const string _PreviewModel = "jev-preview";
+    private const string _LatestModel = "jev-latest";
+    private const string _DefaultApiKey = "${TYPESAFE_API_KEY}";
     public const int DefaultTimeoutSeconds = 2;
-    private const string DiagnosticsKind = "jev";
+    private const string _DiagnosticsKind = "jev";
 
-    private static readonly Lazy<HttpClient> SharedHttp = new(() => new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan });
+    private static readonly Lazy<HttpClient> _sharedHttp = new(() => new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan });
 
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
-    private static readonly TimeSpan MaxTimeout = TimeSpan.FromDays(1);
+    private static readonly TimeSpan _maxTimeout = TimeSpan.FromDays(1);
 
     private readonly IJevClient? _client;
     private readonly IHookDiagnostics? _diagnostics;
@@ -85,14 +85,14 @@ public sealed class JevDecisions
     /// <summary>Fail closed: Jev is on only when the merged <c>jev.enabled</c> is exactly <c>true</c>.</summary>
     private bool IsOptedIn => _settings?.Enabled == true;
 
-    /// <summary>The per-request timeout from <c>jev.timeout</c> (seconds, default 2), clamped to <see cref="MaxTimeout" />.</summary>
+    /// <summary>The per-request timeout from <c>jev.timeout</c> (seconds, default 2), clamped to <see cref="_maxTimeout" />.</summary>
     public TimeSpan Timeout
     {
         get
         {
             var timeout = TimeSpan.FromSeconds(_settings?.Timeout is > 0 and var seconds ? seconds : DefaultTimeoutSeconds);
 
-            return timeout > MaxTimeout ? MaxTimeout : timeout;
+            return timeout > _maxTimeout ? _maxTimeout : timeout;
         }
     }
 
@@ -117,7 +117,7 @@ public sealed class JevDecisions
         var apiKey = jev.Enabled == true ? ResolveApiKey(jev) : null;
         IJevClient? client = string.IsNullOrWhiteSpace(apiKey)
             ? null
-            : new JevClient(httpClient ?? SharedHttp.Value, apiKey, ResolveModel(jev));
+            : new JevClient(httpClient ?? _sharedHttp.Value, apiKey, ResolveModel(jev));
 
         return new JevDecisions(client, jev, diagnostics);
     }
@@ -125,16 +125,16 @@ public sealed class JevDecisions
     /// <summary><c>jev.preview: true</c> selects <c>jev-preview</c>; otherwise <c>jev.model</c>, or <c>jev-latest</c> when blank.</summary>
     private static string ResolveModel(JevSettings? settings)
     {
-        if (settings?.Preview == true) return PreviewModel;
+        if (settings?.Preview == true) return _PreviewModel;
 
-        return string.IsNullOrWhiteSpace(settings?.Model) ? LatestModel : settings.Model.Trim();
+        return string.IsNullOrWhiteSpace(settings?.Model) ? _LatestModel : settings.Model.Trim();
     }
 
     private static string? ResolveApiKey(JevSettings settings)
     {
         try
         {
-            return ProfileResolver.ExpandEnv(settings.ApiKey ?? DefaultApiKey);
+            return ProfileResolver.ExpandEnv(settings.ApiKey ?? _DefaultApiKey);
         }
         catch (UnsetEnvironmentVariableException)
         {
@@ -276,7 +276,7 @@ public sealed class JevDecisions
     {
         try
         {
-            _diagnostics?.Write(DiagnosticsKind, entry);
+            _diagnostics?.Write(_DiagnosticsKind, entry);
         }
         catch
         {

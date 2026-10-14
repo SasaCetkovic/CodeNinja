@@ -23,7 +23,7 @@ public enum OutputFormat
 /// <summary>
 ///     The stdout event stream of a one-shot run with <c>--output-format jsonl</c> (docs/jsonl-output.md): one compact
 ///     camelCase JSON object per line, each with a <c>type</c>, written whole under one lock so parallel children never
-///     interleave. It is its own versioned schema (<see cref="SchemaVersion" />), apart from the session file and the
+///     interleave. It is its own versioned schema (<see cref="_SchemaVersion" />), apart from the session file and the
 ///     diagnostics log. Nothing is written before <see cref="Start" />; after <see cref="Result" /> or <see cref="Error" />
 ///     the stream is closed and every later write is dropped. Display-only: nothing here reaches the model.
 ///     A root model response's <c>assistant</c> event comes before its first root tool event: the response's streamed text
@@ -33,10 +33,10 @@ public enum OutputFormat
 /// </summary>
 public sealed class JsonLinesOutput
 {
-    private const int SchemaVersion = 1;
+    private const int _SchemaVersion = 1;
 
     // Tool arguments hold MEAI values (JsonElement, primitives, dictionaries); AIJsonUtilities knows them all.
-    private static readonly JsonSerializerOptions InputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
+    private static readonly JsonSerializerOptions _inputOptions = new(AIJsonUtilities.DefaultOptions) { WriteIndented = false };
     private readonly Lock _lock = new();
     private readonly StringBuilder _responseReasoning = new();
 
@@ -80,7 +80,7 @@ public sealed class JsonLinesOutput
             WriteLine(new JsonObject
             {
                 ["type"] = "start",
-                ["schemaVersion"] = SchemaVersion,
+                ["schemaVersion"] = _SchemaVersion,
                 ["sessionId"] = sessionId,
                 ["profile"] = profile,
                 ["mode"] = mode.ToWire()
@@ -290,7 +290,7 @@ public sealed class JsonLinesOutput
             JsonNode? node;
             try
             {
-                node = value is null ? null : JsonSerializer.SerializeToNode(value, value.GetType(), InputOptions);
+                node = value is null ? null : JsonSerializer.SerializeToNode(value, value.GetType(), _inputOptions);
             }
             catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
             {

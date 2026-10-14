@@ -23,9 +23,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public class ConsoleTerminal : ITerminal, IDisposable
 {
-    private const string PasteModeOn = "\u001b[?2004h";
-    private const string PasteModeOff = "\u001b[?2004l";
-    private const int MaxCurrentLine = 1024;
+    private const string _PasteModeOn = "\u001b[?2004h";
+    private const string _PasteModeOff = "\u001b[?2004l";
+    private const int _MaxCurrentLine = 1024;
     private readonly TurnCancellation _cancellation;
 
     private readonly TextWriter _error;
@@ -171,7 +171,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             {
                 var lineBreak = text.LastIndexOf('\n');
                 var line = lineBreak >= 0 ? text[(lineBreak + 1)..] : _currentLine + text;
-                _currentLine = line.Length > MaxCurrentLine ? line[^MaxCurrentLine..] : line;
+                _currentLine = line.Length > _MaxCurrentLine ? line[^_MaxCurrentLine..] : line;
             }
         }
     }
@@ -377,7 +377,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             {
                 if (_pasteModeOn)
                 {
-                    WriteEditorOutput(PasteModeOff);
+                    WriteEditorOutput(_PasteModeOff);
                     _pasteModeOn = false;
                 }
 
@@ -408,7 +408,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                     if (_keyAvailable != null)
                     {
                         _pasteModeOn = true;
-                        WriteEditorOutput(PasteModeOn);
+                        WriteEditorOutput(_PasteModeOn);
                     }
                 }
             };
@@ -423,7 +423,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             if (_keyAvailable != null)
             {
                 _pasteModeOn = true;
-                WriteEditorOutput(PasteModeOn);
+                WriteEditorOutput(_PasteModeOn);
             }
 
             result = editor.ReadLine(prompt);
@@ -439,7 +439,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             {
                 try
                 {
-                    WriteEditorOutput(PasteModeOff);
+                    WriteEditorOutput(_PasteModeOff);
                 }
                 catch (IOException)
                 {
@@ -499,7 +499,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
         var locked = _writeLock.TryEnter(TimeSpan.FromMilliseconds(200));
         try
         {
-            _out.Write(PasteModeOff);
+            _out.Write(_PasteModeOff);
             _out.Flush();
             _pasteModeOn = false;
         }

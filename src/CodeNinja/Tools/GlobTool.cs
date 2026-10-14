@@ -11,13 +11,13 @@ public sealed class GlobTool
 {
     public const string Name = "Glob";
 
-    private const string Description =
+    private const string _Description =
         "Fast file pattern matching. Supports glob patterns like \"**/*.js\" or \"src/**/*.ts\". " +
         "Returns matching file paths as absolute paths in path order. Gitignored files are included unless respectIgnore is true. " +
         "Use this tool when you need to find files by name patterns. " +
         "Sensitive files such as .env files and private keys are left out; the result says how many matches were withheld.";
 
-    private const string Schema = """
+    private const string _Schema = """
                                   {
                                     "type": "object",
                                     "properties": {
@@ -45,7 +45,7 @@ public sealed class GlobTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, Description, Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
     }
 
     /// <summary>

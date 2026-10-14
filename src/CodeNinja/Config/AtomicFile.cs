@@ -11,7 +11,7 @@ namespace CodeNinja.Config;
 /// </summary>
 public static partial class AtomicFile
 {
-    private const int EEXIST = 17; // Linux and macOS.
+    private const int _Eexist = 17; // Linux and macOS.
 
     /// <summary>UTF-8 without a byte order mark, the encoding the settings files are written in.</summary>
     public static readonly UTF8Encoding Utf8NoBom = new(false);
@@ -63,7 +63,7 @@ public static partial class AtomicFile
             try
             {
                 if (Link(temp, target) == 0) return true;
-                if (Marshal.GetLastPInvokeError() == EEXIST) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                if (Marshal.GetLastPInvokeError() == _Eexist) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {

@@ -33,8 +33,8 @@ public readonly record struct FrontmatterSplit(FrontmatterStatus Status, string 
 /// </summary>
 public static class Frontmatter
 {
-    private const string Delimiter = "---";
-    private const int ChunkBytes = 8192;
+    private const string _Delimiter = "---";
+    private const int _ChunkBytes = 8192;
 
     /// <summary>Splits <paramref name="text" /> into its frontmatter header and body.</summary>
     public static FrontmatterSplit Split(string text)
@@ -42,12 +42,12 @@ public static class Frontmatter
         ArgumentNullException.ThrowIfNull(text);
         var position = 0;
 
-        if (NextLine(text, ref position)?.TrimStart('\uFEFF') != Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+        if (NextLine(text, ref position)?.TrimStart('\uFEFF') != _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
 
         var header = new StringBuilder();
         while (NextLine(text, ref position) is { } line)
         {
-            if (line == Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), position);
+            if (line == _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), position);
             header.Append(line).Append('\n');
         }
 
@@ -67,12 +67,12 @@ public static class Frontmatter
         var reader = new LineReader(handle, encoding);
         try
         {
-            if (reader.Next()?.TrimStart('\uFEFF') != Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+            if (reader.Next()?.TrimStart('\uFEFF') != _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
 
             var header = new StringBuilder();
             while (reader.Next() is { } line)
             {
-                if (line == Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), reader.Consumed);
+                if (line == _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), reader.Consumed);
                 header.Append(line).Append('\n');
             }
 
@@ -112,7 +112,7 @@ public static class Frontmatter
     /// <summary>Reads lines from a file handle in chunks, without a stream buffer and without reading past what it needs.</summary>
     private sealed class LineReader(SafeFileHandle handle, Encoding encoding) : IDisposable
     {
-        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(ChunkBytes);
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(_ChunkBytes);
         private int _count;
         private bool _end;
         private long _fileOffset;

@@ -17,7 +17,7 @@ public class ChatCompletionsClient : ProtocolChatClient
     /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
     public const string StreamUsageExtra = "streamUsage";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
@@ -45,7 +45,7 @@ public class ChatCompletionsClient : ProtocolChatClient
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
         string effectiveModelId, string origin)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(BuildRequestPayload(chatMessages, options, effectiveModelId, true), JsonOptions);
+        return JsonSerializer.SerializeToUtf8Bytes(BuildRequestPayload(chatMessages, options, effectiveModelId, true), _jsonOptions);
     }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
