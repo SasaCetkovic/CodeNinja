@@ -187,7 +187,7 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.Empty(exits);
         Assert.Empty(_client.RequestsReceived);
         Assert.Single(OpenedFiles());
-        // A Ctrl+C is Cancelled even when the editor then exits non-zero: no exit-code line.
+        // A Ctrl+C is Canceled even when the editor then exits non-zero: no exit-code line.
         Assert.DoesNotContain("exited with code", stderr.ToString());
     }
 }

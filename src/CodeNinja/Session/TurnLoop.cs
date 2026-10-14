@@ -9,7 +9,7 @@ namespace CodeNinja.Session;
 /// <summary>
 ///     Result status of executing a turn.
 /// </summary>
-public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = null, ChatMessage? AssistantMessage = null)
+public record TurnResult(bool IsSuccess, bool IsCanceled, Exception? Error = null, ChatMessage? AssistantMessage = null)
 {
     /// <summary>Whether the turn stopped for a handoff (<see cref="HandedOff" />).</summary>
     public bool IsHandedOff { get; init; }
@@ -24,7 +24,7 @@ public record TurnResult(bool IsSuccess, bool IsCancelled, Exception? Error = nu
         return new TurnResult(true, false, null, message);
     }
 
-    public static TurnResult Cancelled()
+    public static TurnResult Canceled()
     {
         return new TurnResult(false, true);
     }
@@ -167,7 +167,7 @@ public class TurnLoop
                         handOff = _handOffAfterRound?.Invoke() == true;
                     }
 
-                    // A Ctrl+C during a tool arrives as `error: cancelled` results; stop before the next round.
+                    // A Ctrl+C during a tool arrives as `error: canceled` results; stop before the next round.
                     linkedCts.Token.ThrowIfCancellationRequested();
 
                     if (handOff)
@@ -193,9 +193,9 @@ public class TurnLoop
             // Keep completed units; commit the trailing round only if some of its calls ran (AD-2).
             TryCommitIfAnyResult(round);
             _terminal.WriteLine();
-            _terminal.WriteError("Turn cancelled.");
+            _terminal.WriteError("Turn canceled.");
 
-            return TurnResult.Cancelled();
+            return TurnResult.Canceled();
         }
         catch (Exception ex)
         {

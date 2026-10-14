@@ -38,38 +38,38 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook`, `stoppedRepeated` or `notExecuted`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path, and for a call that never ran when its round is saved. |
 | `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
 | `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call), `description`, `profile` (`claude` or `agy` for an [external runner](../README.md#external-runners-claude-and-agy)) | When a child starts. |
-| `subagentFinish` | `agentId`, `outcome` (`completed`, `cancelled` or `failed`), `toolCalls` (the calls handed to a tool; `notExecuted` calls are not counted) | When a child that started ends. |
+| `subagentFinish` | `agentId`, `outcome` (`completed`, `canceled` or `failed`), `toolCalls` (the calls handed to a tool; `notExecuted` calls are not counted) | When a child that started ends. |
 | `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
-| `error` | `message`, `cancelled` (`true` for a cancellation) | Last, when the run fails or is cancelled. |
+| `error` | `message`, `canceled` (`true` for a cancellation) | Last, when the run fails or is canceled. |
 | `handoff` | `file` (the project-relative handoff file), `from` (the session the run leaves), `to` (the fresh session it continues in) | When the run hands off automatically (see [Automatic handoff](../README.md#automatic-handoff)), once both session files record the link and before any event of the fresh session. |
 
 Field notes:
 
 - `id` is the call id the model gave the call, so a `toolCall` and its `toolResult` share it.
-- `outcome` of a `toolResult`: `failed` covers invalid arguments, a tool error, a timeout and a cancelled call
-  (`error: cancelled`). `blockedByGate` means the mode gate refused the call. `blockedByHook` means a `PreToolUse` hook
+- `outcome` of a `toolResult`: `failed` covers invalid arguments, a tool error, a timeout and a canceled call
+  (`error: canceled`). `blockedByGate` means the mode gate refused the call. `blockedByHook` means a `PreToolUse` hook
   blocked it, or a `PostToolUse` hook blocked its result. `stoppedRepeated` means the model already made this exact call
   (same tool, same arguments) the profile's `loopLimit` times in a row, so it was not run; its `toolCall` comes just
   before its `toolResult`, and the run's exit code follows the usual rules. `notExecuted` means the call was never
-  handed to a tool: the tool-call round limit (`tools.maxIterations`) was reached, or the turn was cancelled or failed
+  handed to a tool: the tool-call round limit (`tools.maxIterations`) was reached, or the turn was canceled or failed
   before the call ran while other calls of the same response had already run. A call the model makes while a handoff
   asks it for its notes is never run either. Its `result` is `error: not executed`, as the transcript records it, and
   its `toolCall` comes just before it. At the round limit the last request is sent without tools, so a call in its
   response is unknown to it: after the repair attempts it is recorded, and streamed, as an `InvalidToolCall` call whose
-  `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn cancelled or failed before any
+  `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn canceled or failed before any
   call of its last response ran does not save that response, so those calls get no events. `result` is the whole text
   the model got: truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook
   context.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
   Ctrl+C writes no `usage`.
-- `error.message` is the provider or turn error, `Turn cancelled.` for a cancelled turn, the hook's reason when a
+- `error.message` is the provider or turn error, `Turn canceled.` for a canceled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
   first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic handoff
   it is `the run reached context.maxHandoffs (<N>) and cannot hand off again` after a too-long rejection once the run
-  has reached `context.maxHandoffs`, the reason a handoff file or the session switch failed, or `Handoff cancelled.`
-  (with `cancelled: true`) after a Ctrl+C while the handoff gathers the files changed or waits for the notes; then no
+  has reached `context.maxHandoffs`, the reason a handoff file or the session switch failed, or `Handoff canceled.`
+  (with `canceled: true`) after a Ctrl+C while the handoff gathers the files changed or waits for the notes; then no
   file is written and no fresh session starts. A Ctrl+C at any other point of the handoff (writing the file, recording
   the baseline, switching sessions or running `SessionStart`) gives `Exited on Ctrl+C.`, possibly after the file or the
   fresh session already exists. The exit code is 1 either way.
@@ -87,7 +87,7 @@ the stream as the `result` of the parent's `Agent` call.
   Ctrl+C before that point (usage, config, prerequisite or resume errors with exit 2, or a Ctrl+C while the session
   is set up) leaves stdout empty; anything after it ends the stream with `error`.
 - After `start`, the run ends with exactly one `result` or `error`, and nothing follows it. This also holds when a
-  `UserPromptSubmit` hook blocks the prompt, when the turn fails or is cancelled, when Ctrl+C exits the run and when
+  `UserPromptSubmit` hook blocks the prompt, when the turn fails or is canceled, when Ctrl+C exits the run and when
   an unexpected exception ends the run.
 - A Ctrl+C after `result`, while the run shuts down (MCP servers stopping, for example), writes nothing and exits with
   code 0, as text mode does after it printed the answer. A Ctrl+C after `error` writes nothing either and exits with
@@ -135,7 +135,7 @@ A blocking `Stop` hook makes the run continue with another turn (see
   again, the run ends with `result` (the latest answer) and exit code 0 as usual; only the diagnostics log records
   `cap_reached`, so stdout does not show it.
 - `result` carries the text of the last continuation's answer, not the text of the stopped turn.
-- A continuation that fails or is cancelled ends the stream with `error`, as any turn does. One that stops for a
+- A continuation that fails or is canceled ends the stream with `error`, as any turn does. One that stops for a
   handoff or fails as too long hands off instead: a `handoff` event, then the fresh session's events, whose answer is
   the `result` (see [`handoff`](#handoff)).
 - A blocking `SubagentStop` hook continues only that child: its continuation shows up as more `usage`, `toolCall`

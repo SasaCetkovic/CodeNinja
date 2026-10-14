@@ -3,7 +3,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     The Ctrl+C handling both terminals share (B5): the turn being run, registered for its duration, and what a Ctrl+C
 ///     does. The first one cancels the registered turn through its token (the key's default action, ending the process,
-///     is cancelled); any other, with no turn running or its turn already cancelled, keeps that default action and runs
+///     is canceled); any other, with no turn running or its turn already canceled, keeps that default action and runs
 ///     the terminal's own second-press action, under the same lock.
 /// </summary>
 internal sealed class TurnCancellation

@@ -708,7 +708,7 @@ public sealed class ReplSubagentTests : IDisposable
             {
                 ++toolChildren;
                 Assert.Equal(2, childResults.Length);
-                Assert.All(childResults, result => Assert.Equal("error: cancelled", result.Result?.ToString()));
+                Assert.All(childResults, result => Assert.Equal("error: canceled", result.Result?.ToString()));
             }
             Assert.DoesNotContain(transcript, m => m.Text.Contains("MUST NOT LEAK"));
         }
@@ -726,7 +726,7 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.True(parent.Disposed);
         var savedResults = SessionFiles.Transcript(ParentPath).SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToArray();
         Assert.Equal(new[] { "spawn-a", "spawn-b", "spawn-c" }, savedResults.Select(r => r.CallId).Order());
-        Assert.All(savedResults, result => Assert.Equal("error: cancelled", result.Result?.ToString()));
+        Assert.All(savedResults, result => Assert.Equal("error: canceled", result.Result?.ToString()));
     }
 
     [Fact]

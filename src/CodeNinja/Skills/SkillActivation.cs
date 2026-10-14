@@ -84,7 +84,7 @@ public sealed class SkillActivation
         }
         catch (OperationCanceledException)
         {
-            return "error: cancelled";
+            return "error: canceled";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or DecoderFallbackException)
         {

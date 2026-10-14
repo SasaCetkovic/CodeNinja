@@ -157,7 +157,7 @@ public sealed class ChatGptCredentialStore
 
     /// <summary>
     ///     Takes the exclusive refresh lock (an advisory lock on <c>auth.json.lock</c>, created with mode 0600), retrying
-    ///     until it is free, <paramref name="timeout" /> passes or the token is cancelled. Dispose the result to release it.
+    ///     until it is free, <paramref name="timeout" /> passes or the token is canceled. Dispose the result to release it.
     /// </summary>
     /// <exception cref="ChatGptStoreException">The lock could not be taken in time, or the lock file cannot be created.</exception>
     public async Task<IDisposable> AcquireLockAsync(TimeSpan timeout, CancellationToken cancellationToken)

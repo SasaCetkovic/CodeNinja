@@ -52,7 +52,7 @@ public partial class Repl : IAsyncDisposable
     private readonly AITool _invalidToolCall;
     private readonly JevDecisions _jevDecisions;
 
-    // The session lifetime: linked to CreateAsync's token and cancelled when disposal begins (BeginDispose). The background
+    // The session lifetime: linked to CreateAsync's token and canceled when disposal begins (BeginDispose). The background
     // load and the line editor's file listing run under it.
     private readonly CancellationTokenSource _lifetime;
 
@@ -358,7 +358,7 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
-    ///     waits for a background load (it never faults; a cancelled one is observed here, so no exception goes unobserved),
+    ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved),
     ///     then disposes the provider client, the session store (releasing the file lock), owned MCP connections and the
     ///     diagnostics log.
     /// </summary>
@@ -548,7 +548,7 @@ public partial class Repl : IAsyncDisposable
             throw;
         }
 
-        // Cancelled while the REPL was being composed: its lifetime is over before it began, so it is no session to run.
+        // Canceled while the REPL was being composed: its lifetime is over before it began, so it is no session to run.
         if (!cancellationToken.IsCancellationRequested) return repl;
         await repl.DisposeAsync();
         cancellationToken.ThrowIfCancellationRequested();
@@ -657,9 +657,9 @@ public partial class Repl : IAsyncDisposable
                 result = editResult;
             }
 
-            if (result.IsSuccess && !result.IsCancelled)
+            if (result.IsSuccess && !result.IsCanceled)
                 ShowContextMeter();
-            else if (!result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error))
+            else if (!result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error))
 
                 // FR28: TurnLoop has printed the error; only offer the handoff, never start one here.
                 _terminal.WriteError(_ContextTooLongOffer);
@@ -953,7 +953,7 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task<TurnResult> HandleStopHooksAsync(TurnResult initialResult, CancellationToken cancellationToken)
     {
-        if (!initialResult.IsSuccess || initialResult.IsCancelled) return initialResult;
+        if (!initialResult.IsSuccess || initialResult.IsCanceled) return initialResult;
 
         var planPath = initialResult.PlanPath;
         var result = await RunStopHookLoopAsync(initialResult, HookRunner, _diagnostics, "Stop",
@@ -963,7 +963,7 @@ public partial class Repl : IAsyncDisposable
                 _projectRoot,
                 Mode.ToPermissionMode(),
                 StopHookActive: stopHookActive),
-            current => !current.IsSuccess || current.IsCancelled,
+            current => !current.IsSuccess || current.IsCanceled,
             null,
             async (_, stopResult) =>
             {

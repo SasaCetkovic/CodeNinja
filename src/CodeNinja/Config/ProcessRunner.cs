@@ -49,7 +49,7 @@ public sealed record ProcessRunResult(
 ///     drained, an optional timeout, optional stdin bytes and per-line callbacks, and the whole process tree killed on
 ///     timeout or cancellation. After the process exits (or is killed) the readers get <see cref="ReaderGrace" /> to finish,
 ///     since a backgrounded grandchild may hold a pipe open forever; readers and the input writer still running then are
-///     abandoned: the run's abandon token, which they read and write with, is cancelled, so they stop at their next read or
+///     abandoned: the run's abandon token, which they read and write with, is canceled, so they stop at their next read or
 ///     write instead of leaking. Whatever they captured by then is the result.
 /// </summary>
 public static class ProcessRunner
@@ -69,7 +69,7 @@ public static class ProcessRunner
     /// </summary>
     /// <exception cref="System.ComponentModel.Win32Exception">The process cannot start.</exception>
     /// <exception cref="OperationCanceledException">
-    ///     <paramref name="cancellationToken" /> was cancelled; the process tree was killed (synchronously, inside
+    ///     <paramref name="cancellationToken" /> was canceled; the process tree was killed (synchronously, inside
     ///     <see cref="CancellationTokenSource.Cancel()" />) before this is thrown.
     /// </exception>
     public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, ProcessRunOptions? options = null,
@@ -96,8 +96,8 @@ public static class ProcessRunner
         using var process = new Process { StartInfo = startInfo };
         process.Start();
 
-        // Cancelled when DrainAsync gives up on the readers and the input writer, so an abandoned one stops at its next read
-        // or write. Disposed only after it is cancelled or every reader and the writer finished (see DrainAsync).
+        // Canceled when DrainAsync gives up on the readers and the input writer, so an abandoned one stops at its next read
+        // or write. Disposed only after it is canceled or every reader and the writer finished (see DrainAsync).
         var abandon = new CancellationTokenSource();
         var run = new Run(process);
         var stdout = new Capture(options.MaxCapturedChars);
@@ -149,7 +149,7 @@ public static class ProcessRunner
         }
     }
 
-    /// <param name="abandon">Cancelled when the run stops waiting for this writer.</param>
+    /// <param name="abandon">Canceled when the run stops waiting for this writer.</param>
     private static async Task WriteInputAsync(Process process, ReadOnlyMemory<byte>? input, CancellationToken abandon)
     {
         try
@@ -181,7 +181,7 @@ public static class ProcessRunner
 
     /// <summary>
     ///     Waits for the readers and the input writer at most <see cref="ReaderGrace" />; whatever still runs is abandoned:
-    ///     <paramref name="abandon" /> is cancelled, so it stops at its next read or write, and is disposed once it has.
+    ///     <paramref name="abandon" /> is canceled, so it stops at its next read or write, and is disposed once it has.
     /// </summary>
     private static async Task DrainAsync(Task pending, CancellationTokenSource abandon)
     {
@@ -213,7 +213,7 @@ public static class ProcessRunner
     {
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
-        /// <param name="abandon">Cancelled when the run stops waiting for this reader; it then ends quietly.</param>
+        /// <param name="abandon">Canceled when the run stops waiting for this reader; it then ends quietly.</param>
         public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped,
             CancellationToken abandon)
         {

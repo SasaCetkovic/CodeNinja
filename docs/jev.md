@@ -169,13 +169,13 @@ Jev only answers yes or no; it does not write the reason. A confident "not risky
 
 ## Fallbacks
 
-Every decision is fail-open. Whatever goes wrong with Jev, the point returns its fallback value and the session continues; Jev failures never surface as errors. The only exception is cancellation by the user (Ctrl+C): it is logged with reason `cancelled` and then cancels the surrounding operation as usual, instead of returning a fallback.
+Every decision is fail-open. Whatever goes wrong with Jev, the point returns its fallback value and the session continues; Jev failures never surface as errors. The only exception is cancellation by the user (Ctrl+C): it is logged with reason `canceled` and then cancels the surrounding operation as usual, instead of returning a fallback.
 
 The runner checks these conditions in order, and the first that applies decides the `fallbackReason`:
 
 | `fallbackReason` | Meaning |
 | --- | --- |
-| `cancelled` | The caller cancelled before or during the request. Logged, then the cancellation is rethrown; no fallback value is returned. |
+| `canceled` | The caller canceled before or during the request. Logged, then the cancellation is rethrown; no fallback value is returned. |
 | `disabled` | Jev is not enabled (the merged `jev.enabled` is not `true`, so the user has not opted in or a settings file set it to `false`), or `jev.<point>.enabled` is `false`. No request is built or sent; when Jev itself is not enabled, no key is read either. Takes precedence over `no-key`. |
 | `no-key` | Jev is enabled but has no usable key: `jev.apiKey` is blank, or names an unset or empty variable. |
 | `filter-error` | Building the point's state from its input failed. |
@@ -199,7 +199,7 @@ Every line is one JSON object with `ts`, `session` and `kind` (`"jev"`), followe
 | `model` | The model id Jev's response named, or null when no successfully parsed response is available. |
 | `answers` | Jev's raw `answers` object, or null when no successfully parsed response is available. |
 | `confidence` | The interpreted confidence for a used answer or a `low-confidence` fallback; otherwise null. |
-| `chosen` | The value CodeNinja used: Jev's answer, or the point's fallback value (null for `cancelled`). Its shape depends on the point. |
+| `chosen` | The value CodeNinja used: Jev's answer, or the point's fallback value (null for `canceled`). Its shape depends on the point. |
 | `fallbackUsed` | `false` when Jev's answer was used, `true` otherwise. |
 | `fallbackReason` | One of the reasons in [Fallbacks](#fallbacks), or null when Jev's answer was used. |
 
@@ -215,7 +215,7 @@ A fallback without the opt-in:
 {"ts":"2026-10-02T09:15:41.0870000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"skill.hint","model":null,"answers":null,"confidence":null,"chosen":null,"fallbackUsed":true,"fallbackReason":"disabled"}
 ```
 
-To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `disabled` means Jev was not enabled (no user opt-in, or a settings file set `jev.enabled: false`) or that point was off; `no-key` means Jev and the point were enabled but had no usable key. `filter-error` and `invalid-request` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `cancelled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
+To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `disabled` means Jev was not enabled (no user opt-in, or a settings file set `jev.enabled: false`) or that point was off; `no-key` means Jev and the point were enabled but had no usable key. `filter-error` and `invalid-request` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `canceled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
 
 The same log holds one `settings-warning` line for each Jev key a project file was not allowed to set (see [Project settings can only turn Jev off](#project-settings-can-only-turn-jev-off)). It names the file and the key, never the value; the record is written at startup and lands in the started or resumed session's log:
 

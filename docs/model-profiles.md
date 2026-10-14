@@ -421,7 +421,7 @@ sessions to their own log):
 ```
 
 A failed request has `outcome: "error"` and an `error` message (at most 500 characters). A request that fails after
-the user cancelled is not logged; a timeout is logged as an error. Each repair attempt is its own `provider` line, and
+the user canceled is not logged; a timeout is logged as an error. Each repair attempt is its own `provider` line, and
 the repair decorator adds a `retry` line for each discarded attempt. Transient HTTP retries inside the client (429 and
 5xx responses, or connection failures before the first SSE event) happen within one `provider` line and are not
 `retry` lines, so the retry rate counts repair re-requests only. Rates are computed as:

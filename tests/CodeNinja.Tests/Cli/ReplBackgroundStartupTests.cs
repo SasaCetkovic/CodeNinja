@@ -83,7 +83,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         /// <summary>Completes when the load first calls the factory.</summary>
         public Task CalledTask => _called.Task;
         public bool Released => _gate.Task.IsCompleted;
-        /// <summary>Completes when the factory returns: true when it was cancelled, false when it delivered the map.</summary>
+        /// <summary>Completes when the factory returns: true when it was canceled, false when it delivered the map.</summary>
         public Task<bool> Ended => _ended.Task;
 
         public async Task<RepoMapSnapshot> Build(string root, int tokens, CancellationToken cancellationToken)
@@ -246,7 +246,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.DoesNotContain(Loading, _stderr.ToString());
 
         await repl.DisposeAsync();
-        Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not cancelled");
+        Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not canceled");
         string stdout = _stdout.ToString(), stderr = _stderr.ToString();
         await Task.Delay(50);
         Assert.Equal(stdout, _stdout.ToString());
@@ -272,7 +272,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         Assert.Empty(handler.Bodies);
 
         await repl.DisposeAsync();
-        Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not cancelled");
+        Assert.True(await factory.Ended.WaitAsync(TimeSpan.FromSeconds(20)), "the background task was not canceled");
         Assert.Single(Lines(_stderr.ToString()), line => line == Loading);
     }
 

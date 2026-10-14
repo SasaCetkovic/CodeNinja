@@ -8,7 +8,7 @@ namespace CodeNinja.Tests.Tools;
 
 /// <summary>
 /// AD-6: write/exec calls of one assistant message run one at a time in call order, through the real FICC and the tool
-/// invoker. A failed or cancelled call does not hold up the rest, one waiting on a call that never runs times out, and
+/// invoker. A failed or canceled call does not hold up the rest, one waiting on a call that never runs times out, and
 /// calls outside any message never overlap.
 /// </summary>
 public sealed class WriteSequencerTests : IDisposable
@@ -140,7 +140,7 @@ public sealed class WriteSequencerTests : IDisposable
     }
 
     [Fact]
-    public async Task CancelledWait_ReturnsCancelledError_AndReleasesLaterCalls()
+    public async Task CanceledWait_ReturnsCanceledError_AndReleasesLaterCalls()
     {
         var write = Tool("Write", "write");
         var invoker = CreateInvoker();
@@ -169,10 +169,10 @@ public sealed class WriteSequencerTests : IDisposable
         // c0 has not run yet, so c1 waits; cancelling the wait returns an error instead of hanging or throwing.
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         var b = await invoker.InvokeAsync(Context(c1, 1), cts.Token);
-        Assert.Equal("error: cancelled", b);
+        Assert.Equal("error: canceled", b);
         Assert.DoesNotContain("start:B", _events);
 
-        // c2 still waits for c0 (and the cancelled c1 counts as finished).
+        // c2 still waits for c0 (and the canceled c1 counts as finished).
         var cTask = invoker.InvokeAsync(Context(c2, 2), CancellationToken.None).AsTask();
         await Task.Delay(50);
         Assert.False(cTask.IsCompleted);

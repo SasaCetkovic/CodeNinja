@@ -203,8 +203,7 @@ public static partial class McpCommand
     {
         prepare?.Invoke();
 
-        return CommandFailures.RunAsync(action,
-            ex => ex is SettingsEditException ? (Failed: _Failed, DisplayText.Safe(ex.Message)) : null, stderr);
+        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? (Failed: _Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)

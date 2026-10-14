@@ -157,7 +157,7 @@ public sealed class McpConnectionsTests
         await WaitForAsync(() => !healthy.Running && !slow.Running);
     }
 
-    /// <summary>The timeout needs a call slower than the 1 s tool timeout; a cancelled call only needs to be in flight.</summary>
+    /// <summary>The timeout needs a call slower than the 1 s tool timeout; a canceled call only needs to be in flight.</summary>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -191,7 +191,7 @@ public sealed class McpConnectionsTests
             });
             cancellation.Cancel();
         }
-        Assert.Equal(timeout ? "error: timed out after 1s" : "error: cancelled",
+        Assert.Equal(timeout ? "error: timed out after 1s" : "error: canceled",
             await invocation);
         Assert.Equal("echo:healthy", await invoker.InvokeAsync(Context("healthy", "healthy"), default));
         Assert.Single(catalog.Tools);

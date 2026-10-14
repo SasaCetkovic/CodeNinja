@@ -202,7 +202,7 @@ public sealed class JsonLinesOutput
         });
     }
 
-    /// <param name="outcome"><c>completed</c>, <c>cancelled</c> or <c>failed</c>.</param>
+    /// <param name="outcome"><c>completed</c>, <c>canceled</c> or <c>failed</c>.</param>
     public void SubagentFinish(string agentId, string outcome, int toolCalls)
     {
         Write(new JsonObject
@@ -255,10 +255,10 @@ public sealed class JsonLinesOutput
         Close(new JsonObject { ["type"] = "result", ["text"] = text }, true);
     }
 
-    /// <summary>A failed or cancelled run's last line; it closes the stream.</summary>
-    public void Error(string message, bool cancelled)
+    /// <summary>A failed or canceled run's last line; it closes the stream.</summary>
+    public void Error(string message, bool canceled)
     {
-        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["cancelled"] = cancelled }, false);
+        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["canceled"] = canceled }, false);
     }
 
     private static JsonObject AssistantEvent(string text, string? reasoning)

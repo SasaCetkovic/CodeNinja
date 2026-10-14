@@ -135,7 +135,7 @@ public sealed class ToolInvoker
     ///     Raised for each call just before its tool is invoked: after validation, the mode gate and <c>PreToolUse</c>, so
     ///     it carries the arguments the tool runs with, including a hook's <c>updatedInput</c> (FR21). A call that never
     ///     starts (a stopped repeat, invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>,
-    ///     cancelled while waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions
+    ///     canceled while waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions
     ///     are swallowed.
     /// </summary>
     public event Action<ToolCallStarted>? CallStarted;
@@ -162,7 +162,7 @@ public sealed class ToolInvoker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            result = "error: cancelled";
+            result = "error: canceled";
         }
         catch (TimeoutException)
         {
@@ -468,7 +468,7 @@ public sealed class ToolInvoker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return "error: cancelled";
+            return "error: canceled";
         }
         catch (TimeoutException)
         {
@@ -524,7 +524,7 @@ public sealed class ToolInvoker
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // The turn was cancelled; the call reports that, as for any later step.
+            // The turn was canceled; the call reports that, as for any later step.
             throw;
         }
         catch (Exception ex)

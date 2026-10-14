@@ -263,7 +263,7 @@ internal static class LoginCommand
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Write(stderr, "ChatGPT sign-in cancelled; nothing was saved");
+            Write(stderr, "ChatGPT sign-in canceled; nothing was saved");
 
             return 1;
         }
@@ -457,7 +457,7 @@ internal static class LoginCommand
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Write(stderr, "Sign-out cancelled; nothing was removed");
+            Write(stderr, "Sign-out canceled; nothing was removed");
 
             return 1;
         }

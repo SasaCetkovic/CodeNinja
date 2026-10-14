@@ -42,12 +42,12 @@ public sealed class JsonLinesOutputTests
         output.Assistant("early", null);
         output.Usage(new ProviderCallRecord("m", "ok", null, 1, 0, 1, null));
         output.Result("too early");
-        output.Error("too early", cancelled: false);
+        output.Error("too early", canceled: false);
         Assert.Empty(_stdout.ToString());
 
         output.Start("s", "p", AgentMode.Ask);
         output.Result("answer");
-        output.Error("late", cancelled: true);
+        output.Error("late", canceled: true);
         output.Assistant("late", null);
         Assert.Equal(["start", "result"], Types(Lines()));
         Assert.Equal("answer", Lines()[1].GetProperty("text").GetString());
@@ -55,11 +55,11 @@ public sealed class JsonLinesOutputTests
         var errorStdout = new StringWriter();
         var errored = new JsonLinesOutput(errorStdout);
         errored.Start("s", "p", AgentMode.Ask);
-        errored.Error("cancelled", cancelled: true);
+        errored.Error("canceled", canceled: true);
         errored.Result("late");
         var lines = Lines(errorStdout);
         Assert.Equal(["start", "error"], Types(lines));
-        Assert.True(lines[1].GetProperty("cancelled").GetBoolean());
+        Assert.True(lines[1].GetProperty("canceled").GetBoolean());
     }
 
     [Fact]
@@ -87,7 +87,7 @@ public sealed class JsonLinesOutputTests
     [InlineData("idle", 1, true)] // no turn to cancel
     [InlineData("result", 0, false)]
     [InlineData("error", 1, false)]
-    public void OneShotTerminal_Jsonl_CtrlC_ExitsWithTheRunsCode_AndWritesTheCancelledErrorOnlyOnAnOpenStream(string state,
+    public void OneShotTerminal_Jsonl_CtrlC_ExitsWithTheRunsCode_AndWritesTheCanceledErrorOnlyOnAnOpenStream(string state,
         int code, bool writesError)
     {
         var output = new JsonLinesOutput(_stdout);
@@ -100,7 +100,7 @@ public sealed class JsonLinesOutputTests
         using var registration = state == "turn" ? terminal.RegisterTurnCancellation(cts) : null;
         // The Repl writes the result or error straight to its stream, not through the terminal.
         if (state == "result") output.Result("done");
-        if (state == "error") output.Error("failed", cancelled: false);
+        if (state == "error") output.Error("failed", canceled: false);
         string before = _stdout.ToString();
 
         if (state == "turn")
@@ -118,7 +118,7 @@ public sealed class JsonLinesOutputTests
         {
             var lines = Lines();
             Assert.Equal(["start", "error"], Types(lines));
-            Assert.True(lines[1].GetProperty("cancelled").GetBoolean());
+            Assert.True(lines[1].GetProperty("canceled").GetBoolean());
         }
         else
         {
@@ -165,8 +165,8 @@ public sealed class JsonLinesOutputTests
     };
 
     /// <summary>Runs one turn through <see cref="TurnLoop"/>, a jsonl <see cref="OneShotTerminal"/> and
-    /// <see cref="JsonLinesOutput"/> on <paramref name="stdout"/>, closing the stream the way a cancelled one-shot run does.</summary>
-    private static async Task<TurnResult> RunCancelledTurnAsync(StringWriter stdout,
+    /// <see cref="JsonLinesOutput"/> on <paramref name="stdout"/>, closing the stream the way a canceled one-shot run does.</summary>
+    private static async Task<TurnResult> RunCanceledTurnAsync(StringWriter stdout,
         Func<OneShotTerminal, JsonLinesOutput, CancellationToken, IAsyncEnumerable<ChatResponseUpdate>> stream)
     {
         var output = new JsonLinesOutput(stdout);
@@ -175,12 +175,12 @@ public sealed class JsonLinesOutputTests
         var session = new CodeNinja.Session.Session("/tmp/repo", TestProfile);
         var result = await new TurnLoop(session, new ScriptedClient(ct => stream(terminal, output, ct)), terminal)
             .RunTurnAsync("Q", new ChatMessage(ChatRole.System, "prefix"));
-        output.Error("Turn cancelled.", cancelled: true);
+        output.Error("Turn canceled.", canceled: true);
         return result;
     }
 
     [Fact]
-    public async Task CancelledAfterSomeResults_WritesNotExecutedCallsAfterTheRanOnes_ThenTheCancelledError()
+    public async Task CanceledAfterSomeResults_WritesNotExecutedCallsAfterTheRanOnes_ThenTheCanceledError()
     {
         async IAsyncEnumerable<ChatResponseUpdate> Stream(OneShotTerminal terminal, JsonLinesOutput output,
             [EnumeratorCancellation] CancellationToken ct)
@@ -197,9 +197,9 @@ public sealed class JsonLinesOutputTests
             ct.ThrowIfCancellationRequested();
         }
 
-        var result = await RunCancelledTurnAsync(_stdout, Stream);
+        var result = await RunCanceledTurnAsync(_stdout, Stream);
 
-        Assert.True(result.IsCancelled);
+        Assert.True(result.IsCanceled);
         var lines = Lines();
         Assert.Equal(["start", "assistant", "toolCall", "toolResult", "toolCall", "toolResult", "error"], Types(lines));
         Assert.Equal("two reads", lines[1].GetProperty("text").GetString());
@@ -207,9 +207,9 @@ public sealed class JsonLinesOutputTests
         Assert.Equal("succeeded", lines[3].GetProperty("outcome").GetString());
         Assert.Equal("c2.txt", lines[4].GetProperty("input").GetProperty("file_path").GetString());
         Assert.Equal("notExecuted", lines[5].GetProperty("outcome").GetString());
-        Assert.True(lines[6].GetProperty("cancelled").GetBoolean());
+        Assert.True(lines[6].GetProperty("canceled").GetBoolean());
 
-        // Cancelled before any result: the discarded round writes no tool events.
+        // Canceled before any result: the discarded round writes no tool events.
         async IAsyncEnumerable<ChatResponseUpdate> Discarded(OneShotTerminal terminal, JsonLinesOutput output,
             [EnumeratorCancellation] CancellationToken ct)
         {
@@ -220,7 +220,7 @@ public sealed class JsonLinesOutputTests
         }
 
         var discardedStdout = new StringWriter();
-        Assert.True((await RunCancelledTurnAsync(discardedStdout, Discarded)).IsCancelled);
+        Assert.True((await RunCanceledTurnAsync(discardedStdout, Discarded)).IsCanceled);
         Assert.Equal(["start", "error"], Types(Lines(discardedStdout)));
     }
 }

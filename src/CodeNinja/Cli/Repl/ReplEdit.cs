@@ -82,7 +82,7 @@ public partial class Repl
 
     /// <summary>
     ///     Runs <paramref name="editor" /> on <paramref name="path" /> through <see cref="ExternalEditor.Edit" />. A Ctrl+C while
-    ///     it runs is <see cref="EditorOutcome.Cancelled" />, as it would cancel a turn, instead of exiting CodeNinja.
+    ///     it runs is <see cref="EditorOutcome.Canceled" />, as it would cancel a turn, instead of exiting CodeNinja.
     /// </summary>
     private EditorOutcome RunEditor(string editor, string path)
     {

@@ -377,7 +377,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             var error = Assert.Single(events, e => e.GetProperty("type").GetString() == "error");
             Assert.Equal("error", Types(events)[^1]);
             Assert.Contains("context.maxHandoffs", error.GetProperty("message").GetString());
-            Assert.False(error.GetProperty("cancelled").GetBoolean());
+            Assert.False(error.GetProperty("canceled").GetBoolean());
         }
         else
         {

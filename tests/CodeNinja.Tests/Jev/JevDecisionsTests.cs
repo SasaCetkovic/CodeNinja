@@ -395,7 +395,7 @@ public class JevDecisionsTests
     [InlineData("during-request", 1)]
     [InlineData("point-disabled", 0)]
     [InlineData("not-opted-in", 0)]
-    public async Task Run_CallerCancellation_PropagatesAndLogsCancelled(string when, int requests)
+    public async Task Run_CallerCancellation_PropagatesAndLogsCanceled(string when, int requests)
     {
         using var cts = new CancellationTokenSource();
         if (when != "during-request") cts.Cancel();
@@ -418,6 +418,6 @@ public class JevDecisionsTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => decisions.RunAsync(new TestPoint(), "x", cts.Token));
 
         Assert.Equal(requests, handler.RequestCount);
-        Assert.Equal(JevFallbackReasons.Cancelled, diagnostics.Single().FallbackReason);
+        Assert.Equal(JevFallbackReasons.Canceled, diagnostics.Single().FallbackReason);
     }
 }

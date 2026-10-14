@@ -70,7 +70,7 @@ internal static class ShellProcess
     ///     omitted), cut to <paramref name="capSeconds" />.
     /// </summary>
     /// <exception cref="System.ComponentModel.Win32Exception">The process cannot start.</exception>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was cancelled; the tree is gone.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled; the tree is gone.</exception>
     public static async Task<string> RunAsync(ProcessStartInfo startInfo, AIFunctionArguments args, int capSeconds,
         int defaultCallTimeoutMs, CancellationToken cancellationToken)
     {

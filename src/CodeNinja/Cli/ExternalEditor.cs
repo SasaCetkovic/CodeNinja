@@ -7,14 +7,14 @@ namespace CodeNinja.Cli;
 /// <summary>How an editor run by <see cref="ExternalEditor.Edit" /> ended.</summary>
 public enum EditorOutcome
 {
-    /// <summary>The editor exited with code 0 and was not cancelled.</summary>
+    /// <summary>The editor exited with code 0 and was not canceled.</summary>
     Saved,
 
     /// <summary>The editor could not start or exited with a non-zero code; one error line was printed.</summary>
     Failed,
 
     /// <summary>The cancellation token was requested while the editor ran.</summary>
-    Cancelled
+    Canceled
 }
 
 /// <summary>
@@ -37,12 +37,12 @@ public static class ExternalEditor
     /// <summary>
     ///     Runs <paramref name="editor" /> on <paramref name="path" /> and waits for it. An editor that cannot start prints
     ///     <c>cannot start editor '&lt;editor&gt;': &lt;message&gt;</c> to <paramref name="error" /> and is
-    ///     <see cref="EditorOutcome.Failed" />; otherwise, when <paramref name="cancelled" /> was requested while it ran, it is
-    ///     <see cref="EditorOutcome.Cancelled" /> with no exit-code line; a non-zero exit prints
+    ///     <see cref="EditorOutcome.Failed" />; otherwise, when <paramref name="canceled" /> was requested while it ran, it is
+    ///     <see cref="EditorOutcome.Canceled" /> with no exit-code line; a non-zero exit prints
     ///     <c>editor '&lt;editor&gt;' exited with code &lt;n&gt;</c> and is <see cref="EditorOutcome.Failed" />. Each line
     ///     goes through <see cref="DisplayText.Safe" />.
     /// </summary>
-    public static EditorOutcome Edit(string editor, string path, Action<string> error, CancellationToken cancelled = default)
+    public static EditorOutcome Edit(string editor, string path, Action<string> error, CancellationToken canceled = default)
     {
         ArgumentNullException.ThrowIfNull(error);
         int exitCode;
@@ -57,7 +57,7 @@ public static class ExternalEditor
             return EditorOutcome.Failed;
         }
 
-        if (cancelled.IsCancellationRequested) return EditorOutcome.Cancelled;
+        if (canceled.IsCancellationRequested) return EditorOutcome.Canceled;
         if (exitCode != 0)
         {
             error(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));

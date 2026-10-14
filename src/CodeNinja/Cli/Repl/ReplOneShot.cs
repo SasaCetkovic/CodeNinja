@@ -52,8 +52,8 @@ public partial class Repl
         catch (Exception ex)
         {
             // The stream is closed already when the run ended normally; this only covers an escaping exception.
-            var cancelled = ex is OperationCanceledException;
-            jsonLines.Error(cancelled ? "Turn cancelled." : ex.Message, cancelled);
+            var canceled = ex is OperationCanceledException;
+            jsonLines.Error(canceled ? "Turn canceled." : ex.Message, canceled);
 
             throw;
         }
@@ -104,7 +104,7 @@ public partial class Repl
 
                 result = await HandleStopHooksAsync(result, cancellationToken);
 
-                var tooLong = !result.IsSuccess && !result.IsCancelled && ContextOverflow.IsContextTooLong(result.Error);
+                var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
 
                 if (!result.IsHandedOff && !tooLong) break;
 
@@ -131,9 +131,9 @@ public partial class Repl
                 var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), jsonLines, cancellationToken)
                     ;
 
-                if (outcome.Cancelled)
+                if (outcome.Canceled)
                 {
-                    jsonLines?.Error("Handoff cancelled.", true);
+                    jsonLines?.Error("Handoff canceled.", true);
 
                     return 1;
                 }
@@ -181,8 +181,8 @@ public partial class Repl
             return 0;
         }
 
-        jsonLines?.Error(result.IsCancelled ? "Turn cancelled." : result.Error?.Message ?? "Turn failed.",
-            result.IsCancelled);
+        jsonLines?.Error(result.IsCanceled ? "Turn canceled." : result.Error?.Message ?? "Turn failed.",
+            result.IsCanceled);
 
         return 1;
     }

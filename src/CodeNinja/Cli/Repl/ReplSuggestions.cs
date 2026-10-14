@@ -19,7 +19,7 @@ namespace CodeNinja.Cli;
 ///     Profiles are resolved and sessions listed at most once per prompt, when their list first opens. Files are listed
 ///     once per prompt in the background, starting when the prompt begins (<see cref="BeginPrompt" />): a key never waits
 ///     for the listing, and an <c>@</c> typed before it is ready shows no file suggestions until a later key finds it
-///     ready. A failure to list sessions or files, or a file listing that takes over 2 seconds (it is then cancelled and
+///     ready. A failure to list sessions or files, or a file listing that takes over 2 seconds (it is then canceled and
 ///     not retried within that prompt), shows no suggestions and no error.
 /// </remarks>
 public sealed class ReplSuggestions : ISuggestionSource
@@ -39,7 +39,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         new("remove", "Remove an MCP server")
     ];
 
-    // How long a prompt's file listing may run before it is cancelled and the prompt shows no file suggestions.
+    // How long a prompt's file listing may run before it is canceled and the prompt shows no file suggestions.
     private static readonly TimeSpan _fileDiscoveryTimeout = TimeSpan.FromSeconds(2);
 
     private static readonly Task<IReadOnlyList<string>?> _noListing = Task.FromResult<IReadOnlyList<string>?>(null);
@@ -56,7 +56,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     private readonly Func<SkillCatalog> _skills;
 
     // The current prompt's file listing: the relative paths once it succeeded, null after a failure, a cancellation or
-    // the timeout; it never faults. Its token source is cancelled when the next prompt begins.
+    // the timeout; it never faults. Its token source is canceled when the next prompt begins.
     private Task<IReadOnlyList<string>?> _listing = _noListing;
     private CancellationTokenSource? _listingCts;
 
@@ -80,7 +80,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     ///     when null.
     /// </param>
     /// <param name="lifetime">
-    ///     The session's lifetime: every file listing is cancelled when it is. A token that cannot be cancelled
+    ///     The session's lifetime: every file listing is canceled when it is. A token that cannot be canceled
     ///     (the default) leaves only the per-prompt timeout.
     /// </param>
     public ReplSuggestions(string projectRoot, Settings settings, Func<SkillCatalog> skills, Func<Profile, bool> hasSignIn,
@@ -124,7 +124,7 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         if (_listingCts is { } previous)
         {
-            // A listing still running sees its token cancelled, which stays observable after the dispose.
+            // A listing still running sees its token canceled, which stays observable after the dispose.
             _listingCts = null;
             previous.Cancel();
             previous.Dispose();
@@ -276,7 +276,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// </summary>
     private IReadOnlyList<Suggestion> MatchFiles(string query)
     {
-        // Never waits: a listing still running, failed, cancelled or timed out offers no files.
+        // Never waits: a listing still running, failed, canceled or timed out offers no files.
         if (_listing is not { IsCompletedSuccessfully: true, Result: { } files }) return [];
         if (query.StartsWith("./", StringComparison.Ordinal)) query = query[2..];
         var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);

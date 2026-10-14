@@ -57,8 +57,8 @@ public static class Program
     /// <summary>
     /// The entry point. It owns the application's shutdown token: a fresh one, or one linked to
     /// <see cref="CancellationTokenOverride"/> when that is set. System.CommandLine hands every command action a token
-    /// linked to it, and drops that link when the invocation returns; the shutdown token itself is cancelled just before
-    /// <c>Main</c> returns. Work an action starts is cancelled by the action itself: the session action cancels its own
+    /// linked to it, and drops that link when the invocation returns; the shutdown token itself is canceled just before
+    /// <c>Main</c> returns. Work an action starts is canceled by the action itself: the session action cancels its own
     /// token before it returns (<see cref="RunAsync"/>).
     /// </summary>
     public static async Task<int> Main(string[] args)
@@ -174,7 +174,7 @@ public static class Program
 
     /// <summary>
     /// The session action: one-shot, interactive or resumed. Everything runs under one session token, linked to the
-    /// action's token (the shutdown token as System.CommandLine hands it on), and that token is cancelled in a
+    /// action's token (the shutdown token as System.CommandLine hands it on), and that token is canceled in a
     /// <c>finally</c> before the action returns: the prerequisite probes and anything else still holding it see the
     /// cancellation. Each path builds the REPL with a startup token linked to the session token, which a Ctrl+C during
     /// startup cancels and which the REPL's lifetime token is linked to, and disposes the REPL through <c>await using</c>

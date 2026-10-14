@@ -10,7 +10,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 /// <remarks>
 ///     Each read runs on the thread pool, because opening a FIFO or a file on a hung mount blocks its thread. A wait that
-///     times out or is cancelled abandons the read, which keeps its slot until it finishes, so a target that never opens
+///     times out or is canceled abandons the read, which keeps its slot until it finishes, so a target that never opens
 ///     holds at most one of the <see cref="MaxOutstanding" /> threads. When the slots are full, a read is refused at once
 ///     rather than queued. Every invoker shares <see cref="Shared" /> unless it is given its own budget, because the threads it
 ///     protects belong to the process-wide thread pool.
@@ -45,7 +45,7 @@ public sealed class DisplayReadBudget
 
     /// <summary>
     ///     Reads a file's text for display, decoded like <see cref="File.ReadAllText(string)" />: UTF-8 unless a byte order
-    ///     mark says otherwise. No read starts when the token is already cancelled or the started and unfinished reads are at
+    ///     mark says otherwise. No read starts when the token is already canceled or the started and unfinished reads are at
     ///     <see cref="MaxOutstanding" />. A read fails without reading the file when it is seekable and longer than
     ///     <see cref="MaxBytes" />, and as soon as more than <see cref="MaxBytes" /> bytes have been read from it otherwise.
     /// </summary>
@@ -54,7 +54,7 @@ public sealed class DisplayReadBudget
     /// <param name="cancellationToken">Ends the wait early; the read itself is left to finish.</param>
     /// <returns>
     ///     <c>Ok</c> true with the text, or with null for a missing file when <paramref name="missingIsNull" /> is true;
-    ///     <c>Ok</c> false when no read started, or it failed, was over the cap, timed out or was cancelled.
+    ///     <c>Ok</c> false when no read started, or it failed, was over the cap, timed out or was canceled.
     /// </returns>
     public async Task<(bool Ok, string? Text)> TryReadTextAsync(string path, bool missingIsNull,
         CancellationToken cancellationToken)

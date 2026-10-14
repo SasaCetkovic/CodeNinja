@@ -244,9 +244,9 @@ public sealed class CommandLineOneShotTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task OneShot_ProviderFailureOrCancelledTurn_Exits1_NothingOnStdout(bool cancelled)
+    public async Task OneShot_ProviderFailureOrCanceledTurn_Exits1_NothingOnStdout(bool canceled)
     {
-        Exception failure = cancelled ? new OperationCanceledException() : new HttpRequestException("Provider connection lost");
+        Exception failure = canceled ? new OperationCanceledException() : new HttpRequestException("Provider connection lost");
 
         var (exitCode, stdout, stderr) = await RunAsync(["-p", "x"], _ => Throw(failure));
 

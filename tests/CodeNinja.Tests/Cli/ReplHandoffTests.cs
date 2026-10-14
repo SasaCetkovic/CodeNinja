@@ -14,7 +14,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// <c>/handoff</c> through the REPL (FR27): the handoff file, the notes request, the fresh session and the links
-/// between the two session files, a declined or cancelled handoff, and a fresh session file that cannot be created,
+/// between the two session files, a declined or canceled handoff, and a fresh session file that cannot be created,
 /// with real git in temporary folders.
 /// </summary>
 public sealed class ReplHandoffTests : IDisposable

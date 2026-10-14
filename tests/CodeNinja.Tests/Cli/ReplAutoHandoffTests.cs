@@ -329,7 +329,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
     }
 
     [Fact]
-    public async Task OneShot_CtrlCDuringTheNotesRequest_Exits1_CancelledWithoutAFreshSession()
+    public async Task OneShot_CtrlCDuringTheNotesRequest_Exits1_CanceledWithoutAFreshSession()
     {
         File.WriteAllText(Path.Combine(Project, "notes.txt"), "first line\n");
         OneShotTerminal? terminal = null;
@@ -355,7 +355,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Assert.Equal("user", LastRole(handler.Bodies[2]));
         var last = JsonDocument.Parse(stdout.ToString().TrimEnd('\n').Split('\n')[^1]).RootElement;
         Assert.Equal("error", last.GetProperty("type").GetString());
-        Assert.True(last.GetProperty("cancelled").GetBoolean());
+        Assert.True(last.GetProperty("canceled").GetBoolean());
         Assert.DoesNotContain("\"type\":\"handoff\"", stdout.ToString());
     }
 
@@ -380,7 +380,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         string message = last.GetProperty("message").GetString()!;
         Assert.Contains("handoffs", message);
         Assert.Contains(message, _stderr.ToString().Split('\n'));
-        Assert.False(last.GetProperty("cancelled").GetBoolean());
+        Assert.False(last.GetProperty("canceled").GetBoolean());
     }
 
     [Fact]
@@ -422,6 +422,6 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Assert.Single(SessionFiles.All(Sessions));
         var last = JsonDocument.Parse(stdout.ToString().TrimEnd('\n').Split('\n')[^1]).RootElement;
         Assert.Equal("error", last.GetProperty("type").GetString());
-        Assert.False(last.GetProperty("cancelled").GetBoolean());
+        Assert.False(last.GetProperty("canceled").GetBoolean());
     }
 }

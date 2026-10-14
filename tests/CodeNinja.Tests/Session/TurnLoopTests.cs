@@ -126,7 +126,7 @@ public class TurnLoopTests
     }
 
     /// <summary>
-    /// A failed or cancelled stream discards a partial assistant message; a round with some results is committed, the
+    /// A failed or canceled stream discards a partial assistant message; a round with some results is committed, the
     /// calls without one answered as not executed. The session stays usable for the next turn.
     /// </summary>
     [Theory]
@@ -136,7 +136,7 @@ public class TurnLoopTests
     [InlineData("fails-before-any-result", "user", false, false)]
     [InlineData("unanswered-calls", "user assistant tool", true, false)]
     public async Task RunTurnAsync_FailureOrCancellation_CommitsOnlyCompleteUnits(string scenario, string roles, bool success,
-        bool cancelled)
+        bool canceled)
     {
         using var cts = new CancellationTokenSource();
 
@@ -177,7 +177,7 @@ public class TurnLoopTests
         var result = await new TurnLoop(session, new ScriptedStreamChatClient(Gen), terminal).RunTurnAsync("Q", _dummyPrefix, cts.Token);
 
         Assert.Equal(success, result.IsSuccess);
-        Assert.Equal(cancelled, result.IsCancelled);
+        Assert.Equal(canceled, result.IsCanceled);
         if (scenario is "provider-failure")
         {
             Assert.IsType<TurnFailureException>(result.Error);
@@ -324,7 +324,7 @@ public class TurnLoopTests
         Assert.Equal(expectedRequests, requests);
         Assert.Equal(expectedAsked, asked);
         Assert.Null(result.Error);
-        Assert.False(result.IsCancelled);
+        Assert.False(result.IsCanceled);
         bool handedOff = firstRoundHasCalls && handOff;
         Assert.Equal(handedOff, result.IsHandedOff);
         Assert.Equal(!handedOff, result.IsSuccess);
@@ -341,11 +341,11 @@ public class TurnLoopTests
         }
     }
 
-    /// <summary>Ctrl+C during a tool call through FICC, or after the stream already carried the cancelled result.</summary>
+    /// <summary>Ctrl+C during a tool call through FICC, or after the stream already carried the canceled result.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RunTurnAsync_CtrlCDuringToolThroughFicc_CommitsCancelledResult_TurnCancelled(bool throughFicc)
+    public async Task RunTurnAsync_CtrlCDuringToolThroughFicc_CommitsCanceledResult_TurnCanceled(bool throughFicc)
     {
         using var cts = new CancellationTokenSource();
         var toolStarted = new TaskCompletionSource();
@@ -376,7 +376,7 @@ public class TurnLoopTests
         async IAsyncEnumerable<ChatResponseUpdate> Streamed([EnumeratorCancellation] CancellationToken ct)
         {
             yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new FunctionCallContent("call_w", "Wait", new Dictionary<string, object?>())] };
-            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("call_w", "error: cancelled")] };
+            yield return new ChatResponseUpdate { Role = ChatRole.Tool, Contents = [new FunctionResultContent("call_w", "error: canceled")] };
             cts.Cancel();
             ct.ThrowIfCancellationRequested();
             await Task.Yield();
@@ -394,11 +394,11 @@ public class TurnLoopTests
         var result = await new TurnLoop(session, client, terminal, [waitingTool]).RunTurnAsync("Q", _dummyPrefix, cts.Token)
             .WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.True(result.IsCancelled);
+        Assert.True(result.IsCanceled);
         Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool], session.Transcript.Select(m => m.Role));
         var frc = session.Transcript[2].Contents.OfType<FunctionResultContent>().Single();
         Assert.Equal("call_w", frc.CallId);
-        Assert.Equal("error: cancelled", frc.Result);
+        Assert.Equal("error: canceled", frc.Result);
     }
 
     [Fact]

@@ -118,7 +118,7 @@ public sealed class SearchToolTests : IDisposable
     }
 
     [Fact]
-    public async Task RunAsync_CancelledWhileBackendBlocks_KillsItPromptly()
+    public async Task RunAsync_CanceledWhileBackendBlocks_KillsItPromptly()
     {
         if (OperatingSystem.IsWindows()) return;
         string fifo = await TestFifo.CreateAsync(P("pipe"));

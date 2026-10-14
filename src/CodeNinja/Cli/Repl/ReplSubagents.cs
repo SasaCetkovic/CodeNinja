@@ -130,7 +130,7 @@ public partial class Repl
             // A call- or type-fixed model makes the resolver ignore both route fields, so routing would be wasted.
             var route = (callModel ?? type?.Model) is null
                 ? await RouteChildAsync(new ChildRouteRequest(prompt, type?.Name, parentProfileName), parentDiagnostics, cancellationToken)
-                    
+
                 : new ChildRouteOpinion();
 
             resolution = ChildProfileResolver.Resolve(_settings, parentProfileName, parentProfile,
@@ -260,7 +260,7 @@ public partial class Repl
                     mode.ToPermissionMode(), StopHookActive: stopHookActive,
                     AgentId: hookIdentity.AgentId, AgentTranscriptPath: hookIdentity.AgentTranscriptPath,
                     AgentType: hookIdentity.AgentType),
-                current => current.IsCancelled || !current.IsSuccess || cancellationToken.IsCancellationRequested ||
+                current => current.IsCanceled || !current.IsSuccess || cancellationToken.IsCancellationRequested ||
                            ReachedIterationLimit(current),
                 null,
                 async (_, stopResult) =>
@@ -279,11 +279,11 @@ public partial class Repl
                 },
                 cancellationToken);
 
-            if (result.IsCancelled)
+            if (result.IsCanceled)
             {
-                childScope.Outcome = "cancelled";
+                childScope.Outcome = "canceled";
 
-                return "error: cancelled";
+                return "error: canceled";
             }
 
             if (!result.IsSuccess) return "error: child failed: " + DisplayText.OneLine(result.Error?.Message ?? "unknown failure");

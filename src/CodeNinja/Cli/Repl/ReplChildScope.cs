@@ -24,7 +24,7 @@ public partial class Repl
         PrefixParts parts, RepoMapSnapshot? repoMap, IEnumerable<ExchangeUnit> history, AgentMode mode,
         string diagnosticsKind, object diagnosticsFields, CancellationToken cancellationToken)
     {
-        var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent?.CallId
+        var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
         var store = AllocateChild(parent.SessionId, profileOrRunner, parts, spawnCallId);
@@ -63,10 +63,9 @@ public partial class Repl
     ///     <paramref name="startedBy" /> in parentheses) and jsonl <c>subagentStart</c> event (labelled
     ///     <paramref name="jsonLabel" />) first, then the finish line with <see cref="ChildScope.Outcome" /> and the tool
     ///     call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the
-    ///     call makes the outcome <c>cancelled</c>.
+    ///     call makes the outcome <c>canceled</c>.
     /// </summary>
-    private async Task<string> RunChildScopeAsync(ChildScope scope, string description, string startedBy, string jsonLabel,
-        Func<Task<string>> body, Action? finish, CancellationToken cancellationToken)
+    private async Task<string> RunChildScopeAsync(ChildScope scope, string description, string startedBy, string jsonLabel, Func<Task<string>> body, Action? finish, CancellationToken cancellationToken)
     {
         var id = scope.Child.SessionId;
         try
@@ -78,7 +77,7 @@ public partial class Repl
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            scope.Outcome = "cancelled";
+            scope.Outcome = "canceled";
 
             throw;
         }
@@ -131,7 +130,7 @@ public partial class Repl
         /// <summary>Orders the count updates, so the drawn count only rises.</summary>
         public Lock CountLock { get; } = new();
 
-        /// <summary>How the child ended, for its finish line: <c>failed</c> until it completes or is cancelled.</summary>
+        /// <summary>How the child ended, for its finish line: <c>failed</c> until it completes or is canceled.</summary>
         public string Outcome { get; set; } = "failed";
 
         public void Dispose()

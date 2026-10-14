@@ -45,7 +45,7 @@ public sealed class EditToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Edit_CancelledWhileWriting_LeavesTheFileUnchangedOrWhole_NeverPartial()
+    public async Task Edit_CanceledWhileWriting_LeavesTheFileUnchangedOrWhole_NeverPartial()
     {
         // A cancel racing a large edit, at several points: the call either stops before the write (the file is unchanged)
         // or the write completes; a cancellable write would leave a truncated file here.

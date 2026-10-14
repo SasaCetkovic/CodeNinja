@@ -58,13 +58,13 @@ public partial class Repl
 
         var filesChanged = await FilesChangedFactAsync(cancellationToken);
 
-        if (filesChanged == null) return HandoffWritten.WasCancelled;
+        if (filesChanged == null) return HandoffWritten.WasCanceled;
 
         var notes = skipNotes
             ? new HandoffNotes(null, Handoff.NotesTooFull, false)
             : await RequestHandoffNotesAsync(cancellationToken);
 
-        if (notes.Cancelled) return HandoffWritten.WasCancelled;
+        if (notes.Canceled) return HandoffWritten.WasCanceled;
 
         var created = DateTime.UtcNow;
         var content = Handoff.Render(Session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason,
@@ -104,7 +104,7 @@ public partial class Repl
     {
         var written = await WriteHandoffAsync(false, skipNotes, cancellationToken);
 
-        if (written.Cancelled) return new AutoHandoffOutcome(false, null, true);
+        if (written.Canceled) return new AutoHandoffOutcome(false, null, true);
         if (written.Relative is not { } relative || written.Content is not { } content) return new AutoHandoffOutcome(false, written.Failure ?? "cannot write handoff", false);
 
         var from = Session.SessionId;
@@ -137,13 +137,13 @@ public partial class Repl
                     ? check
                     : _store.BaselineTree is { } baseline
                         ? await WorkingTreeSnapshots.ChangedFilesAsync(_projectRoot, _sessionFolder, baseline, cts.Token)
-                            
+
                         : null;
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            _terminal.WriteError("Handoff cancelled.");
+            _terminal.WriteError("Handoff canceled.");
 
             return null;
         }
@@ -198,7 +198,7 @@ public partial class Repl
         var turnLoop = new TurnLoop(Session, client, _terminal, Tools);
         var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken);
 
-        if (result.IsCancelled) return new HandoffNotes(null, null, true);
+        if (result.IsCanceled) return new HandoffNotes(null, null, true);
         if (!result.IsSuccess)
         {
             // Text a failed response streamed was never committed, so it gets no assistant event.
@@ -247,7 +247,7 @@ public partial class Repl
 
                     switch (RunEditor(editor, path))
                     {
-                        case EditorOutcome.Cancelled:
+                        case EditorOutcome.Canceled:
                             return null;
                         case EditorOutcome.Failed:
                             continue;
@@ -436,7 +436,7 @@ public partial class Repl
     ///     <c>/handoff review &lt;file&gt;</c> (FR28): opens a handoff file in <c>$VISUAL</c>, else <c>$EDITOR</c>, and after
     ///     a saved edit sets its front matter to <c>reviewed: true</c>. <paramref name="name" /> is a file name inside
     ///     <see cref="Handoff.Folder" />, or a project-relative or absolute path to a <c>.md</c> file directly in it. Without
-    ///     an editor, or when the editor fails or is cancelled, the file is not marked.
+    ///     an editor, or when the editor fails or is canceled, the file is not marked.
     /// </summary>
     private void ReviewHandoff(string name)
     {
@@ -511,15 +511,15 @@ public partial class Repl
 
     /// <summary>
     ///     What <see cref="WriteHandoffAsync" /> did: the file's path, project-relative path and text once written; otherwise
-    ///     the reason it printed, or <see cref="Cancelled" /> after a Ctrl+C.
+    ///     the reason it printed, or <see cref="Canceled" /> after a Ctrl+C.
     /// </summary>
-    private sealed record HandoffWritten(string? Path, string? Relative, string? Content, string? Failure, bool Cancelled)
+    private sealed record HandoffWritten(string? Path, string? Relative, string? Content, string? Failure, bool Canceled)
     {
-        public static readonly HandoffWritten WasCancelled = new(null, null, null, null, true);
+        public static readonly HandoffWritten WasCanceled = new(null, null, null, null, true);
     }
 
     /// <summary>How an automatic handoff ended: <see cref="Continued" /> in a fresh session, or not, with the reason.</summary>
-    private sealed record AutoHandoffOutcome(bool Continued, string? Failure, bool Cancelled);
+    private sealed record AutoHandoffOutcome(bool Continued, string? Failure, bool Canceled);
 
-    private sealed record HandoffNotes(string? Text, string? MissingReason, bool Cancelled);
+    private sealed record HandoffNotes(string? Text, string? MissingReason, bool Canceled);
 }

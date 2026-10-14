@@ -129,7 +129,7 @@ public class ProviderDiagnosticsChatClientTests
 
     [Theory]
     [InlineData(false)]
-    // A failure after the caller cancelled is a cancellation, whatever exception the aborted request surfaced as.
+    // A failure after the caller canceled is a cancellation, whatever exception the aborted request surfaced as.
     [InlineData(true)]
     public async Task Cancellation_IsNotRecorded(bool socketAborted)
     {

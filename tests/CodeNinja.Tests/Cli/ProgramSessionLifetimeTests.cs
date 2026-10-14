@@ -77,7 +77,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
     }
 
     [Fact]
-    public async Task ProductionEntry_TheSessionActionsTokens_AreCancelledByTheTimeMainReturns()
+    public async Task ProductionEntry_TheSessionActionsTokens_AreCanceledByTheTimeMainReturns()
     {
         // Given no token, the harness sets no CancellationTokenOverride: Main's shutdown token is its own, as in production.
         var probes = new RecordingProcessRunner();
@@ -104,11 +104,11 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
         }
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        // The session action's own token, which its prerequisite probes ran under, is cancelled before it returns.
+        // The session action's own token, which its prerequisite probes ran under, is canceled before it returns.
         Assert.NotEmpty(probes.Tokens);
         Assert.All(probes.Tokens, token =>
             Assert.True(token.IsCancellationRequested, "a probe's token was still live after Main returned"));
-        // The REPL's lifetime token, which the startup load ran under, is cancelled by its disposal.
+        // The REPL's lifetime token, which the startup load ran under, is canceled by its disposal.
         Assert.True(loadToken.IsCancellationRequested, "the REPL's lifetime token was still live after Main returned");
         await McpConnectionsTests.WaitForAsync(() => !_mcp.Running);
     }
@@ -178,7 +178,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
         var client = new AnsweringClient { OnRequest = (number, cancellationToken) =>
         {
             if (number != 1) return Task.CompletedTask;
-            // The user's one Ctrl+C while the first answer streams; the request then waits until the turn is cancelled.
+            // The user's one Ctrl+C while the first answer streams; the request then waits until the turn is canceled.
             terminal!.HandleCancelKey();
             return Task.Delay(Timeout.Infinite, cancellationToken);
         } };
@@ -187,7 +187,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
             terminalCreated: created => terminal = created);
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Contains("Turn cancelled.", result.Stderr);
+        Assert.Contains("Turn canceled.", result.Stderr);
         Assert.Equal(2, client.Requests);
         Assert.Contains("answer 2", result.Stdout);
         AssertSessionFileReleased();

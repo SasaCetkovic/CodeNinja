@@ -80,7 +80,7 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 
 Ctrl+D at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff offer) both end the
 session cleanly, like `/exit`: work still running in the background, such as the startup repository map build or the
-file listing for `@` suggestions, is cancelled, and the exit waits only until it stops; the session file is released
+file listing for `@` suggestions, is canceled, and the exit waits only until it stops; the session file is released
 and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C sent as a signal while no turn
 is running (with the plain reader, for example) still exits with code 1 at once, and SIGTERM and SIGHUP still end the
 process by the signal.
@@ -638,7 +638,7 @@ change nothing. Shift+Tab at the prompt rotates the mode ask -> plan -> edit -> 
 - `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded
   none.
 
-When a plan-mode turn in the interactive REPL succeeds, is not cancelled and has run its `Stop` hooks, CodeNinja
+When a plan-mode turn in the interactive REPL succeeds, is not canceled and has run its `Stop` hooks, CodeNinja
 offers the last plan the root session wrote under `.agents/plans/` in that turn or its `Stop` continuations (not a
 sub-agent's plan, and not a write a `PostToolUse` hook denied) by asking
 `Implement in edit mode? [Y/n or type instructions]`. Enter, `y` or `yes`, in any letter case, switches to edit mode,
@@ -959,7 +959,7 @@ result that still reaches `PostToolUse`). `tool_name` can also be `InvalidToolCa
 malformed call once `providers.maxRepairs` is used up, and a `*` or blank matcher matches it. A call stopped by
 `loopLimit` reaches no `PreToolUse` or `PostToolUse` hook ([Model profiles](#model-profiles)).
 
-`Stop` runs only after a turn that succeeds and is not cancelled. Context added to a user message is a
+`Stop` runs only after a turn that succeeds and is not canceled. Context added to a user message is a
 `<cn-context kind="hook">` block before the prompt. In a tool result the additions follow the output as plain lines,
 without a `cn-context` wrapper: a `PostToolUse` deny reason, then `PreToolUse` context, then `PostToolUse` context.
 
@@ -977,7 +977,7 @@ not a JSON object). Once the command exits, or is killed at its timeout, CodeNin
 most one more second: a background process it started that keeps stdout or stderr open does not hold up the event, and
 a timeout is reported within about a second of `timeout`.
 
-Every run that is not cancelled is logged as a `hook` line in the session diagnostics log (`<sessionId>.log.jsonl`
+Every run that is not canceled is logged as a `hook` line in the session diagnostics log (`<sessionId>.log.jsonl`
 in the session folder, or the child's `<agent_id>.log.jsonl` for a sub-agent's hooks), with `event`, `command`,
 `durationMs`, `outcome` (`success`, `allow`, `ask`, `blocked`, `error` or `timeout`), `exitCode`, `reason` and
 `stderr`. Reaching `hooks.maxStopContinuations` logs a `hook` line with `event`, `outcome` `cap_reached`, `reason`,
@@ -1213,7 +1213,7 @@ That is the fill (rounded down; it can pass 100%), the prompt tokens and the win
 `1.2k`, `54k`, `1M`. When no request has reported prompt tokens yet, the meter shows the estimate instead, as
 `context ~42% · ~54k / 128k (estimate)`. Without a `contextWindow` it shows the count only: `context 54k`, or
 `context ~54k (estimate)`. There is no meter after a slash command, after a prompt that a `UserPromptSubmit` hook
-blocked, after a turn that failed or was cancelled, or in one-shot runs.
+blocked, after a turn that failed or was canceled, or in one-shot runs.
 
 When the fill reaches `context.warnPercent` (default `60`), a second stderr line follows the meter:
 
@@ -1375,7 +1375,7 @@ handoff off. A turn the provider rejects as too long at the limit cannot continu
 writing a file, and prints `Error: the run reached context.maxHandoffs (<N>) and cannot hand off again` (in jsonl mode,
 the `error` event carries that message without `Error: `). A failure to write the file or to switch sessions ends the
 run with code 1 and the printed reason. Ctrl+C while the handoff gathers the files changed or waits for the notes
-cancels it: no file is written, no fresh session starts, and the run exits with code 1 (`Handoff cancelled.`). A Ctrl+C
+cancels it: no file is written, no fresh session starts, and the run exits with code 1 (`Handoff canceled.`). A Ctrl+C
 at any other point of the handoff (writing the file, recording the baseline, switching sessions or running
 `SessionStart`) exits the run with code 1 as `Exited on Ctrl+C.`, possibly after the file or the fresh session already
 exists.
@@ -1399,7 +1399,7 @@ prints `No handoff file <file> in .agents/handoffs.`. Once the editor exits succ
 again, sets its front matter to `reviewed: true` (adding the line when it is missing) and prints
 `Marked <path> reviewed.`; a file without front matter prints `<path> has no front matter; not marked reviewed.`.
 Without an editor it prints `Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export
-EDITOR=nano)`, and an editor that fails or is cancelled with Ctrl+C leaves the file unmarked.
+EDITOR=nano)`, and an editor that fails or is canceled with Ctrl+C leaves the file unmarked.
 
 ### Tool output truncation
 
@@ -1589,7 +1589,7 @@ Several `Agent` calls in one assistant batch run concurrently, alongside the par
 
 `Agent` is exempt from the per-tool `tools.timeoutSeconds` limit, and a child has no wall-clock bound: it runs until it gives a final answer, limited only by tool-call rounds, provider request timeouts and Ctrl+C. The child's turn and each `SubagentStop` continuation (up to `hooks.maxStopContinuations`) each get up to `tools.maxIterations` tool-call rounds. In CI or other unattended runs, wrap `codeninja` in an external timeout, for example `timeout 30m codeninja ...`.
 
-Once initialized, each child writes status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), a running tool-call count, and one when it finishes (`completed`, `cancelled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`). On an interactive stderr (a terminal, not redirected, `TERM` set and not `dumb`) the count is one line that each call rewrites in place (`1 tool call`, then `2 tool calls`, …), and the finish line replaces it. A count line is rewritten only while it is the last line CodeNinja wrote: after any other line, such as a tool activity line, another child's status line or a `Skill` warning, the next count starts a new line, so parallel children never overwrite each other's lines. CodeNinja only tracks what it writes itself, so text typed or echoed while a child runs, or a window made narrower after a count line was written, can leave a stray fragment of a count line. Count and finish lines are cut to the terminal width, like tool activity lines. Where stderr cannot be rewritten (redirected to a file or pipe, or `TERM` unset, empty or `dumb`), no count lines are written: only the start and finish lines, which are not cut. Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each cancelled `Agent` call returns `error: cancelled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
+Once initialized, each child writes status lines to stderr, each prefixed with `Agent <childId>:` and written whole, so parallel children never interleave mid-line: one when it starts (description and profile), a running tool-call count, and one when it finishes (`completed`, `canceled` or `failed`, with its tool-call count, such as `completed (0 tool calls)`, `completed (1 tool call)` or `completed (32 tool calls)`). On an interactive stderr (a terminal, not redirected, `TERM` set and not `dumb`) the count is one line that each call rewrites in place (`1 tool call`, then `2 tool calls`, …), and the finish line replaces it. A count line is rewritten only while it is the last line CodeNinja wrote: after any other line, such as a tool activity line, another child's status line or a `Skill` warning, the next count starts a new line, so parallel children never overwrite each other's lines. CodeNinja only tracks what it writes itself, so text typed or echoed while a child runs, or a window made narrower after a count line was written, can leave a stray fragment of a count line. Count and finish lines are cut to the terminal width, like tool activity lines. Where stderr cannot be rewritten (redirected to a file or pipe, or `TERM` unset, empty or `dumb`), no count lines are written: only the start and finish lines, which are not cut. Child answers and reasoning are kept out of the terminal, and one-shot stdout contains the root answer. With `--output-format jsonl`, one-shot stdout also gets `subagentStart` and `subagentFinish` events and the child's tool and usage events, each tagged with the child's id (see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels every active child, including queued tools, and each canceled `Agent` call returns `error: canceled`. Child transcripts are stored beside the parent as `<parentId>.<n>.jsonl`, with parent and spawn-call metadata; an atomic counter starts above the highest existing numeric child suffix when the parent resumes, and occupied filenames are never overwritten. Children are not resumed automatically.
 
 ### External runners: `claude` and `agy`
 

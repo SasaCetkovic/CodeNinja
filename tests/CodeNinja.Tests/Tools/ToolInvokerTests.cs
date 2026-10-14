@@ -219,12 +219,12 @@ public sealed class ToolInvokerTests : IDisposable
             Assert.False(cleanedUp);
         }
         finally { releaseCleanup.TrySetResult(); }
-        Assert.Equal("error: cancelled", await call.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("error: canceled", await call.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.True(cleanedUp);
     }
 
     [Fact]
-    public async Task Invoker_Cancelled_ReturnsCancelledError_AndTreeIsKilled()
+    public async Task Invoker_Canceled_ReturnsCanceledError_AndTreeIsKilled()
     {
         using var cts = new CancellationTokenSource();
         var call = CreateInvoker().InvokeAsync(Context(new BashTool(_bashRoot, null).Create(), "c1",
@@ -233,7 +233,7 @@ public sealed class ToolInvokerTests : IDisposable
 
         cts.Cancel();
 
-        Assert.Equal("error: cancelled", await call);
+        Assert.Equal("error: canceled", await call);
         await BashToolTests.AssertGoneAsync(pid);
     }
 
@@ -771,7 +771,7 @@ public sealed class ToolInvokerTests : IDisposable
             await owned.Task.WaitAsync(TimeSpan.FromSeconds(5));
             if (cancel) cts.Cancel();
             object? failure = await first.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(cancel ? "error: cancelled" : "error: timed out after 1s", failure);
+            Assert.Equal(cancel ? "error: canceled" : "error: timed out after 1s", failure);
             var history = new List<ChatMessage>
             {
                 new(ChatRole.Assistant, [contexts[0].CallContent]),

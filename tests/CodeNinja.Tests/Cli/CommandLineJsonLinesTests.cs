@@ -8,7 +8,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// <c>--output-format jsonl</c> through <see cref="ProgramHarness"/>: the story 12.1 I/O matrix (a tool run, a provider
-/// failure, a cancelled turn, hooks, gated and cut-off calls, resume, pre-start errors), with every stdout line parsed as
+/// failure, a canceled turn, hooks, gated and cut-off calls, resume, pre-start errors), with every stdout line parsed as
 /// JSON.
 /// </summary>
 [Collection("SequentialCli")]
@@ -206,7 +206,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         var usage = Assert.Single(events, e => e.GetProperty("type").GetString() == "usage");
         Assert.Equal("error", usage.GetProperty("outcome").GetString());
         Assert.Equal("Provider connection lost", events[^1].GetProperty("message").GetString());
-        Assert.False(events[^1].GetProperty("cancelled").GetBoolean());
+        Assert.False(events[^1].GetProperty("canceled").GetBoolean());
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> CancelDuringTurn(CancellationTokenSource cts,
@@ -219,7 +219,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
     }
 
     [Fact]
-    public async Task CancelledTurn_LastLineIsCancelledError_Exit1()
+    public async Task CanceledTurn_LastLineIsCanceledError_Exit1()
     {
         using var cts = new CancellationTokenSource();
 
@@ -229,12 +229,12 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         var events = Events(stdout);
         Assert.Equal("start", Types(events)[0]);
         Assert.Equal("error", Types(events)[^1]);
-        Assert.True(events[^1].GetProperty("cancelled").GetBoolean());
+        Assert.True(events[^1].GetProperty("canceled").GetBoolean());
         Assert.DoesNotContain("result", Types(events));
     }
 
     [Fact]
-    public async Task CancelledDuringAHook_ExceptionEscapingTheRun_StillEndsWithCancelledError_Exit1()
+    public async Task CanceledDuringAHook_ExceptionEscapingTheRun_StillEndsWithCanceledError_Exit1()
     {
         string marker = Path.Combine(_root, "hook-started");
         WriteSettings($$"""
@@ -259,7 +259,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         Assert.Equal(1, exitCode);
         var events = Events(stdout);
         Assert.Equal(["start", "error"], Types(events));
-        Assert.True(events[1].GetProperty("cancelled").GetBoolean());
+        Assert.True(events[1].GetProperty("canceled").GetBoolean());
     }
 
     [Fact]
@@ -279,7 +279,7 @@ public sealed class CommandLineJsonLinesTests : IDisposable
         var events = Events(stdout);
         Assert.Equal(["start", "error"], Types(events));
         Assert.Contains("No prompts today", events[1].GetProperty("message").GetString());
-        Assert.False(events[1].GetProperty("cancelled").GetBoolean());
+        Assert.False(events[1].GetProperty("canceled").GetBoolean());
     }
 
     [Fact]

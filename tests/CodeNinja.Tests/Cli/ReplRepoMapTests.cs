@@ -264,7 +264,7 @@ public sealed class ReplRepoMapTests : IDisposable
     }
 
     [Fact]
-    public async Task ProgramStartup_CancelledToken_OneShot_ExitsCode1Cleanly()
+    public async Task ProgramStartup_CanceledToken_OneShot_ExitsCode1Cleanly()
     {
         Write("source.py", "def Target(): pass\n");
         using var cancellation = new CancellationTokenSource();
@@ -275,7 +275,7 @@ public sealed class ReplRepoMapTests : IDisposable
         try
         {
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _project);
-            // The token is cancelled while Main is starting the session: the provider client is created as the REPL is
+            // The token is canceled while Main is starting the session: the provider client is created as the REPL is
             // composed, after every awaited startup step.
             result = await ProgramHarness.RunAsync(["--prompt", "hello"], clientFactory: profile =>
             {

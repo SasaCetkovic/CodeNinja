@@ -235,8 +235,8 @@ public sealed class LoginCommandTests : IDisposable
     [InlineData("denied", "denied")]
     [InlineData("browser-timeout", "timed out")]
     [InlineData("device-timeout", "timed out")]
-    [InlineData("ctrl-c-browser", "cancelled")]
-    [InlineData("ctrl-c-device", "cancelled")]
+    [InlineData("ctrl-c-browser", "canceled")]
+    [InlineData("ctrl-c-device", "canceled")]
     [InlineData("exchange-http-failure", "HTTP 500")]
     [InlineData("network-failure", "could not reach")]
     public async Task FailedSignIn_Exits1_AndSavesNothing(string failure, string cause)

@@ -49,7 +49,7 @@ public static class JevFallbackReasons
     public const string NoInterpretation = "no-interpretation";
 
     /// <summary>Logged when the caller cancels; the decision then throws instead of returning a fallback.</summary>
-    public const string Cancelled = "cancelled";
+    public const string Canceled = "canceled";
 }
 
 /// <summary>
@@ -163,7 +163,7 @@ public sealed class JevDecisions
     ///     Runs one decision. Never throws for Jev failures; only <paramref name="cancellationToken" /> cancellation
     ///     propagates as <see cref="OperationCanceledException" />. When Jev is not enabled, or the point has
     ///     <c>jev.&lt;point&gt;.enabled: false</c>, it returns the fallback with reason <c>disabled</c> without building or
-    ///     sending a request, even with no key or with an injected client. Precedence: <c>cancelled</c>, <c>disabled</c>,
+    ///     sending a request, even with no key or with an injected client. Precedence: <c>canceled</c>, <c>disabled</c>,
     ///     <c>no-key</c>, then the request-time reasons.
     /// </summary>
     public async Task<JevDecision<TResult>> RunAsync<TInput, TResult>(
@@ -176,7 +176,7 @@ public sealed class JevDecisions
 
         if (cancellationToken.IsCancellationRequested)
         {
-            Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Cancelled));
+            Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Canceled));
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -213,7 +213,7 @@ public sealed class JevDecisions
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Cancelled));
+                Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Canceled));
 
                 throw;
             }

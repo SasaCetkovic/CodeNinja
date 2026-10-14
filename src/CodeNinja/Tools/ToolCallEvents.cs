@@ -66,7 +66,7 @@ public sealed record ToolCallStarted(FunctionInvocationContext Context, AIFuncti
 ///     The target's text before and after a <c>Write</c>, <c>Edit</c> or <c>Delete</c> whose tool result
 ///     was not <c>error:</c>, read just before the tool runs and just after it returns (before <c>PostToolUse</c>; a
 ///     deleted file reads as empty); null for a <c>Delete</c> of a symbolic link, for other
-///     calls or when either read failed, timed out or was cancelled, was not started because the invoker's
+///     calls or when either read failed, timed out or was canceled, was not started because the invoker's
 ///     <see cref="DisplayReadBudget" /> already had <see cref="DisplayReadBudget.MaxOutstanding" /> reads running, or found
 ///     the target over <see cref="DisplayReadBudget.MaxBytes" />.
 /// </param>

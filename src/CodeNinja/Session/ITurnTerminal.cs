@@ -38,7 +38,7 @@ public interface ITurnTerminal
 
     /// <summary>
     ///     Reports one call committed with <see cref="TurnLoop.NotExecutedResult" />: it never ran (the round limit was
-    ///     reached, or the turn was cancelled or failed first). Called after the round is committed and before its
+    ///     reached, or the turn was canceled or failed first). Called after the round is committed and before its
     ///     <see cref="ResponseCompleted" />, once per such call in call order. Does nothing by default.
     /// </summary>
     void CallNotExecuted(FunctionCallContent call)

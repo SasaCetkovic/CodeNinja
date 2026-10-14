@@ -23,7 +23,7 @@ public sealed record ProviderCallRecord(
 /// <summary>
 ///     Innermost decorator over the protocol client: reports one <see cref="ProviderCallRecord" /> per streaming request
 ///     (so every repair attempt is its own record) and passes every update and exception through unchanged. A failure
-///     after the caller's token is cancelled is not reported. Token counts come from MEAI <see cref="UsageContent" />; this class never sees wire field names.
+///     after the caller's token is canceled is not reported. Token counts come from MEAI <see cref="UsageContent" />; this class never sees wire field names.
 /// </summary>
 public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
 {
@@ -60,7 +60,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         string? finishReason = null;
         UsageDetails? usage = null;
 
-        // A failure after the caller cancelled is a cancellation, whatever exception the aborted request surfaced as;
+        // A failure after the caller canceled is a cancellation, whatever exception the aborted request surfaced as;
         // an OperationCanceledException with a live token (e.g. an HttpClient timeout) is an error.
         IAsyncEnumerator<ChatResponseUpdate> enumerator;
         try

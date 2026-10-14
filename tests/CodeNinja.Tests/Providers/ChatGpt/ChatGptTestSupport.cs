@@ -410,7 +410,7 @@ internal sealed class UnreachableHandler : HttpMessageHandler
     }
 }
 
-/// <summary>A transport that never answers: each request waits until it is cancelled (by HttpClient.Timeout, say).</summary>
+/// <summary>A transport that never answers: each request waits until it is canceled (by HttpClient.Timeout, say).</summary>
 internal sealed class HangingHandler : HttpMessageHandler
 {
     private int _count;

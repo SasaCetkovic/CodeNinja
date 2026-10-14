@@ -6,7 +6,7 @@ namespace CodeNinja.Tests.Skills;
 
 /// <summary>
 /// Lazy skill activation: the whole body is returned unchanged, a skill the transcript shows loaded (by the identity in
-/// its result) is not read again, and a failed or cancelled activation never counts as loaded.
+/// its result) is not read again, and a failed or canceled activation never counts as loaded.
 /// </summary>
 public sealed class SkillActivationTests : IDisposable
 {
