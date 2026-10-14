@@ -50,18 +50,16 @@ public static partial class McpCommand
     }
 
     /// <summary>
-    ///     Runs <c>/mcp &lt;arguments&gt;</c>: splits <paramref name="arguments" /> into words as a POSIX shell would
-    ///     (<see cref="TrySplitWords" />) and parses <c>mcp</c> followed by them with the command of <see cref="Create" />.
-    ///     System.CommandLine's own errors and help are captured and forwarded line by line; a usage error also prints
-    ///     <see cref="_ReplUsage" />. It runs inside a session, so System.CommandLine's process-termination handler stays off
-    ///     and a Ctrl+C keeps the session's meaning.
+    ///     Runs <c>/mcp &lt;arguments&gt;</c>: splits <paramref name="arguments" /> into words as a POSIX shell would (<see cref="TrySplitWords" />) and parses <c>mcp</c> followed by them with the command of <see cref="Create" />.
+    ///     System.CommandLine's own errors and help are captured and forwarded line by line; a usage error also prints <see cref="_ReplUsage" />.
+    ///     It runs inside a session, so System.CommandLine's process-termination handler stays off and a Ctrl+C keeps the session's meaning.
     /// </summary>
     /// <param name="editor">Returns the settings editor of the session's project.</param>
     /// <returns>The exit code the CLI would return.</returns>
-    internal static async Task<int> RunInReplAsync(string arguments, Func<CancellationToken, Task<SettingsEditor>> editor,
-        Action<string> stdout, Action<string> stderr, CancellationToken cancellationToken)
+    internal static async Task<int> RunInReplAsync(string arguments, Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout, Action<string> stderr, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
+
         if (!TrySplitWords(arguments, out var words, out var problem))
         {
             stderr(problem);
@@ -80,10 +78,9 @@ public static partial class McpCommand
             return _UsageError;
         }
 
-        using var output = new StringWriter();
-        using var errors = new StringWriter();
-        var code = await parseResult.InvokeAsync(
-            new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
+        await using var output = new StringWriter();
+        await using var errors = new StringWriter();
+        var code = await parseResult.InvokeAsync(new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
         Forward(output, stdout);
         Forward(errors, stderr);
         if (code == _UsageError) stdout(_ReplUsage);
@@ -100,8 +97,7 @@ public static partial class McpCommand
     }
 
     /// <param name="prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
-    private static Command Build(Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout,
-        Action<string> stderr, Action? prepare)
+    private static Command Build(Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout, Action<string> stderr, Action? prepare)
     {
         var mcp = new Command("mcp", "List, add and remove the MCP servers in the CodeNinja settings files");
         mcp.SetAction((_, cancellationToken) =>
@@ -202,8 +198,7 @@ public static partial class McpCommand
     private static Task<int> RunAsync(Action? prepare, Action<string> stderr, Func<Task<int>> action)
     {
         prepare?.Invoke();
-
-        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? (Failed: _Failed, DisplayText.Safe(ex.Message)) : null, stderr);
+        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? (_Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)
@@ -243,7 +238,7 @@ public static partial class McpCommand
         return 0;
     }
 
-    // The rule McpConnections uses to pick a transport.
+    // The rule McpConnections uses to pick transport.
     private static string TypeOf(McpServerSettings server)
     {
         return server.Type ?? (server.Url is null ? "stdio" : "http");
@@ -275,8 +270,7 @@ public static partial class McpCommand
             : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    private static bool TryReadTarget(ParseResult parseResult, Option<bool> project, Option<bool> local,
-        out SettingsLayer target, [NotNullWhen(false)] out string? problem)
+    private static bool TryReadTarget(ParseResult parseResult, Option<bool> project, Option<bool> local, out SettingsLayer target, [NotNullWhen(false)] out string? problem)
     {
         var toProject = parseResult.GetValue(project);
         var toLocal = parseResult.GetValue(local);
@@ -287,9 +281,19 @@ public static partial class McpCommand
     }
 
     /// <summary>Checks the arguments of <c>mcp add</c> and builds the definition; false with one line naming the problem.</summary>
-    private static bool TryReadAdd(ParseResult parseResult, Argument<string> nameArgument, Argument<string[]> commandArgument,
-        Option<string?> urlOption, Option<string[]> headerOption, Option<string[]> envOption, Option<bool> project,
-        Option<bool> local, [NotNullWhen(true)] out AddRequest? request, [NotNullWhen(false)] out string? problem)
+    private static bool TryReadAdd(
+        ParseResult parseResult,
+        Argument<string> nameArgument,
+        Argument<string[]> commandArgument,
+        Option<string?> urlOption,
+        Option<string[]> headerOption,
+        Option<string[]> envOption,
+        Option<bool> project,
+        Option<bool> local,
+        [NotNullWhen(true)]
+        out AddRequest? request,
+        [NotNullWhen(false)]
+        out string? problem)
     {
         request = null;
 
@@ -331,14 +335,12 @@ public static partial class McpCommand
         if (!TryReadPairs(headers, ':', StringComparer.OrdinalIgnoreCase, out var headerMap, out var repeated))
         {
             problem = repeated is null ? "invalid --header: use \"<Name>: <value>\"" : $"repeated header '{repeated}'";
-
             return false;
         }
 
         if (!TryReadPairs(envs, '=', StringComparer.Ordinal, out var envMap, out repeated))
         {
             problem = repeated is null ? "invalid --env: use <NAME>=<value>" : $"repeated --env name '{repeated}'";
-
             return false;
         }
 

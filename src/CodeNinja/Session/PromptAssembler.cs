@@ -31,18 +31,6 @@ public static class PromptAssembler
         return tools.OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
     }
 
-    public static ChatMessage BuildStablePrefix(
-        string projectRoot,
-        Profile profile,
-        string? userHomeDir = null,
-        RepoMapSnapshot? repoMap = null,
-        string catalogText = "",
-        string typePrompt = "",
-        PromptLibrary? prompts = null)
-    {
-        return BuildStablePrefix(BuildPrefixParts(projectRoot, profile, userHomeDir, repoMap, catalogText, typePrompt, prompts));
-    }
-
     /// <summary>
     ///     Joins the prefix parts into one system message: variant, project-root line, optional child/type prompt,
     ///     instructions, catalog, then map. Parts are separated by a blank line; empty parts are skipped.
@@ -98,8 +86,7 @@ public static class PromptAssembler
         // 4. User-level ~/.claude/CLAUDE.md
         if (!string.IsNullOrWhiteSpace(home)) AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
 
-        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt,
-            ProjectRootLine(projectRoot));
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt, ProjectRootLine(projectRoot));
     }
 
     /// <summary>

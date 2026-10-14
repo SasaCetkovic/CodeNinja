@@ -12,8 +12,12 @@ public partial class Repl
     /// <returns>False: the session goes on.</returns>
     private async Task<bool> McpServersCommandAsync(string input, CancellationToken cancellationToken)
     {
-        await McpCommand.RunInReplAsync(input[CommandWord(input).Length..], _ => Task.FromResult(ConfigEditor),
-            line => _terminal.WriteLine(line), line => _terminal.WriteError(line), cancellationToken);
+        await McpCommand.RunInReplAsync(
+            input[CommandWord(input).Length..],
+            _ => Task.FromResult(ConfigEditor),
+            line => _terminal.WriteLine(line),
+            line => _terminal.WriteError(line),
+            cancellationToken);
 
         return false;
     }

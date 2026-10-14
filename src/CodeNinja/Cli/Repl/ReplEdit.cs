@@ -61,7 +61,6 @@ public partial class Repl
             if (text.Length == 0)
             {
                 _terminal.WriteLine("Nothing sent: the edited prompt is empty.");
-
                 return null;
             }
 

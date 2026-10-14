@@ -566,6 +566,6 @@ public static partial class Handoff
             fileText = fileText[..^2];
         else if (fileText.EndsWith('\n')) fileText = fileText[..^1];
 
-        return _HandoffBlockOpen + "\n" + HookModels.EscapeContextTags(fileText) + "\n" + _ContextClose;
+        return $"{_HandoffBlockOpen}\n{HookModels.EscapeContextTags(fileText)}\n{_ContextClose}";
     }
 }

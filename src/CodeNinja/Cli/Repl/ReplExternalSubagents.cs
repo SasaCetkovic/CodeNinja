@@ -16,8 +16,7 @@ public partial class Repl
 {
     private readonly Func<string, string?> _resolveExecutable;
 
-    private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments,
-        string description, string prompt, string? context, string? callEffort, CancellationToken cancellationToken)
+    private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments, string description, string prompt, string? context, string? callEffort, CancellationToken cancellationToken)
     {
         var runner = type.Runner!;
 

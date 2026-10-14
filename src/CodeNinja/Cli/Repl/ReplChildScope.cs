@@ -20,15 +20,25 @@ public partial class Repl
     ///     <paramref name="history" /> committed, its <c>mode</c> event, its diagnostics log with one
     ///     <paramref name="diagnosticsKind" /> record, and its hook runner, whose ask brake logs to that log.
     /// </summary>
-    private ChildScope BeginChild(Session.Session parent, SessionStore parentStore, string profileOrRunner, Profile profile,
-        PrefixParts parts, RepoMapSnapshot? repoMap, IEnumerable<ExchangeUnit> history, AgentMode mode,
-        string diagnosticsKind, object diagnosticsFields, CancellationToken cancellationToken)
+    private ChildScope BeginChild(
+        Session.Session parent,
+        SessionStore parentStore,
+        string profileOrRunner,
+        Profile profile,
+        PrefixParts parts,
+        RepoMapSnapshot? repoMap,
+        IEnumerable<ExchangeUnit> history,
+        AgentMode mode,
+        string diagnosticsKind,
+        object diagnosticsFields,
+        CancellationToken cancellationToken)
     {
         var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
         var store = AllocateChild(parent.SessionId, profileOrRunner, parts, spawnCallId);
         DiagnosticsLog? diagnostics = null;
+
         try
         {
             parentStore.AppendChildSpawnedEvent(store.SessionId, spawnCallId);

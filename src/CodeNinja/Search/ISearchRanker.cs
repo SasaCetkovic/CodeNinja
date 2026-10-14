@@ -38,7 +38,7 @@ public sealed class FallbackSearchRanker : ISearchRanker
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Task.FromResult(new SearchRankingResult(GrepOrder(candidates), false));
+        return Task.FromResult(new SearchRankingResult(GrepOrder(candidates)));
     }
 
     /// <summary>

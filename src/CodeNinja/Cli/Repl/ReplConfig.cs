@@ -14,10 +14,7 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     private const string _ConfigUsage = "Usage: /config [<key> [<value>|--unset]] [--project|--local]";
-
-    private const string _ConfigHint =
-        "/config <key> shows it in each layer; /config <key> <value> sets it in user settings, or with --project or " +
-        "--local in the project's; --unset removes it.";
+    private const string _ConfigHint = "/config <key> shows it in each layer; /config <key> <value> sets it in user settings, or with --project or --local in the project's; --unset removes it.";
 
     private SettingsEditor ConfigEditor => new(_projectRoot, _xdgConfigHomeOverride, _userHomeOverride);
 
@@ -69,7 +66,6 @@ public partial class Repl
         if (!TryParseConfigArguments(input, out var arguments))
         {
             _terminal.WriteLine(_ConfigUsage);
-
             return;
         }
 

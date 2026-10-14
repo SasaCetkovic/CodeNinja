@@ -18,7 +18,6 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     private const string _HandoffOffer = "Start a fresh session from it? [Y/e/n]";
-
     private const string _HandoffUsage = "Usage: /handoff, or /handoff review <file>";
 
     private async Task HandoffAsync(CancellationToken cancellationToken)
@@ -26,7 +25,6 @@ public partial class Repl
         if (Session.Transcript.Count == 0)
         {
             _terminal.WriteLine("Nothing to hand off: this session has no messages yet.");
-
             return;
         }
 
@@ -38,9 +36,10 @@ public partial class Repl
 
         var fileText = OfferFreshSession(path, relative);
         if (fileText != null)
-            await StartFreshSessionAsync(relative, fileText,
-                sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} " +
-                                                 $"(profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). Your next prompt carries the handoff."),
+            await StartFreshSessionAsync(
+                relative,
+                fileText,
+                sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} (profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). Your next prompt carries the handoff."),
                 cancellationToken);
     }
 
@@ -53,8 +52,7 @@ public partial class Repl
     private async Task<HandoffWritten> WriteHandoffAsync(bool reviewed, bool skipNotes, CancellationToken cancellationToken)
     {
         // The facts describe the session before the notes request joins it.
-        var facts = Handoff.ExtractFacts(Session.Transcript, _projectRoot,
-            _settings.Handoff?.TestCommands ?? HandoffSettings.DefaultTestCommands, ReadSpill);
+        var facts = Handoff.ExtractFacts(Session.Transcript, _projectRoot, _settings.Handoff?.TestCommands ?? HandoffSettings.DefaultTestCommands, ReadSpill);
 
         var filesChanged = await FilesChangedFactAsync(cancellationToken);
 
@@ -67,8 +65,7 @@ public partial class Repl
         if (notes.Canceled) return HandoffWritten.WasCanceled;
 
         var created = DateTime.UtcNow;
-        var content = Handoff.Render(Session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason,
-            reviewed);
+        var content = Handoff.Render(Session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason, reviewed);
 
         var folder = Path.Combine(_projectRoot, Handoff.Folder);
         string path;
@@ -99,8 +96,7 @@ public partial class Repl
     ///     session files hold the link. A failure has printed its reason; a Ctrl+C leaves no fresh session.
     /// </summary>
     /// <param name="skipNotes">True when the context is too full for the notes request (see <see cref="WriteHandoffAsync" />).</param>
-    private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines,
-        CancellationToken cancellationToken)
+    private async Task<AutoHandoffOutcome> AutoHandoffAsync(bool skipNotes, JsonLinesOutput? jsonLines, CancellationToken cancellationToken)
     {
         var written = await WriteHandoffAsync(false, skipNotes, cancellationToken);
 
@@ -128,6 +124,7 @@ public partial class Repl
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         SnapshotResult? result;
+
         try
         {
             using (_terminal.RegisterTurnCancellation(cts))
@@ -137,14 +134,12 @@ public partial class Repl
                     ? check
                     : _store.BaselineTree is { } baseline
                         ? await WorkingTreeSnapshots.ChangedFilesAsync(_projectRoot, _sessionFolder, baseline, cts.Token)
-
                         : null;
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             _terminal.WriteError("Handoff canceled.");
-
             return null;
         }
 
@@ -171,8 +166,7 @@ public partial class Repl
 
             return full.StartsWith(folder, StringComparison.Ordinal) ? File.ReadAllText(full) : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
-                                       or ArgumentException or SecurityException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or SecurityException)
         {
             return null;
         }
@@ -299,8 +293,7 @@ public partial class Repl
         var sessionId = Guid.CreateVersion7().ToString();
         var profileName = CurrentProfileName;
         var hashes = CurrentPrefixHashes();
-        var store = SessionStore.Create(_sessionFolder, sessionId,
-            () => new SessionHeader(sessionId, _projectRoot, profileName, hashes), baselineTree);
+        var store = SessionStore.Create(_sessionFolder, sessionId, () => new SessionHeader(sessionId, _projectRoot, profileName, hashes), baselineTree);
 
         var session = new Session.Session(_projectRoot, CurrentProfile, sessionId, store, Session.RepoMap);
         var callIds = new HashSet<string>(StringComparer.Ordinal);
@@ -427,8 +420,7 @@ public partial class Repl
             }
 
             if (Handoff.IsUnreviewed(text))
-                _terminal.WriteLine($"Unreviewed handoff: {DisplayText.Safe(RelativeToProject(file))} " +
-                                    $"(/handoff review {DisplayText.Safe(Path.GetFileName(file))})");
+                _terminal.WriteLine($"Unreviewed handoff: {DisplayText.Safe(RelativeToProject(file))} (/handoff review {DisplayText.Safe(Path.GetFileName(file))})");
         }
     }
 

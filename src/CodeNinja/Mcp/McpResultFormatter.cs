@@ -1,6 +1,6 @@
 using System.Text.Json;
-using ModelContextProtocol.Protocol;
 using CodeNinja.Config;
+using ModelContextProtocol.Protocol;
 
 namespace CodeNinja.Mcp;
 

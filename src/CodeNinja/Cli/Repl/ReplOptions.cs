@@ -96,7 +96,7 @@ public sealed record ReplOptions
     /// <summary>
     ///     The one ChatGPT sign-in of this REPL: its default clients sign their requests with it, and resume,
     ///     <c>/profile</c>, child resolution and the sub-agent route candidates check it (<see cref="Repl.SignInProblem(Profile, Func{ChatGptSignIn})" />).
-    ///     Null means <see cref="ChatGptSignIn.CreateDefault" />, made when the first profile that needs it is used, with its
+    ///     Null means <see cref="Providers.ChatGpt.ChatGptSignIn.CreateDefault" />, made when the first profile that needs it is used, with its
     ///     warnings on the terminal's error output.
     /// </summary>
     public ChatGptSignIn? ChatGptSignIn { get; init; }

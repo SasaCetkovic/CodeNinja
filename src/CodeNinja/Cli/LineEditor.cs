@@ -720,8 +720,8 @@ public sealed class LineEditor
     /// </summary>
     private static bool InvisibleMark(int scalar)
     {
-        return scalar is 0x034F or 0x17B4 or 0x17B5 or (>= 0x180B and <= 0x180D) or 0x180F or (>= 0xFE00 and <= 0xFE0F)
-            or (>= 0xE0100 and <= 0xE01EF);
+        return scalar is 0x034F or 0x17B4 or 0x17B5 or >= 0x180B and <= 0x180D or 0x180F or >= 0xFE00 and <= 0xFE0F
+            or >= 0xE0100 and <= 0xE01EF;
     }
 
     /// <summary>

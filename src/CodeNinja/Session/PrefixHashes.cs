@@ -29,7 +29,6 @@ public sealed record PrefixHashes(
     public static PrefixHashes Compute(IEnumerable<AITool> tools, PrefixParts parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
-
         return Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt, parts.ProjectRoot);
     }
 
@@ -39,12 +38,12 @@ public sealed record PrefixHashes(
 
         return new PrefixHashes(
             Hash(CanonicalToolsJson(tools)),
-            Hash(variantText ?? string.Empty),
-            Hash(projectRootText ?? string.Empty),
-            Hash(typePromptText ?? string.Empty),
-            Hash(instructionsText ?? string.Empty),
-            Hash(catalogText ?? string.Empty),
-            Hash(repoMapText ?? string.Empty));
+            Hash(variantText),
+            Hash(projectRootText),
+            Hash(typePromptText),
+            Hash(instructionsText),
+            Hash(catalogText),
+            Hash(repoMapText));
     }
 
     /// <summary>
@@ -101,8 +100,7 @@ public sealed record PrefixHashes(
                 : throw new FormatException($"prefix '{name}' is not a string");
         }
 
-        return new PrefixHashes(Get("tools"), Get("variant"), GetOptional("projectRoot"), Get("typePrompt"), Get("instructions"),
-            Get("catalog"), Get("repoMap"));
+        return new PrefixHashes(Get("tools"), Get("variant"), GetOptional("projectRoot"), Get("typePrompt"), Get("instructions"), Get("catalog"), Get("repoMap"));
     }
 
     private static string Hash(string text)

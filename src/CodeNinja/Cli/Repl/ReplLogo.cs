@@ -26,6 +26,6 @@ public partial class Repl
         if (!_terminal.IsInteractive || _terminal.Width < _logoWidth) return;
 
         foreach (var line in _logoLines) _terminal.WriteLine(line);
-        _terminal.WriteLine(string.Empty);
+        _terminal.WriteLine();
     }
 }
