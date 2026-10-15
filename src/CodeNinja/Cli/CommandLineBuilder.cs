@@ -11,10 +11,10 @@ using CodeNinja.Tools;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     What the root command was invoked with: the resolved project root and settings, the explicit
-///     <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>, the explicit
-///     <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given). The action's cancellation
-///     token travels beside it.
+///     What the root command was invoked with: the resolved project root (the worktree's with <c>--worktree</c>) and
+///     settings, the explicit <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>,
+///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given). The action's
+///     cancellation token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -96,6 +96,13 @@ public static partial class CommandLineBuilder
 
         rootCommand.Add(outputFormatOption);
 
+        var worktreeOption = new Option<string?>("--worktree", "-w")
+        {
+            Description = "Run the session in a git worktree of this repository, creating it when needed"
+        };
+
+        rootCommand.Add(worktreeOption);
+
         // Subcommand: profiles
         var profilesCommand = new Command("profiles", "List and manage model profiles");
         var listSubCommand = new Command("list", "List available model profiles");
@@ -147,25 +154,7 @@ public static partial class CommandLineBuilder
                 return 0;
             }
 
-            var resolver = new ProjectRootResolver();
-            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
-
-            var profileName = parseResult.GetValue(profileOption);
-            Settings? cliOverrides = null;
-            if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
-
-            var diagnosticsBuffer = new BufferedHookDiagnostics();
-            UserSettingsFile.Seed(Console.Error);
-            var settings = SettingsLoader.Load(projectRoot, cliOverrides, diagnostics: diagnosticsBuffer);
-
-            Profile? resolvedProfile = null;
-            if (!string.IsNullOrEmpty(profileName))
-            {
-                // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
-                profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
-                resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
-            }
-
+            // The checks that need nothing but the arguments run before a worktree is entered.
             var resume = parseResult.GetResult(resumeOption) != null;
             var resumeId = resume ? parseResult.GetValue(resumeOption) : null;
 
@@ -211,17 +200,68 @@ public static partial class CommandLineBuilder
                 }
             }
 
-            return await onExecute(new CliRequest(
-                projectRoot,
-                settings,
-                resolvedProfile,
-                string.IsNullOrEmpty(profileName) ? null : profileName,
-                resume,
-                string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
-                prompt,
-                mode,
-                diagnosticsBuffer,
-                outputFormat), cancellationToken);
+            var worktreeName = parseResult.GetResult(worktreeOption) != null ? parseResult.GetValue(worktreeOption) ?? string.Empty : null;
+            if (worktreeName != null && !WorktreeSession.IsValidName(worktreeName))
+            {
+                Console.Error.WriteLine(WorktreeSession.InvalidNameLine(worktreeName));
+
+                return 2;
+            }
+
+            var resolver = new ProjectRootResolver();
+            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
+            if (worktreeName == null) return await StartSessionAsync(projectRoot);
+
+            var (worktree, error) = await WorktreeSession.EnterAsync(projectRoot, worktreeName, Console.Error, cancellationToken);
+            if (worktree == null)
+            {
+                Console.Error.WriteLine(DisplayText.Safe(error!));
+
+                return 2;
+            }
+
+            // The session's failures are reported before the worktree is left, and leaving never changes the exit code.
+            try
+            {
+                return await CommandFailures.RunAsync(() => StartSessionAsync(worktree.ProjectRoot),
+                    ex => SettingsFailure(ex, true), Console.Error.WriteLine);
+            }
+            finally
+            {
+                await worktree.LeaveAsync(Console.Error);
+            }
+
+            // Settings load from the session's project root: the worktree's when there is one.
+            async Task<int> StartSessionAsync(string sessionRoot)
+            {
+                var profileName = parseResult.GetValue(profileOption);
+                Settings? cliOverrides = null;
+                if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
+
+                var diagnosticsBuffer = new BufferedHookDiagnostics();
+                UserSettingsFile.Seed(Console.Error);
+                var settings = SettingsLoader.Load(sessionRoot, cliOverrides, diagnostics: diagnosticsBuffer);
+
+                Profile? resolvedProfile = null;
+                if (!string.IsNullOrEmpty(profileName))
+                {
+                    // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
+                    profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
+                    resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
+                }
+
+                return await onExecute(new CliRequest(
+                    sessionRoot,
+                    settings,
+                    resolvedProfile,
+                    string.IsNullOrEmpty(profileName) ? null : profileName,
+                    resume,
+                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
+                    prompt,
+                    mode,
+                    diagnosticsBuffer,
+                    outputFormat), cancellationToken);
+            }
         }, ex => SettingsFailure(ex, true), Console.Error.WriteLine));
 
         return rootCommand;

@@ -1131,6 +1131,76 @@ so each sits under its own call. Sub-agent `Agent <id>:` status lines are never 
 tool-call count, rewritten in place on an interactive stderr, starts a new line after any tool line (see
 [Delegating to a sub-agent](#delegating-to-a-sub-agent)); a child's own tool calls are not shown.
 
+### Worktrees
+
+`--worktree <name>` (or `-w <name>`) runs the session in its own git worktree of the repository, so sessions can work
+on one repository side by side without editing the same files, and each one's [`/diff`](#session-diff) shows only its
+own changes. It works for interactive, one-shot (`-p`) and `--resume` sessions alike; `--list-profiles` ignores it.
+
+```bash
+codeninja -w feat -p "add a --verbose flag" --mode edit
+```
+
+The worktree lives outside the repository, at
+`<$XDG_STATE_HOME or ~/.local/state>/codeninja/worktrees/<sanitized common dir>-<hash12>/<name>`: the common dir is
+the repository's git directory (`git rev-parse --git-common-dir`, the main checkout's `.git`), named the way the
+[session folder](#tool-output-truncation) is named after the project root. Every checkout of one repository shares the
+same worktrees, and the main checkout's `git status`, file search, repository map and `/diff` never see them.
+
+A name has 1 to 64 letters, digits, `.`, `_` or `-`, starts and ends with a letter or digit, has no `..` and does not
+end in `.lock`; it names both the folder and the branch. Any other name prints `invalid worktree name '<name>': use
+1-64 letters, digits, '.', '_' or '-', starting and ending with a letter or digit` and exits with code 2. Outside a git
+repository, `--worktree` prints `--worktree needs a git repository` and exits with code 2. `--worktree` needs git 2.31
+or later; with an older git it prints `--worktree needs git 2.31 or later` and exits with code 2. The name, an empty
+`--prompt`, the `--mode` value and the `--output-format` value are checked before the worktree is entered, so a failing
+one creates nothing. The other start checks (an empty prompt piped on stdin, `--output-format jsonl` without a one-shot
+prompt, and the `git`, `bash` and `rg` prerequisites) run after it, like any session error: a worktree the run created
+is then removed again.
+
+Entering the worktree prints one line to stderr:
+
+| Line | When |
+|---|---|
+| `worktree: using <path>` | The folder exists and is a worktree of this repository: it is reused as it is. |
+| `worktree: created <path> on branch <name>` | The branch `<name>` exists: the new worktree checks it out. |
+| `worktree: created <path> on new branch <name>` | There is no such branch: it is created at the current `HEAD`. |
+| `cannot use worktree '<name>': <path> is not a worktree of this repository` | The folder exists, but holds no `.git` file or belongs to another repository. Exit code 2. |
+| `cannot create worktree '<name>': <git's first error line>` | git refused, for example because the branch is checked out in another worktree. Exit code 2. |
+
+The worktree is the session's project root: settings, prompts, `AGENTS.md`/`CLAUDE.md`, agents, skills, MCP servers,
+language servers, the `/diff` baseline and the session folder all come from it, not from the checkout CodeNinja was
+started in. Sessions are keyed by the worktree, so `cd <path> && codeninja --resume` finds the same sessions as
+`codeninja -w <name> --resume`. Files git ignores are not copied into a new worktree: a `.codeninja/settings.local.json`,
+an `.env` file or build output in the main checkout is not there.
+
+While a session runs in the worktree, it holds an exclusive lock on `codeninja.lock` in the worktree's git directory
+(`git rev-parse --git-dir` inside it). Another `--worktree <name>` run then prints `cannot use worktree '<name>':
+another CodeNinja session is using it` and exits with code 2. Only `--worktree` runs take or check the lock: a session
+started inside the worktree without it (`cd <path> && codeninja`) does neither.
+
+When the session ends, with any exit code, CodeNinja decides what to keep, printing one line to stderr. It holds the
+lock through the checks below and releases it just before removing the worktree (once they are done when it keeps it,
+and at once for a worktree an earlier run created):
+
+- A worktree this run created is removed when it has no changes: `git status --porcelain --untracked-files=all` in it
+  is empty and its `HEAD` is still the commit it started at. CodeNinja runs `git worktree remove <path>` (files git
+  ignores, such as build output, go with it) and, when this run also created the branch, deletes the branch if it still
+  points at that commit. It prints `worktree: removed <path> (no changes)`; if the branch has moved meanwhile, it stays,
+  and the line ends `; kept branch <name> (<reason>)`.
+- Any other worktree, including one an earlier run created, is kept with its branch: `worktree: kept <path>`. Merge,
+  commit or remove it with git as usual (`git worktree remove <path>`, `git branch -d <name>`).
+- A cleanup git command that fails, or a cleanup that takes longer than 30 seconds, keeps the worktree:
+  `worktree: kept <path> (<reason>)`. Cleanup never changes the exit code.
+
+A removed worktree's session folder stays in the state home, so a later `-w <name> --resume` creates the worktree again
+from the current `HEAD` and resumes that session. A second Ctrl+C during a turn, a Ctrl+C before the session has
+started, SIGTERM and SIGHUP end the process without this cleanup: the worktree stays, with no `worktree:` line, and a
+later `-w <name>` reuses it and does not remove it, so remove it with git.
+
+Every `worktree:` line goes to stderr; stdout holds only the answer, or the [JSON Lines](docs/jsonl-output.md) stream.
+CodeNinja never passes `--force` to git, never prunes worktrees, never deletes a branch it did not create, and never
+changes its own current directory.
+
 ### Session diff
 
 In the interactive REPL, `/diff` prints everything that changed in the project since the session started, as one

@@ -4,7 +4,8 @@ namespace CodeNinja.Tests.Config;
 
 /// <summary>
 /// <see cref="SessionPaths.GetSessionFolder"/>: one stable folder per project root under the XDG state home (or
-/// <c>~/.local/state</c>), distinct for roots that sanitize alike.
+/// <c>~/.local/state</c>), distinct for roots that sanitize alike; <see cref="SessionPaths.GetWorktreeFolder"/>: the
+/// same rules for a repository's managed worktrees, keyed by its git common dir.
 /// </summary>
 public class ToolSettingsAndSessionPathsTests
 {
@@ -30,5 +31,22 @@ public class ToolSettingsAndSessionPathsTests
         // Golden value: SHA-256("/home/u/my.repo_x") truncated to 12 hex chars. A change here orphans existing sessions.
         Assert.Equal("/state/codeninja/sessions/-home-u-my-repo-x-bff23fb8400d",
             SessionPaths.GetSessionFolder("/home/u/my.repo_x", xdgStateHome: "/state"));
+    }
+
+    [Fact]
+    public void WorktreeFolder_KeyedByTheCommonDirLikeASessionFolder_UnderWorktrees()
+    {
+        string key = Path.GetFileName(SessionPaths.GetSessionFolder("/home/u/my.repo/.git", xdgStateHome: "/state"));
+
+        Assert.Equal(Path.Combine("/state", "codeninja", "worktrees", key, "feat"),
+            SessionPaths.GetWorktreeFolder("/home/u/my.repo/.git", "feat", xdgStateHome: "/state"));
+        // A trailing separator names the same repository.
+        Assert.Equal(SessionPaths.GetWorktreeFolder("/home/u/my.repo/.git", "feat", xdgStateHome: "/state"),
+            SessionPaths.GetWorktreeFolder("/home/u/my.repo/.git/", "feat", xdgStateHome: "/state"));
+        // The state home falls back like the session folder's.
+        Assert.Equal(Path.Combine("/home/u", ".local", "state", "codeninja", "worktrees", key, "feat"),
+            SessionPaths.GetWorktreeFolder("/home/u/my.repo/.git", "feat", xdgStateHome: "relative", home: "/home/u"));
+        Assert.Equal("/state/codeninja/worktrees/-home-u-my-repo--git-" + key[^12..] + "/feat",
+            SessionPaths.GetWorktreeFolder("/home/u/my.repo/.git", "feat", xdgStateHome: "/state"));
     }
 }
