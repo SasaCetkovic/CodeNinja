@@ -9,6 +9,9 @@
 !src/**
 !tests/
 !tests/**
+!.devin/
+.devin/*
+!.devin/wiki.json
 
 .DS_Store
 
