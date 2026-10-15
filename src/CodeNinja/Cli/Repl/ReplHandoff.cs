@@ -331,7 +331,7 @@ public partial class Repl
             }
 
             // Switch over: bind the fresh session, then release what it replaced.
-            var handoffContext = WithCarriedGoal(Handoff.ContextBlock(fileText));
+            var handoffContext = Handoff.ContextBlock(fileText);
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
                 // Its first prompt announces the mode, then carries the handoff.

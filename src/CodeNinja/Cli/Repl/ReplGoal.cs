@@ -97,7 +97,6 @@ public partial class Repl
         if (_goal is not { } goal)
         {
             _terminal.WriteLine("No goal set");
-
             return;
         }
 
@@ -153,8 +152,6 @@ public partial class Repl
     private string? TakeGoalDirective()
     {
         var directive = _goalDirective;
-        _goalDirective = null;
-
         return directive;
     }
 
@@ -178,7 +175,10 @@ public partial class Repl
     /// <summary>After the <c>Resumed session …</c> line: <c>Goal restored: &lt;c&gt;</c> when the resume restored one.</summary>
     private void ShowRestoredGoal()
     {
-        if (_goal is { } goal) _terminal.WriteLine($"Goal restored: {DisplayText.Safe(goal.Condition)}");
+        if (_goal is { } goal)
+        {
+            _terminal.WriteLine($"Goal restored: {DisplayText.Safe(goal.Condition)}");
+        }
     }
 
     /// <summary>A fresh session started by a handoff carries the goal: its set event follows the fresh file's handoff event.</summary>
@@ -188,12 +188,18 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The fresh session's handoff block, followed by the carried goal's <c>goal</c> block when a goal is active, so its
-    ///     first user message shows the goal to the model.
+    ///     The <c>goal</c> block that follows the handoff block in a fresh session's first user message, so the model sees
+    ///     the carried goal: the goal set when that prompt is sent, not when the session switched, so a goal cleared since
+    ///     adds none. Null without a goal, or when the prompt is that goal's own directive, whose block is
+    ///     <paramref name="extraBlock" /> already.
     /// </summary>
-    private string WithCarriedGoal(string handoffContext)
+    private string? CarriedGoalBlock(string? extraBlock)
     {
-        return _goal is { } goal ? handoffContext + "\n" + GoalCheck.ContextBlock(goal.Condition) : handoffContext;
+        if (_goal is not { } goal) return null;
+
+        var block = GoalCheck.ContextBlock(goal.Condition);
+
+        return block == extraBlock ? null : block;
     }
 
     /// <summary>
@@ -211,7 +217,6 @@ public partial class Repl
             if (!result.IsSuccess)
             {
                 PauseGoal(TurnPause(result));
-
                 break;
             }
 

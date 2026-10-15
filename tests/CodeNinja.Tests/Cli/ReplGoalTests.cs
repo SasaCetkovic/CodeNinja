@@ -749,6 +749,45 @@ public sealed class ReplGoalTests : IDisposable
     }
 
     [Fact]
+    public async Task Handoff_ThenAGoalClearedOrReplacedBeforeTheFirstPrompt_CarriesOnlyTheGoalSetWhenItIsSent()
+    {
+        // Cleared before the fresh session's first prompt: no goal block, and no check.
+        var cleared = new ScriptedHandler(
+            Answer("working"), Verdict("not_met", "Run them."), Answer("more"), Answer("garbage"),
+            Answer(Notes),
+            Answer("continued"));
+        await using (var repl = await CreateReplAsync(cleared, new ScriptedInput("/goal tests pass", "/handoff", "y", "/goal clear", "go on", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(6, cleared.Bodies.Count);
+        string first = LastUserText(cleared.Bodies[5]);
+        Assert.StartsWith(AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", first);
+        Assert.EndsWith("\n</cn-context>\ngo on", first);
+        Assert.DoesNotContain("kind=\"goal\"", first);
+
+        // Replaced before it: only the new goal's block, once, on its directive.
+        Directory.Delete(Sessions, recursive: true);
+        var replaced = new ScriptedHandler(
+            Answer("working"), Verdict("not_met", "Run them."), Answer("more"), Answer("garbage"),
+            Answer(Notes),
+            Answer("lint done"), Verdict("met", "Clean."));
+        await using (var repl = await CreateReplAsync(replaced, new ScriptedInput("/goal tests pass", "/handoff", "y", "/goal lint is clean", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(7, replaced.Bodies.Count);
+        string directive = LastUserText(replaced.Bodies[5]);
+        Assert.StartsWith(AgentMode.Edit.ContextBlock() + "\n<cn-context kind=\"handoff\">\n", directive);
+        Assert.EndsWith("\n</cn-context>\n" + GoalCheck.ContextBlock("lint is clean") + "\nlint is clean", directive);
+        Assert.Single(Regex.Matches(directive, "<cn-context kind=\"goal\">"));
+        Assert.DoesNotContain("tests pass", directive[directive.LastIndexOf("</cn-context>\n<cn-context kind=\"goal\">", StringComparison.Ordinal)..]);
+        Assert.True(IsCheck(replaced.Bodies[6], "lint is clean", 1));
+    }
+
+    [Fact]
     public async Task AnAcceptedPlansEditTurn_IsChecked()
     {
         var handler = new ScriptedHandler(WritePlan(), Answer("Planned."), Answer("garbage"), Answer("Implemented."), Verdict("met", "It is implemented."));

@@ -85,8 +85,7 @@ public partial class Repl
     /// </summary>
     /// <param name="goalCondition">The condition of a <c>/goal</c> prompt, which is then the prompt; null for any other.</param>
     /// <param name="onSessionSwitched">Called after each handoff, once the fresh session is bound.</param>
-    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, string? goalCondition, JsonLinesOutput? jsonLines,
-        Action? onSessionSwitched, CancellationToken cancellationToken)
+    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, string? goalCondition, JsonLinesOutput? jsonLines, Action? onSessionSwitched, CancellationToken cancellationToken)
     {
         await EnsureSessionStartAsync("startup", cancellationToken);
 
@@ -115,13 +114,13 @@ public partial class Repl
 
         // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
         _handOffAfterRound = () => handoffs < maxHandoffs && IsOverHandoffPercent();
+
         try
         {
             while (true)
             {
                 var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
                 result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
-
                 result = await HandleStopHooksAsync(result, cancellationToken);
 
                 var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
@@ -235,8 +234,7 @@ public partial class Repl
             return 0;
         }
 
-        jsonLines?.Error(result.IsCanceled ? "Turn canceled." : result.Error?.Message ?? "Turn failed.",
-            result.IsCanceled);
+        jsonLines?.Error(result.IsCanceled ? "Turn canceled." : result.Error?.Message ?? "Turn failed.", result.IsCanceled);
 
         return 1;
     }

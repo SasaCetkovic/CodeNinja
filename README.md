@@ -1343,7 +1343,8 @@ only; the latest one counts. `--resume` and `/resume` restore the resumed sessio
 time starting again, and print `Goal restored: <condition>` right after the `Resumed session …` line; its next turn is
 checked. Resuming a session without an active goal clears the goal. [`/handoff`](#handoff) and the
 [automatic handoff](#automatic-handoff) carry the goal into the fresh session, counts kept: its first user message
-carries the `goal` block after the `handoff` block, and the old session's file keeps the goal as set.
+carries the `goal` block after the `handoff` block (the goal set when that prompt is sent, so none after a
+`/goal clear`, and only the new goal's after a new `/goal`), and the old session's file keeps the goal as set.
 
 In a one-shot run, `-p "/goal <condition>"` (the command word `/goal` in any letter case) sets the goal and runs the loop
 to its end. An achieved goal exits with code 0 and delivers the last turn's answer; an impossible or paused goal exits
@@ -1439,7 +1440,8 @@ Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
 provider cache stays warm) and the current repository map. It records its own `/diff` baseline, starts with an
 unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `startup`. An active
-[goal](#goals) carries over with its turn count and time, and its `goal` block follows the `handoff` block. The REPL
+[goal](#goals) carries over with its turn count and time, and the `goal` block of the goal set when your next prompt
+is sent follows the `handoff` block. The REPL
 prints `Started session <id> from <path> (profile '<p>', mode '<m>'). Your next prompt carries the handoff.` It does
 not run a turn by itself: your next prompt is sent with the `mode` block, then the file's text, as read when you
 answered, in a `<cn-context kind="handoff">` block (any `<cn-context` or `</cn-context` inside it escaped), then your

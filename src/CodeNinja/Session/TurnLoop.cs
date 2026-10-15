@@ -75,8 +75,13 @@ public class TurnLoop
     ///     called again: true stops the turn there, before the next request, with <see cref="TurnResult.HandedOff" />. A
     ///     response without calls ends the turn and never asks. Null never stops (FR28).
     /// </param>
-    public TurnLoop(Session session, IChatClient chatClient, ITurnTerminal terminal, IReadOnlyList<AITool>? tools = null,
-        ToolInvoker? toolInvoker = null, Func<bool>? handOffAfterRound = null)
+    public TurnLoop(
+        Session session,
+        IChatClient chatClient,
+        ITurnTerminal terminal,
+        IReadOnlyList<AITool>? tools = null,
+        ToolInvoker? toolInvoker = null,
+        Func<bool>? handOffAfterRound = null)
     {
         _toolInvoker = toolInvoker;
         _handOffAfterRound = handOffAfterRound;

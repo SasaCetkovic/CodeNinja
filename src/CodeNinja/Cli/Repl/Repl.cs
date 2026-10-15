@@ -942,11 +942,12 @@ public partial class Repl : IAsyncDisposable
     {
         var contextBlocks = BeginTurn().ToList();
 
-        // A session started by /handoff: the handoff block follows the mode block in its first user message.
+        // A session started by /handoff: the handoff block follows the mode block in its first user message, and the goal block of a goal still set follows it.
         if (!string.IsNullOrEmpty(_pendingHandoffContext))
         {
             contextBlocks.Add(_pendingHandoffContext);
             _pendingHandoffContext = null;
+            if (CarriedGoalBlock(extraBlock) is { } goalBlock) contextBlocks.Add(goalBlock);
         }
 
         if (!string.IsNullOrEmpty(_pendingSessionStartContext))
