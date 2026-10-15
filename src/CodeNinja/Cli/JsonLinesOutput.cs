@@ -249,6 +249,21 @@ public sealed class JsonLinesOutput
         });
     }
 
+    /// <summary>
+    ///     One goal check (<c>/goal</c>): its <paramref name="verdict" /> (<c>met</c>, <c>notMet</c> or <c>impossible</c>),
+    ///     the check's reason and the goal's checked turns so far, this one included.
+    /// </summary>
+    public void Goal(string verdict, string reason, int turns)
+    {
+        Write(new JsonObject
+        {
+            ["type"] = "goal",
+            ["verdict"] = verdict,
+            ["reason"] = reason,
+            ["turns"] = turns
+        });
+    }
+
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
     public void Result(string text)
     {

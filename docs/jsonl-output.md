@@ -16,7 +16,9 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 - Only stdout changes. stderr carries the same status, tool, warning and error lines as in text mode, and the session
   file and the diagnostics log keep their own formats. Exit codes are the same as in text mode: 0 for success, 1 for
   a provider or turn failure or a cancellation, 2 for a usage, config or prerequisite error. A tool call blocked by a
-  hook or by the mode gate is not a failure.
+  hook or by the mode gate is not a failure. A [goal](#goal) run exits with 0 when the goal is achieved and 1 when it
+  is impossible or pauses; `-p "/goal"` without a condition, or with a condition over 4,000 characters, exits with 2
+  before anything is written.
 
 ## Line format
 
@@ -43,6 +45,7 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
 | `error` | `message`, `canceled` (`true` for a cancellation) | Last, when the run fails or is canceled. |
 | `handoff` | `file` (the project-relative handoff file), `from` (the session the run leaves), `to` (the fresh session it continues in) | When the run hands off automatically (see [Automatic handoff](../README.md#automatic-handoff)), once both session files record the link and before any event of the fresh session. |
+| `goal` | `verdict` (`met`, `notMet` or `impossible`), `reason` (the check's reason; possibly empty), `turns` (the turns checked since the goal was set, this one included) | Once per goal check that gives a verdict (see [`goal`](#goal)), after the checked turn's events and the check's `usage`. |
 
 Field notes:
 
@@ -63,7 +66,7 @@ Field notes:
   context.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
-  Ctrl+C writes no `usage`.
+  Ctrl+C writes no `usage`. A goal check's request writes a `usage` too, but no `assistant`.
 - `error.message` is the provider or turn error, `Turn canceled.` for a canceled turn, the hook's reason when a
   `UserPromptSubmit` hook blocks the prompt, or `Exited on Ctrl+C.` when Ctrl+C exits the run: a second Ctrl+C, or a
   first one while no turn is running to cancel (during a `UserPromptSubmit` hook, for example). For an automatic handoff
@@ -72,7 +75,11 @@ Field notes:
   (with `canceled: true`) after a Ctrl+C while the handoff gathers the files changed or waits for the notes; then no
   file is written and no fresh session starts. A Ctrl+C at any other point of the handoff (writing the file, recording
   the baseline, switching sessions or running `SessionStart`) gives `Exited on Ctrl+C.`, possibly after the file or the
-  fresh session already exists. The exit code is 1 either way.
+  fresh session already exists. The exit code is 1 either way. For a [goal](#goal) it is `goal impossible: <reason>`
+  (`goal impossible` without a reason) when the check judges the goal impossible, or `goal paused: <why>` when the loop pauses after a check (`3 turns in a
+  row made no tool call`, `the goal check was canceled` with `canceled: true`, `the goal check failed: <message>` or
+  `the goal check gave no verdict`); a turn that fails or is canceled while a goal is set ends the stream with its usual
+  message.
 
 ### Root and child events
 
@@ -179,3 +186,41 @@ tool calls keep their `toolCall` and `toolResult` events:
 Once a run has reached `context.maxHandoffs`, the `context.handoffPercent` threshold no longer hands off and the run
 continues in its current session. A turn the provider rejects as too long at that point ends the run with an `error`
 event and exit code 1 instead of another `handoff`.
+
+## `goal`
+
+`-p "/goal <condition>"` runs a goal to its end (see [Goals](../README.md#goals)): its first turn's prompt is the
+condition, and after each successful turn one goal check request judges the condition from the conversation. The stream
+stays one stream with one `start`, and the schema version stays `1`: readers that do not know `goal` skip it.
+
+- Each check writes its `usage` (the request is sent like any other, with `tool_choice: "none"`) and then one `goal`
+  event, after the events of the turn it checked and of that turn's `Stop` continuations. A check that gives no verdict,
+  fails or is canceled writes no `goal` event.
+- `notMet` continues the run with another turn, whose events follow like those of any root turn; the continuation's
+  prompt, like every user prompt, is on no stdout line.
+- `met` ends the run with `result`, carrying the text of the last turn's answer, and exit code 0.
+- `impossible` ends it with `error` (`goal impossible: <reason>`, or `goal impossible` without a reason), and a pause
+  with `error` (`goal paused: <why>`), both with exit code 1.
+- Runs without a goal write no `goal` event. A one-shot `--resume` of a session whose goal is still set runs the checks
+  for its prompt too.
+- An automatic handoff carries the goal: the `handoff` event, then the fresh session's events (its continue prompt
+  carries the goal), and the checks go on there.
+
+A run where the model reads a file, the first check finds the goal not met, and the second finds it met:
+
+```
+{"type":"start","schemaVersion":1,"sessionId":"0199…","profile":"fireworks/kimi-k3","mode":"ask"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":5120,"cachedInputTokens":0,"outputTokens":40,"reasoningTokens":null}
+{"type":"assistant","text":"","reasoning":"I should read it."}
+{"type":"toolCall","id":"call_1","name":"Read","input":{"file_path":"/work/notes.txt"}}
+{"type":"toolResult","id":"call_1","outcome":"succeeded","result":"1\tfirst line\n"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5300,"cachedInputTokens":5120,"outputTokens":12,"reasoningTokens":null}
+{"type":"assistant","text":"I read notes.txt.","reasoning":null}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5420,"cachedInputTokens":5300,"outputTokens":30,"reasoningTokens":null}
+{"type":"goal","verdict":"notMet","reason":"The answer does not give the line count.","turns":1}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5460,"cachedInputTokens":5300,"outputTokens":8,"reasoningTokens":null}
+{"type":"assistant","text":"notes.txt has one line.","reasoning":null}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":5560,"cachedInputTokens":5460,"outputTokens":25,"reasoningTokens":null}
+{"type":"goal","verdict":"met","reason":"The answer states that notes.txt has one line.","turns":2}
+{"type":"result","text":"notes.txt has one line."}
+```

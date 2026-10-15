@@ -273,7 +273,8 @@ public partial class Repl
     ///     Binds a fresh session in this REPL (AD-14): a new UUIDv7 id with the same profile, mode, tools and prefix (no
     ///     rebuild), the current repository map, its own <c>/diff</c> baseline, call-id set, hook runner, tool invoker,
     ///     client and diagnostics log. Its file is created at once with a <c>handoff</c> event after the header and
-    ///     baseline; then the current session's file gets the same event. Only after both writes does the REPL switch over
+    ///     baseline, followed by the active goal's set event (the goal carries over, counters kept); then the current
+    ///     session's file gets the same <c>handoff</c> event. Only after both writes does the REPL switch over
     ///     and release the old store. A failure before that keeps the current session, and the new file is deleted. The
     ///     handoff block rides on the fresh session's first user message, after its <c>mode</c> block, and
     ///     <c>SessionStart</c> runs with source <c>startup</c>.
@@ -311,6 +312,7 @@ public partial class Repl
             try
             {
                 store.AppendHandoffEvent(previousId, sessionId, relative);
+                AppendCarriedGoal(store);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -329,7 +331,7 @@ public partial class Repl
             }
 
             // Switch over: bind the fresh session, then release what it replaced.
-            var handoffContext = Handoff.ContextBlock(fileText);
+            var handoffContext = WithCarriedGoal(Handoff.ContextBlock(fileText));
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
                 // Its first prompt announces the mode, then carries the handoff.

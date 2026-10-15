@@ -205,6 +205,79 @@ public sealed class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void GoalEvents_RecordSetAndEnd_AndTheLatestWinsOnOpen()
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendGoalEvent("tests pass", null);
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            store.AppendGoalEvent("lint is clean", null);
+            path = store.FilePath;
+        }
+
+        var lines = File.ReadAllLines(path);
+        Assert.Equal(["header", "goal", "msg", "goal"], lines.Select(Kind));
+        using (var set = JsonDocument.Parse(lines[1]))
+        {
+            Assert.Equal("event", set.RootElement.GetProperty("t").GetString());
+            Assert.Equal("tests pass", set.RootElement.GetProperty("condition").GetString());
+            Assert.False(set.RootElement.TryGetProperty("outcome", out _));
+        }
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal("lint is clean", loaded.Goal);
+            opened.AppendGoalEvent(null, "achieved");
+        }
+
+        using (var end = JsonDocument.Parse(File.ReadAllLines(path)[^1]))
+        {
+            Assert.Equal(JsonValueKind.Null, end.RootElement.GetProperty("condition").ValueKind);
+            Assert.Equal("achieved", end.RootElement.GetProperty("outcome").GetString());
+        }
+
+        var (reopened, reloaded) = SessionStore.Open(path);
+        reopened.Dispose();
+        Assert.Null(reloaded.Goal);
+
+        string none;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            none = store.FilePath;
+        }
+        var (opened2, loaded2) = SessionStore.Open(none);
+        opened2.Dispose();
+        Assert.Null(loaded2.Goal);
+
+        using var invalid = NewStore();
+        Assert.Throws<ArgumentException>(() => invalid.AppendGoalEvent(" ", null));
+        Assert.Throws<ArgumentNullException>(() => invalid.AppendGoalEvent(null, null));
+    }
+
+    [Theory]
+    [InlineData("{\"t\":\"event\",\"ts\":\"2026-10-15T00:00:00Z\",\"kind\":\"goal\"}")]
+    [InlineData("{\"t\":\"event\",\"ts\":\"2026-10-15T00:00:00Z\",\"kind\":\"goal\",\"condition\":42}")]
+    [InlineData("{\"t\":\"event\",\"ts\":\"2026-10-15T00:00:00Z\",\"kind\":\"goal\",\"condition\":{\"text\":\"x\"}}")]
+    public void AGoalEventWithoutAStringOrNullCondition_IsCorrupt(string line)
+    {
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            path = store.FilePath;
+        }
+        File.AppendAllText(path, line + "\n");
+        File.AppendAllText(path, "{\"t\":\"event\",\"ts\":\"2026-10-15T00:00:00Z\",\"kind\":\"mode\",\"mode\":\"ask\"}\n");
+
+        var ex = Assert.Throws<SessionCorruptException>(() => SessionStore.Open(path));
+        Assert.Equal(3, ex.LineNumber);
+        Assert.Contains("invalid event", ex.Message);
+    }
+
+    [Fact]
     public void Baseline_IsWrittenOnceRightAfterTheHeader_AndTheFirstValidTreeLoads()
     {
         Assert.Throws<ArgumentException>(() => NewStoreWithBaseline("abc"));

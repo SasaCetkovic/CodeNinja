@@ -19,6 +19,12 @@ public record TurnResult(bool IsSuccess, bool IsCanceled, Exception? Error = nul
     /// </summary>
     public string? PlanPath { get; init; }
 
+    /// <summary>
+    ///     The tool calls of the turn's rounds that were committed with every call answered (a goal's stall check reads
+    ///     it); calls committed as not executed are not counted. Set on a successful or handed-off turn.
+    /// </summary>
+    public int ToolCalls { get; init; }
+
     public static TurnResult Success(ChatMessage message)
     {
         return new TurnResult(true, false, null, message);
@@ -110,6 +116,7 @@ public class TurnLoop
         var round = new Round();
         ChatMessage? lastCommitted = null;
         var handOff = false;
+        var toolCalls = 0;
 
         // The last plan written during this turn wins.
         string? planPath = null;
@@ -163,6 +170,7 @@ public class TurnLoop
                     if (round.AllCallsAnswered)
                     {
                         lastCommitted = CommitRound(round);
+                        toolCalls += round.Calls.Count;
                         round = new Round();
                         handOff = _handOffAfterRound?.Invoke() == true;
                     }
@@ -181,12 +189,12 @@ public class TurnLoop
                 ProcessAssistantUpdate(round, update);
             }
 
-            if (handOff) return TurnResult.HandedOff(lastCommitted!);
+            if (handOff) return TurnResult.HandedOff(lastCommitted!) with { ToolCalls = toolCalls };
 
             // Stream end: commit any pending round (missing results → not executed) and the final message.
             if (round.HasUpdates || lastCommitted == null) lastCommitted = CommitRound(round);
 
-            return TurnResult.Success(lastCommitted) with { PlanPath = Volatile.Read(ref planPath) };
+            return TurnResult.Success(lastCommitted) with { PlanPath = Volatile.Read(ref planPath), ToolCalls = toolCalls };
         }
         catch (OperationCanceledException)
         {

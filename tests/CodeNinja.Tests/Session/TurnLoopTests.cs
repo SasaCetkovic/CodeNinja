@@ -328,6 +328,8 @@ public class TurnLoopTests
         bool handedOff = firstRoundHasCalls && handOff;
         Assert.Equal(handedOff, result.IsHandedOff);
         Assert.Equal(!handedOff, result.IsSuccess);
+        // The answered calls of the committed rounds, handed off or not.
+        Assert.Equal(firstRoundHasCalls ? 1 : 0, result.ToolCalls);
         if (handedOff)
         {
             // The completed round stays committed: user, assistant with its call, the results.

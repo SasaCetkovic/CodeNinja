@@ -636,7 +636,9 @@ change nothing. Shift+Tab at the prompt rotates the mode ask -> plan -> edit -> 
   object per line (every tool call the session records and its result, a call that never ran included, sub-agents,
   token use and the final answer; see [JSON Lines output](docs/jsonl-output.md)). Ctrl+C cancels the running turn;
   a second Ctrl+C, or one while no turn is running, exits with code 1. A Ctrl+C after the answer (or the jsonl
-  `result`) was written, while the run shuts down, exits with code 0 and writes nothing more.
+  `result`) was written, while the run shuts down, exits with code 0 and writes nothing more. A prompt whose first
+  word is `/goal` (in any letter case) runs a [goal](#goals) to its end; no other one-shot prompt is read as a
+  command.
 - An interactive `--resume` uses `--mode` when it is given. Otherwise it restores the mode of the session's last turn,
   or ask when the session recorded none.
 - `/resume` restores the mode of the resumed session's last turn, or keeps the current mode when the session recorded
@@ -969,10 +971,10 @@ Each event adds its own fields and acts on a deny and on additional context as f
 | Event | Extra fields | A deny | Additional context |
 |---|---|---|---|
 | `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. A session started by [`/handoff`](#handoff) or an [automatic handoff](#automatic-handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
-| `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt and the plan handoff prompt, not for slash commands, `Stop` continuations or the prompt that continues an [automatic handoff](#automatic-handoff). | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
+| `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt, the plan handoff prompt and the condition a [`/goal`](#goals) runs as its first prompt, not for slash commands, `Stop` continuations, goal continuations or the prompt that continues an [automatic handoff](#automatic-handoff). | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
 | `PreToolUse` | `tool_name`; `tool_input`, the arguments as a JSON object. | The call does not run, and its result is `tool call blocked: <reason>`, or `tool call blocked: Hook execution blocked` without a reason. | Appended to the tool result. |
 | `PostToolUse` | `tool_name`; `tool_input`, the arguments that ran; `tool_response`, the result after truncation and syntax feedback, before hook additions, sent as JSON when the text is a JSON object or array. | The tool has already run. The reason, or `Hook execution blocked`, is appended to its result, and for a successful `Skill` activation the combined result then starts with `tool call blocked: `. | Appended to the tool result. |
-| `Stop` | `stop_hook_active`: `false`, or `true` when the turn was itself a `Stop` continuation. | The turn continues: the reason, or `Stop hook continuation`, is sent as the next user prompt, at most `hooks.maxStopContinuations` times per prompt. | Added to that continuation's user message. A `Stop` result that does not block has its context dropped. |
+| `Stop` | `stop_hook_active`: `false`, or `true` when the turn was itself a `Stop` continuation. | The turn continues: the reason, or `Stop hook continuation`, is sent as the next user prompt, at most `hooks.maxStopContinuations` times per prompt. With a [goal](#goals) set, the goal check runs only once the `Stop` hooks stop blocking, and each goal continuation runs its own `Stop` hooks. | Added to that continuation's user message. A `Stop` result that does not block has its context dropped. |
 
 A `UserPromptSubmit` or `PreToolUse` deny drops that event's context. A tool call that ends before its tool returns,
 through invalid arguments (an invalid `updatedInput` included), a gate block, a `PreToolUse` deny, an `updatedInput`
@@ -1226,8 +1228,8 @@ provider-reported total. Shares have one decimal and are rounded down. With a pr
 first line says `Profile '<name>' has no contextWindow, so shares are not shown.` and the rows have counts only.
 `/context` takes no argument; with one it prints `Usage: /context` and does nothing else.
 
-After each prompt, once its turn and any `Stop` hook continuations and plan handoff are done, the REPL prints one
-meter line to stderr:
+After each prompt, once its turn and any `Stop` hook continuations, [goal](#goals) turns and plan handoff are done, the
+REPL prints one meter line to stderr:
 
 ```text
 context 42% · 54k / 128k
@@ -1256,12 +1258,101 @@ further automated action and awaits your next input. CodeNinja recognizes the re
 broken streams whose message contains, ignoring case, `context_length_exceeded`, `context length`, `context window`,
 `prompt is too long`, `too many tokens`, `token limit` or `max_new_tokens`).
 
-Only the main session's requests count: a sub-agent's requests never change the fill. After `/profile`, the last
+Only the main session's requests count, the goal check included: a sub-agent's requests never change the fill. After `/profile`, the last
 reported count stays and the new profile's window applies; after `/resume`, no count has been reported yet.
 
 Like `/diff`, all of this is for the terminal only: `/context`, the meter, the warning and the offers never enter the transcript,
 the session file, a request, the diagnostics log or the model's context, and the system prompt and tools that are sent
 do not change.
+
+### Goals
+
+`/goal <condition>` keeps the session working by itself until a separate model call judges the condition met, so a
+multi-step objective such as `/goal all tests in tests/auth pass` needs no prompt for each step. A session has one goal,
+and a new `/goal <condition>` replaces it. The condition is the text after `/goal`, trimmed, at most 4,000 characters
+(UTF-16 code units); a longer one prints `Goal condition too long: <n> characters (limit 4000).` and sets nothing.
+
+Setting a goal prints `Goal set: <condition>` and at once runs a turn whose prompt is the condition, as if you had typed
+it: `UserPromptSubmit` hooks and the skill hint run for it. Its user message, and the user message of every goal
+continuation, carries a `<cn-context kind="goal">` block (any `<cn-context` or `</cn-context` in the condition
+escaped) that states the goal, says that a separate check judges it from the conversation alone after each turn, and
+asks the model to show its evidence. Answering `/goal <condition>` at the plan offer declines the offer and then runs
+the goal's turn.
+
+After every successful root turn while a goal is set (a typed prompt, a skill command, the goal's own turns, an accepted
+plan edit turn, a one-shot prompt or the turn after an automatic handoff), once that turn's `Stop` hooks have stopped
+blocking and before the plan offer, CodeNinja sends one goal check request on the current profile: the system prompt,
+the session's history and one user message that gives the condition, says which check of the goal this is and how long
+the goal has been running (`This is check <n> of this goal; it has been running for <elapsed>.`), and asks for exactly
+one JSON object, `{"verdict": "met" | "not_met" | "impossible", "reason": "<one or two sentences>"}`. The request carries the session's
+tools with `tool_choice: "none"`, so no tool runs, and no hook runs for it. The check sees the conversation and nothing
+else, so a goal is met only when the history shows the evidence. Nothing of the check enters the history or the
+session file, and neither its prompt nor its answer is printed. Sub-agents never run a check. Each check prints one line
+to stderr:
+
+| Verdict | Line | Then |
+|---|---|---|
+| met | `◎ goal achieved after <n> turns (<elapsed>): <reason>` | The goal ends. |
+| impossible | `◎ goal impossible after <n> turns (<elapsed>): <reason>` | The goal ends. |
+| not met | `◎ goal not met (turn <n>, <elapsed>): <reason>` | A continuation turn runs with the prompt `The goal is not met yet: <reason>` (`The goal is not met yet.` without a reason), then its `Stop` hooks, then the next check. |
+
+`<n>` counts the turns checked since the goal was set (`1 turn` for one), and `<elapsed>` is the time since then, as
+`42s`, `3m 05s` or `1h 07m`. A reason the model left out leaves out the `: <reason>` part. A goal continuation is like
+a `Stop` continuation: no `UserPromptSubmit` hook and no skill hint run for it.
+
+The loop pauses, and the goal stays set, with one stderr line `◎ goal paused: <why>; the goal stays set`:
+
+| `<why>` | When |
+|---|---|
+| `the turn was canceled`, `the turn failed` | Ctrl+C or a provider error during any turn while a goal is set, after that turn's own `Turn canceled.` or `Error: …` line. |
+| `3 turns in a row made no tool call` | The check said not met, and neither this turn nor the two checked before it made a tool call (a turn counts with its `Stop` continuations). The `not met` line comes first. |
+| `the goal check was canceled` | Ctrl+C during the check. |
+| `the goal check failed: <message>` | The check request failed. |
+| `the goal check gave no verdict` | The answer held no such JSON object, for example only a tool call or plain text. |
+
+A paused goal is checked again after the turn of your next prompt. There is no turn limit and no automatic retry. Each
+checked turn costs one extra request, about as large as the next turn's (its prompt tokens update the
+[context meter](#context) like a turn's). To bound a run, put the bound in the condition, as in
+`/goal the build passes, or stop after 20 turns`: the check is told its check number and the elapsed time, so it can
+judge such a bound (both start again after a resume, and carry over a handoff). Or run a one-shot goal under an
+external `timeout`.
+
+A goal never changes the mode. In ask mode, the default for one-shot runs, the model cannot edit files, so a goal that
+needs edits makes no progress there: switch to edit mode first (`/edit`, or `--mode edit` for a one-shot run). In plan
+mode the goal loop runs before the plan offer, so the offer comes once the goal has ended or paused, and an accepted
+plan's edit turn is checked like any other turn.
+
+`/goal` with no argument shows the goal:
+
+```text
+Goal: all tests in tests/auth pass
+Running for 3m 05s, 4 turns checked
+Last check: LoginTest still fails with a null reference.
+```
+
+The last line is `Last check: none yet` before the first verdict, and `Last check: no reason given` after a verdict
+without a reason. Without a goal, `/goal` prints
+`No goal set. Last achieved: <condition> (<n> turns, <elapsed>)` when a goal was achieved since the session started or
+was resumed, and `No goal set. Usage: /goal <condition>, /goal clear` otherwise. `/goal clear`, or `stop`, `off`,
+`reset`, `none` or `cancel` (in any letter case, as the whole argument), prints `Goal cleared: <condition>`, or
+`No goal set` when there is none; `/goal clear the cache` is a condition.
+
+The session file records a set goal as `{"t":"event","ts":"…","kind":"goal","condition":"<condition>"}` and its end as
+`{"t":"event","ts":"…","kind":"goal","condition":null,"outcome":"cleared"|"achieved"|"impossible"}`, between turns
+only; the latest one counts. `--resume` and `/resume` restore the resumed session's active goal, with its turn count and
+time starting again, and print `Goal restored: <condition>` right after the `Resumed session …` line; its next turn is
+checked. Resuming a session without an active goal clears the goal. [`/handoff`](#handoff) and the
+[automatic handoff](#automatic-handoff) carry the goal into the fresh session, counts kept: its first user message
+carries the `goal` block after the `handoff` block, and the old session's file keeps the goal as set.
+
+In a one-shot run, `-p "/goal <condition>"` (the command word `/goal` in any letter case) sets the goal and runs the loop
+to its end. An achieved goal exits with code 0 and delivers the last turn's answer; an impossible or paused goal exits
+with code 1 after its stderr line, without an answer. A failed or canceled turn ends the run as it always does, after
+the pause line. `-p "/goal"` or `-p "/goal clear"` (any clear word) prints `Usage: codeninja -p "/goal <condition>"`,
+and a condition over 4,000 characters prints the too-long line, both on stderr with exit code 2 and nothing on stdout.
+With `--output-format jsonl`, each check that gives a verdict writes a [`goal` event](docs/jsonl-output.md#goal), an
+impossible or paused goal ends the stream with an `error` event (`goal impossible: <reason>`, or `goal impossible`
+without a reason, or `goal paused: <why>`), and an achieved one with `result`. A one-shot `--resume` of a session with an active goal checks its prompt's turn the same way.
 
 ### Handoff
 
@@ -1347,7 +1438,8 @@ Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
 provider cache stays warm) and the current repository map. It records its own `/diff` baseline, starts with an
-unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `startup`. The REPL
+unreported context fill and an armed context warning, and runs `SessionStart` hooks with source `startup`. An active
+[goal](#goals) carries over with its turn count and time, and its `goal` block follows the `handoff` block. The REPL
 prints `Started session <id> from <path> (profile '<p>', mode '<m>'). Your next prompt carries the handoff.` It does
 not run a turn by itself: your next prompt is sent with the `mode` block, then the file's text, as read when you
 answered, in a `<cn-context kind="handoff">` block (any `<cn-context` or `</cn-context` inside it escaped), then your
@@ -1355,7 +1447,8 @@ prompt. The handoff never enters the system prompt.
 
 The two sessions are linked in their session files by the same event,
 `{"t":"event","ts":"…","kind":"handoff","from":"<old id>","to":"<new id>","file":"<path>"}`. The fresh session's file is
-created at once with this line after its header and baseline; then the old session's file gets it. If either write
+created at once with this line after its header and baseline, followed by the goal's set event when a goal is active;
+then the old session's file gets the `handoff` line. If either write
 fails, CodeNinja prints one line to stderr, deletes the fresh file and keeps the current session. Only after both
 writes does the REPL switch to the fresh session and release the old file, which stays intact: `/resume <old id>`
 shows its history as before, plus the notes request and its answer.

@@ -94,6 +94,11 @@ public partial class Repl
             "  /handoff              Write a handoff file and offer to continue in a fresh session",
             "                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed"
         ], false, static (repl, input, ct) => repl.HandoffCommandAsync(input, ct)),
+        new("/goal", "Keep working until a model judges the condition met",
+        [
+            "  /goal <condition>     Keep working until a model judges the condition met",
+            "                        /goal shows the goal; /goal clear removes it"
+        ], false, static (repl, input, _) => repl.GoalCommand(input)),
         new("/reasoning", "Toggle reasoning display",
             ["  /reasoning on|off     Toggle reasoning display (always stored in transcript)"],
             true, static (repl, input, _) => repl.ReasoningCommand(input), Arguments: SlashArguments.ReasoningValues),

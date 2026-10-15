@@ -26,8 +26,9 @@ public sealed record SessionFileInfo(string SessionId, string FilePath, DateTime
 /// <summary>
 ///     A session file as loaded for resume: its header, its committed units, and the latest profile name and
 ///     prefix hashes (header values overridden by later <c>profile</c>/<c>prefix</c> events), the latest
-///     recorded <c>mode</c> event's mode (null when there is none), and the <c>/diff</c> baseline tree id: the first
-///     <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none).
+///     recorded <c>mode</c> event's mode (null when there is none), the <c>/diff</c> baseline tree id: the first
+///     <c>baseline</c> event's <c>tree</c> that is 40 or 64 lowercase hex characters (null when there is none), and the
+///     active goal: the latest <c>goal</c> event's <c>condition</c> (null when there is none or that event ended the goal).
 /// </summary>
 public sealed record LoadedSession(
     string FilePath,
@@ -36,7 +37,8 @@ public sealed record LoadedSession(
     string ProfileName,
     PrefixHashes Prefix,
     string? Mode = null,
-    string? BaselineTree = null);
+    string? BaselineTree = null,
+    string? Goal = null);
 
 /// <summary>
 ///     The session file is locked by another process or store.
@@ -293,6 +295,38 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
+    ///     Records the session's goal (<c>/goal</c>): a set goal as <c>{"t":"event","kind":"goal","condition":"&lt;text&gt;"}</c>,
+    ///     or, with a null <paramref name="condition" />, its end as
+    ///     <c>{"t":"event","kind":"goal","condition":null,"outcome":"&lt;outcome&gt;"}</c> (<c>cleared</c>, <c>achieved</c> or
+    ///     <c>impossible</c>).
+    /// </summary>
+    public void AppendGoalEvent(string? condition, string? outcome)
+    {
+        if (condition != null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(condition);
+        else
+            ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
+
+        EnsureCreated();
+        var buffer = new MemoryStream();
+        WriteLine(buffer, "event", w =>
+        {
+            w.WriteString("kind", "goal");
+            if (condition != null)
+            {
+                w.WriteString("condition", condition);
+            }
+            else
+            {
+                w.WriteNull("condition");
+                w.WriteString("outcome", outcome);
+            }
+        });
+
+        Append(buffer);
+    }
+
+    /// <summary>
     ///     Records an accepted plan handoff (FR17): <c>{"t":"event","kind":"planAccepted","path":"&lt;project-relative path&gt;"}</c>.
     /// </summary>
     public void AppendPlanAcceptedEvent(string path)
@@ -507,6 +541,7 @@ public sealed class SessionStore : IDisposable
         PrefixHashes? prefix = null;
         string? mode = null;
         string? baselineTree = null;
+        string? goal = null;
         var units = new List<ExchangeUnit>();
 
         long goodEnd = 0;
@@ -564,7 +599,7 @@ public sealed class SessionStore : IDisposable
                 case "event":
                     if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
                     using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
-                        ReadEvent(path, lineNumber, doc.RootElement, ref profileName, ref prefix, ref mode, ref baselineTree);
+                        ReadEvent(path, lineNumber, doc.RootElement, ref profileName, ref prefix, ref mode, ref baselineTree, ref goal);
 
                     goodEnd = line.End;
 
@@ -644,7 +679,7 @@ public sealed class SessionStore : IDisposable
 
         stream.Seek(0, SeekOrigin.End);
 
-        return new LoadedSession(path, header, units, profileName!, prefix!, mode, baselineTree);
+        return new LoadedSession(path, header, units, profileName!, prefix!, mode, baselineTree, goal);
     }
 
     private static SessionHeader ReadHeader(string path, int lineNumber, JsonElement root)
@@ -671,12 +706,13 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Applies one event line: <c>profile</c>, <c>prefix</c> and <c>mode</c> update the latest values, and the first
-    ///     <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field is corrupt;
-    ///     other kinds (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
+    ///     Applies one event line: <c>profile</c>, <c>prefix</c>, <c>mode</c> and <c>goal</c> update the latest values, and
+    ///     the first <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field
+    ///     is corrupt, and so is a <c>goal</c> whose <c>condition</c> is neither a string nor null; other kinds
+    ///     (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
     /// </summary>
     private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix,
-        ref string? mode, ref string? baselineTree)
+        ref string? mode, ref string? baselineTree, ref string? goal)
     {
         try
         {
@@ -701,6 +737,17 @@ public sealed class SessionStore : IDisposable
                     // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
                     var tree = root.GetProperty("tree");
                     if (baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString())) baselineTree = tree.GetString();
+
+                    break;
+                case "goal":
+                    // A set goal names its condition; an ended one has a null condition.
+                    var condition = root.GetProperty("condition");
+                    goal = condition.ValueKind switch
+                    {
+                        JsonValueKind.String => condition.GetString(),
+                        JsonValueKind.Null => null,
+                        _ => throw new FormatException("goal condition is neither a string nor null")
+                    };
 
                     break;
             }

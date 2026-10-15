@@ -578,7 +578,14 @@ public partial class Repl : IAsyncDisposable
         while (!cancellationToken.IsCancellationRequested)
         {
             string? line;
-            if (pending != null)
+
+            // A goal set by /goal (typed, or answered at the plan offer) runs its condition as the next prompt.
+            var directive = TakeGoalDirective();
+            if (directive != null)
+            {
+                line = directive;
+            }
+            else if (pending != null)
             {
                 line = pending;
                 pending = null;
@@ -604,11 +611,11 @@ public partial class Repl : IAsyncDisposable
 
             // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
             // every command that reads them wait for the load here, not before ReadLine.
-            if (!trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed)) await EnsureLoadedAsync(cancellationToken);
+            if (directive != null || !trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed)) await EnsureLoadedAsync(cancellationToken);
 
             var prompt = trimmed;
             string? skillName = null;
-            if (trimmed.StartsWith("/"))
+            if (directive == null && trimmed.StartsWith("/"))
             {
                 if (!TryParseSkillCommand(trimmed, out skillName, out var skillPrompt))
                 {
@@ -638,7 +645,7 @@ public partial class Repl : IAsyncDisposable
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
             var skillHint = await SkillHintAsync(prompt, cancellationToken);
-            var contextBlocks = PrepareTurnContextBlocks(promptHookResult, skillHint: skillHint);
+            var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(directive), skillHint);
 
             if (skillUnit != null) ShowSkillCall(skillUnit);
             var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
@@ -648,6 +655,7 @@ public partial class Repl : IAsyncDisposable
             while (true)
             {
                 result = await HandleStopHooksAsync(result, cancellationToken);
+                result = await PursueGoalAsync(result, cancellationToken);
 
                 if (!result.IsSuccess || result.PlanPath is not { } plan) break;
 
@@ -956,13 +964,15 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     The root session's <c>Stop</c> hooks after a successful turn (AD-8), each blocking one continuing the turn with its
-    ///     reason as the prompt. The result carries the latest plan path any of those turns wrote.
+    ///     reason as the prompt. The result carries the latest plan path any of those turns wrote, and the tool calls of
+    ///     them all.
     /// </summary>
     private async Task<TurnResult> HandleStopHooksAsync(TurnResult initialResult, CancellationToken cancellationToken)
     {
         if (!initialResult.IsSuccess || initialResult.IsCanceled) return initialResult;
 
         var planPath = initialResult.PlanPath;
+        var toolCalls = initialResult.ToolCalls;
         var result = await RunStopHookLoopAsync(initialResult, HookRunner, _diagnostics, "Stop",
             stopHookActive => new HookContext(
                 Session.SessionId,
@@ -988,12 +998,13 @@ public partial class Repl : IAsyncDisposable
                 var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks);
 
                 if (continued.PlanPath != null) planPath = continued.PlanPath;
+                toolCalls += continued.ToolCalls;
 
                 return continued;
             },
             cancellationToken);
 
-        return result with { PlanPath = planPath };
+        return result with { PlanPath = planPath, ToolCalls = toolCalls };
     }
 
     /// <summary>
@@ -1475,6 +1486,9 @@ public partial class Repl : IAsyncDisposable
 
                 // A handoff not yet sent belongs to the session it started, not to the resumed one.
                 _pendingHandoffContext = null;
+
+                // The goal is the resumed session's own: the one it recorded as still active, if any.
+                RestoreGoal(loaded.Goal);
                 Mode = modeOverride ?? recordedMode ?? Mode;
 
                 // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
@@ -1508,6 +1522,7 @@ public partial class Repl : IAsyncDisposable
         }
 
         _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{Mode.ToWire()}').");
+        ShowRestoredGoal();
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync("resume", cancellationToken);
