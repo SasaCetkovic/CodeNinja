@@ -113,7 +113,7 @@ public static class PromptAssembler
     {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
 
-        return $"The project root is `{root}`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; " +
+        return $"The project root is `{root}`. `Read`, `Edit`, `Write`, `Delete`, `Symbols` and `LSP` take an absolute `file_path`; " +
                "for a project file, that is a path under this root. Never pass a relative path.";
     }
 

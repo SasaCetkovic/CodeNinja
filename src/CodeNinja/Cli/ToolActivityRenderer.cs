@@ -170,6 +170,7 @@ public sealed class ToolActivityRenderer
             SymbolsTool.Name => arguments.ContainsKey("file_path")
                 ? RelativePath(ToolArgs.GetString(arguments, "file_path"))
                 : ToolArgs.GetString(arguments, "name"),
+            LspTool.Name => LspArgument(arguments),
             GrepTool.Name or GlobTool.Name => ToolArgs.GetString(arguments, "pattern"),
             SearchTool.Name => ToolArgs.GetString(arguments, "query"),
             BashTool.Name or PowerShellTool.Name => FirstLine(ToolArgs.GetString(arguments, "command")?.TrimStart()),
@@ -179,6 +180,15 @@ public sealed class ToolActivityRenderer
             // MCP tools (mcp__…) and any other tool, such as InvalidToolCall.
             _ => FirstArgument(arguments)
         };
+    }
+
+    /// <summary><c>&lt;operation&gt; &lt;relative path&gt;[:&lt;line&gt;]</c>, for example <c>findReferences src/greet.go:4</c>.</summary>
+    private string LspArgument(AIFunctionArguments arguments)
+    {
+        var line = ToolArgs.GetInt(arguments, "line");
+        var path = RelativePath(ToolArgs.GetString(arguments, "file_path"));
+
+        return $"{ToolArgs.GetString(arguments, "operation")} {path}{(line is { } l ? $":{l}" : "")}".Trim();
     }
 
     /// <summary>

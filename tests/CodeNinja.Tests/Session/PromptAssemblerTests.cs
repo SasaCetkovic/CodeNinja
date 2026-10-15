@@ -133,7 +133,7 @@ public class PromptAssemblerTests
 
     /// <summary>Tool names a variant may mention: the built-in set plus <c>Skill</c> and <c>Agent</c>.</summary>
     private static readonly HashSet<string> KnownToolNames =
-        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "Write", "Edit", "Delete", "Skill", "Agent"];
+        ["Bash", "Read", "Grep", "Glob", "Search", "Symbols", "LSP", "Write", "Edit", "Delete", "Skill", "Agent"];
 
     public static TheoryData<string> ShippedNames => new(PromptVariants.ShippedNames);
 

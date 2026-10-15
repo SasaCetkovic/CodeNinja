@@ -1,0 +1,377 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace CodeNinja.Lsp;
+
+/// <summary>A JSON-RPC error the peer answered one of our requests with.</summary>
+public sealed class JsonRpcException(int code, string message) : Exception(message)
+{
+    public const int MethodNotFound = -32601;
+    public const int InternalError = -32603;
+    public const int ContentModified = -32801;
+    public const int ServerCancelled = -32802;
+
+    public int Code { get; } = code;
+}
+
+/// <summary>The connection closed (the peer exited or ended its stream) before an answer came.</summary>
+public sealed class JsonRpcClosedException(string message) : IOException(message);
+
+/// <summary>Our answer to a request the peer sent: a result (null is a valid result), or an error code and message.</summary>
+public readonly record struct JsonRpcReply(JsonNode? Result, int? ErrorCode = null, string? ErrorMessage = null)
+{
+    public static JsonRpcReply Error(int code, string message)
+    {
+        return new JsonRpcReply(null, code, message);
+    }
+}
+
+/// <summary>
+///     JSON-RPC 2.0 with LSP's <c>Content-Length</c> framing over a stream pair. Requests run concurrently and are matched
+///     to their answers by id; a request the peer sends is answered from <c>onRequest</c>, and a notification goes to
+///     <c>onNotification</c>, both on the read loop. Canceling a request sends <c>$/cancelRequest</c> for it. When the read
+///     loop ends (end of stream, a broken frame or <see cref="DisposeAsync" />), every pending request fails with a
+///     <see cref="JsonRpcClosedException" />. The streams stay owned by the caller.
+/// </summary>
+public sealed class JsonRpcConnection : IAsyncDisposable
+{
+    private static readonly TimeSpan _closeGrace = TimeSpan.FromMilliseconds(500);
+
+    private readonly Stream _input;
+    private readonly Action<string, JsonElement> _onNotification;
+    private readonly Func<string, JsonElement, JsonRpcReply> _onRequest;
+    private readonly Stream _output;
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+    private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private volatile string? _closedReason;
+    private int _disposed;
+    private long _nextId;
+    private Task _readLoop = Task.CompletedTask;
+
+    /// <param name="input">The stream the peer writes to (its stdout).</param>
+    /// <param name="output">The stream the peer reads (its stdin).</param>
+    /// <param name="onRequest">Answers a request the peer sent; an exception becomes an internal-error answer.</param>
+    /// <param name="onNotification">Receives a notification the peer sent; an exception is ignored.</param>
+    public JsonRpcConnection(Stream input, Stream output, Func<string, JsonElement, JsonRpcReply> onRequest, Action<string, JsonElement> onNotification)
+    {
+        _input = input ?? throw new ArgumentNullException(nameof(input));
+        _output = output ?? throw new ArgumentNullException(nameof(output));
+        _onRequest = onRequest ?? throw new ArgumentNullException(nameof(onRequest));
+        _onNotification = onNotification ?? throw new ArgumentNullException(nameof(onNotification));
+    }
+
+    /// <summary>Completes when the read loop has ended; it never faults.</summary>
+    public Task Completion => _readLoop;
+
+    /// <summary>Whether the read loop has ended, so no answer can come any more.</summary>
+    public bool IsClosed => _closedReason is not null;
+
+    /// <summary>Starts the read loop; call it once.</summary>
+    public void Start()
+    {
+        var token = _stop.Token;
+        _readLoop = Task.Run(() => ReadLoopAsync(token), token);
+    }
+
+    /// <summary>Sends a request and waits for its answer: the <c>result</c> (default when the answer has none).</summary>
+    /// <exception cref="JsonRpcException">The peer answered with an error.</exception>
+    /// <exception cref="JsonRpcClosedException">The connection closed first.</exception>
+    /// <exception cref="OperationCanceledException">
+    ///     <paramref name="cancellationToken" /> was canceled; <c>$/cancelRequest</c> was sent for a request already written.
+    /// </exception>
+    public async Task<JsonElement> RequestAsync(string method, JsonNode? parameters, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(method);
+        cancellationToken.ThrowIfCancellationRequested();
+        var id = Interlocked.Increment(ref _nextId);
+        var answer = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = answer;
+        var sent = false;
+        try
+        {
+            if (_closedReason is { } reason) throw new JsonRpcClosedException(reason);
+
+            var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
+            if (parameters is not null) message["params"] = parameters;
+            await WriteAsync(message, cancellationToken);
+            sent = true;
+
+            return await answer.Task.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && sent && _pending.TryRemove(id, out _))
+        {
+            // The peer may still be working on it; tell it to stop. The send is not awaited by the canceled caller.
+            _ = CancelRequestAsync(id);
+
+            throw;
+        }
+        finally
+        {
+            _pending.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>Sends a notification.</summary>
+    /// <exception cref="JsonRpcClosedException">The connection is closed.</exception>
+    public Task NotifyAsync(string method, JsonNode? parameters, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(method);
+        var message = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
+        if (parameters is not null) message["params"] = parameters;
+
+        return WriteAsync(message, cancellationToken);
+    }
+
+    /// <summary>Stops the read loop (waiting for it briefly) and fails every pending request. The streams are not closed.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await _stop.CancelAsync();
+        try
+        {
+            await _readLoop.WaitAsync(_closeGrace);
+        }
+        catch (TimeoutException)
+        {
+            // A read that ignores cancellation ends when the caller closes the stream (the process exits).
+        }
+
+        Close("the connection was closed");
+    }
+
+    private async Task CancelRequestAsync(long id)
+    {
+        try
+        {
+            await NotifyAsync("$/cancelRequest", new JsonObject { ["id"] = id }, _stop.Token);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The peer is gone or the connection is closing; there is nothing left to cancel.
+        }
+    }
+
+    /// <summary>
+    ///     Writes one frame. Only the wait for the write lock observes <paramref name="cancellationToken" />: a frame that has
+    ///     started is always written whole, so a canceled caller never leaves a torn frame on the stream.
+    /// </summary>
+    private async Task WriteAsync(JsonObject message, CancellationToken cancellationToken)
+    {
+        var body = Encoding.UTF8.GetBytes(message.ToJsonString());
+        var header = Encoding.ASCII.GetBytes(string.Create(CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n\r\n"));
+        await _writeLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_closedReason is { } reason) throw new JsonRpcClosedException(reason);
+
+            await _output.WriteAsync(header, _stop.Token);
+            await _output.WriteAsync(body, _stop.Token);
+            await _output.FlushAsync(_stop.Token);
+        }
+        catch (Exception ex) when ((ex is IOException && ex is not JsonRpcClosedException) || ex is ObjectDisposedException ||
+                                   (ex is OperationCanceledException && _stop.IsCancellationRequested))
+        {
+            throw new JsonRpcClosedException(_closedReason ?? "the connection was closed");
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task ReadLoopAsync(CancellationToken cancellationToken)
+    {
+        var reason = "the peer closed the connection";
+        var reader = new FrameReader(_input);
+        try
+        {
+            while (await reader.ReadFrameAsync(cancellationToken) is { } body) Dispatch(body);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            reason = "the connection was closed";
+        }
+        catch (Exception ex)
+        {
+            reason = $"the connection failed: {ex.Message}";
+        }
+        finally
+        {
+            Close(reason);
+        }
+    }
+
+    private void Close(string reason)
+    {
+        _closedReason ??= reason;
+        foreach (var id in _pending.Keys)
+            if (_pending.TryRemove(id, out var answer))
+                answer.TrySetException(new JsonRpcClosedException(_closedReason));
+    }
+
+    private void Dispatch(byte[] body)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            // The frame was read whole, so the stream is still in step; a body that is not JSON is skipped.
+            return;
+        }
+
+        using var _ = document;
+        var root = document.RootElement;
+
+        if (root.ValueKind != JsonValueKind.Object) return;
+
+        var hasId = root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.Number or JsonValueKind.String;
+        if (root.TryGetProperty("method", out var methodElement) && methodElement.ValueKind == JsonValueKind.String)
+        {
+            var method = methodElement.GetString()!;
+            var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default;
+            if (hasId)
+                Answer(id.Clone(), method, parameters);
+            else
+                try
+                {
+                    _onNotification(method, parameters);
+                }
+                catch (Exception)
+                {
+                    // A notification handler failing must not stop the connection.
+                }
+
+            return;
+        }
+
+        if (!hasId || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || !_pending.TryRemove(number, out var answer)) return;
+
+        if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
+        {
+            var code = error.TryGetProperty("code", out var c) && c.TryGetInt32(out var value) ? value : JsonRpcException.InternalError;
+            var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
+            answer.TrySetException(new JsonRpcException(code, message));
+        }
+        else
+        {
+            answer.TrySetResult(root.TryGetProperty("result", out var result) ? result.Clone() : default);
+        }
+    }
+
+    /// <summary>Answers a request from the peer. The write is not awaited: the read loop must keep draining the peer's output.</summary>
+    private void Answer(JsonElement id, string method, JsonElement parameters)
+    {
+        JsonRpcReply reply;
+        try
+        {
+            reply = _onRequest(method, parameters);
+        }
+        catch (Exception ex)
+        {
+            reply = JsonRpcReply.Error(JsonRpcException.InternalError, ex.Message);
+        }
+
+        var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = JsonNode.Parse(id.GetRawText()) };
+        if (reply.ErrorCode is { } code)
+            message["error"] = new JsonObject { ["code"] = code, ["message"] = reply.ErrorMessage ?? "" };
+        else
+            message["result"] = reply.Result;
+
+        _ = AnswerAsync(message);
+    }
+
+    private async Task AnswerAsync(JsonObject message)
+    {
+        try
+        {
+            await WriteAsync(message, _stop.Token);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The peer is gone; its request needs no answer any more.
+        }
+    }
+
+    /// <summary>Reads <c>Content-Length</c> frames: header lines up to an empty line, then exactly that many body bytes.</summary>
+    private sealed class FrameReader(Stream stream)
+    {
+        private readonly byte[] _buffer = new byte[64 * 1024];
+        private int _count;
+        private int _offset;
+
+        /// <returns>The frame body; null at the end of the stream between frames.</returns>
+        public async Task<byte[]?> ReadFrameAsync(CancellationToken cancellationToken)
+        {
+            int? length = null;
+            var first = true;
+            while (true)
+            {
+                var line = await ReadHeaderLineAsync(cancellationToken);
+                if (line is null)
+                {
+                    if (first) return null;
+
+                    throw new EndOfStreamException("the stream ended inside a frame header");
+                }
+
+                first = false;
+                if (line.Length == 0)
+                {
+                    if (length is null) continue;
+
+                    break;
+                }
+
+                var colon = line.IndexOf(':');
+                if (colon > 0 && line[..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!int.TryParse(line[(colon + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                        throw new FormatException($"invalid Content-Length header: {line}");
+
+                    length = parsed;
+                }
+            }
+
+            var body = new byte[length.Value];
+            var filled = Math.Min(_count - _offset, body.Length);
+            Buffer.BlockCopy(_buffer, _offset, body, 0, filled);
+            _offset += filled;
+            if (filled < body.Length) await stream.ReadExactlyAsync(body.AsMemory(filled), cancellationToken);
+
+            return body;
+        }
+
+        /// <returns>The line without its CR LF; null at the end of the stream with no partial line.</returns>
+        private async Task<string?> ReadHeaderLineAsync(CancellationToken cancellationToken)
+        {
+            var line = new List<byte>();
+            while (true)
+            {
+                if (_offset == _count)
+                {
+                    _offset = 0;
+                    _count = await stream.ReadAsync(_buffer, cancellationToken);
+                    if (_count == 0)
+                    {
+                        if (line.Count == 0) return null;
+
+                        throw new EndOfStreamException("the stream ended inside a frame header");
+                    }
+                }
+
+                var b = _buffer[_offset++];
+                if (b == (byte)'\n') return Encoding.ASCII.GetString(line.ToArray()).TrimEnd('\r');
+
+                line.Add(b);
+                if (line.Count > 8192) throw new FormatException("frame header line too long");
+            }
+        }
+    }
+}

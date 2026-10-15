@@ -48,50 +48,14 @@ public static class ExternalRunner
     private const int _StderrTailLines = 20;
 
     /// <summary>
-    ///     Finds a runner's binary when no resolver is passed explicitly: <see cref="FindOnPath(string)" />. The test suite
-    ///     replaces it so that no test discovers, or starts, a real <c>claude</c> or <c>agy</c>.
+    ///     Finds a runner's binary when no resolver is passed explicitly: <see cref="ExecutableSearch.FindOnPath(string, bool)" />.
+    ///     The test suite replaces it so that no test discovers, or starts, a real <c>claude</c> or <c>agy</c>.
     /// </summary>
-    public static Func<string, string?> DefaultResolver { get; set; } = FindOnPath;
+    public static Func<string, string?> DefaultResolver { get; set; } = name => ExecutableSearch.FindOnPath(name);
 
     public static bool IsKnown(string? runner)
     {
         return runner is Claude or Agy;
-    }
-
-    /// <summary>
-    ///     The full path of an executable file named <paramref name="name" /> in a folder of <paramref name="path" /> (default
-    ///     <c>PATH</c>); null when none.
-    /// </summary>
-    public static string? FindOnPath(string name)
-    {
-        return FindOnPath(name, Environment.GetEnvironmentVariable("PATH"));
-    }
-
-    private static string? FindOnPath(string name, string? path)
-    {
-        if (string.IsNullOrEmpty(path)) return null;
-        foreach (var folder in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            // A relative entry such as '.' would find a binary in whatever folder the CLI later starts in.
-            if (!Path.IsPathFullyQualified(folder)) continue;
-            try
-            {
-                var candidate = Path.Combine(folder, name);
-
-                if (!File.Exists(candidate)) continue;
-
-                if (OperatingSystem.IsWindows()) return candidate;
-                const UnixFileMode anyExecute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
-
-                if ((File.GetUnixFileMode(candidate) & anyExecute) != 0) return candidate;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                // An unreadable or malformed PATH entry is skipped.
-            }
-        }
-
-        return null;
     }
 
     /// <summary>

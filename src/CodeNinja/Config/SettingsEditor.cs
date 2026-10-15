@@ -590,6 +590,7 @@ public sealed partial class SettingsEditor
         [
             new SettingsKey("mcp.connectTimeout", false, Json(McpSettings.DefaultConnectTimeout)),
             new SettingsKey("codeIntel.repoMapTokens", false, Json(new CodeIntelSettings().RepoMapTokens)),
+            new SettingsKey("lsp.timeout", false, Json(LspSettings.DefaultTimeout)),
             new SettingsKey("search.respectIgnore", false, Json(search.RespectIgnore)),
             new SettingsKey("search.sensitiveFiles", false, _None, true),
             new SettingsKey("claude.hooks", false, Json(claude.Hooks)),

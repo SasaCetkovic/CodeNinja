@@ -1,0 +1,139 @@
+using System.Text.RegularExpressions;
+using CodeNinja.Config;
+using CodeNinja.Lsp;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+using Xunit.Abstractions;
+
+namespace CodeNinja.Tests.Lsp;
+
+/// <summary>
+/// The default language servers, run for real on a two-file project: definition and references across the files, hover
+/// and the outline. Each test is skipped when its server is not on PATH (<c>. ~/.local/lsp/env.sh</c> puts them there).
+/// </summary>
+public sealed class LspLiveTests(ITestOutputHelper output)
+{
+    [LspServerFact("gopls")]
+    public Task Gopls_NavigatesAcrossFiles() => CheckAsync(new()
+        {
+            ["go.mod"] = "module example.com/m\n\ngo 1.21\n",
+            ["greet.go"] = "package main\n\n// Greet says hello.\nfunc Greet(name string) string {\n\treturn \"hello \" + name\n}\n",
+            ["main.go"] = "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(Greet(\"x\"))\n}\n"
+        },
+        definitionFile: "greet.go", definitionLine: 4, useFile: "main.go", useLine: 6, symbol: "Greet", callerLine: 5, caller: "main");
+
+    [LspServerFact("pyright-langserver")]
+    public Task Pyright_NavigatesAcrossFiles() => CheckAsync(new()
+        {
+            ["greet.py"] = "def greet(name: str) -> str:\n    \"\"\"Says hello.\"\"\"\n    return \"hello \" + name\n",
+            ["main.py"] = "from greet import greet\n\n\ndef main() -> None:\n    print(greet(\"x\"))\n"
+        },
+        definitionFile: "greet.py", definitionLine: 1, useFile: "main.py", useLine: 5, symbol: "greet", callerLine: 4, caller: "main");
+
+    [LspServerFact("rust-analyzer", "cargo")]
+    public Task RustAnalyzer_NavigatesAcrossFiles() => CheckAsync(new()
+        {
+            ["Cargo.toml"] = "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
+            ["src/greet.rs"] = "/// Says hello.\npub fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n",
+            // Outside a macro call: inside one, navigation needs the sysroot's macros, which an older toolchain may lack.
+            ["src/main.rs"] = "mod greet;\n\nfn main() {\n    let s = greet::greet(\"x\");\n    println!(\"{s}\");\n}\n"
+        },
+        definitionFile: "src/greet.rs", definitionLine: 2, useFile: "src/main.rs", useLine: 4, symbol: "greet(", callerLine: 3, caller: "main");
+
+    [LspServerFact("tsc")]
+    public Task TypeScript_NavigatesAcrossFiles() => CheckAsync(new()
+        {
+            ["tsconfig.json"] = "{ \"compilerOptions\": { \"strict\": true, \"target\": \"es2022\", \"module\": \"nodenext\" }, \"include\": [\"*.ts\"] }\n",
+            ["greet.ts"] = "/** Says hello. */\nexport function greet(name: string): string {\n  return \"hello \" + name;\n}\n",
+            ["main.ts"] = "import { greet } from \"./greet.js\";\n\nexport function main(): void {\n  console.log(greet(\"x\"));\n}\n"
+        },
+        definitionFile: "greet.ts", definitionLine: 2, useFile: "main.ts", useLine: 4, symbol: "greet", callerLine: 3, caller: "main");
+
+    [LspServerFact("csharp-ls")]
+    public Task CsharpLs_NavigatesAcrossFiles() => CheckAsync(new()
+        {
+            ["m.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
+            ["Greeter.cs"] = "namespace M;\n\n/// <summary>Says hello.</summary>\npublic static class Greeter\n{\n    public static string Greet(string name) => \"hello \" + name;\n}\n",
+            ["Program.cs"] = "namespace M;\n\npublic static class Program\n{\n    public static void Main() => System.Console.WriteLine(Greeter.Greet(\"x\"));\n}\n"
+        },
+        definitionFile: "Greeter.cs", definitionLine: 6, useFile: "Program.cs", useLine: 5, symbol: "Greet(", callerLine: 5, caller: "Main");
+
+    private async Task CheckAsync(Dictionary<string, string> files, string definitionFile, int definitionLine, string useFile,
+        int useLine, string symbol, int callerLine, string caller)
+    {
+        string root = Directory.CreateTempSubdirectory("cn-lsp-live-").FullName;
+        try
+        {
+            foreach (var (relative, text) in files)
+            {
+                string path = Path.Combine(root, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, text);
+            }
+
+            string definitionPath = Path.Combine(root, definitionFile);
+            string usePath = Path.Combine(root, useFile);
+            string name = symbol.TrimEnd('(');
+            await using var manager = new LspManager(root, new LspSettings(Timeout: 120));
+            var tool = new LspTool(manager).Create();
+
+            string definition = await InvokeAsync(tool, "goToDefinition", usePath, useLine, symbol);
+            output.WriteLine(definition);
+            Assert.Matches($"^{Regex.Escape(definitionPath)}:{definitionLine}:\\d+: .*{Regex.Escape(name)}", definition);
+
+            string references = await InvokeAsync(tool, "findReferences", definitionPath, definitionLine, symbol);
+            output.WriteLine(references);
+            string[] lines = references.Split('\n');
+            Assert.All(lines, line => Assert.Matches($"^{Regex.Escape(root)}/\\S+:\\d+:\\d+: \\S.*$", line));
+            Assert.Contains(lines, line => line.StartsWith($"{definitionPath}:{definitionLine}:", StringComparison.Ordinal));
+            Assert.Contains(lines, line => line.StartsWith($"{usePath}:{useLine}:", StringComparison.Ordinal) && line.Contains(name));
+
+            string hover = await InvokeAsync(tool, "hover", definitionPath, definitionLine, symbol);
+            output.WriteLine(hover);
+            Assert.False(hover.StartsWith("error:", StringComparison.Ordinal), hover);
+            Assert.False(hover.StartsWith("No hover information", StringComparison.Ordinal), hover);
+            Assert.Contains(name, hover);
+
+            string outline = await InvokeAsync(tool, "documentSymbol", definitionPath);
+            output.WriteLine(outline);
+            Assert.Matches($"(?m)^\\s*{Regex.Escape(definitionPath)}:\\d+-\\d+: \\w+ .*{Regex.Escape(name)}", outline);
+
+            // The other operations, each unless the server lacks the capability.
+            var query = new Dictionary<string, object?> { ["operation"] = "workspaceSymbol", ["file_path"] = definitionPath, ["query"] = name };
+            string symbols = (string)(await tool.InvokeAsync(new AIFunctionArguments(query)))!;
+            output.WriteLine(symbols);
+            if (!Unsupported(symbols, "workspaceSymbol"))
+                Assert.Contains(symbols.Split('\n'), line => line.StartsWith($"{definitionPath}:", StringComparison.Ordinal) && line.Contains(name));
+
+            string incoming = await InvokeAsync(tool, "incomingCalls", definitionPath, definitionLine, symbol);
+            output.WriteLine(incoming);
+            if (!Unsupported(incoming, "incomingCalls"))
+                Assert.Contains(incoming.Split('\n'), line => line.StartsWith($"{usePath}:{useLine}:", StringComparison.Ordinal) && line.Contains(caller));
+
+            string outgoing = await InvokeAsync(tool, "outgoingCalls", usePath, callerLine, caller);
+            output.WriteLine(outgoing);
+            if (!Unsupported(outgoing, "outgoingCalls"))
+                Assert.Contains(outgoing.Split('\n'), line => line.StartsWith($"{definitionPath}:", StringComparison.Ordinal) && line.Contains(name));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    /// <summary>Whether the server answered that it lacks the operation's capability; any other error fails.</summary>
+    private static bool Unsupported(string result, string operation)
+    {
+        if (result.StartsWith("error: ", StringComparison.Ordinal) && result.EndsWith($" does not support {operation}", StringComparison.Ordinal)) return true;
+        Assert.False(result.StartsWith("error:", StringComparison.Ordinal), result);
+        return false;
+    }
+
+    private static async Task<string> InvokeAsync(AIFunction tool, string operation, string path, int? line = null, string? symbol = null)
+    {
+        var args = new Dictionary<string, object?> { ["operation"] = operation, ["file_path"] = path };
+        if (line is not null) args["line"] = line;
+        if (symbol is not null) args["symbol"] = symbol;
+        return (string)(await tool.InvokeAsync(new AIFunctionArguments(args)))!;
+    }
+}

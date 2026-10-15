@@ -46,6 +46,13 @@ public class SettingsValidationTests
         "hooks.preToolUse[0].hooks[0].timout")]
     // A typo in an MCP server definition.
     [InlineData("""{ "mcp": { "servers": { "fs": { "comand": "npx" } } } }""", "mcp.servers.fs.comand")]
+    // A language server id that is not built in, an entry without its command, a zero timeout and a case-only id clash.
+    [InlineData("""{ "lsp": { "servers": { "cobol": { "command": "cobol-ls" } } } }""", "lsp.servers.cobol")]
+    [InlineData("""{ "lsp": { "servers": { "go": { "args": ["serve"] } } } }""", "lsp.servers.go.command")]
+    [InlineData("""{ "lsp": { "servers": { "go": { "command": " " } } } }""", "lsp.servers.go.command")]
+    [InlineData("""{ "lsp": { "servers": { "go": { "command": "gopls", "env": {} } } } }""", "lsp.servers.go.env")]
+    [InlineData("""{ "lsp": { "servers": { "go": { "command": "a" }, "Go": { "command": "b" } } } }""", "lsp.servers.Go")]
+    [InlineData("""{ "lsp": { "timeout": 0 } }""", "lsp.timeout")]
     // A combination of profile keys that cannot work: the ChatGPT sign-in needs the Responses protocol.
     [InlineData("""{ "profiles": { "sub": { "protocol": "chat-completions", "provider": { "auth": "chatgpt" } } } }""",
         "profiles.sub.provider.auth")]

@@ -16,7 +16,7 @@ public class NamespaceDependencyTests
 
     // Every component of the spine. Per the spine, Root (Program) and Cli form the composition root and may reference all of them.
     private static readonly string[] AllComponents =
-        [Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Config", "Prompts"];
+        [Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Lsp", "Config", "Prompts"];
 
     /// <summary>
     /// The spine diagram and its rule bullets as data (ARCHITECTURE-SPINE.md is the source of truth). Arrows are
@@ -30,7 +30,7 @@ public class NamespaceDependencyTests
         ["Cli"] = AllComponents,
         ["Agents"] = ["Session", "Jev", "Config"],
         ["Session"] = ["Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Prompts", "Config"],
-        ["Tools"] = ["CodeIntel", "Search", "Hooks", "Mcp", "Config"],
+        ["Tools"] = ["CodeIntel", "Search", "Hooks", "Mcp", "Lsp", "Config"],
         ["Search"] = ["Jev", "CodeIntel", "Config"],
         ["Hooks"] = ["Jev", "Config"],
         ["Skills"] = ["Jev", "Config"],
@@ -38,6 +38,7 @@ public class NamespaceDependencyTests
         ["Jev"] = ["Config"],
         ["CodeIntel"] = ["Config"],
         ["Mcp"] = ["Config"],
+        ["Lsp"] = ["Search", "Config"],
         ["Config"] = [],
         ["Prompts"] = [],
     };

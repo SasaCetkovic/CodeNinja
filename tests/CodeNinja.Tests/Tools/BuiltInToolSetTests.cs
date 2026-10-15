@@ -16,7 +16,7 @@ public sealed class BuiltInToolSetTests
 
     /// <summary>
     /// The metadata the mode gate decides by: each tool's access, the path arguments a write tool's scope check reads, and
-    /// whether the tool owns its timeout (only the shell tools do).
+    /// whether the tool owns its timeout (the shell tools and LSP, which is bounded by lsp.timeout).
     /// </summary>
     [Theory]
     [InlineData("Bash", "exec", null)]
@@ -26,6 +26,7 @@ public sealed class BuiltInToolSetTests
     [InlineData("Glob", "read", null)]
     [InlineData("Search", "read", null)]
     [InlineData("Symbols", "read", null)]
+    [InlineData("LSP", "read", null)]
     [InlineData("Write", "write", "file_path")]
     [InlineData("Edit", "write", "file_path")]
     [InlineData("Delete", "write", "file_path")]
@@ -43,7 +44,7 @@ public sealed class BuiltInToolSetTests
         {
             Assert.Equal([pathArg], Assert.IsAssignableFrom<IEnumerable<string>>(tool.AdditionalProperties[ToolFunction.PathArgsKey]));
         }
-        Assert.Equal(access == "exec", tool.ManagesOwnTimeout);
+        Assert.Equal(access == "exec" || name == "LSP", tool.ManagesOwnTimeout);
     }
 
     [Fact]

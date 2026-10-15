@@ -12,6 +12,7 @@ CodeNinja is a CLI coding agent built for .NET 10.
   (for example `C:\Program Files\Git\bin`) to `PATH`.
 - PowerShell 7.6 or later (`pwsh`), only for sessions whose [shell tool](#shell-tool) is `PowerShell`, the default on
   Windows; CodeNinja does not check for it at startup
+- Optionally, the language servers the [`LSP`](#lsp) tool uses; CodeNinja does not check for them at startup
 
 A session (interactive or one-shot) first checks for `git`, `bash` and `rg` >= 15. A missing or older one stops it with
 exit code 2 and one `Missing prerequisite: …` (or `ripgrep version is older than required 15`) line plus an install
@@ -589,7 +590,7 @@ through the Codex CLI. When Codex's `config.toml` sets `cli_auth_credentials_sto
 ### Modes
 
 A session runs in ask, plan or edit mode, and the mode decides what tools may do. `Read`, `Grep`, `Glob`, `Search`,
-`Symbols`, `Skill` and `Agent` are read tools, `Write`, `Edit` and `Delete` are write tools, and the session's
+`Symbols`, [`LSP`](#lsp), `Skill` and `Agent` are read tools, `Write`, `Edit` and `Delete` are write tools, and the session's
 [shell tool](#shell-tool), `Bash` or `PowerShell`, is an exec tool. MCP tools get their access as
 [docs/mcp.md](docs/mcp.md) describes. `Delete` removes one file by absolute `file_path`: a symbolic link is removed
 itself, not its target, and a directory is refused with `error: <path> is a directory; Delete removes files only`
@@ -606,6 +607,9 @@ Read-only commands are the ones `tools.bash.readOnlyPrefixes` allows for `Bash` 
 edit mode. Modes are a workflow guard, not a sandbox: read tools accept absolute paths outside the project root in
 every mode, edit mode does not confine the shell tool, and the write check compares path text without resolving
 symlinks, so a symlink under the root or under `.agents/plans/` can send a `Write`, `Edit` or `Delete` outside the root.
+`LSP` runs in every mode as a read tool, yet starting a language server can run project code (rust-analyzer build
+scripts and proc macros, csharp-ls MSBuild design-time builds), and a project's settings can set
+`lsp.servers.<id>.command` to any program.
 
 A call the mode does not allow is not run. Its result is `tool call blocked: not available in <mode> mode`, and the
 turn goes on. For a rejected `Bash` command the result continues with
@@ -681,6 +685,24 @@ description ("execute scripts with PowerShell"), the [tool activity](#tool-activ
 in a PowerShell session (the unknown name is reported only in the session log), so list `PowerShell` for those
 sessions.
 
+### LSP
+
+The `LSP` tool navigates code through language servers you install: `goToDefinition`, `goToImplementation`,
+`findReferences`, `hover`, `documentSymbol`, `workspaceSymbol`, `prepareCallHierarchy`, `incomingCalls` and
+`outgoingCalls`, as in Claude Code. It covers C# (`csharp-ls`), Go (`gopls`), Python (`pyright-langserver --stdio`),
+Rust (`rust-analyzer`) and TypeScript/TSX and JavaScript/JSX (`tsc --lsp --stdio`, TypeScript 7 or later). CodeNinja
+never installs a server and does not check for one at startup: a call for a language whose server is not on `PATH`
+returns `error: the Go language server 'gopls' was not found on PATH; install it or set lsp.servers.go in settings`.
+Every call takes an absolute `file_path`, which picks the server; position operations take a 1-based `line` and
+either a 1-based `character` or a `symbol` on that line. Results are `<path>:<line>:<column>: <source line>` lines.
+
+A server starts on the first call that needs it, runs in the project root, and is shared by the session and its
+sub-agents. Before each request the tool tells the server about files changed on disk since the last call and waits
+until the server has finished loading the project, within `lsp.timeout` (default 60 seconds). When the REPL exits or
+a one-shot run ends, every server is shut down. `lsp.servers.<id>` replaces a server's command, for example to use
+`typescript-language-server` with TypeScript 6 or earlier. [docs/lsp.md](docs/lsp.md) has the operations, the output
+format, the install commands, the settings and the errors.
+
 ## Settings
 
 Settings are JSON files. CodeNinja reads them once at startup (each REPL or one-shot run), so edits take effect in the
@@ -699,8 +721,8 @@ precedence:
 When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
 `--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers)) writes it, folder included, with the built-in defaults
 spelled out, so you have a file to open that shows which settings exist and what they default to. It holds every default
-except `profiles`, `defaultProfile`, `mcp.servers`, the hook event lists, `agents.runners`, the `jev.<point>.threshold`
-defaults and `tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep
+except `profiles`, `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`, the
+`jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep
 reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
 values it was written with: after an upgrade that changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
 `warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
@@ -721,8 +743,8 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 - Objects merge key by key, so a higher layer overrides only the keys it sets. A user file that sets
   `tools.maxIterations` and a project file that sets `tools.maxResultChars` together give both.
 - Scalars and lists replace. A higher `tools.bash.readOnlyPrefixes` replaces the lower list rather than extending it.
-- `profiles.<name>` and `mcp.servers.<name>` replace whole definitions by name, matched case-insensitively. No field
-  of the lower definition is kept. A profile whose name differs only in case from a lower layer's takes the highest
+- `profiles.<name>`, `mcp.servers.<name>` and `lsp.servers.<id>` replace whole definitions by name, matched
+  case-insensitively. No field of the lower definition is kept. A profile whose name differs only in case from a lower layer's takes the highest
   layer's spelling, so a project `KIMI K3` over the built-in `Kimi K3` is listed and named in messages as `KIMI K3`.
   An MCP server keeps the lowest layer's spelling instead (see [docs/mcp.md](docs/mcp.md)). One file that defines two
   profile names differing only in case is rejected with a settings error, as it is for two such MCP server names.
@@ -757,8 +779,8 @@ child id in every sub-agent `Agent <id>:` status line, to the description and th
 `started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
 quotes from the session file and to the exception text after that error's `unreadable message:`.
 
-The table lists every settings key except the `jev.*`, `mcp.*` and `profiles.*` keys, which the documents named
-below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
+The table lists every settings key except the `jev.*`, `mcp.*`, `lsp.*` and `profiles.*` keys, which the documents
+named below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
 sets one wins, with four exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
 joined, so no layer can remove a pattern. The `agents.runners` entries merge by name, so a higher layer's entry replaces
 only the lower entry of the same name. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
@@ -771,7 +793,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `providers.maxRepairs` | `2` | Non-negative integer. Times a malformed model response is requested again. A response is malformed when it finishes with `tool_calls` but has no tool call, calls a tool with no name or an unknown tool, passes arguments that do not parse, or has no tool call while its reasoning holds a tool-call marker such as `<tool_call>`. Each repair is another model request, text already shown from a discarded response stays on screen above a retry notice, and each discarded response is logged as a `retry` line in the session diagnostics log. Once the repairs are used up, the last response is kept, and each malformed call in it, or one placeholder call when it has none, gets an `error:` tool result; `0` keeps the first response. |
 | `tools.maxResultChars` | `10000` | Positive integer. Longest tool result before [truncation](#tool-output-truncation). |
 | `tools.maxIterations` | `40` | Tool-call rounds per model turn. Each `Stop` or `SubagentStop` continuation is a turn of its own. |
-| `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, the shell tool included, waits for its turn in the write sequencer. Only the shell tool's own run (bounded by its `timeout` argument) and `Agent` are exempt. |
+| `tools.timeoutSeconds` | `120` | Seconds a tool call may run before it returns `error: timed out after <n>s`. It also bounds how long a write or exec call, the shell tool included, waits for its turn in the write sequencer. Only the shell tool's own run (bounded by its `timeout` argument), `LSP` (bounded by `lsp.timeout`) and `Agent` are exempt. |
 | `tools.shell` | `bash` (`powershell` on Windows) | `bash` or `powershell`: the session's one [shell tool](#shell-tool), `Bash` or `PowerShell`. |
 | `tools.bash.timeout` | `600` | Positive integer. Longest a `Bash` call may run, in seconds. A call's `timeout` argument (milliseconds, `120000` when omitted) is cut to this limit. A call that runs out of time has its process tree killed and returns `error: timed out after <n>s`, followed by any partial output. |
 | `tools.bash.readOnlyPrefixes` | `git log`, `git diff`, `git show`, `git status`, `git blame`, `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `grep`, `rg` | Array of non-blank strings. Commands `Bash` may run in ask and plan [modes](#modes); edit mode runs any command. A command qualifies when its first words, after quotes are removed, equal the words of one prefix (case-sensitive), and it has no `$(` or backtick anywhere, no unquoted `;`, `\|`, `&`, `>`, `<` or line break, and no unterminated quote. `[]` blocks every `Bash` call in ask and plan modes. A higher layer's list replaces the lower one, so repeat the defaults you want to keep. Sub-agents use the same list. The check is a convenience, not a security boundary: it looks at a command's leading words, not at the options and arguments that follow them; for example, under default settings `git diff --output=<file>` writes a file and `rg --pre <program>` runs a command. |
@@ -793,7 +815,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
-[docs/mcp.md](docs/mcp.md), and the `profiles.<name>` fields in [docs/model-profiles.md](docs/model-profiles.md).
+[docs/mcp.md](docs/mcp.md), the `lsp.*` keys in [docs/lsp.md](docs/lsp.md#settings), and the `profiles.<name>` fields
+in [docs/model-profiles.md](docs/model-profiles.md).
 
 ### Changing settings in the REPL
 
@@ -823,10 +846,10 @@ a `note:` line names the file whose value applies.
 `tools.shell`, `tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `tools.powershell.timeout`,
 `tools.powershell.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
-`subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`,
+`subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, hook
-lists, `agents.runners` and `jev.apiKey` are left to the files, MCP servers to
+lists, `agents.runners`, `lsp.servers` and `jev.apiKey` are left to the files, MCP servers to
 [`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
 
 ### Adding and removing MCP servers
@@ -894,7 +917,7 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
 
 - `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
   `Delete`, `Bash` or `PowerShell` (the session's [shell tool](#shell-tool)), `Grep`, `Glob`, `Search`, `Symbols`,
-  `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
+  `LSP`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
   with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
   entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
   regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
@@ -1030,6 +1053,7 @@ main argument, or the tool name alone when there is none.
 | `Read`, `Write`, `Edit`, `Delete`, `Symbols` | `file_path`, relative to the project root with `/` separators; a path outside the root, or one that cannot be resolved, is shown as given. `Symbols` called with `name` shows the name. |
 | `Grep`, `Glob` | `pattern` |
 | `Search` | `query` |
+| `LSP` | `operation` and `file_path` relative to the project root, with `:<line>` when the call has one, for example `LSP findReferences src/greet.go:4`. |
 | `Bash`, `PowerShell` | The first line of `command`, without its leading whitespace. |
 | `Skill` | `name` |
 | `Agent` | `description` |
@@ -1705,5 +1729,8 @@ The `PowerShell` tests that run the real `pwsh` are skipped when `pwsh` is not o
 stand-in script. In that case the script prints
 `run-all: pwsh is not on PATH: the PowerShell tests that run the real pwsh are skipped` to stderr, which is not a
 failure: `pwsh` is not a prerequisite.
+
+The `LSP` tests that run the real language servers (`LspLiveTests`) are skipped for each server that is not on `PATH`
+(and for `tsc` older than TypeScript 7); the others run against a fake server written in `python3`.
 
 See [tests/e2e/README.md](tests/e2e/README.md) for the e2e container, the scenario harness and the offline self-test.

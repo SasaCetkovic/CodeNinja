@@ -1,5 +1,6 @@
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
+using CodeNinja.Lsp;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
@@ -15,7 +16,12 @@ public static class BuiltInTools
     ///     The index Search and Symbols share; null creates one (the composition root may pass its own
     ///     to share it with further Search instances).
     /// </param>
-    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null, ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null)
+    /// <param name="lspManager">
+    ///     The session's language servers, which the <c>LSP</c> tool starts and the caller disposes; null creates one that
+    ///     starts no server until the first <c>LSP</c> call (the composition root passes the one it disposes).
+    /// </param>
+    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null, ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null,
+        LspManager? lspManager = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
@@ -36,6 +42,7 @@ public static class BuiltInTools
             new GlobTool(projectRoot, respectIgnore, sensitiveFiles).Create(),
             CreateSearch(projectRoot, settings, searchRanker, symbolIndex, sensitiveFiles),
             new SymbolsTool(projectRoot, symbolIndex).Create(),
+            new LspTool(lspManager ?? new LspManager(projectRoot, settings.Lsp)).Create(),
             WriteTool.Create(),
             EditingTool(editFormat),
             DeleteTool.Create()

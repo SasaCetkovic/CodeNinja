@@ -1,0 +1,220 @@
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using CodeNinja.Lsp;
+
+namespace CodeNinja.Tests.Lsp;
+
+/// <summary>The JSON-RPC transport over in-process pipes, with the test playing the peer.</summary>
+public sealed class JsonRpcConnectionTests : IAsyncDisposable
+{
+    private readonly AnonymousPipeServerStream _toConnection = new(PipeDirection.Out);
+    private readonly AnonymousPipeServerStream _fromConnection = new(PipeDirection.In);
+    private readonly AnonymousPipeClientStream _connectionInput;
+    private readonly AnonymousPipeClientStream _connectionOutput;
+    private readonly List<(string Method, JsonElement Params)> _notifications = [];
+    private readonly JsonRpcConnection _connection;
+
+    public JsonRpcConnectionTests()
+    {
+        _connectionInput = new AnonymousPipeClientStream(PipeDirection.In, _toConnection.ClientSafePipeHandle);
+        _connectionOutput = new AnonymousPipeClientStream(PipeDirection.Out, _fromConnection.ClientSafePipeHandle);
+        _connection = new JsonRpcConnection(_connectionInput, _connectionOutput,
+            (method, _) => method == "known" ? new JsonRpcReply(new JsonObject { ["ok"] = true }) : JsonRpcReply.Error(-32601, "nope"),
+            (method, parameters) => { lock (_notifications) _notifications.Add((method, parameters)); });
+        _connection.Start();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _toConnection.Dispose();
+        await _connection.DisposeAsync();
+        _connectionInput.Dispose();
+        _connectionOutput.Dispose();
+        _fromConnection.Dispose();
+    }
+
+    private async Task SendAsync(string json)
+    {
+        await SendRawAsync(Frame(json));
+    }
+
+    private static byte[] Frame(string json)
+    {
+        byte[] body = Encoding.UTF8.GetBytes(json);
+        return [.. Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n"), .. body];
+    }
+
+    private async Task SendRawAsync(byte[] bytes)
+    {
+        await _toConnection.WriteAsync(bytes);
+        await _toConnection.FlushAsync();
+    }
+
+    private string[] NotificationMethods()
+    {
+        lock (_notifications) return _notifications.Select(n => n.Method).ToArray();
+    }
+
+    private async Task<JsonElement> ReceiveAsync()
+    {
+        var header = new List<byte>();
+        while (!header.AsEnumerable().Reverse().Take(4).SequenceEqual("\n\r\n\r"u8.ToArray()))
+        {
+            int b = _fromConnection.ReadByte();
+            Assert.NotEqual(-1, b);
+            header.Add((byte)b);
+        }
+        string text = Encoding.ASCII.GetString(header.ToArray());
+        int length = int.Parse(text.Split(':')[1].Trim());
+        byte[] body = new byte[length];
+        await _fromConnection.ReadExactlyAsync(body);
+        return JsonDocument.Parse(body).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task ConcurrentRequests_AreMatchedToTheirAnswersById()
+    {
+        var first = _connection.RequestAsync("a", new JsonObject { ["n"] = 1 }, CancellationToken.None);
+        var firstSent = await ReceiveAsync();
+        var second = _connection.RequestAsync("b", null, CancellationToken.None);
+        var secondSent = await ReceiveAsync();
+
+        Assert.Equal("a", firstSent.GetProperty("method").GetString());
+        Assert.Equal(1, firstSent.GetProperty("params").GetProperty("n").GetInt32());
+        Assert.False(secondSent.TryGetProperty("params", out _));
+
+        // Answered out of order, with a notification in between.
+        await SendAsync($$"""{"jsonrpc":"2.0","id":{{secondSent.GetProperty("id").GetInt64()}},"result":"second"}""");
+        await SendAsync("""{"jsonrpc":"2.0","method":"$/progress","params":{"token":1}}""");
+        await SendAsync($$$"""{"jsonrpc":"2.0","id":{{{firstSent.GetProperty("id").GetInt64()}}},"result":{"x":1}}""");
+
+        Assert.Equal(1, (await first).GetProperty("x").GetInt32());
+        Assert.Equal("second", (await second).GetString());
+        lock (_notifications) Assert.Equal("$/progress", Assert.Single(_notifications).Method);
+    }
+
+    [Fact]
+    public async Task AnErrorAnswer_ThrowsItsCodeAndMessage()
+    {
+        var request = _connection.RequestAsync("a", null, CancellationToken.None);
+        long id = (await ReceiveAsync()).GetProperty("id").GetInt64();
+        await SendAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":-32801,"message":"content modified"}}""");
+
+        var error = await Assert.ThrowsAsync<JsonRpcException>(() => request);
+        Assert.Equal(JsonRpcException.ContentModified, error.Code);
+        Assert.Equal("content modified", error.Message);
+    }
+
+    [Fact]
+    public async Task PeerRequests_AreAnsweredWithTheirOwnId()
+    {
+        await SendAsync("""{"jsonrpc":"2.0","id":"s1","method":"known","params":{}}""");
+        var known = await ReceiveAsync();
+        await SendAsync("""{"jsonrpc":"2.0","id":7,"method":"unknown"}""");
+        var unknown = await ReceiveAsync();
+
+        Assert.Equal("s1", known.GetProperty("id").GetString());
+        Assert.True(known.GetProperty("result").GetProperty("ok").GetBoolean());
+        Assert.Equal(7, unknown.GetProperty("id").GetInt32());
+        Assert.Equal(-32601, unknown.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public async Task Canceling_SendsCancelRequestForTheId()
+    {
+        using var cancel = new CancellationTokenSource();
+        var request = _connection.RequestAsync("slow", null, cancel.Token);
+        long id = (await ReceiveAsync()).GetProperty("id").GetInt64();
+
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        var notice = await ReceiveAsync();
+        Assert.Equal("$/cancelRequest", notice.GetProperty("method").GetString());
+        Assert.Equal(id, notice.GetProperty("params").GetProperty("id").GetInt64());
+        Assert.False(notice.TryGetProperty("id", out _));
+    }
+
+    [Fact]
+    public async Task TheStreamEnding_FailsPendingAndLaterRequests()
+    {
+        var request = _connection.RequestAsync("a", null, CancellationToken.None);
+        await ReceiveAsync();
+
+        _toConnection.Dispose();
+
+        await Assert.ThrowsAsync<JsonRpcClosedException>(() => request);
+        await _connection.Completion;
+        Assert.True(_connection.IsClosed);
+        await Assert.ThrowsAsync<JsonRpcClosedException>(() => _connection.RequestAsync("b", null, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ABodyThatIsNotJson_IsSkipped()
+    {
+        await SendAsync("not json");
+        await SendAsync("""{"jsonrpc":"2.0","method":"after"}""");
+
+        await LspTestWait.ForAsync(() => { lock (_notifications) return _notifications.Count == 1; });
+        Assert.False(_connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task ABodyLargerThanTheReadBuffer_ArrivesWhole()
+    {
+        string text = new('x', 100_000);
+        await SendAsync($$$"""{"jsonrpc":"2.0","method":"big","params":{"text":"{{{text}}}"}}""");
+
+        await LspTestWait.ForAsync(() => NotificationMethods().Length == 1);
+        lock (_notifications) Assert.Equal(text, _notifications[0].Params.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task SeveralFramesInOneRead_AreEachDispatched()
+    {
+        await SendRawAsync([.. Frame("""{"jsonrpc":"2.0","method":"one"}"""), .. Frame("""{"jsonrpc":"2.0","method":"two"}"""), .. Frame("""{"jsonrpc":"2.0","method":"three"}""")]);
+
+        await LspTestWait.ForAsync(() => NotificationMethods().Length == 3);
+        Assert.Equal(["one", "two", "three"], NotificationMethods());
+    }
+
+    [Fact]
+    public async Task AFrameSplitMidHeaderAndMidBody_IsReassembled()
+    {
+        byte[] frame = Frame("""{"jsonrpc":"2.0","method":"split","params":{"n":1}}""");
+        int header = Encoding.ASCII.GetString(frame).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        foreach (var (start, end) in new[] { (0, 7), (7, header + 2), (header + 2, header + 10), (header + 10, frame.Length) })
+        {
+            await SendRawAsync(frame[start..end]);
+            await Task.Delay(30);
+        }
+
+        await LspTestWait.ForAsync(() => NotificationMethods().Length == 1);
+        Assert.Equal("split", NotificationMethods()[0]);
+    }
+
+    [Fact]
+    public async Task AHeaderBlockWithoutContentLength_IsSkipped_AndTheNextFrameStillArrives()
+    {
+        await SendRawAsync([.. Encoding.ASCII.GetBytes("Content-Type: application/vscode-jsonrpc\r\n\r\n"), .. Frame("""{"jsonrpc":"2.0","method":"after"}""")]);
+
+        await LspTestWait.ForAsync(() => NotificationMethods().Length == 1);
+        Assert.Equal("after", NotificationMethods()[0]);
+        Assert.False(_connection.IsClosed);
+    }
+
+    [Fact]
+    public async Task TheStreamEndingMidBody_FailsPendingRequests()
+    {
+        var request = _connection.RequestAsync("a", null, CancellationToken.None);
+        await ReceiveAsync();
+
+        await SendRawAsync(Encoding.ASCII.GetBytes("Content-Length: 100\r\n\r\n{\"jsonrpc\":\"2.0\""));
+        _toConnection.Dispose();
+
+        await Assert.ThrowsAsync<JsonRpcClosedException>(() => request);
+        Assert.True(_connection.IsClosed);
+    }
+}

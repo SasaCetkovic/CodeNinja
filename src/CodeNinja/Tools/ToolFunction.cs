@@ -119,7 +119,7 @@ public static class ToolArgs
     private const string _NotAbsoluteFilePath = "error: file_path must be an absolute path";
 
     /// <summary>
-    ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>) share: the
+    ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>, <c>LSP</c>) share: the
     ///     <c>file_path</c> argument (empty when missing) and, when it is not absolute, <paramref name="error" />, the result
     ///     the tool returns for it.
     /// </summary>

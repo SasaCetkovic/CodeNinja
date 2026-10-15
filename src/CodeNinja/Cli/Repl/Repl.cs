@@ -6,6 +6,7 @@ using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
+using CodeNinja.Lsp;
 using CodeNinja.Mcp;
 using CodeNinja.Prompts;
 using CodeNinja.Providers;
@@ -29,7 +30,7 @@ namespace CodeNinja.Cli;
 ///     <see cref="CreateAsync" /> was given: the background startup load and the line editor's file listing run under it.
 ///     Ending the session (Ctrl+D or end of input, <c>/exit</c>, Ctrl+C on an empty line) unwinds the caller's
 ///     <c>await using</c>: <see cref="DisposeAsync" /> cancels that token, waits for the background load, and then releases
-///     the provider client, the session file lock, owned MCP connections and the diagnostics log.
+///     the provider client, the session file lock, owned MCP connections, the language servers and the diagnostics log.
 /// </remarks>
 public partial class Repl : IAsyncDisposable
 {
@@ -60,6 +61,9 @@ public partial class Repl : IAsyncDisposable
     // Null unless the REPL was created with a background load.
     private readonly Lock _loadLock = new();
     private readonly Task? _loadTask;
+
+    // The session's language servers (AD-18), shared by the LSP tool of the session and its children; started lazily.
+    private readonly LspManager _lspManager;
     private readonly int _maxRepairs;
     private readonly McpConnections _mcpConnections;
     private readonly McpDiagnosticRouter _mcpDiagnostics;
@@ -196,6 +200,7 @@ public partial class Repl : IAsyncDisposable
         _ownsMcpConnections = startup.OwnsMcpConnections;
         _mcpConnections = mcpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _lspManager = new LspManager(_projectRoot, _settings.Lsp);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
         var placeholders = deferRepoMap || backgroundLoad;
@@ -214,7 +219,7 @@ public partial class Repl : IAsyncDisposable
             _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyDiagnostics);
             var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
             Tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat,
-                    searchRanker, _symbolIndex)
+                    searchRanker, _symbolIndex, _lspManager)
                 .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
 
             _invalidToolCall = InvalidToolCallTool.Create(Tools.Select(t => t.Name));
@@ -285,7 +290,8 @@ public partial class Repl : IAsyncDisposable
         }
         catch
         {
-            // CreateAsync releases the MCP connections it made.
+            // CreateAsync releases the MCP connections it made. The LSP manager starts no server before the first LSP
+            // call, so it holds nothing to release yet.
             try
             {
                 _provider?.Dispose();
@@ -359,8 +365,8 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
     ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved),
-    ///     then disposes the provider client, the session store (releasing the file lock), owned MCP connections and the
-    ///     diagnostics log.
+    ///     then disposes the provider client, the session store (releasing the file lock), owned MCP connections, the
+    ///     language servers and the diagnostics log.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -392,6 +398,7 @@ public partial class Repl : IAsyncDisposable
             finally
             {
                 if (_ownsMcpConnections) await _mcpConnections.DisposeAsync();
+                await _lspManager.DisposeAsync();
                 _diagnostics?.Dispose();
             }
         }

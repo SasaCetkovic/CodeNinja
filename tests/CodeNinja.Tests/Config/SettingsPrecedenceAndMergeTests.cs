@@ -166,6 +166,7 @@ public class SettingsPrecedenceAndMergeTests
         // Named maps merge entry by entry, agents.runners by exact name, the higher entry winning.
         { """{"agents":{"runners":{"*":"claude","reviewer":"codeninja","explore":"agy"}}}""", """{"agents":{"runners":{"reviewer":"agy","Explore":"claude"}}}""", "agents.runners", """{"*":"claude","reviewer":"agy","explore":"agy","Explore":"claude"}""" },
         { """{"mcp":{"servers":{"a":{"command":"user"},"b":{"command":"b"}}}}""", """{"mcp":{"servers":{"A":{"url":"http://project"}}}}""", "mcp.servers", """{"a":{"url":"http://project"},"b":{"command":"b"}}""" },
+        { """{"lsp":{"timeout":30,"servers":{"go":{"command":"user","args":["-v"]},"rust":{"command":"ra"}}}}""", """{"lsp":{"servers":{"GO":{"command":"project"}}}}""", "lsp", """{"servers":{"go":{"command":"project"},"rust":{"command":"ra"}},"timeout":30}""" },
     };
 
     [Theory]

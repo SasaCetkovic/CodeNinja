@@ -69,6 +69,22 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void LspTimeout_IsOffered_DefaultsTo60_AndASetValueLoads()
+    {
+        var row = Row("lsp.timeout");
+        Assert.Equal("60", row.Key.Default);
+        Assert.Equal("60", row.Value);
+        Assert.Equal(SettingsLayer.Default, row.Source);
+        Assert.False(row.Key.Live);
+
+        Editor.Set(SettingsLayer.User, "lsp.timeout", "30");
+
+        Assert.Equal(30, SettingsLoader.LoadAndValidateSettingsFile(UserPath).Lsp!.Timeout);
+        Assert.Equal(30, SettingsLoader.Load(Project, null, Xdg, Home, TextWriter.Null).Lsp!.Timeout);
+        Assert.Equal(("30", SettingsLayer.User), (Row("lsp.timeout").Value, Row("lsp.timeout").Source));
+    }
+
+    [Fact]
     public void Set_AnInvalidValue_LeavesTheFileUnchangedAndQuotesTheLoader()
     {
         const string original = "{ \"context\": { \"warnPercent\": 50 } }";

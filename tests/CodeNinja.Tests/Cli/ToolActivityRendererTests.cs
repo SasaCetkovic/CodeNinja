@@ -94,6 +94,16 @@ public sealed class ToolActivityRendererTests : IDisposable
             Assert.Equal(expected, Line(tool, new Dictionary<string, object?> { ["other"] = "x", [key] = value }));
         }
 
+        // LSP shows its operation and the relative path, with the line when the operation has one.
+        Assert.Equal("LSP findReferences src/greet.go:4", Line("LSP", new Dictionary<string, object?>
+        {
+            ["operation"] = "findReferences", ["file_path"] = Path.Combine(Project, "src", "greet.go"), ["line"] = 4, ["symbol"] = "Greet"
+        }));
+        Assert.Equal("LSP documentSymbol src/greet.go", Line("LSP", new Dictionary<string, object?>
+        {
+            ["file_path"] = Path.Combine(Project, "src", "greet.go"), ["operation"] = "documentSymbol"
+        }));
+
         // MCP and other tools show their first argument, a JSON value as compact JSON, or just their name.
         Assert.Equal("mcp__fs__read x", Line("mcp__fs__read", new Dictionary<string, object?> { ["path"] = "x", ["n"] = 2 }));
         var query = JsonSerializer.Deserialize<Dictionary<string, object?>>("""{ "filter": { "a": [1, 2] }, "path": "x" }""")!;

@@ -663,6 +663,48 @@ public static class SettingsLoader
             }
         }));
 
+    private static readonly FrozenDictionary<string, Rule> _lspServerRules = Rules(
+        ("command", (f, k, v) =>
+        {
+            if (v.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(f, k, v)))
+                throw new SettingsValidationException(f, k, $"Expected a non-empty string for key '{k}'");
+        }),
+        ("args", _stringArray));
+
+    private static readonly Rule _lspServer = Object(_lspServerRules);
+
+    /// <summary>
+    ///     <c>lsp.servers</c>: an object keyed by one of <see cref="LspSettings.ServerIds" />, matched ignoring case, each
+    ///     entry a complete server definition with a <c>command</c>.
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _lspRules = Rules(
+        ("timeout", PositiveInt(" (seconds)")),
+        ("servers", (f, k, v) =>
+        {
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+
+            // Case-only id clashes within one servers object are rejected, as for mcp.servers.
+            var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var server in Properties(f, k, v))
+            {
+                var name = DisplayText.Safe(server.Name);
+                var serverKey = $"{k}.{name}";
+
+                if (!LspSettings.ServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase))
+                    throw new SettingsValidationException(f, serverKey,
+                        $"Unknown language server '{name}'; expected {QuotedChoices(LspSettings.ServerIds)}");
+
+                if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
+                    throw new SettingsValidationException(f, serverKey,
+                        $"Server id '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
+
+                _lspServer(f, serverKey, server.Value);
+
+                if (!server.Value.EnumerateObject().Any(p => string.Equals(p.Name, "command", StringComparison.OrdinalIgnoreCase)))
+                    throw new SettingsValidationException(f, $"{serverKey}.command", $"Missing required key '{serverKey}.command'");
+            }
+        }));
+
     private static readonly FrozenDictionary<string, Rule> _hookCommandRules = Rules(
         ("type", _stringValue),
         ("command", _stringValue),
@@ -769,7 +811,8 @@ public static class SettingsLoader
         ("claude", Section("claude", _claudeRules)),
         ("context", Section("context", _contextRules)),
         ("handoff", Section("handoff", _handoffRules)),
-        ("agents", Section("agents", _agentsRules)));
+        ("agents", Section("agents", _agentsRules)),
+        ("lsp", Section("lsp", _lspRules)));
 
     /// <summary>
     ///     Checks every key of the object <paramref name="element" /> against <paramref name="rules" />, in document order;
@@ -1105,7 +1148,10 @@ public static class SettingsLoader
                 foreach (var (name, runner) in h.Runners) runners[name] = runner;
 
                 return new AgentsSettings(runners);
-            })
+            }),
+
+            // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
+            MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout))
         );
     }
 

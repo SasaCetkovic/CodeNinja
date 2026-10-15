@@ -26,6 +26,10 @@ reject matches. Their text transformations are not applied.
 `LanguageRegistry` routes extensions with case-insensitive data lookup. Adding a
 language means supplying another `LanguageDefinition` and embedded tags query;
 `CodeParser` stays unchanged. The seventh-language C fixture demonstrates this.
+A language added to `LanguageRegistry.Default` also needs an `LspServers` entry
+that serves its extensions (see [lsp.md](lsp.md)), since
+`LspServersTests.EveryTreeSitterExtension_MapsToAServer` requires one for every
+extension the default registry routes.
 Native resources are scoped to one call and disposed before managed results are
 returned. Identical captures are deduplicated; different capture kinds remain.
 `@name` is paired with `@definition.*` / `@reference.*` within each match;

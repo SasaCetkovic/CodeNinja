@@ -514,7 +514,7 @@ profile.
   - Any other model (`default`): The OpenAI editing rule, tool calls only in the tool-call field, and no language switching.
 - Response style: Every variant has one `Response style` rule, to be terse and not restate the request, the context or tool results. It was added to all seven at once, from how models answered in use, not from a measured run.
 - Path handling rule: The variants previously instructed the model to determine the project root via `Glob`/`Grep` or `pwd` before its first path-taking call. Kimi K3's Read failures went from 2 to 0 and DeepSeek's from 3 to 1, while GLM and Qwen still guessed (3 and 2 failures).
-  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete` and `Symbols` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (14 lines each at the time). Tools still require absolute paths. The run results above predate this change.
+  - Superseded by DW-112: The stable prompt prefix now provides the project root directly: ``The project root is `<root>`. `Read`, `Edit`, `Write`, `Delete`, `Symbols` and `LSP` take an absolute `file_path`; for a project file, that is a path under this root. Never pass a relative path.`` The variant line was removed from all four variants (14 lines each at the time). Tools still require absolute paths. The run results above predate this change.
 - Extras: The Fireworks profiles omit `preserve_thinking` (which caused HTTP 400) and retain every other vendor extra. No other quirk flags were needed.
 
 ## Edit format

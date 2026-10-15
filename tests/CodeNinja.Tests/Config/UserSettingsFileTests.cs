@@ -83,7 +83,7 @@ public class UserSettingsFileTests : IDisposable
 
     // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, tools.powershell.*, providers.maxRepairs,
     // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
-    // jev.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
+    // lsp.timeout, jev.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
     // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
     // else differs.
     [Fact]
@@ -113,6 +113,7 @@ public class UserSettingsFileTests : IDisposable
             },
             Jev = bare.Jev! with { Enabled = false },
             Mcp = new McpSettings(ConnectTimeout: McpSettings.DefaultConnectTimeout),
+            Lsp = new LspSettings(Timeout: LspSettings.DefaultTimeout),
             Context = new ContextSettings(
                 WarnPercent: ContextSettings.DefaultWarnPercent,
                 HandoffPercent: ContextSettings.DefaultHandoffPercent,
