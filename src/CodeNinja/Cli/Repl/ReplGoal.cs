@@ -152,6 +152,8 @@ public partial class Repl
     private string? TakeGoalDirective()
     {
         var directive = _goalDirective;
+        _goalDirective = null;
+
         return directive;
     }
 
