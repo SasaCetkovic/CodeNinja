@@ -1,7 +1,7 @@
 namespace CodeNinja.Config;
 
 /// <summary>
-///     The two places a ChatGPT sign-in can live (FR32, NFR23): CodeNinja's own credentials file under the XDG state folder,
+///     The two places a ChatGPT sign-in can live: CodeNinja's own credentials file under the XDG state folder,
 ///     and the Codex CLI's folder, whose <c>auth.json</c> CodeNinja only ever reads.
 /// </summary>
 public static class AuthPaths

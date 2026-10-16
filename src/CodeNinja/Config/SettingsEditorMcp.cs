@@ -43,11 +43,7 @@ public sealed partial class SettingsEditor
         var entries = new List<McpServerEntry>();
         foreach (var (name, definition) in mcp?.Servers ?? Enumerable.Empty<KeyValuePair<string, McpServerSettings>>())
         {
-            var source = native.Contains(name) ? _ProjectMcpSource
-                : layers.LastOrDefault(layer => Defines(layer.Settings.Mcp, name)) is { } layer ? LayerLabel(layer.Kind)
-                : "default";
-
-            entries.Add(new McpServerEntry(name, definition, source));
+            entries.Add(new McpServerEntry(name, definition, McpSource(name, native, layers)));
         }
 
         return entries
@@ -85,7 +81,7 @@ public sealed partial class SettingsEditor
 
         Write("add", subject, path, text, null);
 
-        return McpChange(target, name, path, false);
+        return McpChange(target, name, path, removed: false);
     }
 
     /// <summary>
@@ -117,7 +113,7 @@ public sealed partial class SettingsEditor
 
         Write("remove", subject, path, text, null);
 
-        return McpChange(target, name, path, true);
+        return McpChange(target, name, path, removed: true);
     }
 
     /// <summary>The object named <paramref name="name" /> (ignoring case, the last of repeated names), created when missing.</summary>
@@ -265,6 +261,20 @@ public sealed partial class SettingsEditor
         {
             throw new SettingsEditException($"cannot read '{DisplayText.Safe(ProjectMcpPath)}': {DisplayText.Safe(ex.Message)}");
         }
+    }
+
+    /// <summary>
+    ///     Where the definition of <paramref name="name" /> in effect comes from: <c>.mcp.json</c> when it defines the name,
+    ///     else the highest layer that does, else the defaults.
+    /// </summary>
+    private static string McpSource(string name, IReadOnlySet<string> native, IEnumerable<Layer> layers)
+    {
+        if (native.Contains(name))
+        {
+            return _ProjectMcpSource;
+        }
+
+        return layers.LastOrDefault(layer => Defines(layer.Settings.Mcp, name)) is { } layer ? LayerLabel(layer.Kind) : "default";
     }
 
     private static bool Defines(McpSettings? mcp, string name)

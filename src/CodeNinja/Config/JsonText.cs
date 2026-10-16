@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace CodeNinja.Config;
 
-/// <summary>Serializer options shared across components (B10).</summary>
+/// <summary>Serializer options shared across components.</summary>
 public static class JsonText
 {
     /// <summary>

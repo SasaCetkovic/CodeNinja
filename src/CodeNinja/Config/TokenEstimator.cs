@@ -3,11 +3,11 @@ using System.Text;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     CodeNinja's model-independent token estimate (FR25, AD-12): one token per four UTF-8 bytes, rounded up. It is not a
+///     CodeNinja's model-independent token estimate: one token per four UTF-8 bytes, rounded up. It is not a
 ///     provider tokenizer, so every count it gives is an estimate, and provider-reported usage wins wherever it exists.
 ///     Counting UTF-8 bytes rather than chars keeps multibyte text (CJK is three bytes a char) from being under-counted, and
 ///     rounding up keeps short non-empty text above zero. It is the shared token estimate: the repository map budget
-///     (<c>codeIntel.repoMapTokens</c>) and <c>/context</c> (Story 11.3) use it. Jev's hard request limit
+///     (<c>codeIntel.repoMapTokens</c>) and <c>/context</c> use it. Jev's hard request limit
 ///     (<c>JevLimits.MaxStateAndQuestionBytes</c>) counts bytes instead, as a deliberately stricter bound.
 /// </summary>
 public static class TokenEstimator

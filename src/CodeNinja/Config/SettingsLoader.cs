@@ -15,7 +15,7 @@ public sealed record SettingsFile(Settings Settings, string Text, JsonElement Ra
 internal sealed record ProjectMcpSettings(McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped);
 
 /// <summary>
-///     Loads and merges layered settings files with XDG path resolution, strict validation, and AD-13 merge rules.
+///     Loads and merges layered settings files with XDG path resolution, strict validation, and the merge rules of <see cref="MergeSettings" />.
 /// </summary>
 public static class SettingsLoader
 {
@@ -56,26 +56,23 @@ public static class SettingsLoader
 
         // 2. Discover CodeNinja layers
         var userConfigPath = ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
-        var userSettings = File.Exists(userConfigPath)
-            ? LoadAndValidateSettingsFile(userConfigPath)
-            : null;
-
+        var userSettings = LoadIfExists(userConfigPath);
         var projectConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.json");
-        var projectSettings = File.Exists(projectConfigPath)
-            ? LoadAndValidateSettingsFile(projectConfigPath)
-            : null;
-
+        var projectSettings = LoadIfExists(projectConfigPath);
         var localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
-        var localSettings = File.Exists(localConfigPath)
-            ? LoadAndValidateSettingsFile(localConfigPath)
-            : null;
+        var localSettings = LoadIfExists(localConfigPath);
 
-        // Project layers may only lower Jev's enablement, never raise it or supply its key (AD-13, Story 9.1).
+        // Project layers may only lower Jev's enablement, never raise it or supply its key.
         var jevHintShown = false;
         if (projectSettings != null)
         {
-            projectSettings = WithProjectJevBraked(projectSettings, projectConfigPath, userConfigPath,
-                ref jevHintShown, stderr, diagnostics);
+            projectSettings = WithProjectJevBraked(
+                projectSettings,
+                projectConfigPath,
+                userConfigPath,
+                ref jevHintShown,
+                stderr,
+                diagnostics);
         }
 
         if (localSettings != null)
@@ -89,99 +86,92 @@ public static class SettingsLoader
                 diagnostics);
         }
 
-        // Determine effective claude.hooks toggle across CodeNinja tiers & CLI
-        var claudeHooksEnabled = settings.Claude?.Hooks ?? true;
-        if (userSettings?.Claude?.Hooks != null)
-        {
-            claudeHooksEnabled = userSettings.Claude.Hooks.Value;
-        }
-
-        if (projectSettings?.Claude?.Hooks != null)
-        {
-            claudeHooksEnabled = projectSettings.Claude.Hooks.Value;
-        }
-
-        if (localSettings?.Claude?.Hooks != null)
-        {
-            claudeHooksEnabled = localSettings.Claude.Hooks.Value;
-        }
-
-        if (cliOverrides?.Claude?.Hooks != null)
-        {
-            claudeHooksEnabled = cliOverrides.Claude.Hooks.Value;
-        }
+        // Determine effective claude.hooks toggle across CodeNinja tiers & CLI: the highest tier that sets it wins.
+        var claudeHooksEnabled = cliOverrides?.Claude?.Hooks ??
+                                 localSettings?.Claude?.Hooks ??
+                                 projectSettings?.Claude?.Hooks ??
+                                 userSettings?.Claude?.Hooks ??
+                                 settings.Claude?.Hooks ??
+                                 true;
 
         // Claude hook paths across tiers
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var userClaudePath = Path.Combine(home, ".claude", "settings.json");
-        var projectClaudePath = Path.Combine(projectRoot, ".claude", "settings.json");
-        var localClaudePath = Path.Combine(projectRoot, ".claude", "settings.local.json");
 
         // Merge in ascending precedence order (lowest to highest):
         // Each higher layer's hooks are prepended to the merged list.
-        var current = settings;
+        var layers = new LayerMerge(settings, claudeHooksEnabled, stderr, diagnostics);
 
         // Tier 6: User Claude (~/.claude/settings.json)
-        if (claudeHooksEnabled && File.Exists(userClaudePath))
-        {
-            var userClaudeHooks = LoadClaudeHooks(userClaudePath, stderr, diagnostics);
-            if (userClaudeHooks != null)
-            {
-                current = MergeHooks(current, userClaudeHooks);
-            }
-        }
+        layers.AddClaudeHooks(Path.Combine(home, ".claude", "settings.json"));
 
         // Tier 5: User XDG ($XDG_CONFIG_HOME/codeninja/settings.json)
-        if (userSettings != null)
-        {
-            current = MergeSettings(current, userSettings);
-        }
+        layers.Add(userSettings);
 
         // Tier 4: Project Claude (.claude/settings.json)
-        if (claudeHooksEnabled && File.Exists(projectClaudePath))
-        {
-            var projectClaudeHooks = LoadClaudeHooks(projectClaudePath, stderr, diagnostics);
-            if (projectClaudeHooks != null)
-            {
-                current = MergeHooks(current, projectClaudeHooks);
-            }
-        }
+        layers.AddClaudeHooks(Path.Combine(projectRoot, ".claude", "settings.json"));
 
         // Tier 3: Project (.codeninja/settings.json)
-        if (projectSettings != null)
-        {
-            current = MergeSettings(current, projectSettings);
-        }
+        layers.Add(projectSettings);
 
         // Tier 2: Project local Claude (.claude/settings.local.json)
-        if (claudeHooksEnabled && File.Exists(localClaudePath))
-        {
-            var localClaudeHooks = LoadClaudeHooks(localClaudePath, stderr, diagnostics);
-            if (localClaudeHooks != null)
-            {
-                current = MergeHooks(current, localClaudeHooks);
-            }
-        }
+        layers.AddClaudeHooks(Path.Combine(projectRoot, ".claude", "settings.local.json"));
 
         // Tier 1: Project local (.codeninja/settings.local.json)
-        if (localSettings != null)
-        {
-            current = MergeSettings(current, localSettings);
-        }
+        layers.Add(localSettings);
 
         // Tier 0: CLI flags on top
-        if (cliOverrides != null)
-        {
-            current = MergeSettings(current, cliOverrides);
-        }
+        layers.Add(cliOverrides);
 
-        var (mcp, _, _) = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, diagnostics);
+        var current = layers.Merged;
+        var mcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, diagnostics).Mcp;
         if (!ReferenceEquals(mcp, current.Mcp))
         {
             current = current with { Mcp = mcp };
         }
 
         return current;
+    }
+
+    /// <summary>The validated settings file at <paramref name="path" />, or null when there is no file.</summary>
+    private static Settings? LoadIfExists(string path)
+    {
+        return File.Exists(path) ? LoadAndValidateSettingsFile(path) : null;
+    }
+
+    /// <summary>
+    ///     The merge of <see cref="Load" />: settings layers and the hooks of Claude settings files, added in ascending
+    ///     precedence order over the built-in defaults.
+    /// </summary>
+    private sealed class LayerMerge(Settings defaults, bool claudeHooksEnabled, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    {
+        /// <summary>The defaults and every layer added so far, merged.</summary>
+        public Settings Merged { get; private set; } = defaults;
+
+        /// <summary>Merges a CodeNinja settings layer over the merged settings, when there is one.</summary>
+        public void Add(Settings? layer)
+        {
+            if (layer != null)
+            {
+                Merged = MergeSettings(Merged, layer);
+            }
+        }
+
+        /// <summary>
+        ///     Merges the hooks of the Claude settings file at <paramref name="path" />, when <c>claude.hooks</c> is on and the
+        ///     file exists. A file that cannot be read is reported and adds nothing.
+        /// </summary>
+        public void AddClaudeHooks(string path)
+        {
+            if (!claudeHooksEnabled || !File.Exists(path))
+            {
+                return;
+            }
+
+            if (LoadClaudeHooks(path, stderr, diagnostics) is { } hooks)
+            {
+                Merged = MergeHooks(Merged, hooks);
+            }
+        }
     }
 
     /// <summary>
@@ -197,11 +187,7 @@ public static class SettingsLoader
     ///     name in common, and are empty without the file.
     /// </returns>
     /// <exception cref="SettingsValidationException">The file is invalid.</exception>
-    internal static ProjectMcpSettings ApplyProjectMcpFile(
-        McpSettings? mcp,
-        string projectRoot,
-        TextWriter? stderr,
-        IHookDiagnostics? diagnostics)
+    internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr, IHookDiagnostics? diagnostics)
     {
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         if (!File.Exists(mcpPath))
@@ -329,7 +315,6 @@ public static class SettingsLoader
     /// </summary>
     private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, IHookDiagnostics? diagnostics)
     {
-        var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         JsonDocument document;
         try
         {
@@ -343,7 +328,7 @@ public static class SettingsLoader
         using (document)
         {
             CheckValueKind(filePath, "root", document.RootElement, JsonValueKind.Object);
-            Dictionary<string, McpServerSettings>? servers = null;
+            var file = new NativeMcpFile(new McpSettings(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
             foreach (var property in Properties(filePath, "root", document.RootElement))
             {
                 if (property.Name != "mcpServers")
@@ -354,63 +339,85 @@ public static class SettingsLoader
                 }
 
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
-                servers = new Dictionary<string, McpServerSettings>();
-                skipped.Clear();
-
-                // Case-only name clashes are checked before any server is skipped, so a rejected file emits
-                // no skip warnings or diagnostics records.
-                var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var server in Properties(filePath, "mcpServers", property.Value))
-                {
-                    if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
-                    {
-                        var name = DisplayText.Safe(server.Name);
-
-                        throw new SettingsValidationException(filePath, $"mcpServers.{name}",
-                            $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
-                    }
-                }
-
-                foreach (var server in Properties(filePath, "mcpServers", property.Value))
-                {
-                    var key = $"mcpServers.{DisplayText.Safe(server.Name)}";
-                    CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
-
-                    // Lazy: names after the first unknown key of a skipped server are never read.
-                    var unknown = Properties(filePath, key, server.Value).Select(p => p.Name)
-                        .FirstOrDefault(name => !_mcpServerKeys.Contains(name));
-
-                    if (unknown is not null)
-                    {
-                        string name = DisplayText.Safe(server.Name), field = DisplayText.Safe(unknown);
-                        var file = DisplayText.Safe(filePath);
-                        (stderr ?? Console.Error).WriteLine($"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
-
-                        diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file });
-                        servers.Remove(server.Name);
-                        skipped.Add(server.Name);
-
-                        continue;
-                    }
-
-                    ValidateObject(filePath, key, server.Value, _mcpServerRules, true);
-                    McpServerSettings definition;
-                    try
-                    {
-                        definition = server.Value.Deserialize<McpServerSettings>(_jsonOptions)!;
-                    }
-                    catch (JsonException ex)
-                    {
-                        throw new SettingsValidationException(filePath, key, ex.Message);
-                    }
-
-                    servers[server.Name] = definition;
-                    skipped.Remove(server.Name);
-                }
+                file = ReadMcpServers(filePath, property.Value, stderr, diagnostics);
             }
 
-            return new NativeMcpFile(new McpSettings(servers), skipped);
+            return file;
         }
+    }
+
+    /// <summary>The servers of one <c>mcpServers</c> object, and the names it skips for an unknown key.</summary>
+    private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    {
+        var servers = new Dictionary<string, McpServerSettings>();
+        var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Case-only name clashes are checked before any server is skipped, so a rejected file emits
+        // no skip warnings or diagnostics records.
+        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in Properties(filePath, "mcpServers", mcpServers))
+        {
+            if (OtherSpelling(spellings, server.Name) is { } other)
+            {
+                var name = DisplayText.Safe(server.Name);
+
+                throw new SettingsValidationException(
+                    filePath,
+                    $"mcpServers.{name}",
+                    $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
+            }
+        }
+
+        foreach (var server in Properties(filePath, "mcpServers", mcpServers))
+        {
+            var key = $"mcpServers.{DisplayText.Safe(server.Name)}";
+            CheckValueKind(filePath, key, server.Value, JsonValueKind.Object);
+
+            // Lazy: names after the first unknown key of a skipped server are never read.
+            var unknown = Properties(filePath, key, server.Value).Select(p => p.Name)
+                .FirstOrDefault(name => !_mcpServerKeys.Contains(name));
+
+            if (unknown is not null)
+            {
+                string name = DisplayText.Safe(server.Name), field = DisplayText.Safe(unknown);
+                var file = DisplayText.Safe(filePath);
+                (stderr ?? Console.Error).WriteLine($"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
+
+                diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file });
+                servers.Remove(server.Name);
+                skipped.Add(server.Name);
+
+                continue;
+            }
+
+            servers[server.Name] = ReadMcpServer(filePath, key, server.Value);
+            skipped.Remove(server.Name);
+        }
+
+        return new NativeMcpFile(new McpSettings(servers), skipped);
+    }
+
+    /// <summary>One validated server definition of a <c>.mcp.json</c>; <paramref name="key" /> is its error path.</summary>
+    private static McpServerSettings ReadMcpServer(string filePath, string key, JsonElement server)
+    {
+        ValidateObject(filePath, key, server, _mcpServerRules, safeNames: true);
+        try
+        {
+            return server.Deserialize<McpServerSettings>(_jsonOptions)!;
+        }
+        catch (JsonException ex)
+        {
+            throw new SettingsValidationException(filePath, key, ex.Message);
+        }
+    }
+
+    /// <summary>
+    ///     Records the spelling of <paramref name="name" /> in <paramref name="spellings" /> (keyed ignoring case) and returns
+    ///     the earlier spelling when the name was already seen spelled differently; otherwise null.
+    /// </summary>
+    private static string? OtherSpelling(Dictionary<string, string> spellings, string name)
+    {
+        return !spellings.TryAdd(name, name) && spellings[name] != name ? spellings[name] : null;
     }
 
     /// <summary>
@@ -432,11 +439,11 @@ public static class SettingsLoader
         }
 
         var servers = new Dictionary<string, McpServerSettings>(mcp.Servers.Comparer);
-        foreach (var kvp in mcp.Servers)
+        foreach (var (name, server) in mcp.Servers)
         {
-            if (!remove.Contains(kvp.Key))
+            if (!remove.Contains(name))
             {
-                servers[kvp.Key] = kvp.Value;
+                servers[name] = server;
             }
         }
 
@@ -451,9 +458,7 @@ public static class SettingsLoader
     /// </summary>
     public static string ResolveUserConfigPath(string? xdgConfigHomeOverride = null, string? userHomeOverride = null)
     {
-        var xdgConfigHome = !string.IsNullOrWhiteSpace(xdgConfigHomeOverride) ? xdgConfigHomeOverride
-            : string.IsNullOrWhiteSpace(userHomeOverride) ? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME")
-            : null;
+        var xdgConfigHome = XdgConfigHome(xdgConfigHomeOverride, userHomeOverride);
 
         if (!string.IsNullOrWhiteSpace(xdgConfigHome) && Path.IsPathFullyQualified(xdgConfigHome))
         {
@@ -466,21 +471,35 @@ public static class SettingsLoader
     }
 
     /// <summary>
+    ///     The XDG config home to try: a nonblank override, else <c>XDG_CONFIG_HOME</c> unless a nonblank
+    ///     <paramref name="userHomeOverride" /> stands in for the environment; otherwise null.
+    /// </summary>
+    private static string? XdgConfigHome(string? xdgConfigHomeOverride, string? userHomeOverride)
+    {
+        if (!string.IsNullOrWhiteSpace(xdgConfigHomeOverride))
+        {
+            return xdgConfigHomeOverride;
+        }
+
+        return string.IsNullOrWhiteSpace(userHomeOverride) ? Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") : null;
+    }
+
+    /// <summary>
     ///     Loads a settings file and strictly validates that it contains no unknown keys or invalid value types.
     /// </summary>
     public static Settings LoadAndValidateSettingsFile(string filePath)
     {
-        return ReadSettingsFile(filePath, false).Settings;
+        return ReadSettingsFile(filePath, keepRaw: false).Settings;
     }
 
     /// <summary>
     ///     Reads a settings file once and validates it as <see cref="LoadAndValidateSettingsFile" /> does, keeping the text
-    ///     and the root element that were validated, so a change can apply to exactly that text (A13).
+    ///     and the root element that were validated, so a change can apply to exactly that text.
     /// </summary>
     /// <exception cref="SettingsValidationException">The file is not valid settings.</exception>
     public static SettingsFile LoadSettingsFile(string filePath)
     {
-        return ReadSettingsFile(filePath, true);
+        return ReadSettingsFile(filePath, keepRaw: true);
     }
 
     private static SettingsFile ReadSettingsFile(string filePath, bool keepRaw)
@@ -490,24 +509,24 @@ public static class SettingsLoader
         // One UTF-8 copy serves both the validating parse and the deserializer, so the deserializer's error positions
         // stay those of the whole text.
         var utf8 = Encoding.UTF8.GetBytes(jsonText);
-        JsonDocument doc;
+        JsonDocument document;
         try
         {
-            doc = JsonDocument.Parse(utf8);
+            document = JsonDocument.Parse(utf8);
         }
         catch (JsonException ex)
         {
             throw new SettingsValidationException(filePath, "syntax", ex.Message);
         }
 
-        using (doc)
+        using (document)
         {
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
                 throw new SettingsValidationException(filePath, "root", "Root must be a JSON object");
             }
 
-            ValidateObject(filePath, null, doc.RootElement, _rootRules);
+            ValidateObject(filePath, null, document.RootElement, _rootRules);
 
             Settings settings;
             try
@@ -521,8 +540,10 @@ public static class SettingsLoader
                 throw new SettingsValidationException(filePath, key, ex.Message);
             }
 
-            return new SettingsFile(WithUnsetKeysNormalized(settings, doc.RootElement), jsonText,
-                keepRaw ? doc.RootElement.Clone() : default);
+            return new SettingsFile(
+                WithUnsetKeysNormalized(settings, document.RootElement),
+                jsonText,
+                keepRaw ? document.RootElement.Clone() : default);
         }
     }
 
@@ -536,58 +557,73 @@ public static class SettingsLoader
     {
         if (settings.Hooks is { } hooks && PresentKeys(root, "hooks") is { } hookKeys)
         {
-            settings = settings with
-            {
-                Hooks = hooks with
-                {
-                    AskDefault = hookKeys.Contains("askDefault") ? hooks.AskDefault : null,
-                    MaxStopContinuations = hookKeys.Contains("maxStopContinuations") ? hooks.MaxStopContinuations : null
-                }
-            };
+            settings = settings with { Hooks = OnlySetKeys(hooks, hookKeys) };
         }
 
         if (settings.Claude is { } claude && PresentKeys(root, "claude") is { } claudeKeys)
         {
-            settings = settings with
-            {
-                Claude = new ClaudeSettings(
-                    claudeKeys.Contains("hooks") ? claude.Hooks : null,
-                    claudeKeys.Contains("skills") ? claude.Skills : null,
-                    claudeKeys.Contains("agents") ? claude.Agents : null)
-            };
+            settings = settings with { Claude = OnlySetKeys(claude, claudeKeys) };
         }
 
         if (settings.Jev is { } jev && PresentKeys(root, "jev") is { } jevKeys)
         {
-            settings = settings with
-            {
-                Jev = jev with
-                {
-                    Timeout = jevKeys.Contains("timeout") ? jev.Timeout : null,
-                    Preview = jevKeys.Contains("preview") ? jev.Preview : null,
-                    Model = jevKeys.Contains("model") ? jev.Model : null,
-                    ApiKey = jevKeys.Contains("apiKey") ? jev.ApiKey : null
-                }
-            };
+            settings = settings with { Jev = OnlySetKeys(jev, jevKeys) };
         }
 
-        if (settings.Search is { } search && PresentKeys(root, "search", true) is { } searchKeys)
+        if (settings.Search is { } search && PresentKeys(root, "search", lastOnly: true) is { } searchKeys)
         {
-            settings = settings with
-            {
-                Search = search with { RespectIgnore = searchKeys.Contains("respectIgnore") ? search.RespectIgnore : null }
-            };
+            settings = settings with { Search = OnlySetKeys(search, searchKeys) };
         }
 
-        if (settings.CodeIntel is { } codeIntel && PresentKeys(root, "codeIntel", true) is { } codeIntelKeys)
+        if (settings.CodeIntel is { } codeIntel && PresentKeys(root, "codeIntel", lastOnly: true) is { } codeIntelKeys)
         {
-            settings = settings with
-            {
-                CodeIntel = new CodeIntelSettings(codeIntelKeys.Contains("repoMapTokens") ? codeIntel.RepoMapTokens : null)
-            };
+            settings = settings with { CodeIntel = OnlySetKeys(codeIntel, codeIntelKeys) };
         }
 
         return settings;
+    }
+
+    /// <summary><paramref name="hooks" /> with its record-defaulted keys null unless <paramref name="set" /> names them.</summary>
+    private static HookSettings OnlySetKeys(HookSettings hooks, HashSet<string> set)
+    {
+        return hooks with
+        {
+            AskDefault = set.Contains("askDefault") ? hooks.AskDefault : null,
+            MaxStopContinuations = set.Contains("maxStopContinuations") ? hooks.MaxStopContinuations : null
+        };
+    }
+
+    /// <summary><paramref name="claude" /> with its keys null unless <paramref name="set" /> names them.</summary>
+    private static ClaudeSettings OnlySetKeys(ClaudeSettings claude, HashSet<string> set)
+    {
+        return new ClaudeSettings(
+            set.Contains("hooks") ? claude.Hooks : null,
+            set.Contains("skills") ? claude.Skills : null,
+            set.Contains("agents") ? claude.Agents : null);
+    }
+
+    /// <summary><paramref name="jev" /> with its record-defaulted keys null unless <paramref name="set" /> names them.</summary>
+    private static JevSettings OnlySetKeys(JevSettings jev, HashSet<string> set)
+    {
+        return jev with
+        {
+            Timeout = set.Contains("timeout") ? jev.Timeout : null,
+            Preview = set.Contains("preview") ? jev.Preview : null,
+            Model = set.Contains("model") ? jev.Model : null,
+            ApiKey = set.Contains("apiKey") ? jev.ApiKey : null
+        };
+    }
+
+    /// <summary><paramref name="search" /> with <c>respectIgnore</c> null unless <paramref name="set" /> names it.</summary>
+    private static SearchSettings OnlySetKeys(SearchSettings search, HashSet<string> set)
+    {
+        return search with { RespectIgnore = set.Contains("respectIgnore") ? search.RespectIgnore : null };
+    }
+
+    /// <summary><paramref name="codeIntel" /> with <c>repoMapTokens</c> null unless <paramref name="set" /> names it.</summary>
+    private static CodeIntelSettings OnlySetKeys(CodeIntelSettings codeIntel, HashSet<string> set)
+    {
+        return new CodeIntelSettings(set.Contains("repoMapTokens") ? codeIntel.RepoMapTokens : null);
     }
 
     /// <summary>
@@ -600,19 +636,18 @@ public static class SettingsLoader
         HashSet<string>? present = null;
         foreach (var property in root.EnumerateObject())
         {
-            if (string.Equals(property.Name, section, StringComparison.OrdinalIgnoreCase) &&
-                property.Value.ValueKind == JsonValueKind.Object)
+            if (!string.Equals(property.Name, section, StringComparison.OrdinalIgnoreCase) ||
+                property.Value.ValueKind != JsonValueKind.Object)
             {
-                if (present is null || lastOnly)
-                {
-                    present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                }
-
-                foreach (var key in property.Value.EnumerateObject())
-                {
-                    present.Add(key.Name);
-                }
+                continue;
             }
+
+            if (present is null || lastOnly)
+            {
+                present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            present.UnionWith(property.Value.EnumerateObject().Select(key => key.Name));
         }
 
         return present;
@@ -710,7 +745,9 @@ public static class SettingsLoader
                 if (entry.Value.ValueKind != JsonValueKind.String ||
                     !AgentsSettings.RunnerValues.Contains(ReadString(f, entryKey, entry.Value)))
                 {
-                    throw new SettingsValidationException(f, entryKey,
+                    throw new SettingsValidationException(
+                        f,
+                        entryKey,
                         $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
                 }
             }
@@ -772,10 +809,10 @@ public static class SettingsLoader
         ["env"] = _mcpNamedStrings,
         ["headers"] = _mcpNamedStrings,
         ["readonlyhint"] = _booleanValue,
-        ["tools"] = Object(_mcpToolsRules, true)
+        ["tools"] = Object(_mcpToolsRules, safeNames: true)
     });
 
-    private static readonly Rule _mcpServer = Object(_mcpServerRules, true);
+    private static readonly Rule _mcpServer = Object(_mcpServerRules, safeNames: true);
 
     private static readonly FrozenDictionary<string, Rule> _mcpRules = Rules(new()
     {
@@ -797,12 +834,14 @@ public static class SettingsLoader
             var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var server in Properties(f, k, v))
             {
-                if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
+                if (OtherSpelling(spellings, server.Name) is { } other)
                 {
                     var name = DisplayText.Safe(server.Name);
 
-                    throw new SettingsValidationException(f, $"{k}.{name}",
-                        $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
+                    throw new SettingsValidationException(
+                        f,
+                        $"{k}.{name}",
+                        $"Server name '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
                 }
 
                 _mcpServer(f, $"{k}.{DisplayText.Safe(server.Name)}", server.Value);
@@ -824,44 +863,10 @@ public static class SettingsLoader
 
     private static readonly Rule _lspServer = Object(_lspServerRules);
 
-    /// <summary>
-    ///     <c>lsp.servers</c>: an object keyed by one of <see cref="LspSettings.ServerIds" />, matched ignoring case, each
-    ///     entry a complete server definition with a <c>command</c>.
-    /// </summary>
     private static readonly FrozenDictionary<string, Rule> _lspRules = Rules(new()
     {
         ["timeout"] = PositiveInt(" (seconds)"),
-        ["servers"] = (f, k, v) =>
-        {
-            CheckValueKind(f, k, v, JsonValueKind.Object);
-
-            // Case-only id clashes within one servers object are rejected, as for mcp.servers.
-            var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var server in Properties(f, k, v))
-            {
-                var name = DisplayText.Safe(server.Name);
-                var serverKey = $"{k}.{name}";
-
-                if (!LspSettings.ServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase))
-                {
-                    throw new SettingsValidationException(f, serverKey,
-                        $"Unknown language server '{name}'; expected {QuotedChoices(LspSettings.ServerIds)}");
-                }
-
-                if (!spellings.TryAdd(server.Name, server.Name) && spellings[server.Name] != server.Name)
-                {
-                    throw new SettingsValidationException(f, serverKey,
-                        $"Server id '{name}' differs only in letter case from '{DisplayText.Safe(spellings[server.Name])}'");
-                }
-
-                _lspServer(f, serverKey, server.Value);
-
-                if (!server.Value.EnumerateObject().Any(p => string.Equals(p.Name, "command", StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new SettingsValidationException(f, $"{serverKey}.command", $"Missing required key '{serverKey}.command'");
-                }
-            }
-        }
+        ["servers"] = CheckLspServers
     });
 
     private static readonly FrozenDictionary<string, Rule> _hookCommandRules = Rules(new()
@@ -994,7 +999,7 @@ public static class SettingsLoader
         ["tools"] = Section("tools", _toolsRules),
         ["hooks"] = Section("hooks", _hooksRules),
         ["jev"] = Section("jev", _jevRules),
-        ["mcp"] = Section("mcp", _mcpRules, true),
+        ["mcp"] = Section("mcp", _mcpRules, safeNames: true),
         ["codeintel"] = Section("codeIntel", _codeIntelRules),
         ["search"] = Section("search", _searchRules),
         ["claude"] = Section("claude", _claudeRules),
@@ -1009,8 +1014,12 @@ public static class SettingsLoader
     ///     a key without a rule is unknown. <paramref name="parentKey" /> is null for the root, whose keys are their own path.
     ///     <paramref name="safeNames" /> shows key names through <see cref="DisplayText.Safe" /> in paths and messages.
     /// </summary>
-    private static void ValidateObject(string filePath, string? parentKey, JsonElement element,
-        FrozenDictionary<string, Rule> rules, bool safeNames = false)
+    private static void ValidateObject(
+        string filePath,
+        string? parentKey,
+        JsonElement element,
+        FrozenDictionary<string, Rule> rules,
+        bool safeNames = false)
     {
         foreach (var property in Properties(filePath, parentKey ?? "root", element))
         {
@@ -1125,29 +1134,71 @@ public static class SettingsLoader
         }
     }
 
+    /// <summary>
+    ///     <c>lsp.servers</c>: an object keyed by one of <see cref="LspSettings.ServerIds" />, matched ignoring case, each
+    ///     entry a complete server definition with a <c>command</c>.
+    /// </summary>
+    private static void CheckLspServers(string filePath, string key, JsonElement value)
+    {
+        CheckValueKind(filePath, key, value, JsonValueKind.Object);
+
+        // Case-only id clashes within one servers object are rejected, as for mcp.servers.
+        var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in Properties(filePath, key, value))
+        {
+            var name = DisplayText.Safe(server.Name);
+            var serverKey = $"{key}.{name}";
+
+            if (!LspSettings.ServerIds.Contains(server.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    serverKey,
+                    $"Unknown language server '{name}'; expected {QuotedChoices(LspSettings.ServerIds)}");
+            }
+
+            if (OtherSpelling(spellings, server.Name) is { } other)
+            {
+                throw new SettingsValidationException(
+                    filePath,
+                    serverKey,
+                    $"Server id '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
+            }
+
+            _lspServer(filePath, serverKey, server.Value);
+
+            if (!server.Value.EnumerateObject().Any(p => string.Equals(p.Name, "command", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new SettingsValidationException(filePath, $"{serverKey}.command", $"Missing required key '{serverKey}.command'");
+            }
+        }
+    }
+
     private static void ValidateProfilesObject(string filePath, JsonElement profilesElement)
     {
         // Case-only name clashes within one profiles object are rejected (as for mcp.servers): the last one would
         // otherwise silently win. Across files a case-only match is an override and stays allowed.
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var profileProp in Properties(filePath, "profiles", profilesElement))
+        foreach (var profileProperty in Properties(filePath, "profiles", profilesElement))
         {
-            var profileName = profileProp.Name;
-            if (!spellings.TryAdd(profileName, profileName) && spellings[profileName] != profileName)
+            var profileName = profileProperty.Name;
+            if (OtherSpelling(spellings, profileName) is { } other)
             {
                 var name = DisplayText.Safe(profileName);
 
-                throw new SettingsValidationException(filePath, $"profiles.{name}",
-                    $"Profile name '{name}' differs only in letter case from '{DisplayText.Safe(spellings[profileName])}'");
+                throw new SettingsValidationException(
+                    filePath,
+                    $"profiles.{name}",
+                    $"Profile name '{name}' differs only in letter case from '{DisplayText.Safe(other)}'");
             }
 
-            if (profileProp.Value.ValueKind != JsonValueKind.Object)
+            if (profileProperty.Value.ValueKind != JsonValueKind.Object)
             {
                 throw new SettingsValidationException(filePath, $"profiles.{profileName}", "Profile must be a JSON object");
             }
 
-            ValidateObject(filePath, $"profiles.{profileName}", profileProp.Value, _profileRules);
-            ValidateProviderAuth(filePath, profileName, profileProp.Value);
+            ValidateObject(filePath, $"profiles.{profileName}", profileProperty.Value, _profileRules);
+            ValidateProviderAuth(filePath, profileName, profileProperty.Value);
         }
     }
 
@@ -1159,69 +1210,75 @@ public static class SettingsLoader
     /// </summary>
     private static void ValidateProviderAuth(string filePath, string profileName, JsonElement profile)
     {
-        JsonElement? provider = null;
-        string? protocol = null;
-        var profileApiKey = false;
-        var providerName = "provider";
-        foreach (var field in profile.EnumerateObject())
-        {
-            switch (field.Name.ToLowerInvariant())
-            {
-                case "provider":
-                    provider = field.Value;
-                    providerName = field.Name;
+        var fields = ProfileAuthFields.Read(filePath, profileName, profile);
 
-                    break;
-                case "protocol":
-                    protocol = ReadString(filePath, $"profiles.{profileName}.{field.Name}", field.Value);
-
-                    break;
-                case "apikey":
-                    profileApiKey = true;
-
-                    break;
-            }
-        }
-
-        if (provider is not { } providerElement)
+        if (fields.Provider is not { } provider || LastKeyName(provider, "auth") is not { } authName)
         {
             return;
         }
 
-        string? authName = null;
-        var providerApiKey = false;
-        foreach (var prop in providerElement.EnumerateObject())
+        var key = $"profiles.{profileName}.{fields.ProviderName}.{authName}";
+
+        if (!string.Equals(fields.Protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
         {
-            switch (prop.Name.ToLowerInvariant())
-            {
-                case "auth":
-                    authName = prop.Name;
-
-                    break;
-                case "apikey":
-                    providerApiKey = true;
-
-                    break;
-            }
-        }
-
-        if (authName is null)
-        {
-            return;
-        }
-
-        var key = $"profiles.{profileName}.{providerName}.{authName}";
-
-        if (!string.Equals(protocol, Profile.ResponsesProtocol, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new SettingsValidationException(filePath, key,
+            throw new SettingsValidationException(
+                filePath,
+                key,
                 $"auth '{ProviderSettings.ChatGptAuth}' needs protocol '{Profile.ResponsesProtocol}' in the same profile");
         }
 
-        if (profileApiKey || providerApiKey)
+        var providerApiKey = LastKeyName(provider, "apikey") is not null;
+        if (fields.HasApiKey || providerApiKey)
         {
-            throw new SettingsValidationException(filePath, key,
+            throw new SettingsValidationException(
+                filePath,
+                key,
                 $"auth '{ProviderSettings.ChatGptAuth}' replaces the API key; remove '{(providerApiKey ? "provider.apiKey" : "apiKey")}' from the profile");
+        }
+    }
+
+    /// <summary>
+    ///     The name, as written, of the last key of the object <paramref name="element" /> whose lowercase (invariant) name is
+    ///     <paramref name="lowercaseName" />; null when it has none.
+    /// </summary>
+    private static string? LastKeyName(JsonElement element, string lowercaseName)
+    {
+        return element.EnumerateObject().Select(property => property.Name).LastOrDefault(name => name.ToLowerInvariant() == lowercaseName);
+    }
+
+    /// <summary>
+    ///     The keys of a profile that <c>provider.auth</c> depends on, the last of several same-named keys counting: its
+    ///     <c>provider</c> object and that key's name as written, its <c>protocol</c>, and whether it sets <c>apiKey</c>.
+    /// </summary>
+    private sealed record ProfileAuthFields(JsonElement? Provider, string ProviderName, string? Protocol, bool HasApiKey)
+    {
+        public static ProfileAuthFields Read(string filePath, string profileName, JsonElement profile)
+        {
+            JsonElement? provider = null;
+            string? protocol = null;
+            var hasApiKey = false;
+            var providerName = "provider";
+            foreach (var field in profile.EnumerateObject())
+            {
+                switch (field.Name.ToLowerInvariant())
+                {
+                    case "provider":
+                        provider = field.Value;
+                        providerName = field.Name;
+
+                        break;
+                    case "protocol":
+                        protocol = ReadString(filePath, $"profiles.{profileName}.{field.Name}", field.Value);
+
+                        break;
+                    case "apikey":
+                        hasApiKey = true;
+
+                        break;
+                }
+            }
+
+            return new ProfileAuthFields(provider, providerName, protocol, hasApiKey);
         }
     }
 
@@ -1257,8 +1314,7 @@ public static class SettingsLoader
             }
             catch (InvalidOperationException)
             {
-                throw new SettingsValidationException(filePath, key,
-                    "A key name in this object contains an unpaired UTF-16 surrogate escape");
+                throw new SettingsValidationException(filePath, key, "A key name in this object contains an unpaired UTF-16 surrogate escape");
             }
 
             yield return property;
@@ -1324,17 +1380,17 @@ public static class SettingsLoader
     }
 
     /// <summary>
-    ///     Merges high-precedence settings over low-precedence settings according to AD-13.
+    ///     Merges high-precedence settings over low-precedence settings.
     ///     Objects merge key by key, lists replace, and a profile replaces as a whole by name. Profile names match
     ///     case-insensitively, and the merged name takes the higher tier's spelling.
     /// </summary>
     public static Settings MergeSettings(Settings lower, Settings higher)
     {
+        // Section by section, in the record's order. defaultProfile: higher wins if non-null.
         return new Settings(
-            // defaultProfile: higher wins if non-null
             higher.DefaultProfile ?? lower.DefaultProfile,
 
-            // Profiles: a profile replaces as a whole by name (AD-13)
+            // Profiles: a profile replaces as a whole by name
             MergeProfiles(lower.Profiles, higher.Profiles),
 
             // Every other section is an object that merges key by key, a non-null higher value winning, except where noted.
@@ -1423,21 +1479,21 @@ public static class SettingsLoader
 
         if (lower != null)
         {
-            foreach (var kvp in lower)
+            foreach (var (name, profile) in lower)
             {
-                result[kvp.Key] = kvp.Value;
+                result[name] = profile;
             }
         }
 
         if (higher != null)
         {
-            foreach (var kvp in higher)
+            foreach (var (name, profile) in higher)
             {
-                // Profile replaces as a whole by name (AD-13). Names match case-insensitively, and the higher tier's
+                // Profile replaces as a whole by name. Names match case-insensitively, and the higher tier's
                 // spelling wins: the indexer alone would replace the value but keep the lower tier's key, so the
                 // existing entry is removed first.
-                result.Remove(kvp.Key);
-                result[kvp.Key] = kvp.Value;
+                result.Remove(name);
+                result[name] = profile;
             }
         }
 
@@ -1455,17 +1511,17 @@ public static class SettingsLoader
 
         if (lower != null)
         {
-            foreach (var kvp in lower)
+            foreach (var (key, value) in lower)
             {
-                result[kvp.Key] = kvp.Value;
+                result[key] = value;
             }
         }
 
         if (higher != null)
         {
-            foreach (var kvp in higher)
+            foreach (var (key, value) in higher)
             {
-                result[kvp.Key] = kvp.Value;
+                result[key] = value;
             }
         }
 
@@ -1483,7 +1539,7 @@ public static class SettingsLoader
 
     /// <summary>
     ///     <c>search.sensitiveFiles</c> is the exception to list replacement: layers merge by ordinal union, the lower
-    ///     layer's patterns first and duplicates dropped, so no layer can remove a lower layer's pattern (NFR16).
+    ///     layer's patterns first and duplicates dropped, so no layer can remove a lower layer's pattern.
     /// </summary>
     private static IReadOnlyList<string>? UnionPatterns(IReadOnlyList<string>? lower, IReadOnlyList<string>? higher)
     {
@@ -1553,10 +1609,11 @@ public static class SettingsLoader
         return list;
     }
 
-    private static HookSettings? LoadClaudeHooks(
-        string claudeSettingsPath,
-        TextWriter? stderr = null,
-        IHookDiagnostics? diagnostics = null)
+    /// <summary>
+    ///     The hooks of the Claude settings file at <paramref name="claudeSettingsPath" />; null when there is no file or it
+    ///     has none. A file that cannot be read or parsed is reported and has none.
+    /// </summary>
+    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr = null, IHookDiagnostics? diagnostics = null)
     {
         if (!File.Exists(claudeSettingsPath))
         {
@@ -1565,53 +1622,72 @@ public static class SettingsLoader
 
         try
         {
-            var json = File.ReadAllText(claudeSettingsPath);
-            using var doc = JsonDocument.Parse(json);
-
-            if (doc.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                throw new JsonException("Root element must be a JSON object.");
-            }
-
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (string.Equals(prop.Name, "hooks", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (prop.Value.ValueKind != JsonValueKind.Object)
-                    {
-                        throw new JsonException("Property 'hooks' must be a JSON object.");
-                    }
-
-                    var hooks = JsonSerializer.Deserialize<HookSettings>(prop.Value.GetRawText(), _jsonOptions);
-
-                    if (hooks != null)
-                    {
-                        return hooks with { AskDefault = null, MaxStopContinuations = null };
-                    }
-                }
-            }
+            return ReadClaudeHooks(claudeSettingsPath);
         }
         catch (Exception ex)
         {
-            try
+            WarnClaudeHooksFailure(claudeSettingsPath, ex, stderr, diagnostics);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     The first <c>hooks</c> key of a Claude settings file, matched ignoring case, without the keys only CodeNinja
+    ///     settings set (<c>askDefault</c>, <c>maxStopContinuations</c>).
+    /// </summary>
+    /// <exception cref="JsonException">The root or <c>hooks</c> is not a JSON object, or the file is not valid JSON.</exception>
+    private static HookSettings? ReadClaudeHooks(string claudeSettingsPath)
+    {
+        var json = File.ReadAllText(claudeSettingsPath);
+        using var document = JsonDocument.Parse(json);
+
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("Root element must be a JSON object.");
+        }
+
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "hooks", StringComparison.OrdinalIgnoreCase))
             {
-                var fullPath = Path.GetFullPath(claudeSettingsPath);
-                var err = stderr ?? Console.Error;
-                err.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
-                diagnostics?.Write("hook", new
-                {
-                    file = DisplayText.Safe(fullPath),
-                    key = "hooks",
-                    error = DisplayText.Safe(ex.Message)
-                });
+                continue;
             }
-            catch
+
+            if (property.Value.ValueKind != JsonValueKind.Object)
             {
-                // Defensive: logging failures must never break non-fatal loading
+                throw new JsonException("Property 'hooks' must be a JSON object.");
+            }
+
+            var hooks = JsonSerializer.Deserialize<HookSettings>(property.Value.GetRawText(), _jsonOptions);
+
+            if (hooks != null)
+            {
+                return hooks with { AskDefault = null, MaxStopContinuations = null };
             }
         }
 
         return null;
+    }
+
+    private static void WarnClaudeHooksFailure(string claudeSettingsPath, Exception ex, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(claudeSettingsPath);
+            var writer = stderr ?? Console.Error;
+            writer.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
+            diagnostics?.Write("hook", new
+            {
+                file = DisplayText.Safe(fullPath),
+                key = "hooks",
+                error = DisplayText.Safe(ex.Message)
+            });
+        }
+        catch
+        {
+            // Defensive: logging failures must never break non-fatal loading
+        }
     }
 
     private static Settings MergeHooks(Settings settings, HookSettings claudeHooks)

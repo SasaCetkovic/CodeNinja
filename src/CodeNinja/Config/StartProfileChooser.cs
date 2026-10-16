@@ -43,10 +43,7 @@ public static class StartProfileChooser
                 if (hasSignIn(resolved))
                 {
                     error = null;
-                    var note = reason == null
-                        ? null
-                        : $"note: no profile chosen and {reason}; using '{DisplayText.Safe(name)}'";
-                    choice = new Choice(name, resolved, note);
+                    choice = new Choice(name, resolved, StartNote(reason, name));
 
                     return true;
                 }
@@ -67,6 +64,15 @@ public static class StartProfileChooser
         error = $"no model profile is usable: {string.Join("; ", needs)}; set one, or choose a profile with --profile or defaultProfile";
 
         return false;
+    }
+
+    /// <summary>
+    ///     The note that says why <paramref name="name" /> was chosen: <paramref name="reason" />, why the first unusable
+    ///     candidate before it was not; null when there was none.
+    /// </summary>
+    private static string? StartNote(string? reason, string name)
+    {
+        return reason == null ? null : $"note: no profile chosen and {reason}; using '{DisplayText.Safe(name)}'";
     }
 
     /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>

@@ -38,23 +38,27 @@ public static class ExecutableSearch
                 continue;
             }
 
-            try
+            if (FindInFolder(folder, name, extensions) is { } found)
             {
-                foreach (var candidate in Candidates(folder, name, extensions))
-                {
-                    if (IsExecutableFile(candidate))
-                    {
-                        return candidate;
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                // An unreadable or malformed PATH entry is skipped.
+                return found;
             }
         }
 
         return null;
+    }
+
+    /// <summary>The first of the <see cref="Candidates" /> in <paramref name="folder" /> that may run; null when none.</summary>
+    private static string? FindInFolder(string folder, string name, IReadOnlyList<string> extensions)
+    {
+        try
+        {
+            return Candidates(folder, name, extensions).FirstOrDefault(IsExecutableFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // An unreadable or malformed PATH entry is skipped.
+            return null;
+        }
     }
 
     /// <summary>Whether <paramref name="path" /> is a file that may run: on Unix, one with an execute bit set.</summary>

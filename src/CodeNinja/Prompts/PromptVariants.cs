@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -70,15 +71,18 @@ public static partial class PromptVariants
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-        var texts = names.ToFrozenDictionary(name => name, name =>
-        {
-            using var stream = assembly.GetManifestResourceStream(_ResourcePrefix + name + _ResourceSuffix)!;
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-
-            return reader.ReadToEnd();
-        }, StringComparer.Ordinal);
+        var texts = names.ToFrozenDictionary(name => name, name => ReadShipped(assembly, name), StringComparer.Ordinal);
 
         return new ShippedPrompts(names, texts);
+    }
+
+    /// <summary>The text of the embedded resource of a shipped name.</summary>
+    private static string ReadShipped(Assembly assembly, string name)
+    {
+        using var stream = assembly.GetManifestResourceStream(_ResourcePrefix + name + _ResourceSuffix)!;
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+
+        return reader.ReadToEnd();
     }
 
     // \z, not $: $ would also match before a final line feed.

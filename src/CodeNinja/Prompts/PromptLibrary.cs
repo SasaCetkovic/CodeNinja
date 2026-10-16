@@ -33,7 +33,12 @@ public enum UserCopyState
 ///     (the UTF-8 encoding of the shipped text for <see cref="PromptSource.BuiltIn" />), its source and its file path
 ///     (null for <see cref="PromptSource.BuiltIn" />).
 /// </summary>
-public sealed record ResolvedPrompt(string Name, string Text, byte[] Bytes, PromptSource Source, string? Path);
+public sealed record ResolvedPrompt(
+    string Name,
+    string Text,
+    byte[] Bytes,
+    PromptSource Source,
+    string? Path);
 
 /// <summary>One <c>codeninja prompt list</c> row.</summary>
 public sealed record PromptListEntry(string Name, PromptSource Source, UserCopyState UserCopy);
@@ -42,7 +47,7 @@ public sealed record PromptListEntry(string Name, PromptSource Source, UserCopyS
 public sealed record PromptListing(IReadOnlyList<PromptListEntry> Entries, IReadOnlyList<string> Warnings);
 
 /// <summary>
-///     The system-prompt variants in three tiers (FR23, FR24): the project's <c>.codeninja/prompts/&lt;name&gt;.md</c>, then the
+///     The system-prompt variants in three tiers: the project's <c>.codeninja/prompts/&lt;name&gt;.md</c>, then the
 ///     user copy <c>&lt;user folder&gt;/&lt;name&gt;.md</c>, then the shipped text (<see cref="PromptVariants" />). Either folder
 ///     may be unknown (null); <see cref="BuiltIn" /> knows neither and so resolves the shipped text only.
 ///     <para>
@@ -215,12 +220,12 @@ public sealed partial class PromptLibrary
         {
             PromptVariants.TryGetShipped(name, out var text);
 
-            return (Name: name, Path: Path.Combine(UserDirectory, name + _Extension), Bytes: _utf8NoBom.GetBytes(text!));
+            return new ShippedCopy(name, Path.Combine(UserDirectory, name + _Extension), _utf8NoBom.GetBytes(text!));
         }).ToList();
 
         var planned = ReadManifest();
 
-        if (shipped.All(prompt => Plan(prompt.Name, prompt.Path, prompt.Bytes, planned, out _) == SeedStep.Keep))
+        if (shipped.All(prompt => Plan(prompt, planned, out _) == SeedStep.Keep))
         {
             return warnings;
         }
@@ -239,72 +244,90 @@ public sealed partial class PromptLibrary
 
         using (folderLock)
         {
-            var manifest = ReadManifest();
-            var changed = false;
-            foreach (var (name, path, bytes) in shipped)
-            {
-                var step = Plan(name, path, bytes, manifest, out var current);
-
-                if (step == SeedStep.Keep)
-                {
-                    continue;
-                }
-
-                if (step != SeedStep.Record)
-                {
-                    bool published;
-                    try
-                    {
-                        published = step == SeedStep.Create
-                            ? AtomicWrite(path, bytes, Publication.CreateOnly)
-                            : AtomicWrite(path, bytes, Publication.ReplaceIfUnchanged, current);
-                    }
-                    catch (Exception ex) when (IsFileSystemFailure(ex))
-                    {
-                        warnings.Add($"warning: cannot write prompt '{path}': {ex.Message}");
-
-                        continue;
-                    }
-
-                    // A copy that appeared or was edited meanwhile is kept; it is recorded only when it equals the shipped text.
-                    if (!published && !Holds(path, bytes))
-                    {
-                        continue;
-                    }
-                }
-
-                var shippedHash = Hash(bytes);
-                if (!manifest.TryGetValue(name, out var previous) || previous != shippedHash)
-                {
-                    manifest[name] = shippedHash;
-                    changed = true;
-                }
-            }
-
-            if (changed)
-            {
-                try
-                {
-                    WriteManifest(manifest);
-                }
-                catch (Exception ex) when (IsFileSystemFailure(ex))
-                {
-                    warnings.Add($"warning: cannot write prompt manifest '{ManifestPath}': {ex.Message}; " +
-                                 "the prompt files were written and are recorded at the next start");
-                }
-            }
+            SeedUnderLock(shipped, warnings);
         }
 
         return warnings;
     }
 
+    /// <summary>
+    ///     The locked part of <see cref="Seed" />: reads the manifest again, brings each copy up to date and records it, then
+    ///     writes the manifest when it changed.
+    /// </summary>
+    private void SeedUnderLock(List<ShippedCopy> shipped, List<string> warnings)
+    {
+        var manifest = ReadManifest();
+        var changed = false;
+        foreach (var prompt in shipped)
+        {
+            if (!SeedCopy(prompt, manifest, warnings))
+            {
+                continue;
+            }
+
+            var shippedHash = Hash(prompt.Bytes);
+            if (!manifest.TryGetValue(prompt.Name, out var previous) || previous != shippedHash)
+            {
+                manifest[prompt.Name] = shippedHash;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            try
+            {
+                WriteManifest(manifest);
+            }
+            catch (Exception ex) when (IsFileSystemFailure(ex))
+            {
+                warnings.Add($"warning: cannot write prompt manifest '{ManifestPath}': {ex.Message}; " +
+                             "the prompt files were written and are recorded at the next start");
+            }
+        }
+    }
+
+    /// <summary>Writes one copy as <see cref="Plan" /> says, under the lock.</summary>
+    /// <returns>Whether the copy holds the shipped text now, so the manifest records it.</returns>
+    private bool SeedCopy(ShippedCopy prompt, Dictionary<string, string> manifest, List<string> warnings)
+    {
+        var step = Plan(prompt, manifest, out var current);
+
+        if (step == SeedStep.Keep)
+        {
+            return false;
+        }
+
+        if (step == SeedStep.Record)
+        {
+            return true;
+        }
+
+        bool published;
+        try
+        {
+            published = step == SeedStep.Create
+                ? AtomicWrite(prompt.Path, prompt.Bytes, Publication.CreateOnly)
+                : AtomicWrite(prompt.Path, prompt.Bytes, Publication.ReplaceIfUnchanged, current);
+        }
+        catch (Exception ex) when (IsFileSystemFailure(ex))
+        {
+            warnings.Add($"warning: cannot write prompt '{prompt.Path}': {ex.Message}");
+
+            return false;
+        }
+
+        // A copy that appeared or was edited meanwhile is kept; it is recorded only when it equals the shipped text.
+        return published || Holds(prompt.Path, prompt.Bytes);
+    }
+
     /// <summary>What <see cref="Seed" /> does with one shipped prompt, from the copy's bytes now and the manifest.</summary>
-    private static SeedStep Plan(string name, string path, byte[] shipped, Dictionary<string, string> manifest, out byte[]? current)
+    private static SeedStep Plan(ShippedCopy prompt, Dictionary<string, string> manifest, out byte[]? current)
     {
         current = null;
         try
         {
-            current = ReadIfExists(path);
+            current = ReadIfExists(prompt.Path);
         }
         catch (PromptException)
         {
@@ -316,10 +339,10 @@ public sealed partial class PromptLibrary
             return SeedStep.Create;
         }
 
-        var shippedHash = Hash(shipped);
-        manifest.TryGetValue(name, out var recorded);
+        var shippedHash = Hash(prompt.Bytes);
+        manifest.TryGetValue(prompt.Name, out var recorded);
 
-        if (current.AsSpan().SequenceEqual(shipped))
+        if (current.AsSpan().SequenceEqual(prompt.Bytes))
         {
             return recorded == shippedHash ? SeedStep.Keep : SeedStep.Record;
         }
@@ -344,17 +367,27 @@ public sealed partial class PromptLibrary
         var entries = new List<PromptListEntry>(names.Count);
         foreach (var name in names)
         {
-            var projectPath = ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, name + _Extension);
-            var userPath = UserDirectory is null ? null : Path.Combine(UserDirectory, name + _Extension);
-            var hasUser = userPath is not null && IsListedFile(userPath, warnings);
-            var source = projectPath is not null && IsListedFile(projectPath, warnings) ? PromptSource.Project
-                : hasUser ? PromptSource.User
-                : PromptSource.BuiltIn;
-
-            entries.Add(new PromptListEntry(name, source, UserCopy(name, hasUser ? userPath : null, manifest, warnings)));
+            entries.Add(ListEntry(name, manifest, warnings));
         }
 
         return new PromptListing(entries, warnings);
+    }
+
+    /// <summary>One <see cref="List" /> row: the effective source of a name and the state of its user copy.</summary>
+    private PromptListEntry ListEntry(string name, Dictionary<string, string> manifest, List<string> warnings)
+    {
+        var projectPath = ProjectDirectory is null ? null : Path.Combine(ProjectDirectory, name + _Extension);
+        var userPath = UserDirectory is null ? null : Path.Combine(UserDirectory, name + _Extension);
+        var hasUser = userPath is not null && IsListedFile(userPath, warnings);
+        var hasProject = projectPath is not null && IsListedFile(projectPath, warnings);
+        var source = (hasProject, hasUser) switch
+        {
+            (true, _) => PromptSource.Project,
+            (false, true) => PromptSource.User,
+            _ => PromptSource.BuiltIn
+        };
+
+        return new PromptListEntry(name, source, UserCopy(name, hasUser ? userPath : null, manifest, warnings));
     }
 
     /// <summary>
@@ -508,7 +541,8 @@ public sealed partial class PromptLibrary
         catch (Exception ex) when (IsFileSystemFailure(ex))
         {
             throw new PromptException(
-                $"cannot write prompt manifest '{ManifestPath}': {ex.Message}; '{path}' was written and is recorded at the next start", ex);
+                $"cannot write prompt manifest '{ManifestPath}': {ex.Message}; '{path}' was written and is recorded at the next start",
+                ex);
         }
     }
 
@@ -535,7 +569,8 @@ public sealed partial class PromptLibrary
                 if (Stopwatch.GetElapsedTime(started) >= LockTimeout)
                 {
                     throw new PromptException(
-                        $"cannot lock prompt folder '{UserDirectory}': another CodeNinja process holds '{path}'", ex);
+                        $"cannot lock prompt folder '{UserDirectory}': another CodeNinja process holds '{path}'",
+                        ex);
                 }
             }
             catch (Exception ex) when (IsFileSystemFailure(ex))
@@ -689,7 +724,9 @@ public sealed partial class PromptLibrary
 
     private void WriteManifest(Dictionary<string, string> entries)
     {
-        AtomicWrite(ManifestPath!, JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal)),
+        AtomicWrite(
+            ManifestPath!,
+            JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal)),
             Publication.Replace);
     }
 
@@ -751,7 +788,7 @@ public sealed partial class PromptLibrary
     {
         try
         {
-            var target = File.ResolveLinkTarget(path, true)?.FullName ?? path;
+            var target = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
 
             return (File.GetAttributes(target) & FileAttributes.Directory) == 0;
         }
@@ -811,7 +848,7 @@ public sealed partial class PromptLibrary
                 return false;
             }
 
-            File.Move(temp, target, true);
+            File.Move(temp, target, overwrite: true);
 
             return true;
         }
@@ -837,28 +874,14 @@ public sealed partial class PromptLibrary
     /// <returns>False when a file appeared at the target, which is kept.</returns>
     private static bool PublishNew(string temp, string target)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && PublishByLink(temp, target) is { } linked)
         {
-            try
-            {
-                if (Link(temp, target) == 0)
-                {
-                    return true;
-                }
-
-                if (Marshal.GetLastPInvokeError() == _Eexist)
-                {
-                    return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
-                }
-            }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-            {
-            }
+            return linked;
         }
 
         try
         {
-            File.Move(temp, target, false);
+            File.Move(temp, target, overwrite: false);
 
             return true;
         }
@@ -866,6 +889,33 @@ public sealed partial class PromptLibrary
         {
             return false;
         }
+    }
+
+    /// <summary>The hard-link step of <see cref="PublishNew" />.</summary>
+    /// <returns>
+    ///     True when the link was made; false when a file already has the target's name, which is kept; null when hard
+    ///     links are unavailable or the link failed otherwise, so a move stands in.
+    /// </returns>
+    /// <exception cref="IOException">A folder has the target's name.</exception>
+    private static bool? PublishByLink(string temp, string target)
+    {
+        try
+        {
+            if (Link(temp, target) == 0)
+            {
+                return true;
+            }
+
+            if (Marshal.GetLastPInvokeError() == _Eexist)
+            {
+                return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+
+        return null;
     }
 
     [LibraryImport("libc", EntryPoint = "link", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
@@ -900,6 +950,9 @@ public sealed partial class PromptLibrary
     {
         return ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException;
     }
+
+    /// <summary>A shipped prompt: its name, its user copy's path and the bytes of its shipped text.</summary>
+    private sealed record ShippedCopy(string Name, string Path, byte[] Bytes);
 
     private enum SeedStep
     {

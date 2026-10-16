@@ -1,6 +1,6 @@
 namespace CodeNinja.Config;
 
-/// <summary>Path rules shared across components (B10).</summary>
+/// <summary>Path rules shared across components.</summary>
 public static class ProjectPaths
 {
     /// <summary>Whether paths compare ignoring case: on Windows only.</summary>

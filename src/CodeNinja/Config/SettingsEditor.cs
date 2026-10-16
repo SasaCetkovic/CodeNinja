@@ -29,7 +29,7 @@ public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer 
 
 /// <summary>
 ///     A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c>, which the loader
-///     drops because only user settings can turn Jev on (AD-13).
+///     drops because only user settings can turn Jev on.
 /// </summary>
 public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
 
@@ -44,7 +44,12 @@ public sealed record SettingsKeyLayers(IReadOnlyList<SettingsLayerValue> Layers,
 ///     still applies, and the settings now in effect (defaults, user, project and local merged), or null when another layer
 ///     cannot be read.
 /// </summary>
-public sealed record SettingsChange(SettingsKey Key, string Path, string? Value, string? OverriddenBy, Settings? Effective);
+public sealed record SettingsChange(
+    SettingsKey Key,
+    string Path,
+    string? Value,
+    string? OverriddenBy,
+    Settings? Effective);
 
 /// <summary>A <c>/config</c> failure; its message is one display-safe line naming the key and the reason.</summary>
 public sealed class SettingsEditException(string message) : Exception(message);
@@ -261,7 +266,7 @@ public sealed partial class SettingsEditor
         {
             try
             {
-                // One read: the change applies to exactly the text that was validated (A13).
+                // One read: the change applies to exactly the text that was validated.
                 current = SettingsLoader.LoadSettingsFile(path).Text;
             }
             catch (SettingsValidationException ex)
@@ -385,7 +390,12 @@ public sealed partial class SettingsEditor
     ///     keeping the target's file mode. On any failure the temporary file, and a folder this call created, are removed.
     ///     <paramref name="subject" />, display-safe, names what is changed in messages.
     /// </summary>
-    private static void Write(string verb, string subject, string path, string text, Action<Settings>? check)
+    private static void Write(
+        string verb,
+        string subject,
+        string path,
+        string text,
+        Action<Settings>? check)
     {
         var target = ResolveLink(path);
         var directory = Path.GetDirectoryName(Path.GetFullPath(target))!;
@@ -397,7 +407,7 @@ public sealed partial class SettingsEditor
             Directory.CreateDirectory(directory);
 
             // Owner-only until it takes the target's mode: the file may hold literal apiKey values.
-            AtomicFile.WriteNew(temp, AtomicFile.Utf8NoBom.GetBytes(text), true);
+            AtomicFile.WriteNew(temp, AtomicFile.Utf8NoBom.GetBytes(text), ownerOnly: true);
 
             Settings written;
             try
@@ -443,7 +453,7 @@ public sealed partial class SettingsEditor
     {
         try
         {
-            return File.ResolveLinkTarget(path, true)?.FullName ?? path;
+            return File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
@@ -622,45 +632,45 @@ public sealed partial class SettingsEditor
         var claude = new ClaudeSettings();
         var keys = new List<SettingsKey>
         {
-            new("defaultProfile", false, _None),
-            new("providers.maxRepairs", false, Json(ProvidersSettings.DefaultMaxRepairs)),
-            new("tools.maxResultChars", false, Json(ToolSettings.DefaultMaxResultChars)),
-            new("tools.maxIterations", false, Json(ToolSettings.DefaultMaxIterations)),
-            new("tools.timeoutSeconds", false, Json(ToolSettings.DefaultTimeoutSeconds)),
-            new("tools.shell", false, Json(Shells.PlatformDefault(OperatingSystem.IsWindows()))),
-            new("tools.bash.timeout", false, Json(BashToolSettings.DefaultTimeoutSeconds)),
-            new("tools.bash.readOnlyPrefixes", false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
-            new("tools.powershell.timeout", false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),
-            new("tools.powershell.readOnlyPrefixes", false, Json(PowerShellToolSettings.DefaultReadOnlyPrefixes)),
-            new("hooks.askDefault", false, Json(hooks.AskDefault)),
-            new("hooks.maxStopContinuations", true, Json(hooks.MaxStopContinuations)),
-            new("jev.enabled", false, Json(false)),
-            new("jev.timeout", false, Json(jev.Timeout)),
-            new("jev.preview", false, Json(jev.Preview)),
-            new("jev.model", false, Json(jev.Model))
+            new("defaultProfile", Live: false, _None),
+            new("providers.maxRepairs", Live: false, Json(ProvidersSettings.DefaultMaxRepairs)),
+            new("tools.maxResultChars", Live: false, Json(ToolSettings.DefaultMaxResultChars)),
+            new("tools.maxIterations", Live: false, Json(ToolSettings.DefaultMaxIterations)),
+            new("tools.timeoutSeconds", Live: false, Json(ToolSettings.DefaultTimeoutSeconds)),
+            new("tools.shell", Live: false, Json(Shells.PlatformDefault(OperatingSystem.IsWindows()))),
+            new("tools.bash.timeout", Live: false, Json(BashToolSettings.DefaultTimeoutSeconds)),
+            new("tools.bash.readOnlyPrefixes", Live: false, Json(BashToolSettings.DefaultReadOnlyPrefixes)),
+            new("tools.powershell.timeout", Live: false, Json(PowerShellToolSettings.DefaultTimeoutSeconds)),
+            new("tools.powershell.readOnlyPrefixes", Live: false, Json(PowerShellToolSettings.DefaultReadOnlyPrefixes)),
+            new("hooks.askDefault", Live: false, Json(hooks.AskDefault)),
+            new("hooks.maxStopContinuations", Live: true, Json(hooks.MaxStopContinuations)),
+            new("jev.enabled", Live: false, Json(false)),
+            new("jev.timeout", Live: false, Json(jev.Timeout)),
+            new("jev.preview", Live: false, Json(jev.Preview)),
+            new("jev.model", Live: false, Json(jev.Model))
         };
 
         foreach (var point in new[] { "search.rerank", "subagent.route", "skill.hint", "hook.askBrake" })
         {
             // An unset point is on once Jev is, at JevDecisionPoint.DefaultThreshold.
-            keys.Add(new SettingsKey($"jev.{point}.enabled", false, Json(true)));
-            keys.Add(new SettingsKey($"jev.{point}.threshold", false, Json(0.7)));
+            keys.Add(new SettingsKey($"jev.{point}.enabled", Live: false, Json(true)));
+            keys.Add(new SettingsKey($"jev.{point}.threshold", Live: false, Json(0.7)));
         }
 
         keys.AddRange(
         [
-            new SettingsKey("mcp.connectTimeout", false, Json(McpSettings.DefaultConnectTimeout)),
-            new SettingsKey("codeIntel.repoMapTokens", false, Json(new CodeIntelSettings().RepoMapTokens)),
-            new SettingsKey("lsp.timeout", false, Json(LspSettings.DefaultTimeout)),
-            new SettingsKey("search.respectIgnore", false, Json(search.RespectIgnore)),
-            new SettingsKey("search.sensitiveFiles", false, _None, true),
-            new SettingsKey("claude.hooks", false, Json(claude.Hooks)),
-            new SettingsKey("claude.skills", false, Json(claude.Skills)),
-            new SettingsKey("claude.agents", false, Json(claude.Agents)),
-            new SettingsKey("context.warnPercent", true, Json(ContextSettings.DefaultWarnPercent)),
-            new SettingsKey("context.handoffPercent", false, Json(ContextSettings.DefaultHandoffPercent)),
-            new SettingsKey("context.maxHandoffs", false, Json(ContextSettings.DefaultMaxHandoffs)),
-            new SettingsKey("handoff.testCommands", true, Json(HandoffSettings.DefaultTestCommands))
+            new SettingsKey("mcp.connectTimeout", Live: false, Json(McpSettings.DefaultConnectTimeout)),
+            new SettingsKey("codeIntel.repoMapTokens", Live: false, Json(new CodeIntelSettings().RepoMapTokens)),
+            new SettingsKey("lsp.timeout", Live: false, Json(LspSettings.DefaultTimeout)),
+            new SettingsKey("search.respectIgnore", Live: false, Json(search.RespectIgnore)),
+            new SettingsKey("search.sensitiveFiles", Live: false, _None, Joined: true),
+            new SettingsKey("claude.hooks", Live: false, Json(claude.Hooks)),
+            new SettingsKey("claude.skills", Live: false, Json(claude.Skills)),
+            new SettingsKey("claude.agents", Live: false, Json(claude.Agents)),
+            new SettingsKey("context.warnPercent", Live: true, Json(ContextSettings.DefaultWarnPercent)),
+            new SettingsKey("context.handoffPercent", Live: false, Json(ContextSettings.DefaultHandoffPercent)),
+            new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
+            new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands))
         ]);
 
         return keys;

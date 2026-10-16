@@ -5,7 +5,7 @@ using System.Text;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     The temporary-file-then-publish steps of the settings writers (B8): a temporary file is written beside the target
+///     The temporary-file-then-publish steps of the settings writers: a temporary file is written beside the target
 ///     and flushed, then published in one step, either renamed over the target or linked to a name that must still be
 ///     free. <c>Prompts</c> keeps its own copy, since it may reference no component, not even <c>Config</c>.
 /// </summary>
@@ -55,7 +55,7 @@ public static partial class AtomicFile
             File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
         }
 
-        File.Move(temp, target, true);
+        File.Move(temp, target, overwrite: true);
     }
 
     /// <summary>
@@ -67,28 +67,14 @@ public static partial class AtomicFile
     /// <returns>False when a file appeared at the target, which is kept.</returns>
     public static bool PublishNew(string temp, string target)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() && PublishByLink(temp, target) is { } linked)
         {
-            try
-            {
-                if (Link(temp, target) == 0)
-                {
-                    return true;
-                }
-
-                if (Marshal.GetLastPInvokeError() == _Eexist)
-                {
-                    return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
-                }
-            }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-            {
-            }
+            return linked;
         }
 
         try
         {
-            File.Move(temp, target, false);
+            File.Move(temp, target, overwrite: false);
 
             return true;
         }
@@ -96,6 +82,33 @@ public static partial class AtomicFile
         {
             return false;
         }
+    }
+
+    /// <summary>The hard-link step of <see cref="PublishNew" />.</summary>
+    /// <returns>
+    ///     True when the link was made; false when a file already has the target's name, which is kept; null when hard
+    ///     links are unavailable or the link failed otherwise, so a move stands in.
+    /// </returns>
+    /// <exception cref="IOException">A folder has the target's name.</exception>
+    private static bool? PublishByLink(string temp, string target)
+    {
+        try
+        {
+            if (Link(temp, target) == 0)
+            {
+                return true;
+            }
+
+            if (Marshal.GetLastPInvokeError() == _Eexist)
+            {
+                return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+
+        return null;
     }
 
     /// <summary>Deletes <paramref name="path" /> if it is there; a file-system failure is ignored.</summary>

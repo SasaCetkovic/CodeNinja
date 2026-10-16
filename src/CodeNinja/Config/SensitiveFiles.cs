@@ -5,7 +5,7 @@ using System.Security;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     The sensitive-file denylist (FR20, Story 9.2): the one matcher <c>Grep</c>, <c>Glob</c>, <c>Search</c> and the
+///     The sensitive-file denylist: the one matcher <c>Grep</c>, <c>Glob</c>, <c>Search</c> and the
 ///     <c>hook.askBrake</c> state filter share. It holds the fixed <see cref="_defaultPatterns" /> plus the patterns
 ///     <c>search.sensitiveFiles</c> adds; patterns only accumulate, so nothing can remove a default.
 /// </summary>
@@ -66,18 +66,7 @@ public sealed class SensitiveFiles
     /// </summary>
     public bool IsSensitive(string path)
     {
-        if (string.IsNullOrEmpty(path))
-        {
-            return false;
-        }
-
-        string full;
-        try
-        {
-            full = Path.GetFullPath(path, _root);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException
-                                       or SecurityException)
+        if (string.IsNullOrEmpty(path) || FullPathOrNull(path) is not { } full)
         {
             return false;
         }
@@ -89,36 +78,7 @@ public sealed class SensitiveFiles
             return false;
         }
 
-        foreach (var pattern in _defaultPatterns)
-        {
-            if (Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)))
-            {
-                return true;
-            }
-        }
-
-        foreach (var pattern in _extraNamePatterns)
-        {
-            if (Matches(pattern, name))
-            {
-                return true;
-            }
-        }
-
-        if (_extraPathPatterns.Length == 0 || RelativeToRoot(full) is not { } relative)
-        {
-            return false;
-        }
-
-        foreach (var pattern in _extraPathPatterns)
-        {
-            if (Matches(pattern, relative))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return MatchesDefault(name) || _extraNamePatterns.Any(pattern => Matches(pattern, name)) || MatchesExtraPath(full);
     }
 
     /// <summary>The first line of a tool result that withheld <paramref name="count" /> matches.</summary>
@@ -127,6 +87,34 @@ public sealed class SensitiveFiles
         return count == 1
             ? "[1 match in sensitive files withheld]"
             : $"[{count.ToString(CultureInfo.InvariantCulture)} matches in sensitive files withheld]";
+    }
+
+    /// <summary><paramref name="path" /> resolved against the project root; null when it cannot be resolved.</summary>
+    private string? FullPathOrNull(string path)
+    {
+        try
+        {
+            return Path.GetFullPath(path, _root);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException
+                                       or SecurityException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a default pattern matches the file name; the env templates are exempt from <c>.env*</c> only.</summary>
+    private static bool MatchesDefault(string name)
+    {
+        return _defaultPatterns.Any(pattern => Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)));
+    }
+
+    /// <summary>Whether an added pattern with <c>/</c> matches the path relative to the project root.</summary>
+    private bool MatchesExtraPath(string full)
+    {
+        return _extraPathPatterns.Length > 0 &&
+               RelativeToRoot(full) is { } relative &&
+               _extraPathPatterns.Any(pattern => Matches(pattern, relative));
     }
 
     private static bool IsTemplate(string name)

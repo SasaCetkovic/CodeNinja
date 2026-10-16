@@ -45,7 +45,7 @@ public sealed record ProcessRunResult(
     bool StderrCapped);
 
 /// <summary>
-///     The one process runner (B2): every stream redirected as UTF-8, output captured up to a cap while the rest is
+///     The one process runner: every stream redirected as UTF-8, output captured up to a cap while the rest is
 ///     drained, an optional timeout, optional stdin bytes and per-line callbacks, and the whole process tree killed on
 ///     timeout or cancellation. After the process exits (or is killed) the readers get <see cref="ReaderGrace" /> to finish,
 ///     since a backgrounded grandchild may hold a pipe open forever; readers and the input writer still running then are
@@ -106,7 +106,7 @@ public static class ProcessRunner
         var stderr = options.MergeOutput ? stdout : new Capture(options.MaxCapturedChars);
         var pending = Task.WhenAll(
             run.PumpAsync(process.StandardOutput, stdout, options.OnStdoutLine, options.KillWhenCapped, abandon.Token),
-            run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, false, abandon.Token),
+            run.PumpAsync(process.StandardError, stderr, options.OnStderrLine, killWhenCapped: false, abandon.Token),
             WriteInputAsync(process, options.StandardInput, abandon.Token));
 
         // Kill synchronously inside Cancel() so the tree is gone before the caller reports the cancellation.
@@ -198,11 +198,14 @@ public static class ProcessRunner
         catch (TimeoutException)
         {
             await abandon.CancelAsync();
-            _ = pending.ContinueWith(static (t, state) =>
+            _ = pending.ContinueWith(
+                static (t, state) =>
                 {
                     _ = t.Exception;
                     ((CancellationTokenSource)state!).Dispose();
-                }, abandon, TaskContinuationOptions.ExecuteSynchronously);
+                },
+                abandon,
+                TaskContinuationOptions.ExecuteSynchronously);
 
             return;
         }
@@ -220,7 +223,12 @@ public static class ProcessRunner
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
         /// <param name="abandon">Canceled when the run stops waiting for this reader; it then ends quietly.</param>
-        public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped, CancellationToken abandon)
+        public async Task PumpAsync(
+            StreamReader reader,
+            Capture capture,
+            Func<string, ValueTask>? onLine,
+            bool killWhenCapped,
+            CancellationToken abandon)
         {
             try
             {
@@ -232,7 +240,11 @@ public static class ProcessRunner
             }
         }
 
-        private async Task ReadAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped,
+        private async Task ReadAsync(
+            StreamReader reader,
+            Capture capture,
+            Func<string, ValueTask>? onLine,
+            bool killWhenCapped,
             CancellationToken abandon)
         {
             if (onLine is null)
@@ -240,14 +252,16 @@ public static class ProcessRunner
                 var buffer = new char[4096];
                 int read;
                 while ((read = await reader.ReadAsync(buffer.AsMemory(), abandon)) > 0)
-                    Keep(capture, buffer.AsSpan(0, read), false, killWhenCapped);
+                {
+                    Keep(capture, buffer.AsSpan(0, read), isLine: false, killWhenCapped);
+                }
 
                 return;
             }
 
             while (await reader.ReadLineAsync(abandon) is { } line)
             {
-                Keep(capture, line, true, killWhenCapped);
+                Keep(capture, line, isLine: true, killWhenCapped);
 
                 if (CallbackFailure is not null)
                 {
@@ -267,9 +281,9 @@ public static class ProcessRunner
             }
         }
 
-        private void Keep(Capture capture, ReadOnlySpan<char> text, bool line, bool killWhenCapped)
+        private void Keep(Capture capture, ReadOnlySpan<char> text, bool isLine, bool killWhenCapped)
         {
-            if (capture.Append(text, line) && killWhenCapped)
+            if (capture.Append(text, isLine) && killWhenCapped)
             {
                 KillTree(process);
             }
@@ -284,17 +298,17 @@ public static class ProcessRunner
         public bool Capped { get; private set; }
 
         /// <summary>Keeps what fits under the cap; true when this call reached the cap for the first time.</summary>
-        public bool Append(ReadOnlySpan<char> text, bool line)
+        public bool Append(ReadOnlySpan<char> text, bool isLine)
         {
             lock (_lock)
             {
                 var wasCapped = Capped;
-                var length = text.Length + (line ? 1 : 0);
+                var length = text.Length + (isLine ? 1 : 0);
                 var room = Math.Max(max - _text.Length, 0);
                 if (length <= room)
                 {
                     _text.Append(text);
-                    if (line)
+                    if (isLine)
                     {
                         _text.Append('\n');
                     }

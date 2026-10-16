@@ -4,7 +4,7 @@ using System.Text;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Resolves where session data for a project lives (AD-13):
+///     Resolves where session data for a project lives:
 ///     <c>&lt;$XDG_STATE_HOME or ~/.local/state&gt;/codeninja/sessions/&lt;sanitized project root&gt;-&lt;hash12&gt;</c>,
 ///     and where the worktrees <c>--worktree</c> manages for a repository live:
 ///     <c>&lt;$XDG_STATE_HOME or ~/.local/state&gt;/codeninja/worktrees/&lt;sanitized common dir&gt;-&lt;hash12&gt;/&lt;name&gt;</c>.

@@ -1,7 +1,7 @@
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Where the prompt files live (FR23, FR24): the user folder <c>$XDG_CONFIG_HOME/codeninja/prompts</c> (fallback
+///     Where the prompt files live: the user folder <c>$XDG_CONFIG_HOME/codeninja/prompts</c> (fallback
 ///     <c>~/.config/codeninja/prompts</c>), next to the user settings file, and the project folder
 ///     <c>&lt;project root&gt;/.codeninja/prompts</c>.
 /// </summary>

@@ -57,11 +57,11 @@ public static partial class ProfileResolver
         if (profile.Extras != null)
         {
             resolvedExtras = new Dictionary<string, object?>(profile.Extras);
-            foreach (var kvp in profile.Extras)
+            foreach (var (key, value) in profile.Extras)
             {
-                if (kvp.Value is string strVal)
+                if (value is string text)
                 {
-                    resolvedExtras[kvp.Key] = ExpandEnv(strVal, profileName);
+                    resolvedExtras[key] = ExpandEnv(text, profileName);
                 }
             }
         }
@@ -87,12 +87,12 @@ public static partial class ProfileResolver
 
         return EnvVarRegex().Replace(input, match =>
         {
-            var varName = match.Groups[1].Value;
-            var value = Environment.GetEnvironmentVariable(varName);
+            var variableName = match.Groups[1].Value;
+            var value = Environment.GetEnvironmentVariable(variableName);
 
             if (string.IsNullOrEmpty(value))
             {
-                throw new UnsetEnvironmentVariableException(varName, profileName);
+                throw new UnsetEnvironmentVariableException(variableName, profileName);
             }
 
             return value;
