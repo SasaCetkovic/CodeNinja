@@ -27,7 +27,7 @@ public enum FrontmatterStatus
 public readonly record struct FrontmatterSplit(FrontmatterStatus Status, string Header, long BodyStart);
 
 /// <summary>
-///     The YAML frontmatter of skill files and agent definitions (B6): the first line is <c>---</c> (after any
+///     The YAML frontmatter of skill files and agent definitions: the first line is <c>---</c> (after any
 ///     byte order marks), and the next line that is exactly <c>---</c> closes the block. A line ends at <c>\n</c>, and one
 ///     <c>\r</c> before it belongs to the line break.
 /// </summary>
@@ -223,80 +223,6 @@ public static class Frontmatter
 
             _count += read;
             _fileOffset += read;
-        }
-    }
-}
-
-/// <summary>
-///     The walk that discovers definition files (skills, agent types) under a root (B6): depth first, entries in ordinal
-///     order, never following a directory link (a linked root included). A missing root is skipped silently; a root that
-///     cannot be read, or is not a directory, and a file that fails to load are reported through <c>warn</c>, and the walk
-///     goes on.
-/// </summary>
-public static class DefinitionFiles
-{
-    /// <param name="root">The folder to walk.</param>
-    /// <param name="notDirectoryReason">The reason reported when <paramref name="root" /> is not a directory.</param>
-    /// <param name="include">Which files to load, by path.</param>
-    /// <param name="load">Loads one file; an I/O, YAML, format or decoding failure is reported for that file.</param>
-    /// <param name="warn">Receives the path and reason of each failure.</param>
-    public static void Walk(
-        string root,
-        string notDirectoryReason,
-        Func<string, bool> include,
-        Action<string> load,
-        Action<string, string> warn)
-    {
-        string[] children;
-        try
-        {
-            var attributes = File.GetAttributes(root);
-
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                return;
-            }
-
-            if ((attributes & FileAttributes.Directory) == 0)
-            {
-                throw new IOException(notDirectoryReason);
-            }
-
-            children = Directory.GetFileSystemEntries(root).Order(StringComparer.Ordinal).ToArray();
-        }
-        catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
-        {
-            return;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            warn(root, ex.Message);
-
-            return;
-        }
-
-        foreach (var child in children)
-        {
-            try
-            {
-                var attributes = File.GetAttributes(child);
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    if ((attributes & FileAttributes.ReparsePoint) == 0)
-                    {
-                        Walk(child, notDirectoryReason, include, load, warn);
-                    }
-                }
-                else if (include(child))
-                {
-                    load(child);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlException or FormatException
-                                           or DecoderFallbackException)
-            {
-                warn(child, ex.Message);
-            }
         }
     }
 }
