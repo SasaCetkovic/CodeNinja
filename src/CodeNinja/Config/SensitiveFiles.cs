@@ -78,7 +78,7 @@ public sealed class SensitiveFiles
             return false;
         }
 
-        return MatchesDefault(name) || _extraNamePatterns.Any(pattern => Matches(pattern, name)) || MatchesExtraPath(full);
+        return MatchesDefault(name) || MatchesExtraName(name) || MatchesExtraPath(full);
     }
 
     /// <summary>The first line of a tool result that withheld <paramref name="count" /> matches.</summary>
@@ -106,15 +106,48 @@ public sealed class SensitiveFiles
     /// <summary>Whether a default pattern matches the file name; the env templates are exempt from <c>.env*</c> only.</summary>
     private static bool MatchesDefault(string name)
     {
-        return _defaultPatterns.Any(pattern => Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)));
+        foreach (var pattern in _defaultPatterns)
+        {
+            if (Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether an added pattern without <c>/</c> matches the file name.</summary>
+    private bool MatchesExtraName(string name)
+    {
+        foreach (var pattern in _extraNamePatterns)
+        {
+            if (Matches(pattern, name))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Whether an added pattern with <c>/</c> matches the path relative to the project root.</summary>
     private bool MatchesExtraPath(string full)
     {
-        return _extraPathPatterns.Length > 0 &&
-               RelativeToRoot(full) is { } relative &&
-               _extraPathPatterns.Any(pattern => Matches(pattern, relative));
+        if (_extraPathPatterns.Length == 0 || RelativeToRoot(full) is not { } relative)
+        {
+            return false;
+        }
+
+        foreach (var pattern in _extraPathPatterns)
+        {
+            if (Matches(pattern, relative))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsTemplate(string name)

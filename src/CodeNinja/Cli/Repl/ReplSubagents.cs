@@ -254,7 +254,7 @@ public partial class Repl
             _projectRoot,
             Gate.ReadOnlyPrefixes,
             scope,
-            1,
+            delegationDepth: 1,
             Gate.WriteScopes,
             call.Type?.Tools,
             Gate.PowerShellReadOnlyPrefixes) { Mode = mode };
@@ -290,17 +290,17 @@ public partial class Repl
         var profile = plan.Resolution.Profile;
         var profileName = plan.Resolution.ProfileName;
         var start = new ChildStart(
-            parent.Session,
-            parent.Store,
-            profileName,
-            profile,
-            plan.Parts,
-            parent.Session.RepoMap,
-            ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
-            plan.Gate.Mode,
-            plan.Call.Type?.Name ?? "",
-            "agent-resolution",
-            new
+            Parent: parent.Session,
+            ParentStore: parent.Store,
+            ProfileOrRunner: profileName,
+            Profile: profile,
+            Parts: plan.Parts,
+            RepoMap: parent.Session.RepoMap,
+            History: ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
+            Mode: plan.Gate.Mode,
+            AgentType: plan.Call.Type?.Name ?? "",
+            DiagnosticsKind: "agent-resolution",
+            DiagnosticsFields: new
             {
                 profile = profileName,
                 effort = profile.ReasoningEffort,

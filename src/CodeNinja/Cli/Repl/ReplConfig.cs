@@ -50,7 +50,7 @@ public partial class Repl
 
         arguments = new ConfigArguments(key, value, ConfigTarget(flags), flags.Contains("--unset"));
 
-        return IsConfigUsage(flags, arguments);
+        return IsValidConfigUsage(flags, arguments);
     }
 
     /// <summary>The settings file a <c>/config</c> change goes to: <c>--project</c>, else <c>--local</c>, else the user file.</summary>
@@ -65,10 +65,10 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key or with a
-    ///     value.
+    ///     Whether the arguments are a valid <c>/config</c> usage; false for a usage error: both targets, a target without a
+    ///     set or unset, or <c>--unset</c> without a key or with a value.
     /// </summary>
-    private static bool IsConfigUsage(HashSet<string> flags, ConfigArguments arguments)
+    private static bool IsValidConfigUsage(HashSet<string> flags, ConfigArguments arguments)
     {
         var targeted = flags.Contains("--project") || flags.Contains("--local");
 

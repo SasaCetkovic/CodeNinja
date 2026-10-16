@@ -18,7 +18,7 @@ public sealed class WriteSequencer
 
     public WriteSequencer(TimeSpan? defaultTimeout = null)
     {
-        if (IsNegative(defaultTimeout))
+        if (IsInvalidTimeout(defaultTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
         }
@@ -35,7 +35,7 @@ public sealed class WriteSequencer
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (IsNegative(timeout))
+        if (IsInvalidTimeout(timeout))
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
         }
@@ -79,8 +79,8 @@ public sealed class WriteSequencer
         return release;
     }
 
-    /// <summary>A negative timeout other than <see cref="Timeout.InfiniteTimeSpan" />.</summary>
-    private static bool IsNegative([NotNullWhen(true)] TimeSpan? timeout)
+    /// <summary>Whether <paramref name="timeout" /> is invalid: negative and not <see cref="Timeout.InfiniteTimeSpan" />.</summary>
+    private static bool IsInvalidTimeout([NotNullWhen(true)] TimeSpan? timeout)
     {
         return timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan;
     }

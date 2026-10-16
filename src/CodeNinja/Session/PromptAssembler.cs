@@ -16,7 +16,7 @@ namespace CodeNinja.Session;
 ///     5. ~/.claude/CLAUDE.md from the user profile (if present)
 ///     6. The frozen skill metadata catalog (if supplied and nonempty)
 ///     7. The frozen, budgeted repository map (if supplied and nonempty)
-///     Nested instruction files in subdirectories are explicitly not loaded in v1.
+///     Nested instruction files in subdirectories are not loaded.
 /// </summary>
 public static class PromptAssembler
 {

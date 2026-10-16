@@ -87,7 +87,7 @@ internal static class SearchPaths
 
     /// <summary>
     ///     Filters NUL-terminated backend paths (see <see cref="SplitNul" />) and returns the kept paths joined with
-    ///     <c>\n</c>, as v1 printed them, and the number withheld (one per path).
+    ///     <c>\n</c>, one path per line as rg prints them without <c>--null</c>, and the number withheld (one per path).
     /// </summary>
     public static FilteredOutput WithoutSensitivePaths(string output, SensitiveFiles sensitiveFiles)
     {

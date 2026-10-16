@@ -56,17 +56,17 @@ public partial class Repl
         cancellationToken.ThrowIfCancellationRequested();
 
         var start = new ChildStart(
-            Session,
-            _store,
-            runner,
-            CurrentProfile,
-            _prefixParts,
-            null,
-            [],
-            mode,
-            type.Name,
-            "agent-runner",
-            new { runner, executable, mode = mode.ToWire(), model, effort });
+            Parent: Session,
+            ParentStore: _store,
+            ProfileOrRunner: runner,
+            Profile: CurrentProfile,
+            Parts: _prefixParts,
+            RepoMap: null,
+            History: [],
+            Mode: mode,
+            AgentType: type.Name,
+            DiagnosticsKind: "agent-runner",
+            DiagnosticsFields: new { runner, executable, mode = mode.ToWire(), model, effort });
 
         using var childScope = BeginChild(start, cancellationToken);
         var request = new ExternalRunRequest(

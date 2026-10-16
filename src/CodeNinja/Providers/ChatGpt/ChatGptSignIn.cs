@@ -163,7 +163,7 @@ public sealed class ChatGptSignIn
                 codex);
         }
 
-        return new ChatGptSignInStatus(null, null, null, null, Expired: false, codex);
+        return new ChatGptSignInStatus(Source: null, Path: null, Email: null, ExpiresAt: null, Expired: false, Codex: codex);
     }
 
     /// <summary>

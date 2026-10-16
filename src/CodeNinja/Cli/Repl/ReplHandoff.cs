@@ -89,10 +89,10 @@ public partial class Repl
             var reason = DisplayText.Safe($"cannot write handoff in {folder}: {ex.Message}");
             _terminal.WriteError(reason);
 
-            return new HandoffWritten(null, null, null, reason, Canceled: false);
+            return new HandoffWritten(Path: null, Relative: null, Content: null, Failure: reason, Canceled: false);
         }
 
-        return new HandoffWritten(path, RelativeToProject(path), content, null, Canceled: false);
+        return new HandoffWritten(path, RelativeToProject(path), content, Failure: null, Canceled: false);
     }
 
     private string RelativeToProject(string path)
@@ -601,7 +601,7 @@ public partial class Repl
         string? Failure,
         bool Canceled)
     {
-        public static readonly HandoffWritten WasCanceled = new(null, null, null, null, Canceled: true);
+        public static readonly HandoffWritten WasCanceled = new(Path: null, Relative: null, Content: null, Failure: null, Canceled: true);
     }
 
     /// <summary>How an automatic handoff ended: <see cref="Continued" /> in a fresh session, or not, with the reason.</summary>

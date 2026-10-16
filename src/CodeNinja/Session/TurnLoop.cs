@@ -506,10 +506,14 @@ public class TurnLoop
     private sealed class TurnProgress
     {
         private string? _planPath;
-        public bool HandOff;
-        public ChatMessage? LastCommitted;
-        public Round Round = new();
-        public int ToolCalls;
+
+        public bool HandOff { get; set; }
+
+        public ChatMessage? LastCommitted { get; set; }
+
+        public Round Round { get; set; } = new();
+
+        public int ToolCalls { get; set; }
 
         /// <summary>The last plan written during this turn wins.</summary>
         public string? PlanPath => Volatile.Read(ref _planPath);

@@ -101,8 +101,8 @@ public sealed class GrepTool
                 argv.Add("--max-columns-preview");
 
                 // A NUL after the path and an always-present line number make every line's path and kind (match or
-                // context) unambiguous, so sensitive files can be filtered; ContentLines restores the v1 format,
-                // without the number when -n is false.
+                // context) unambiguous, so sensitive files can be filtered; ContentLines restores rg's plain
+                // path:N:text (path-N-text for context) lines, without the number when -n is false.
                 argv.Add("--null");
                 argv.Add("--line-number");
                 AddCount(argv, "--after-context", ToolArgs.GetInt(args, "-A"));
@@ -114,7 +114,7 @@ public sealed class GrepTool
                 argv.Add("--count");
                 argv.Add("--with-filename");
 
-                // path NUL N: CountLines reads each whole path and restores the v1 path:N line.
+                // path NUL N: CountLines reads each whole path and restores rg's plain path:N line.
                 argv.Add("--null");
 
                 break;
@@ -200,8 +200,8 @@ public sealed class GrepTool
     }
 
     /// <summary>
-    ///     Filters <c>--null --line-number</c> content output record by record and rebuilds each kept record in the v1
-    ///     format: <c>path</c> + sep + (<paramref name="lineNumbers" /> ? <c>N</c> + sep : "") + text, where sep is
+    ///     Filters <c>--null --line-number</c> content output record by record and rebuilds each kept record as rg prints
+    ///     it without <c>--null</c>: <c>path</c> + sep + (<paramref name="lineNumbers" /> ? <c>N</c> + sep : "") + text, where sep is
     ///     <c>:</c> for a match and <c>-</c> for a context line; a kept binary-file notice is kept verbatim.
     /// </summary>
     /// <remarks>
@@ -265,8 +265,8 @@ public sealed class GrepTool
     }
 
     /// <summary>
-    ///     Filters <c>--count --null</c> output (<c>path NUL N</c> records) and rebuilds each kept record as the v1
-    ///     <c>path:N</c> line. A withheld record counts its N; a trailing piece without a NUL is dropped uncounted.
+    ///     Filters <c>--count --null</c> output (<c>path NUL N</c> records) and rebuilds each kept record as the plain
+    ///     <c>path:N</c> line rg prints without <c>--null</c>. A withheld record counts its N; a trailing piece without a NUL is dropped uncounted.
     /// </summary>
     private FilteredOutput CountLines(string output)
     {
@@ -314,7 +314,8 @@ public sealed class GrepTool
     /// </summary>
     /// <param name="nulTerminated">
     ///     Whether the batch output is NUL-terminated paths (files mode), concatenated whole; otherwise each batch's
-    ///     output is line-based (content, count), trimmed of its final line break and joined with <c>\n</c> as in v1.
+    ///     output is line-based (content, count), trimmed of its final line break and joined with <c>\n</c>, so the
+    ///     batches read as one search's output.
     /// </param>
     private async Task<RipgrepResult> SearchListedFilesAsync(
         List<string> argv,
@@ -431,7 +432,7 @@ public sealed class GrepTool
         }
 
         /// <summary>
-        ///     The record whose path ends at the NUL at <paramref name="nul" />, rebuilt in the v1 format; null when it is
+        ///     The record whose path ends at the NUL at <paramref name="nul" />, rebuilt as rg prints it without <c>--null</c>; null when it is
         ///     withheld.
         /// </summary>
         private string? ReadRecord(int nul)

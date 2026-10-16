@@ -30,6 +30,11 @@ public sealed class ToolFunction : AIFunction
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
+        if (!Enum.IsDefined(access))
+        {
+            throw new ArgumentOutOfRangeException(nameof(access), access, "Unknown tool access.");
+        }
+
         Name = name;
         Description = description ?? string.Empty;
         JsonSchema = Canonicalize(schemaJson);
