@@ -26,7 +26,7 @@ public class HookRunner
         TypeInfoResolver = JsonTypeInfoResolver.Combine(HookJsonContext.Default, new DefaultJsonTypeInfoResolver())
     };
 
-    /// <summary>Each configured matcher compiled once (A12); null when the pattern is not a valid regex.</summary>
+    /// <summary>Each configured matcher compiled once; null when the pattern is not a valid regex.</summary>
     private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> _matchers = new();
 
     private readonly JevAskBrake? _askBrake;
@@ -35,14 +35,10 @@ public class HookRunner
     private readonly HookSettings _settings;
 
     /// <param name="askBrake">
-    ///     The optional one-way brake (FR7, AD-8): consulted only when a PreToolUse merge asks and <c>hooks.askDefault</c>
+    ///     The optional one-way brake: consulted only when a PreToolUse merge asks and <c>hooks.askDefault</c>
     ///     resolved it to allow; it can only turn that allow into a deny.
     /// </param>
-    public HookRunner(
-        HookSettings? settings,
-        IHookProcessExecutor? executor = null,
-        IHookDiagnostics? diagnostics = null,
-        JevAskBrake? askBrake = null)
+    public HookRunner(HookSettings? settings, IHookProcessExecutor? executor = null, IHookDiagnostics? diagnostics = null, JevAskBrake? askBrake = null)
     {
         _settings = settings ?? new HookSettings();
         _executor = executor ?? new DefaultHookProcessExecutor();
@@ -50,11 +46,7 @@ public class HookRunner
         _askBrake = askBrake;
     }
 
-    public HookRunner(
-        Settings settings,
-        IHookProcessExecutor? executor = null,
-        IHookDiagnostics? diagnostics = null,
-        JevAskBrake? askBrake = null)
+    public HookRunner(Settings settings, IHookProcessExecutor? executor = null, IHookDiagnostics? diagnostics = null, JevAskBrake? askBrake = null)
         : this(settings?.Hooks, executor, diagnostics, askBrake)
     {
     }
@@ -97,25 +89,11 @@ public class HookRunner
         var ignoreMatcher = string.Equals(eventName, "userpromptsubmit", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(eventName, "stop", StringComparison.OrdinalIgnoreCase);
 
-        var matchingCommands = new List<HookCommandEntry>();
-        foreach (var entry in matchers)
-        {
-            if (ignoreMatcher || IsMatcherMatch(entry, target))
-            {
-                if (entry.Hooks != null)
-                {
-                    foreach (var hook in entry.Hooks)
-                    {
-                        if (!string.IsNullOrWhiteSpace(hook.Command))
-                        {
-                            matchingCommands.Add(hook);
-                        }
-                    }
-                }
-            }
-        }
-
-        return matchingCommands;
+        return matchers
+            .Where(entry => ignoreMatcher || IsMatcherMatch(entry, target))
+            .SelectMany(entry => entry.Hooks ?? [])
+            .Where(hook => !string.IsNullOrWhiteSpace(hook.Command))
+            .ToList();
     }
 
     /// <summary>
@@ -171,19 +149,18 @@ public class HookRunner
             context.StopHookActive,
             context.AgentId,
             context.AgentTranscriptPath,
-            context.AgentType
-        );
+            context.AgentType);
 
         try
         {
             var node = JsonSerializer.SerializeToNode(payload, _stdinOptions) as JsonObject ?? new JsonObject();
             if (context.ExtraFields != null)
             {
-                foreach (var (k, v) in context.ExtraFields)
+                foreach (var (key, value) in context.ExtraFields)
                 {
-                    if (!node.ContainsKey(k))
+                    if (!node.ContainsKey(key))
                     {
-                        node[k] = SafeConvertNode(v);
+                        node[key] = SafeConvertNode(value);
                     }
                 }
             }
@@ -205,8 +182,7 @@ public class HookRunner
                 StopHookActive: context.StopHookActive,
                 AgentId: context.AgentId,
                 AgentTranscriptPath: context.AgentTranscriptPath,
-                AgentType: context.AgentType
-            );
+                AgentType: context.AgentType);
 
             return JsonSerializer.Serialize(safePayload, _stdinOptions);
         }
@@ -236,23 +212,9 @@ public class HookRunner
             return null;
         }
 
-        if (obj is string s)
+        if (obj is string text)
         {
-            var trimmed = s.Trim();
-            if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
-                (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
-            {
-                try
-                {
-                    return JsonSerializer.Deserialize<JsonElement>(trimmed);
-                }
-                catch
-                {
-                    return s;
-                }
-            }
-
-            return s;
+            return ParsedJsonOrText(text);
         }
 
         if (obj is JsonElement or JsonNode)
@@ -270,14 +232,31 @@ public class HookRunner
         }
     }
 
+    /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept.</summary>
+    private static object ParsedJsonOrText(string text)
+    {
+        var trimmed = text.Trim();
+        if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
+            (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<JsonElement>(trimmed);
+            }
+            catch
+            {
+                return text;
+            }
+        }
+
+        return text;
+    }
+
     /// <summary>
     ///     Executes all matching hooks for the specified event in parallel, streams formatted stdin JSON,
     ///     enforces timeouts, maps process exit codes and output, emits diagnostic events, and merges decisions.
     /// </summary>
-    public async Task<MergedHookResult> RunHooksAsync(
-        string eventName,
-        HookContext context,
-        CancellationToken cancellationToken = default)
+    public async Task<MergedHookResult> RunHooksAsync(string eventName, HookContext context, CancellationToken cancellationToken = default)
     {
         var target = eventName.ToLowerInvariant() switch
         {
@@ -329,12 +308,10 @@ public class HookRunner
         string? denyReason;
         try
         {
-            denyReason = await _askBrake.DenyReasonAsync(
-
-                // Judge the input that would actually run: a hook's updatedInput replaces the original arguments.
-                new AskBrakeInput(context.ToolName, FirstAskReason(results),
-                    merged.UpdatedInput.HasValue ? merged.UpdatedInput.Value : context.ToolInput),
-                cancellationToken);
+            // Judge the input that would actually run: a hook's updatedInput replaces the original arguments.
+            object? toolInput = merged.UpdatedInput.HasValue ? merged.UpdatedInput.Value : context.ToolInput;
+            var input = new AskBrakeInput(context.ToolName, FirstReason(results, HookDecision.Ask), toolInput);
+            denyReason = await _askBrake.DenyReasonAsync(input, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -347,10 +324,10 @@ public class HookRunner
             : merged with { EffectiveDecision = HookDecision.Deny, Reason = denyReason };
     }
 
-    /// <summary>The first non-blank reason among the <c>ask</c> results, in config order (as <see cref="MergeResults" /> picks it).</summary>
-    private static string? FirstAskReason(IReadOnlyList<HookResult> results)
+    /// <summary>The first non-blank reason among the results with <paramref name="decision" />, in config order.</summary>
+    private static string? FirstReason(IReadOnlyList<HookResult> results, HookDecision decision)
     {
-        return results.FirstOrDefault(r => r.Decision == HookDecision.Ask && !string.IsNullOrWhiteSpace(r.Reason))?.Reason;
+        return results.FirstOrDefault(r => r.Decision == decision && !string.IsNullOrWhiteSpace(r.Reason))?.Reason;
     }
 
     private async Task<HookResult> RunSingleHookAsync(
@@ -380,8 +357,8 @@ public class HookRunner
         }
         catch (Exception ex)
         {
-            var result = HookResult.Failed(hook.Command ?? string.Empty,
-                new HookProcessOutput(-1, string.Empty, ex.Message, false, TimeSpan.Zero), ex.Message);
+            var failedOutput = new HookProcessOutput(-1, string.Empty, ex.Message, TimedOut: false, TimeSpan.Zero);
+            var result = HookResult.Failed(hook.Command ?? string.Empty, failedOutput, ex.Message);
 
             LogDiagnostic(eventName, hook, result, null);
 
@@ -389,10 +366,11 @@ public class HookRunner
         }
     }
 
-    private static HookResult ParseHookOutput(
-        HookCommandEntry hook,
-        string eventName,
-        HookProcessOutput output)
+    /// <summary>
+    ///     Maps one run to its result: a timeout or an exit code other than 0 and 2 is a non-blocking error, exit code 2
+    ///     blocks with stderr as the reason, and exit code 0 is read from stdout.
+    /// </summary>
+    private static HookResult ParseHookOutput(HookCommandEntry hook, string eventName, HookProcessOutput output)
     {
         var command = hook.Command ?? string.Empty;
 
@@ -415,175 +393,62 @@ public class HookRunner
         // 3. Exit Code 0 -> Success; parse JSON stdout or fallback to plain-text additionalContext
         if (output.ExitCode == 0)
         {
-            JsonDocument? doc = null;
-            try
-            {
-                if (!string.IsNullOrWhiteSpace(output.Stdout))
-                {
-                    doc = JsonDocument.Parse(output.Stdout);
-                }
-            }
-            catch
-            {
-                doc = null;
-            }
-
-            using (doc)
-            {
-                if (doc != null && doc.RootElement.ValueKind == JsonValueKind.Object)
-                {
-                    var root = doc.RootElement;
-                    HookDecision? decision = null;
-                    string? reason = null;
-                    string? additionalContext = null;
-                    JsonElement? updatedInput = null;
-
-                    if (TryGetPropertyCaseInsensitive(root, "decision", out var decProp) &&
-                        decProp.ValueKind == JsonValueKind.String)
-                    {
-                        decision = ParseDecisionString(decProp.GetString());
-                    }
-
-                    if ((TryGetPropertyCaseInsensitive(root, "permissionDecision", out var topPermDec) ||
-                         TryGetPropertyCaseInsensitive(root, "permission_decision", out topPermDec)) &&
-                        topPermDec.ValueKind == JsonValueKind.String)
-                    {
-                        var permStr = topPermDec.GetString()?.Trim().ToLowerInvariant() ?? "";
-                        if (permStr == "defer")
-                        {
-                            decision = null;
-                        }
-                        else
-                        {
-                            var parsed = ParseDecisionString(permStr);
-                            if (parsed != null)
-                            {
-                                decision = parsed;
-                            }
-                        }
-                    }
-
-                    if (TryGetPropertyCaseInsensitive(root, "reason", out var reasonProp) &&
-                        reasonProp.ValueKind == JsonValueKind.String)
-                    {
-                        reason = reasonProp.GetString();
-                    }
-
-                    if ((TryGetPropertyCaseInsensitive(root, "permissionDecisionReason", out var topPermReason) ||
-                         TryGetPropertyCaseInsensitive(root, "permission_decision_reason", out topPermReason)) &&
-                        topPermReason.ValueKind == JsonValueKind.String)
-                    {
-                        reason = topPermReason.GetString();
-                    }
-
-                    if ((TryGetPropertyCaseInsensitive(root, "additionalContext", out var ctxProp) ||
-                         TryGetPropertyCaseInsensitive(root, "additional_context", out ctxProp)) &&
-                        ctxProp.ValueKind == JsonValueKind.String)
-                    {
-                        additionalContext = ctxProp.GetString();
-                    }
-
-                    if ((TryGetPropertyCaseInsensitive(root, "updatedInput", out var inputProp) ||
-                         TryGetPropertyCaseInsensitive(root, "updated_input", out inputProp)) &&
-                        inputProp.ValueKind == JsonValueKind.Object)
-                    {
-                        updatedInput = inputProp.Clone();
-                    }
-
-                    if ((TryGetPropertyCaseInsensitive(root, "hookSpecificOutput", out var hsoProp) ||
-                         TryGetPropertyCaseInsensitive(root, "hook_specific_output", out hsoProp)) &&
-                        hsoProp.ValueKind == JsonValueKind.Object)
-                    {
-                        if ((TryGetPropertyCaseInsensitive(hsoProp, "permissionDecision", out var hsoDec) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "permission_decision", out hsoDec) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "decision", out hsoDec)) &&
-                            hsoDec.ValueKind == JsonValueKind.String)
-                        {
-                            var decStr = hsoDec.GetString()?.Trim().ToLowerInvariant() ?? "";
-                            if (decStr == "defer")
-                            {
-                                decision = null;
-                            }
-                            else
-                            {
-                                var parsed = ParseDecisionString(decStr);
-                                if (parsed != null)
-                                {
-                                    decision = parsed;
-                                }
-                            }
-                        }
-
-                        if ((TryGetPropertyCaseInsensitive(hsoProp, "permissionDecisionReason", out var hsoReason) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "permission_decision_reason", out hsoReason) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "reason", out hsoReason)) &&
-                            hsoReason.ValueKind == JsonValueKind.String)
-                        {
-                            reason = hsoReason.GetString();
-                        }
-
-                        // DW-40: a hookSpecificOutput addressed to a different event must not leak its
-                        // additionalContext into this one; its decision/reason/updatedInput still apply.
-                        var hsoEventMatches = true;
-                        if (TryGetPropertyCaseInsensitive(hsoProp, "hookEventName", out var hsoEvent) ||
-                            TryGetPropertyCaseInsensitive(hsoProp, "hook_event_name", out hsoEvent))
-                        {
-                            hsoEventMatches = hsoEvent.ValueKind == JsonValueKind.String &&
-                                              string.Equals(hsoEvent.GetString()?.Trim(), eventName, StringComparison.OrdinalIgnoreCase);
-                        }
-
-                        if (hsoEventMatches &&
-                            (TryGetPropertyCaseInsensitive(hsoProp, "additionalContext", out var hsoCtx) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "additional_context", out hsoCtx)) &&
-                            hsoCtx.ValueKind == JsonValueKind.String)
-                        {
-                            additionalContext = hsoCtx.GetString();
-                        }
-
-                        if ((TryGetPropertyCaseInsensitive(hsoProp, "updatedInput", out var hsoInput) ||
-                             TryGetPropertyCaseInsensitive(hsoProp, "updated_input", out hsoInput)) &&
-                            hsoInput.ValueKind == JsonValueKind.Object)
-                        {
-                            updatedInput = hsoInput.Clone();
-                        }
-                    }
-
-                    var outcome = decision switch
-                    {
-                        HookDecision.Deny => "blocked",
-                        HookDecision.Ask => "ask",
-                        HookDecision.Allow => "allow",
-                        _ => "success"
-                    };
-
-                    return HookResult.Completed(command, output, outcome, decision, reason, additionalContext, updatedInput);
-                }
-                else
-                {
-                    // Fallback to plain-text additionalContext only for SessionStart and UserPromptSubmit
-                    string? additionalContext = null;
-                    if (string.Equals(eventName, "SessionStart", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(eventName, "UserPromptSubmit", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.IsNullOrWhiteSpace(output.Stdout))
-                        {
-                            additionalContext = output.Stdout.Trim();
-                        }
-                    }
-
-                    // For other events (tools, stop), plain text stdout is ignored
-
-                    return HookResult.Completed(command, output, "success", additionalContext: additionalContext);
-                }
-            }
+            return ParseSuccessOutput(command, eventName, output);
         }
 
         // 4. Any other non-zero exit code -> Non-blocking error
-        var errReason = !string.IsNullOrWhiteSpace(output.Stderr)
+        var errorReason = !string.IsNullOrWhiteSpace(output.Stderr)
             ? output.Stderr.Trim()
             : $"Hook exited with code {output.ExitCode}";
 
-        return HookResult.Failed(command, output, errReason);
+        return HookResult.Failed(command, output, errorReason);
+    }
+
+    /// <summary>Exit code 0: stdout holding a JSON object is read field by field, and any other stdout as plain text.</summary>
+    private static HookResult ParseSuccessOutput(string command, string eventName, HookProcessOutput output)
+    {
+        using var document = ParseJsonOrNull(output.Stdout);
+        if (document != null && document.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            return HookJsonOutput.Read(document.RootElement, eventName).ToResult(command, output);
+        }
+
+        return PlainTextResult(command, eventName, output);
+    }
+
+    /// <summary>The parsed <paramref name="text" />; null when it is blank or not valid JSON.</summary>
+    private static JsonDocument? ParseJsonOrNull(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonDocument.Parse(text);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     Stdout that is not a JSON object: the fallback to plain-text additionalContext is only for SessionStart and
+    ///     UserPromptSubmit; for other events (tools, stop), plain text stdout is ignored.
+    /// </summary>
+    private static HookResult PlainTextResult(string command, string eventName, HookProcessOutput output)
+    {
+        string? additionalContext = null;
+        if ((string.Equals(eventName, "SessionStart", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(eventName, "UserPromptSubmit", StringComparison.OrdinalIgnoreCase)) &&
+            !string.IsNullOrWhiteSpace(output.Stdout))
+        {
+            additionalContext = output.Stdout.Trim();
+        }
+
+        return HookResult.Completed(command, output, "success", additionalContext: additionalContext);
     }
 
     private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, HookProcessOutput? output)
@@ -608,70 +473,10 @@ public class HookRunner
         }
 
         // 1. Decisions: deny beats ask, and ask beats allow
-        HookDecision? rawDecision = null;
-        string? denyReason = null;
-        string? askReason = null;
-
-        foreach (var r in results)
-        {
-            if (r.Decision == HookDecision.Deny)
-            {
-                rawDecision = HookDecision.Deny;
-                if (string.IsNullOrWhiteSpace(denyReason) && !string.IsNullOrWhiteSpace(r.Reason))
-                {
-                    denyReason = r.Reason;
-                }
-            }
-            else if (r.Decision == HookDecision.Ask)
-            {
-                if (rawDecision != HookDecision.Deny)
-                {
-                    rawDecision = HookDecision.Ask;
-                }
-
-                if (string.IsNullOrWhiteSpace(askReason) && !string.IsNullOrWhiteSpace(r.Reason))
-                {
-                    askReason = r.Reason;
-                }
-            }
-            else if (r.Decision == HookDecision.Allow)
-            {
-                if (rawDecision == null)
-                {
-                    rawDecision = HookDecision.Allow;
-                }
-            }
-        }
-
-        var blockReason = rawDecision == HookDecision.Deny ? denyReason : askReason;
+        var raw = TallyDecisions(results);
 
         // 2. Resolve Ask to askDefault (default allow)
-        HookDecision effectiveDecision;
-        var effectiveReason = blockReason;
-
-        if (rawDecision == HookDecision.Deny)
-        {
-            effectiveDecision = HookDecision.Deny;
-        }
-        else if (rawDecision == HookDecision.Ask)
-        {
-            var askDefault = _settings.AskDefault ?? "allow";
-            if (string.Equals(askDefault, "deny", StringComparison.OrdinalIgnoreCase))
-            {
-                effectiveDecision = HookDecision.Deny;
-                effectiveReason ??= "Default ask action is deny";
-            }
-            else
-            {
-                effectiveDecision = HookDecision.Allow;
-                effectiveReason = null;
-            }
-        }
-        else
-        {
-            effectiveDecision = HookDecision.Allow;
-            effectiveReason = null;
-        }
+        var effective = ResolveAsk(raw);
 
         // 3. AdditionalContext: joined in config order
         var contexts = results
@@ -682,41 +487,57 @@ public class HookRunner
         var mergedContext = contexts.Count > 0 ? string.Join("\n", contexts) : null;
 
         // 4. UpdatedInput: detect conflict
-        JsonElement? updatedInput = null;
-        var hasConflict = false;
-
-        foreach (var r in results)
-        {
-            if (r.UpdatedInput.HasValue)
-            {
-                if (!updatedInput.HasValue)
-                {
-                    updatedInput = r.UpdatedInput.Value;
-                }
-                else
-                {
-                    if (!JsonElement.DeepEquals(updatedInput.Value, r.UpdatedInput.Value))
-                    {
-                        hasConflict = true;
-                    }
-                }
-            }
-        }
-
-        if (hasConflict)
-        {
-            updatedInput = null;
-        }
+        var inputs = results.Where(r => r.UpdatedInput.HasValue).Select(r => r.UpdatedInput!.Value).ToList();
+        var hasConflict = inputs.Skip(1).Any(input => !JsonElement.DeepEquals(inputs[0], input));
+        JsonElement? updatedInput = inputs.Count > 0 && !hasConflict ? inputs[0] : null;
 
         return new MergedHookResult(
-            rawDecision,
-            effectiveDecision,
-            effectiveReason,
+            raw.Decision,
+            effective.Decision,
+            effective.Reason,
             mergedContext,
             updatedInput,
             hasConflict,
-            results
-        );
+            results);
+    }
+
+    /// <summary>
+    ///     The strongest decision among <paramref name="results" /> (deny, then ask, then allow; null when none decided) and
+    ///     the first non-blank reason given with it, in config order.
+    /// </summary>
+    private static RawVerdict TallyDecisions(IReadOnlyList<HookResult> results)
+    {
+        if (results.Any(r => r.Decision == HookDecision.Deny))
+        {
+            return new RawVerdict(HookDecision.Deny, FirstReason(results, HookDecision.Deny));
+        }
+
+        if (results.Any(r => r.Decision == HookDecision.Ask))
+        {
+            return new RawVerdict(HookDecision.Ask, FirstReason(results, HookDecision.Ask));
+        }
+
+        return new RawVerdict(results.Any(r => r.Decision == HookDecision.Allow) ? HookDecision.Allow : null, null);
+    }
+
+    /// <summary>
+    ///     The decision that applies: a deny keeps its reason, an ask follows <c>hooks.askDefault</c> (a deny then falls
+    ///     back to a fixed reason), and everything else allows without a reason.
+    /// </summary>
+    private EffectiveVerdict ResolveAsk(RawVerdict raw)
+    {
+        if (raw.Decision == HookDecision.Deny)
+        {
+            return new EffectiveVerdict(HookDecision.Deny, raw.Reason);
+        }
+
+        if (raw.Decision == HookDecision.Ask &&
+            string.Equals(_settings.AskDefault ?? "allow", "deny", StringComparison.OrdinalIgnoreCase))
+        {
+            return new EffectiveVerdict(HookDecision.Deny, raw.Reason ?? "Default ask action is deny");
+        }
+
+        return new EffectiveVerdict(HookDecision.Allow, null);
     }
 
     private static HookDecision? ParseDecisionString(string? value)
@@ -726,9 +547,9 @@ public class HookRunner
             return null;
         }
 
-        var decStr = value.Trim().ToLowerInvariant();
+        var normalized = value.Trim().ToLowerInvariant();
 
-        return decStr switch
+        return normalized switch
         {
             "deny" or "block" => HookDecision.Deny,
             "allow" or "approve" => HookDecision.Allow,
@@ -741,11 +562,11 @@ public class HookRunner
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            foreach (var prop in element.EnumerateObject())
+            foreach (var property in element.EnumerateObject())
             {
-                if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
                 {
-                    value = prop.Value;
+                    value = property.Value;
 
                     return true;
                 }
@@ -755,6 +576,149 @@ public class HookRunner
         value = default;
 
         return false;
+    }
+
+    /// <summary>The first of <paramref name="names" /> present on <paramref name="element" />, ignoring case, whatever its kind.</summary>
+    private static JsonElement? FirstProperty(JsonElement element, params ReadOnlySpan<string> names)
+    {
+        foreach (var name in names)
+        {
+            if (TryGetPropertyCaseInsensitive(element, name, out var value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The first of <paramref name="names" /> present, when it is a string; otherwise null.</summary>
+    private static string? StringProperty(JsonElement element, params ReadOnlySpan<string> names)
+    {
+        return FirstProperty(element, names) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+    }
+
+    /// <summary>The first of <paramref name="names" /> present, when it is an object; otherwise null.</summary>
+    private static JsonElement? ObjectProperty(JsonElement element, params ReadOnlySpan<string> names)
+    {
+        return FirstProperty(element, names) is { ValueKind: JsonValueKind.Object } value ? value : null;
+    }
+
+    /// <summary>The merged raw decision and the reason that goes with it.</summary>
+    private readonly record struct RawVerdict(HookDecision? Decision, string? Reason);
+
+    /// <summary>The decision that applies after <c>hooks.askDefault</c>, and its reason (null unless it denies).</summary>
+    private readonly record struct EffectiveVerdict(HookDecision Decision, string? Reason);
+
+    /// <summary>
+    ///     The decision, reason, additionalContext and updatedInput a hook's JSON stdout sets. The top-level keys are read
+    ///     first and <c>hookSpecificOutput</c>'s keys after them, each key overriding what an earlier one set; a key that is
+    ///     missing or has the wrong kind leaves the earlier value. Keys match ignoring case, and of a key's spellings the
+    ///     first one present is the one read.
+    /// </summary>
+    private sealed class HookJsonOutput
+    {
+        private string? _additionalContext;
+        private HookDecision? _decision;
+        private string? _reason;
+        private JsonElement? _updatedInput;
+
+        public static HookJsonOutput Read(JsonElement root, string eventName)
+        {
+            var fields = new HookJsonOutput();
+            fields.ReadTopLevel(root);
+            if (ObjectProperty(root, "hookSpecificOutput", "hook_specific_output") is { } specific)
+            {
+                fields.ReadHookSpecific(specific, eventName);
+            }
+
+            return fields;
+        }
+
+        public HookResult ToResult(string command, HookProcessOutput output)
+        {
+            var outcome = _decision switch
+            {
+                HookDecision.Deny => "blocked",
+                HookDecision.Ask => "ask",
+                HookDecision.Allow => "allow",
+                _ => "success"
+            };
+
+            return HookResult.Completed(command, output, outcome, _decision, _reason, _additionalContext, _updatedInput);
+        }
+
+        private void ReadTopLevel(JsonElement root)
+        {
+            if (StringProperty(root, "decision") is { } decision)
+            {
+                _decision = ParseDecisionString(decision);
+            }
+
+            if (StringProperty(root, "permissionDecision", "permission_decision") is { } permissionDecision)
+            {
+                ApplyPermissionDecision(permissionDecision);
+            }
+
+            _reason = StringProperty(root, "reason") ?? _reason;
+            _reason = StringProperty(root, "permissionDecisionReason", "permission_decision_reason") ?? _reason;
+            _additionalContext = StringProperty(root, "additionalContext", "additional_context") ?? _additionalContext;
+            if (ObjectProperty(root, "updatedInput", "updated_input") is { } updatedInput)
+            {
+                _updatedInput = updatedInput.Clone();
+            }
+        }
+
+        private void ReadHookSpecific(JsonElement specific, string eventName)
+        {
+            if (StringProperty(specific, "permissionDecision", "permission_decision", "decision") is { } decision)
+            {
+                ApplyPermissionDecision(decision);
+            }
+
+            _reason = StringProperty(specific, "permissionDecisionReason", "permission_decision_reason", "reason") ?? _reason;
+
+            // A hookSpecificOutput addressed to a different event must not leak its additionalContext into this one;
+            // its decision/reason/updatedInput still apply.
+            if (IsAddressedTo(specific, eventName))
+            {
+                _additionalContext = StringProperty(specific, "additionalContext", "additional_context") ?? _additionalContext;
+            }
+
+            if (ObjectProperty(specific, "updatedInput", "updated_input") is { } updatedInput)
+            {
+                _updatedInput = updatedInput.Clone();
+            }
+        }
+
+        /// <summary><c>defer</c> clears the decision, a known decision replaces it, and anything else leaves it as it is.</summary>
+        private void ApplyPermissionDecision(string permissionDecision)
+        {
+            var normalized = permissionDecision.Trim().ToLowerInvariant();
+            if (normalized == "defer")
+            {
+                _decision = null;
+            }
+            else if (ParseDecisionString(normalized) is { } parsed)
+            {
+                _decision = parsed;
+            }
+        }
+
+        /// <summary>
+        ///     Whether a hookSpecificOutput is addressed to <paramref name="eventName" />: it names no event, or names it
+        ///     as a string that, trimmed, equals the event name ignoring case.
+        /// </summary>
+        private static bool IsAddressedTo(JsonElement specific, string eventName)
+        {
+            if (FirstProperty(specific, "hookEventName", "hook_event_name") is not { } target)
+            {
+                return true;
+            }
+
+            return target.ValueKind == JsonValueKind.String &&
+                   string.Equals(target.GetString()?.Trim(), eventName, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     /// <summary>A matcher's regex; null when its text is not a valid pattern (an entry's matcher never changes).</summary>

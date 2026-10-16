@@ -31,8 +31,7 @@ public record HookContext(
     string? AgentId = null,
     string? AgentTranscriptPath = null,
     IReadOnlyDictionary<string, object?>? ExtraFields = null,
-    string? AgentType = null
-)
+    string? AgentType = null)
 {
     /// <summary>
     ///     Effective permission mode string ('default', 'plan', or 'bypassPermissions'); callers map their
@@ -50,7 +49,7 @@ public record HookContext(
 }
 
 /// <summary>
-///     Hook identity of a sub-agent (AD-8): the parent's <c>session_id</c>/<c>transcript_path</c> plus the child's
+///     Hook identity of a sub-agent: the parent's <c>session_id</c>/<c>transcript_path</c> plus the child's
 ///     <c>agent_id</c>, <c>agent_transcript_path</c> and <c>agent_type</c> (<c>""</c> for an unnamed child).
 ///     SubagentStop and the child's PreToolUse/PostToolUse hooks all carry this same identity.
 /// </summary>
@@ -148,8 +147,7 @@ public record HookStdinPayload(
     string? AgentTranscriptPath = null,
     [property: JsonPropertyName("agent_type")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? AgentType = null
-);
+    string? AgentType = null);
 
 /// <summary>
 ///     Source-generated serialization metadata for <see cref="HookStdinPayload" />. Its <c>object?</c> members hold
@@ -167,8 +165,7 @@ public record HookProcessOutput(
     string Stderr,
     bool TimedOut,
     TimeSpan Duration,
-    Exception? Exception = null
-);
+    Exception? Exception = null);
 
 /// <summary>
 ///     Parsed outcome of an individual hook execution.
@@ -185,8 +182,7 @@ public record HookResult(
     string Outcome,
     TimeSpan Duration,
     string? Stderr,
-    string? Stdout
-)
+    string? Stdout)
 {
     /// <summary>
     ///     A non-blocking error with <paramref name="reason" />: outcome <c>timeout</c> when <paramref name="output" /> timed
@@ -194,16 +190,44 @@ public record HookResult(
     /// </summary>
     public static HookResult Failed(string command, HookProcessOutput output, string? reason)
     {
-        return new HookResult(command, output.ExitCode, null, reason, null, null, true, output.TimedOut,
-            output.TimedOut ? "timeout" : "error", output.Duration, output.Stderr, output.Stdout);
+        return new HookResult(
+            command,
+            output.ExitCode,
+            Decision: null,
+            reason,
+            AdditionalContext: null,
+            UpdatedInput: null,
+            IsError: true,
+            output.TimedOut,
+            output.TimedOut ? "timeout" : "error",
+            output.Duration,
+            output.Stderr,
+            output.Stdout);
     }
 
     /// <summary>A run that completed and was read: a decision, context or input change, under <paramref name="outcome" />.</summary>
-    public static HookResult Completed(string command, HookProcessOutput output, string outcome, HookDecision? decision = null,
-        string? reason = null, string? additionalContext = null, JsonElement? updatedInput = null)
+    public static HookResult Completed(
+        string command,
+        HookProcessOutput output,
+        string outcome,
+        HookDecision? decision = null,
+        string? reason = null,
+        string? additionalContext = null,
+        JsonElement? updatedInput = null)
     {
-        return new HookResult(command, output.ExitCode, decision, reason, additionalContext, updatedInput, false, false,
-            outcome, output.Duration, output.Stderr, output.Stdout);
+        return new HookResult(
+            command,
+            output.ExitCode,
+            decision,
+            reason,
+            additionalContext,
+            updatedInput,
+            IsError: false,
+            TimedOut: false,
+            outcome,
+            output.Duration,
+            output.Stderr,
+            output.Stdout);
     }
 }
 
@@ -217,8 +241,7 @@ public record MergedHookResult(
     string? AdditionalContext,
     JsonElement? UpdatedInput,
     bool HasInputConflict,
-    IReadOnlyList<HookResult> Results
-)
+    IReadOnlyList<HookResult> Results)
 {
     public bool IsBlocked => EffectiveDecision == HookDecision.Deny;
 
@@ -228,7 +251,6 @@ public record MergedHookResult(
         null,
         null,
         null,
-        false,
-        Array.Empty<HookResult>()
-    );
+        HasInputConflict: false,
+        Array.Empty<HookResult>());
 }

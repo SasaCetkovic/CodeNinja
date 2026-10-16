@@ -14,7 +14,7 @@ namespace CodeNinja.Hooks;
 public sealed record AskBrakeInput(string? ToolName, string? HookReason, object? ToolInput);
 
 /// <summary>
-///     The <c>hook.askBrake</c> decision point (FR7, AD-8): one <c>risky</c> noul ("is this action risky?") over the tool
+///     The <c>hook.askBrake</c> decision point: one <c>risky</c> noul ("is this action risky?") over the tool
 ///     name, the hook's reason and a filtered tool input. A confident <c>true</c> is the only value that can block a call;
 ///     the fallback is <c>false</c>, which leaves the <c>allow</c> default in place.
 /// </summary>
@@ -107,11 +107,13 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
             return null;
         }
 
-        return p >= 0.5 ? new JevInterpretation<bool>(true, p) : new JevInterpretation<bool>(false, 1 - p);
+        return p >= 0.5
+            ? new JevInterpretation<bool>(Value: true, Confidence: p)
+            : new JevInterpretation<bool>(Value: false, Confidence: 1 - p);
     }
 
     /// <summary>
-    ///     The state filter for withheld content (Story 9.2): when <paramref name="node" /> is an object whose top-level
+    ///     The state filter for withheld content: when <paramref name="node" /> is an object whose top-level
     ///     <c>file_path</c> is a string naming a sensitive file, a copy with every other top-level value replaced by
     ///     <see cref="_SensitiveFileWithheld" />; property names, their order and <c>file_path</c> are kept. Anything else is
     ///     returned unchanged.
@@ -168,42 +170,11 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
                 case JsonElement element:
                     return FromElement(element);
                 case string text:
-                    var trimmed = text.Trim();
-                    if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
-                    {
-                        try
-                        {
-                            using var document = JsonDocument.Parse(trimmed);
-
-                            return FromElement(document.RootElement);
-                        }
-                        catch (JsonException)
-                        {
-                            return JsonValue.Create(text);
-                        }
-                    }
-
-                    return JsonValue.Create(text);
+                    return FromText(text);
                 case IEnumerable<KeyValuePair<string, object?>> pairs:
-                {
-                    var obj = new JsonObject();
-                    foreach (var (key, item) in pairs)
-                    {
-                        obj[key] = ToNode(item);
-                    }
-
-                    return obj;
-                }
+                    return FromPairs(pairs);
                 case IDictionary dictionary:
-                {
-                    var obj = new JsonObject();
-                    foreach (DictionaryEntry entry in dictionary)
-                    {
-                        obj[entry.Key.ToString() ?? string.Empty] = ToNode(entry.Value);
-                    }
-
-                    return obj;
-                }
+                    return FromDictionary(dictionary);
                 default:
                     return JsonSerializer.SerializeToNode(value, value.GetType());
             }
@@ -212,6 +183,49 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
         {
             return JsonValue.Create(SafeToString(value));
         }
+    }
+
+    /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept.</summary>
+    private static JsonNode? FromText(string text)
+    {
+        var trimmed = text.Trim();
+        if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(trimmed);
+
+                return FromElement(document.RootElement);
+            }
+            catch (JsonException)
+            {
+                return JsonValue.Create(text);
+            }
+        }
+
+        return JsonValue.Create(text);
+    }
+
+    private static JsonObject FromPairs(IEnumerable<KeyValuePair<string, object?>> pairs)
+    {
+        var obj = new JsonObject();
+        foreach (var (key, item) in pairs)
+        {
+            obj[key] = ToNode(item);
+        }
+
+        return obj;
+    }
+
+    private static JsonObject FromDictionary(IDictionary dictionary)
+    {
+        var obj = new JsonObject();
+        foreach (DictionaryEntry entry in dictionary)
+        {
+            obj[entry.Key.ToString() ?? string.Empty] = ToNode(entry.Value);
+        }
+
+        return obj;
     }
 
     /// <summary>An eager, detached copy of <paramref name="element" />; a repeated key keeps its last value.</summary>

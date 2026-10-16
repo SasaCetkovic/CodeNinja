@@ -33,7 +33,7 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
         int? timeoutSeconds,
         CancellationToken cancellationToken = default)
     {
-        var sw = Stopwatch.StartNew();
+        var stopwatch = Stopwatch.StartNew();
 
         var effectiveTimeout = timeoutSeconds.HasValue && timeoutSeconds.Value > 0
             ? timeoutSeconds.Value
@@ -44,55 +44,61 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             stdinPayload += "\n";
         }
 
-        var psi = new ProcessStartInfo
+        var startInfo = ShellStartInfo(command, cwd);
+
+        ProcessRunResult run;
+        try
+        {
+            var standardInput = string.IsNullOrEmpty(stdinPayload) ? null : ProcessRunner.Utf8NoBom.GetBytes(stdinPayload);
+            var options = new ProcessRunOptions(TimeSpan.FromSeconds(effectiveTimeout), StandardInput: standardInput);
+            run = await ProcessRunner.RunAsync(startInfo, options, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            stopwatch.Stop();
+
+            return new HookProcessOutput(
+                -1,
+                string.Empty,
+                ex.Message,
+                TimedOut: false,
+                stopwatch.Elapsed,
+                ex);
+        }
+
+        stopwatch.Stop();
+
+        return new HookProcessOutput(
+            run.TimedOut ? -1 : run.ExitCode,
+            run.StandardOutput,
+            run.TimedOut ? WithTimeoutMessage(run.StandardError, effectiveTimeout) : run.StandardError,
+            run.TimedOut,
+            stopwatch.Elapsed);
+    }
+
+    /// <summary><c>bash -c &lt;command&gt;</c> in <paramref name="cwd" />, or in the current directory when it is blank.</summary>
+    private static ProcessStartInfo ShellStartInfo(string command, string cwd)
+    {
+        var startInfo = new ProcessStartInfo
         {
             FileName = "bash",
             WorkingDirectory = string.IsNullOrWhiteSpace(cwd) ? Directory.GetCurrentDirectory() : cwd,
             CreateNoWindow = true
         };
 
-        psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add(command);
+        startInfo.ArgumentList.Add("-c");
+        startInfo.ArgumentList.Add(command);
 
-        ProcessRunResult run;
-        try
-        {
-            run = await ProcessRunner.RunAsync(psi,
-                new ProcessRunOptions(TimeSpan.FromSeconds(effectiveTimeout),
-                    StandardInput: string.IsNullOrEmpty(stdinPayload) ? null : ProcessRunner.Utf8NoBom.GetBytes(stdinPayload)),
-                cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            sw.Stop();
+        return startInfo;
+    }
 
-            return new HookProcessOutput(
-                -1,
-                string.Empty,
-                ex.Message,
-                false,
-                sw.Elapsed,
-                ex
-            );
-        }
+    /// <summary>The timeout message, on a line of its own after any stderr.</summary>
+    private static string WithTimeoutMessage(string stderr, int timeoutSeconds)
+    {
+        var timeoutMessage = $"Hook timed out after {timeoutSeconds} seconds";
 
-        sw.Stop();
-
-        var stderr = run.StandardError;
-        if (run.TimedOut)
-        {
-            var timeoutMsg = $"Hook timed out after {effectiveTimeout} seconds";
-            stderr = string.IsNullOrWhiteSpace(stderr)
-                ? timeoutMsg
-                : $"{stderr}\n{timeoutMsg}";
-        }
-
-        return new HookProcessOutput(
-            run.TimedOut ? -1 : run.ExitCode,
-            run.StandardOutput,
-            stderr,
-            run.TimedOut,
-            sw.Elapsed
-        );
+        return string.IsNullOrWhiteSpace(stderr)
+            ? timeoutMessage
+            : $"{stderr}\n{timeoutMessage}";
     }
 }
