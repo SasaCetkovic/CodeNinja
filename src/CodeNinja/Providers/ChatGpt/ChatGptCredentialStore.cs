@@ -121,25 +121,13 @@ public sealed class ChatGptCredentialStore
         try
         {
             EnsureDirectory(directory);
-            var options = new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None
-            };
-
-            if (!OperatingSystem.IsWindows())
-            {
-                options.UnixCreateMode = _FileMode0600;
-            }
-
-            using (var stream = new FileStream(temp, options))
+            using (var stream = new FileStream(temp, PrivateFileOptions(FileMode.CreateNew, FileAccess.Write)))
             {
                 stream.Write(bytes);
-                stream.Flush(true);
+                stream.Flush(flushToDisk: true);
             }
 
-            File.Move(temp, FilePath, true);
+            File.Move(temp, FilePath, overwrite: true);
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
@@ -186,19 +174,8 @@ public sealed class ChatGptCredentialStore
             try
             {
                 EnsureDirectory(Path.GetDirectoryName(FilePath)!);
-                var options = new FileStreamOptions
-                {
-                    Mode = FileMode.OpenOrCreate,
-                    Access = FileAccess.ReadWrite,
-                    Share = FileShare.None
-                };
 
-                if (!OperatingSystem.IsWindows())
-                {
-                    options.UnixCreateMode = _FileMode0600;
-                }
-
-                return new FileStream(LockPath, options);
+                return new FileStream(LockPath, PrivateFileOptions(FileMode.OpenOrCreate, FileAccess.ReadWrite));
             }
             catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException
                                              and not PathTooLongException)
@@ -206,8 +183,7 @@ public sealed class ChatGptCredentialStore
                 // Another process (or another sign-in in this one) holds the lock.
                 if (_time.GetUtcNow() >= deadline)
                 {
-                    throw new ChatGptStoreException($"cannot lock {LockPath}: another CodeNinja process holds it", ex,
-                        true);
+                    throw new ChatGptStoreException($"cannot lock {LockPath}: another CodeNinja process holds it", ex, lockBusy: true);
                 }
             }
             catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
@@ -217,6 +193,24 @@ public sealed class ChatGptCredentialStore
 
             await Task.Delay(_lockRetryDelay, _time, cancellationToken);
         }
+    }
+
+    /// <summary>Options for a file only its owner may read or write (mode 0600 where the OS has modes), opened unshared.</summary>
+    private static FileStreamOptions PrivateFileOptions(FileMode mode, FileAccess access)
+    {
+        var options = new FileStreamOptions
+        {
+            Mode = mode,
+            Access = access,
+            Share = FileShare.None
+        };
+
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = _FileMode0600;
+        }
+
+        return options;
     }
 
     private string Warning(string reason)
@@ -247,8 +241,13 @@ public sealed class ChatGptCredentialStore
             return null;
         }
 
-        return new ChatGptCredentials(idToken ?? string.Empty, accessToken, refreshToken,
-            string.IsNullOrWhiteSpace(accountId) ? null : accountId, expiresAt, lastRefresh);
+        return new ChatGptCredentials(
+            idToken ?? string.Empty,
+            accessToken,
+            refreshToken,
+            string.IsNullOrWhiteSpace(accountId) ? null : accountId,
+            expiresAt,
+            lastRefresh);
     }
 
     private static bool TryReadOptionalString(JsonElement entry, string name, out string? value)
@@ -284,8 +283,8 @@ public sealed class ChatGptCredentialStore
             return false;
         }
 
-        if (!DateTimeOffset.TryParse(element.GetString(), CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+        var styles = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+        if (!DateTimeOffset.TryParse(element.GetString(), CultureInfo.InvariantCulture, styles, out var parsed))
         {
             return false;
         }
@@ -355,10 +354,11 @@ public sealed class ChatGptCredentialStore
             missing.Push(current);
         }
 
+        // Directory.CreateDirectory(path, mode) gives only the last folder the mode, so each is created on its own.
         while (missing.TryPop(out var folder))
-
-            // Directory.CreateDirectory(path, mode) gives only the last folder the mode, so each is created on its own.
+        {
             Directory.CreateDirectory(folder, _FolderMode0700);
+        }
     }
 
     private static void TryDelete(string path)

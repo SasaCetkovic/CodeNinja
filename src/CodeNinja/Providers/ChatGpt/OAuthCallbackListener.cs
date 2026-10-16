@@ -35,6 +35,8 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
 
     private const int _MaxRequestBytes = 16 * 1024;
 
+    private const string _HtmlContentType = "text/html; charset=utf-8";
+
     private const string _SuccessPage =
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>CodeNinja</title></head>" +
         "<body style=\"font-family: sans-serif; margin: 3em;\"><h1>CodeNinja received your sign-in</h1>" +
@@ -173,49 +175,7 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
             {
                 var stream = client.GetStream();
                 var target = await ReadRequestTargetAsync(stream, readTimeout.Token);
-                if (target is null)
-                {
-                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "Bad request", writeTimeout.Token);
-
-                    return;
-                }
-
-                var queryStart = target.IndexOf('?');
-                var path = queryStart < 0 ? target : target[..queryStart];
-                if (!string.Equals(path, _CallbackPath, StringComparison.Ordinal))
-                {
-                    await WriteAsync(stream, 404, "Not Found", "text/plain", "Not found", writeTimeout.Token);
-
-                    return;
-                }
-
-                var query = ParseQuery(queryStart < 0 ? string.Empty : target[(queryStart + 1)..]);
-                if (!query.TryGetValue("state", out var state) || !string.Equals(state, _state, StringComparison.Ordinal))
-                {
-                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "State mismatch", writeTimeout.Token);
-
-                    return;
-                }
-
-                if (query.TryGetValue("error", out var error) && !string.IsNullOrEmpty(error))
-                {
-                    _result.TrySetResult(new OAuthCallbackResult(null, error, query.GetValueOrDefault("error_description")));
-                    await WriteAsync(stream, 400, "Bad Request", "text/html; charset=utf-8", _ErrorPage, writeTimeout.Token)
-                        ;
-
-                    return;
-                }
-
-                if (!query.TryGetValue("code", out var code) || string.IsNullOrEmpty(code))
-                {
-                    await WriteAsync(stream, 400, "Bad Request", "text/plain", "Missing authorization code", writeTimeout.Token)
-                        ;
-
-                    return;
-                }
-
-                _result.TrySetResult(new OAuthCallbackResult(code, null, null));
-                await WriteAsync(stream, 200, "OK", "text/html; charset=utf-8", _SuccessPage, writeTimeout.Token);
+                await WriteAsync(stream, Answer(target), writeTimeout.Token);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException
                                            or ObjectDisposedException)
@@ -223,6 +183,52 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
                 // A connection that sends nothing (a browser's speculative one) or breaks is dropped.
             }
         }
+    }
+
+    /// <summary>
+    ///     The answer to a request for <paramref name="target" /> (null for a request that is not a <c>GET</c>). A callback
+    ///     with the right state and an error or a code ends the wait first.
+    /// </summary>
+    private CallbackAnswer Answer(string? target)
+    {
+        if (target is null)
+        {
+            return PlainText(400, "Bad Request", "Bad request");
+        }
+
+        var queryStart = target.IndexOf('?');
+        var path = queryStart < 0 ? target : target[..queryStart];
+        if (!string.Equals(path, _CallbackPath, StringComparison.Ordinal))
+        {
+            return PlainText(404, "Not Found", "Not found");
+        }
+
+        var query = ParseQuery(queryStart < 0 ? string.Empty : target[(queryStart + 1)..]);
+        if (!query.TryGetValue("state", out var state) || !string.Equals(state, _state, StringComparison.Ordinal))
+        {
+            return PlainText(400, "Bad Request", "State mismatch");
+        }
+
+        if (query.TryGetValue("error", out var error) && !string.IsNullOrEmpty(error))
+        {
+            _result.TrySetResult(new OAuthCallbackResult(null, error, query.GetValueOrDefault("error_description")));
+
+            return new CallbackAnswer(400, "Bad Request", _HtmlContentType, _ErrorPage);
+        }
+
+        if (!query.TryGetValue("code", out var code) || string.IsNullOrEmpty(code))
+        {
+            return PlainText(400, "Bad Request", "Missing authorization code");
+        }
+
+        _result.TrySetResult(new OAuthCallbackResult(code, null, null));
+
+        return new CallbackAnswer(200, "OK", _HtmlContentType, _SuccessPage);
+    }
+
+    private static CallbackAnswer PlainText(int status, string reason, string body)
+    {
+        return new CallbackAnswer(status, reason, "text/plain", body);
     }
 
     /// <summary>The request target of a <c>GET</c> request line, or null for anything else.</summary>
@@ -291,15 +297,17 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         }
     }
 
-    private static async Task WriteAsync(NetworkStream stream, int status, string reason, string contentType, string body,
-        CancellationToken cancellationToken)
+    private static async Task WriteAsync(NetworkStream stream, CallbackAnswer answer, CancellationToken cancellationToken)
     {
-        var content = Encoding.UTF8.GetBytes(body);
-        var head = $"HTTP/1.1 {status} {reason}\r\nContent-Type: {contentType}\r\nContent-Length: {content.Length}\r\n" +
-                   "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+        var content = Encoding.UTF8.GetBytes(answer.Body);
+        var head = $"HTTP/1.1 {answer.Status} {answer.Reason}\r\nContent-Type: {answer.ContentType}\r\n" +
+                   $"Content-Length: {content.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
 
         await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cancellationToken);
         await stream.WriteAsync(content, cancellationToken);
         await stream.FlushAsync(cancellationToken);
     }
+
+    /// <summary>One response the listener writes: its status line, content type and body.</summary>
+    private sealed record CallbackAnswer(int Status, string Reason, string ContentType, string Body);
 }

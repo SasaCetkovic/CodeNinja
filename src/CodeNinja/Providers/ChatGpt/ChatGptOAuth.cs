@@ -62,7 +62,11 @@ public sealed record ChatGptDeviceAuthorization(string AuthorizationCode, string
 /// </summary>
 public class ChatGptOAuthException : Exception
 {
-    public ChatGptOAuthException(string message, int? statusCode = null, string? errorCode = null, bool isPermanent = false,
+    public ChatGptOAuthException(
+        string message,
+        int? statusCode = null,
+        string? errorCode = null,
+        bool isPermanent = false,
         Exception? inner = null)
         : base(message, inner)
     {
@@ -195,8 +199,7 @@ public sealed class ChatGptOAuth
     ///     Exchanges an authorization code (form-urlencoded <c>POST {issuer}/oauth/token</c>). The response must carry
     ///     <c>id_token</c>, <c>access_token</c> and <c>refresh_token</c>.
     /// </summary>
-    public async Task<ChatGptTokenResponse> ExchangeCodeAsync(string code, string redirectUri, string codeVerifier,
-        CancellationToken cancellationToken)
+    public async Task<ChatGptTokenResponse> ExchangeCodeAsync(string code, string redirectUri, string codeVerifier, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(code);
         ArgumentException.ThrowIfNullOrEmpty(redirectUri);
@@ -211,14 +214,19 @@ public sealed class ChatGptOAuth
             new KeyValuePair<string, string>("code_verifier", codeVerifier)
         ]);
 
-        using var document = await PostAsync("the token exchange", "/oauth/token", content, false, cancellationToken)
-            ;
+        using var document = await PostAsync("the token exchange", "/oauth/token", content, refresh: false, cancellationToken);
 
         var tokens = ReadTokens(document.Root);
         if (tokens.IdToken is null || tokens.AccessToken is null || tokens.RefreshToken is null)
         {
-            var missing = new[] { ("id_token", tokens.IdToken), ("access_token", tokens.AccessToken), ("refresh_token", tokens.RefreshToken) }
-                .Where(t => t.Item2 is null).Select(t => t.Item1);
+            var missing = new (string Name, string? Value)[]
+                {
+                    ("id_token", tokens.IdToken),
+                    ("access_token", tokens.AccessToken),
+                    ("refresh_token", tokens.RefreshToken)
+                }
+                .Where(token => token.Value is null)
+                .Select(token => token.Name);
 
             throw new ChatGptOAuthException($"the token exchange response has no {string.Join(", ", missing)}");
         }
@@ -234,8 +242,12 @@ public sealed class ChatGptOAuth
     public async Task<ChatGptDeviceCode> RequestDeviceCodeAsync(CancellationToken cancellationToken)
     {
         var content = JsonContent(writer => writer.WriteString("client_id", _ClientId));
-        using var document = await PostAsync("the device code request", "/api/accounts/deviceauth/usercode", content,
-            false, cancellationToken);
+        using var document = await PostAsync(
+            "the device code request",
+            "/api/accounts/deviceauth/usercode",
+            content,
+            refresh: false,
+            cancellationToken);
 
         var root = document.Root;
         var deviceAuthId = ChatGptJwt.NonBlankString(root, "device_auth_id");
@@ -254,8 +266,7 @@ public sealed class ChatGptOAuth
     ///     and 404 mean the code is still pending (null), 2xx returns the authorization code and verifier, and any other
     ///     status is a failure.
     /// </summary>
-    private async Task<ChatGptDeviceAuthorization?> PollDeviceCodeAsync(ChatGptDeviceCode deviceCode,
-        CancellationToken cancellationToken)
+    private async Task<ChatGptDeviceAuthorization?> PollDeviceCodeAsync(ChatGptDeviceCode deviceCode, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(deviceCode);
         var content = JsonContent(writer =>
@@ -272,8 +283,7 @@ public sealed class ChatGptOAuth
             return null;
         }
 
-        using var document = await ReadAsync("the device code poll", response, false, cancellationToken)
-            ;
+        using var document = await ReadAsync("the device code poll", response, refresh: false, cancellationToken);
 
         var authorizationCode = ChatGptJwt.NonBlankString(document.Root, "authorization_code");
         var codeVerifier = ChatGptJwt.NonBlankString(document.Root, "code_verifier");
@@ -291,8 +301,12 @@ public sealed class ChatGptOAuth
     ///     <paramref name="delay" />, and throws <see cref="ChatGptDeviceCodeTimeoutException" /> once
     ///     <paramref name="timeout" /> has passed on <paramref name="time" />.
     /// </summary>
-    public async Task<ChatGptDeviceAuthorization> WaitForDeviceAuthorizationAsync(ChatGptDeviceCode deviceCode,
-        TimeProvider time, Func<TimeSpan, CancellationToken, Task> delay, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<ChatGptDeviceAuthorization> WaitForDeviceAuthorizationAsync(
+        ChatGptDeviceCode deviceCode,
+        TimeProvider time,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(deviceCode);
         ArgumentNullException.ThrowIfNull(time);
@@ -334,8 +348,7 @@ public sealed class ChatGptOAuth
             writer.WriteString("refresh_token", refreshToken);
         });
 
-        using var document = await PostAsync("the token refresh", "/oauth/token", content, true, cancellationToken)
-            ;
+        using var document = await PostAsync("the token refresh", "/oauth/token", content, refresh: true, cancellationToken);
 
         var tokens = ReadTokens(document.Root);
 
@@ -372,8 +385,7 @@ public sealed class ChatGptOAuth
         double? seconds = interval.ValueKind switch
         {
             JsonValueKind.Number when interval.TryGetDouble(out var n) => n,
-            JsonValueKind.String when double.TryParse(interval.GetString()?.Trim(), NumberStyles.Float,
-                CultureInfo.InvariantCulture, out var s) => s,
+            JsonValueKind.String when double.TryParse(interval.GetString()?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var s) => s,
             _ => null
         };
 
@@ -393,7 +405,9 @@ public sealed class ChatGptOAuth
 
     private static ChatGptTokenResponse ReadTokens(JsonElement root)
     {
-        return new ChatGptTokenResponse(ChatGptJwt.NonBlankString(root, "id_token"), ChatGptJwt.NonBlankString(root, "access_token"),
+        return new ChatGptTokenResponse(
+            ChatGptJwt.NonBlankString(root, "id_token"),
+            ChatGptJwt.NonBlankString(root, "access_token"),
             ChatGptJwt.NonBlankString(root, "refresh_token"));
     }
 
@@ -410,7 +424,11 @@ public sealed class ChatGptOAuth
         return new StringContent(Encoding.UTF8.GetString(buffer.ToArray()), Encoding.UTF8, "application/json");
     }
 
-    private async Task<ResponseDocument> PostAsync(string what, string path, HttpContent content, bool refresh,
+    private async Task<ResponseDocument> PostAsync(
+        string what,
+        string path,
+        HttpContent content,
+        bool refresh,
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, _issuer + path) { Content = content };
@@ -434,13 +452,11 @@ public sealed class ChatGptOAuth
         }
         catch (HttpRequestException ex)
         {
-            throw new ChatGptOAuthException($"{what} could not reach {DisplayText.Safe(_issuer)}: {DisplayText.Safe(ex.Message)}",
-                inner: ex);
+            throw new ChatGptOAuthException($"{what} could not reach {DisplayText.Safe(_issuer)}: {DisplayText.Safe(ex.Message)}", inner: ex);
         }
     }
 
-    private static async Task<ResponseDocument> ReadAsync(string what, HttpResponseMessage response, bool refresh,
-        CancellationToken cancellationToken)
+    private static async Task<ResponseDocument> ReadAsync(string what, HttpResponseMessage response, bool refresh, CancellationToken cancellationToken)
     {
         string text;
         try
@@ -449,8 +465,10 @@ public sealed class ChatGptOAuth
         }
         catch (HttpRequestException ex)
         {
-            throw new ChatGptOAuthException($"{what} response could not be read: {DisplayText.Safe(ex.Message)}",
-                (int)response.StatusCode, inner: ex);
+            throw new ChatGptOAuthException(
+                $"{what} response could not be read: {DisplayText.Safe(ex.Message)}",
+                (int)response.StatusCode,
+                inner: ex);
         }
 
         JsonDocument? document = null;
@@ -485,39 +503,62 @@ public sealed class ChatGptOAuth
 
     private static ChatGptOAuthException Failure(string what, int status, JsonElement? root, bool refresh)
     {
-        // The error code may sit in "error" (a string), in "error.code" or in a top-level "code".
-        var codes = new List<string>();
+        List<string> codes = [];
         string? description = null;
-        if (root is { } r)
+        if (root is { } body)
         {
-            if (r.TryGetProperty("error", out var errorElement))
-            {
-                var error = errorElement.ValueKind switch
-                {
-                    JsonValueKind.String => errorElement.GetString(),
-                    JsonValueKind.Object => ChatGptJwt.NonBlankString(errorElement, "code"),
-                    _ => null
-                };
-
-                if (!string.IsNullOrWhiteSpace(error))
-                {
-                    codes.Add(error);
-                }
-            }
-
-            if (ChatGptJwt.NonBlankString(r, "code") is { } topLevel && !codes.Contains(topLevel, StringComparer.Ordinal))
-            {
-                codes.Add(topLevel);
-            }
-
-            description = ChatGptJwt.NonBlankString(r, "error_description");
+            codes = ErrorCodes(body);
+            description = ChatGptJwt.NonBlankString(body, "error_description");
         }
 
         var code = codes.FirstOrDefault();
-        var permanent = refresh && (status == 401
-                                    || (status == 400 && codes.Contains("invalid_grant", StringComparer.Ordinal))
-                                    || codes.Any(c => _permanentRefreshCodes.Contains(c, StringComparer.Ordinal)));
+        var permanent = refresh && IsPermanentRefreshFailure(status, codes);
+        var detail = Detail(code, description);
+        var message = string.Create(CultureInfo.InvariantCulture, $"{what} failed with HTTP {status}") +
+                      (detail.Length > 0 ? $" ({detail})" : string.Empty);
 
+        return new ChatGptOAuthException(message, status, code, permanent);
+    }
+
+    /// <summary>The error codes a response body names, the one in <c>error</c> first, without repeats.</summary>
+    private static List<string> ErrorCodes(JsonElement root)
+    {
+        // The error code may sit in "error" (a string), in "error.code" or in a top-level "code".
+        var codes = new List<string>();
+        if (root.TryGetProperty("error", out var errorElement))
+        {
+            var error = errorElement.ValueKind switch
+            {
+                JsonValueKind.String => errorElement.GetString(),
+                JsonValueKind.Object => ChatGptJwt.NonBlankString(errorElement, "code"),
+                _ => null
+            };
+
+            if (!string.IsNullOrWhiteSpace(error))
+            {
+                codes.Add(error);
+            }
+        }
+
+        if (ChatGptJwt.NonBlankString(root, "code") is { } topLevel && !codes.Contains(topLevel, StringComparer.Ordinal))
+        {
+            codes.Add(topLevel);
+        }
+
+        return codes;
+    }
+
+    /// <summary>A refresh failure a retry cannot fix: a 401, a 400 with <c>invalid_grant</c>, or a permanent refresh code.</summary>
+    private static bool IsPermanentRefreshFailure(int status, List<string> codes)
+    {
+        return status == 401
+               || (status == 400 && codes.Contains("invalid_grant", StringComparer.Ordinal))
+               || codes.Any(c => _permanentRefreshCodes.Contains(c, StringComparer.Ordinal));
+    }
+
+    /// <summary><c>&lt;code&gt;: &lt;description&gt;</c>, each clipped, with whichever of the two is present; empty for neither.</summary>
+    private static string Detail(string? code, string? description)
+    {
         var detail = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(code))
         {
@@ -534,10 +575,7 @@ public sealed class ChatGptOAuth
             detail.Append(Clip(description));
         }
 
-        var message = string.Create(CultureInfo.InvariantCulture, $"{what} failed with HTTP {status}") +
-                      (detail.Length > 0 ? $" ({detail})" : string.Empty);
-
-        return new ChatGptOAuthException(message, status, code, permanent);
+        return detail.ToString();
     }
 
     private static string Clip(string value)

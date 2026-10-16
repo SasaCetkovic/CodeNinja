@@ -26,7 +26,7 @@ public sealed record ChatGptSignInStatus(
     CodexAuthStatus Codex);
 
 /// <summary>
-///     The one source of ChatGPT credentials (FR32, NFR23). <see cref="GetAccessAsync" /> returns CodeNinja's own sign-in
+///     The one source of ChatGPT credentials. <see cref="GetAccessAsync" /> returns CodeNinja's own sign-in
 ///     when there is one, refreshing it shortly before it expires, and otherwise a usable Codex CLI sign-in, which it only
 ///     ever reads: on expiry it reads the Codex file again in case Codex refreshed it. <see cref="ResponsesClient" /> signs
 ///     every request of a <c>provider.auth: "chatgpt"</c> profile with it.
@@ -60,7 +60,11 @@ public sealed class ChatGptSignIn
     /// <param name="oauth">The OAuth client refreshes go through.</param>
     /// <param name="time">The clock; <see cref="TimeProvider.System" /> by default.</param>
     /// <param name="warn">Receives each one-line <c>warning:</c> once, such as a corrupt credentials file.</param>
-    public ChatGptSignIn(ChatGptCredentialStore store, string codexHome, ChatGptOAuth oauth, TimeProvider? time = null,
+    public ChatGptSignIn(
+        ChatGptCredentialStore store,
+        string codexHome,
+        ChatGptOAuth oauth,
+        TimeProvider? time = null,
         Action<string>? warn = null)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -139,17 +143,27 @@ public sealed class ChatGptSignIn
 
         if (LoadOwn() is { } own)
         {
-            return new ChatGptSignInStatus(ChatGptSource.CodeNinja, Store.FilePath, own.Identity.Email, own.ExpiresAt,
-                own.ExpiresAt is { } ownExpiry && ownExpiry <= now, codex);
+            return new ChatGptSignInStatus(
+                ChatGptSource.CodeNinja,
+                Store.FilePath,
+                own.Identity.Email,
+                own.ExpiresAt,
+                own.ExpiresAt is { } ownExpiry && ownExpiry <= now,
+                codex);
         }
 
         if (codex.State == CodexAuthState.Usable)
         {
-            return new ChatGptSignInStatus(ChatGptSource.Codex, codex.AuthPath, codex.Email, codex.ExpiresAt,
-                codex.ExpiresAt <= now, codex);
+            return new ChatGptSignInStatus(
+                ChatGptSource.Codex,
+                codex.AuthPath,
+                codex.Email,
+                codex.ExpiresAt,
+                codex.ExpiresAt <= now,
+                codex);
         }
 
-        return new ChatGptSignInStatus(null, null, null, null, false, codex);
+        return new ChatGptSignInStatus(null, null, null, null, Expired: false, codex);
     }
 
     /// <summary>
@@ -241,7 +255,9 @@ public sealed class ChatGptSignIn
             catch (ChatGptOAuthException ex) when (ex.IsPermanent)
             {
                 throw new ChatGptSignInException(
-                    $"the ChatGPT sign-in in {Store.FilePath} can no longer be refreshed ({ex.Message})", LoginHint, ex);
+                    $"the ChatGPT sign-in in {Store.FilePath} can no longer be refreshed ({ex.Message})",
+                    LoginHint,
+                    ex);
             }
             catch (ChatGptOAuthException ex)
             {
@@ -281,7 +297,9 @@ public sealed class ChatGptSignIn
         }
 
         throw new ChatGptSignInException(
-            $"the ChatGPT sign-in in {Store.FilePath} has expired and could not be refreshed ({reason})", LoginHint, inner);
+            $"the ChatGPT sign-in in {Store.FilePath} has expired and could not be refreshed ({reason})",
+            LoginHint,
+            inner);
     }
 
     private ChatGptAccess GetCodexCore()
@@ -316,11 +334,14 @@ public sealed class ChatGptSignIn
         {
             CodexAuthState.Usable when codex.ExpiresAt!.Value > now => null,
             CodexAuthState.Usable => new ChatGptSignInException(
-                $"the Codex CLI sign-in in {codex.AuthPath} expired {ChatGptCredentials.Format(codex.ExpiresAt)}", CodexHint),
+                $"the Codex CLI sign-in in {codex.AuthPath} expired {ChatGptCredentials.Format(codex.ExpiresAt)}",
+                CodexHint),
             CodexAuthState.Keyring => new ChatGptSignInException(
-                "not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read", LoginHint),
+                "not signed in to ChatGPT: Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read",
+                LoginHint),
             CodexAuthState.Unusable => new ChatGptSignInException(
-                $"not signed in to ChatGPT: the Codex CLI sign-in in {codex.AuthPath} is unusable ({codex.Reason})", LoginHint),
+                $"not signed in to ChatGPT: the Codex CLI sign-in in {codex.AuthPath} is unusable ({codex.Reason})",
+                LoginHint),
             _ => new ChatGptSignInException("not signed in to ChatGPT", LoginHint)
         };
     }

@@ -104,19 +104,7 @@ public static partial class CodexAuthReader
             return Unusable(authPath, "it is not a JSON object");
         }
 
-        bool chatGptMode;
-        if (root.TryGetProperty("auth_mode", out var mode) && mode.ValueKind != JsonValueKind.Null)
-        {
-            chatGptMode = mode.ValueKind == JsonValueKind.String && string.Equals(mode.GetString(), "chatgpt", StringComparison.Ordinal);
-        }
-        else
-
-            // Without auth_mode, a file that holds an API key is an API-key sign-in.
-        {
-            chatGptMode = !root.TryGetProperty("OPENAI_API_KEY", out var apiKey) || apiKey.ValueKind == JsonValueKind.Null;
-        }
-
-        if (!chatGptMode)
+        if (!IsChatGptMode(root))
         {
             return Unusable(authPath, "it is not a ChatGPT sign-in");
         }
@@ -142,8 +130,27 @@ public static partial class CodexAuthReader
         var identity = ChatGptJwt.ReadIdentity(ChatGptJwt.NonBlankString(tokens, "id_token"));
         var accountId = ChatGptJwt.NonBlankString(tokens, "account_id") ?? identity.AccountId;
 
-        return new CodexAuthStatus(CodexAuthState.Usable, authPath, null, accessToken, accountId, expiresAt, identity.Email,
+        return new CodexAuthStatus(
+            CodexAuthState.Usable,
+            authPath,
+            null,
+            accessToken,
+            accountId,
+            expiresAt,
+            identity.Email,
             identity.Plan);
+    }
+
+    /// <summary>Whether the file is a ChatGPT sign-in: its <c>auth_mode</c> says so, or, without one, it holds no API key.</summary>
+    private static bool IsChatGptMode(JsonElement root)
+    {
+        if (root.TryGetProperty("auth_mode", out var mode) && mode.ValueKind != JsonValueKind.Null)
+        {
+            return mode.ValueKind == JsonValueKind.String && string.Equals(mode.GetString(), "chatgpt", StringComparison.Ordinal);
+        }
+
+        // Without auth_mode, a file that holds an API key is an API-key sign-in.
+        return !root.TryGetProperty("OPENAI_API_KEY", out var apiKey) || apiKey.ValueKind == JsonValueKind.Null;
     }
 
     /// <summary>
