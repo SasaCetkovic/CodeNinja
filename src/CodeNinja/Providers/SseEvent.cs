@@ -5,7 +5,7 @@ using System.Text.Unicode;
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     One SSE event's data, read from the UTF-8 stream once (A17): a JSON object is parsed straight from its bytes, with
+///     One SSE event's data, read from the UTF-8 stream once: a JSON object is parsed straight from its bytes, with
 ///     no transcoding to a string and back; any other data (blank, <c>[DONE]</c>, an <c>error</c> event, malformed or
 ///     invalid UTF-8 text) is decoded as the in-box string parser decodes it, so the clients treat it exactly as before.
 /// </summary>

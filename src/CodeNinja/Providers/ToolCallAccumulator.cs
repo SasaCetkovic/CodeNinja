@@ -50,41 +50,16 @@ public sealed class ToolCallAccumulator
     public void AddDelta(JsonElement toolCallElement)
     {
         // A missing or malformed index must not silently fuse deltas into call 0; reject before any state change.
-        if (!toolCallElement.TryGetProperty("index", out var idxProp))
-        {
-            throw new InvalidDataException("Tool call delta is missing required 'index'.");
-        }
-
-        if (idxProp.ValueKind != JsonValueKind.Number)
-        {
-            throw new InvalidDataException($"Tool call delta 'index' must be a JSON number but was {idxProp.ValueKind}: {idxProp.GetRawText()}");
-        }
-
-        if (!idxProp.TryGetInt32(out var index) || index < 0)
-        {
-            throw new InvalidDataException($"Tool call delta 'index' must be a non-negative 32-bit integer but was {idxProp.GetRawText()}.");
-        }
-
-        string? id = null;
-        if (toolCallElement.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String)
-        {
-            id = idProp.GetString();
-        }
+        var index = ReadIndex(toolCallElement);
+        var id = StringProperty(toolCallElement, "id");
 
         string? name = null;
         string? arguments = null;
 
-        if (toolCallElement.TryGetProperty("function", out var fnProp) && fnProp.ValueKind == JsonValueKind.Object)
+        if (toolCallElement.TryGetProperty("function", out var function) && function.ValueKind == JsonValueKind.Object)
         {
-            if (fnProp.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String)
-            {
-                name = nameProp.GetString();
-            }
-
-            if (fnProp.TryGetProperty("arguments", out var argsProp) && argsProp.ValueKind == JsonValueKind.String)
-            {
-                arguments = argsProp.GetString();
-            }
+            name = StringProperty(function, "name");
+            arguments = StringProperty(function, "arguments");
         }
 
         AddDelta(index, id, name, arguments);
@@ -98,74 +73,101 @@ public sealed class ToolCallAccumulator
 
         foreach (var state in orderedStates)
         {
-            var callId = state.CallId?.Trim() ?? string.Empty;
+            var callId = UniqueCallId(state.CallId?.Trim() ?? string.Empty, sessionCallIds);
+            result.Add(CreateCall(callId, state));
+        }
 
-            // Guarantee non-empty CallId unique within the session, synthesizing new IDs when wire IDs are empty or reused.
-            if (sessionCallIds != null)
-            {
-                lock (sessionCallIds)
-                {
-                    if (string.IsNullOrEmpty(callId) || sessionCallIds.Contains(callId))
-                    {
-                        callId = $"call_{Guid.NewGuid():N}";
-                    }
+        return result;
+    }
 
-                    sessionCallIds.Add(callId);
-                }
-            }
-            else if (string.IsNullOrEmpty(callId))
+    /// <exception cref="InvalidDataException">The delta has no <c>index</c>, or one that is not a non-negative 32-bit integer.</exception>
+    private static int ReadIndex(JsonElement toolCallElement)
+    {
+        if (!toolCallElement.TryGetProperty("index", out var indexProperty))
+        {
+            throw new InvalidDataException("Tool call delta is missing required 'index'.");
+        }
+
+        if (indexProperty.ValueKind != JsonValueKind.Number)
+        {
+            throw new InvalidDataException($"Tool call delta 'index' must be a JSON number but was {indexProperty.ValueKind}: {indexProperty.GetRawText()}");
+        }
+
+        if (!indexProperty.TryGetInt32(out var index) || index < 0)
+        {
+            throw new InvalidDataException($"Tool call delta 'index' must be a non-negative 32-bit integer but was {indexProperty.GetRawText()}.");
+        }
+
+        return index;
+    }
+
+    private static string? StringProperty(JsonElement element, string name)
+    {
+        return element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
+
+    /// <summary>
+    ///     Guarantee non-empty CallId unique within the session, synthesizing new IDs when wire IDs are empty or reused.
+    ///     Without a session, only an empty id is replaced.
+    /// </summary>
+    private static string UniqueCallId(string callId, ISet<string>? sessionCallIds)
+    {
+        if (sessionCallIds == null)
+        {
+            return string.IsNullOrEmpty(callId) ? $"call_{Guid.NewGuid():N}" : callId;
+        }
+
+        lock (sessionCallIds)
+        {
+            if (string.IsNullOrEmpty(callId) || sessionCallIds.Contains(callId))
             {
                 callId = $"call_{Guid.NewGuid():N}";
             }
 
-            var name = state.Name.ToString();
-            var rawArguments = state.Arguments.ToString();
-
-            IDictionary<string, object?>? arguments = null;
-            var parsedSuccessfully = false;
-            JsonException? parseError = null;
-
-            if (!string.IsNullOrWhiteSpace(rawArguments))
-            {
-                try
-                {
-                    arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, _jsonOptions);
-                    parsedSuccessfully = arguments != null;
-                    if (!parsedSuccessfully)
-                    {
-                        parseError = new JsonException("Tool call arguments are not a JSON object.");
-                    }
-                }
-                catch (JsonException ex)
-                {
-                    parsedSuccessfully = false;
-                    parseError = ex;
-                }
-            }
-
-            FunctionCallContent functionCall;
-            if (parsedSuccessfully && arguments != null)
-            {
-                functionCall = new FunctionCallContent(callId, name, arguments)
-                {
-                    RawRepresentation = rawArguments
-                };
-            }
-            else
-
-                // Empty or invalid arguments preserved in RawRepresentation; unparseable ones also carry Exception.
-            {
-                functionCall = new FunctionCallContent(callId, name)
-                {
-                    RawRepresentation = rawArguments,
-                    Exception = parseError
-                };
-            }
-
-            result.Add(functionCall);
+            sessionCallIds.Add(callId);
         }
 
-        return result;
+        return callId;
+    }
+
+    private static FunctionCallContent CreateCall(string callId, ToolCallState state)
+    {
+        var name = state.Name.ToString();
+        var rawArguments = state.Arguments.ToString();
+
+        IDictionary<string, object?>? arguments = null;
+        JsonException? parseError = null;
+
+        if (!string.IsNullOrWhiteSpace(rawArguments))
+        {
+            try
+            {
+                arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, _jsonOptions);
+                if (arguments == null)
+                {
+                    parseError = new JsonException("Tool call arguments are not a JSON object.");
+                }
+            }
+            catch (JsonException ex)
+            {
+                parseError = ex;
+            }
+        }
+
+        if (arguments != null)
+        {
+            return new FunctionCallContent(callId, name, arguments)
+            {
+                RawRepresentation = rawArguments
+            };
+        }
+
+        // Empty or invalid arguments preserved in RawRepresentation; unparseable ones also carry Exception.
+        return new FunctionCallContent(callId, name)
+        {
+            RawRepresentation = rawArguments,
+            Exception = parseError
+        };
     }
 
     public void Clear()

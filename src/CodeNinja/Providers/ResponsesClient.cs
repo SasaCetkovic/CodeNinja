@@ -11,14 +11,14 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     Custom <see cref="IChatClient" /> for the Responses protocol in the Codex request format (FR32, NFR24), selected by
+///     Custom <see cref="IChatClient" /> for the Responses protocol in the Codex request format, selected by
 ///     the profile value <c>protocol: "responses"</c>. It is the single owner of that wire format, verified against the
 ///     openai/codex <c>main</c> source on 2026-10-04 (commit <c>afb436df8b70</c>) and not yet against the live service.
 ///     With <c>provider.auth: "chatgpt"</c> every attempt is signed with the ChatGPT sign-in; otherwise with the profile's
-///     API key. It keeps the protocol-client contract (AD-4): text and reasoning stream as updates, tool calls are emitted
+///     API key. It keeps the protocol-client contract: text and reasoning stream as updates, tool calls are emitted
 ///     complete at the end of the stream, each attempt has a fresh <c>MessageId</c>, call ids are unique in the session,
 ///     and a request is retried only before its first SSE event. Encrypted reasoning items travel as one opaque JSON array
-///     in <see cref="TextReasoningContent.ProtectedData" /> and are sent back unchanged to the same origin only (AD-3);
+///     in <see cref="TextReasoningContent.ProtectedData" /> and are sent back unchanged to the same origin only;
 ///     readable reasoning text is never sent.
 /// </summary>
 public sealed class ResponsesClient : ProtocolChatClient
@@ -69,7 +69,8 @@ public sealed class ResponsesClient : ProtocolChatClient
         if (_chatGptAuth && access == null)
         {
             throw new ArgumentException(
-                $"A profile with provider.auth '{ProviderSettings.ChatGptAuth}' needs the ChatGPT sign-in.", nameof(access));
+                $"A profile with provider.auth '{ProviderSettings.ChatGptAuth}' needs the ChatGPT sign-in.",
+                nameof(access));
         }
 
         _access = _chatGptAuth ? access : null;
@@ -129,15 +130,14 @@ public sealed class ResponsesClient : ProtocolChatClient
         request.Headers.TryAddWithoutValidation(_SessionIdHeader, SessionId);
 
         // Header extras last, so a profile can replace any of the headers above.
-        ProtocolClientSupport.ApplyHeaderExtras(request, _profile, true);
+        ProtocolClientSupport.ApplyHeaderExtras(request, _profile, replace: true);
 
         request.Content = ProtocolClientSupport.JsonContent(body);
 
         return request;
     }
 
-    private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
-        string effectiveModelId, string origin)
+    private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         var (instructions, input) = BuildInput(chatMessages, origin);
         var body = new JsonObject
@@ -156,7 +156,23 @@ public sealed class ResponsesClient : ProtocolChatClient
 
         body["tool_choice"] = BuildToolChoice(options);
         body[_ParallelToolCallsExtra] = true;
+        body["reasoning"] = BuildReasoning();
+        body["store"] = false;
+        body["include"] = new JsonArray("reasoning.encrypted_content");
+        body["prompt_cache_key"] = SessionId;
+        AddSampling(body, options);
 
+        // Body extras last: one with the name of a field above replaces it. Header extras and client flags stay out.
+        foreach (var (key, value) in ProtocolClientSupport.BodyExtras(_profile))
+        {
+            AddBodyExtra(body, key, value);
+        }
+
+        return JsonSerializer.SerializeToUtf8Bytes(body);
+    }
+
+    private JsonObject BuildReasoning()
+    {
         var reasoning = new JsonObject();
         if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
         {
@@ -164,11 +180,13 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
 
         reasoning["summary"] = "auto";
-        body["reasoning"] = reasoning;
-        body["store"] = false;
-        body["include"] = new JsonArray("reasoning.encrypted_content");
-        body["prompt_cache_key"] = SessionId;
 
+        return reasoning;
+    }
+
+    /// <summary>The temperature, <c>top_p</c> and <c>max_output_tokens</c>.</summary>
+    private void AddSampling(JsonObject body, ChatOptions? options)
+    {
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
         if (temperature.HasValue)
         {
@@ -185,32 +203,25 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             body["max_output_tokens"] = maxOutputTokens;
         }
+    }
 
-        // Body extras last: one with the name of a field above replaces it. Header extras and client flags stay out.
-        if (_profile.Extras != null)
+    /// <summary>
+    ///     One body extra: <c>parallel_tool_calls</c> as a boolean, left out when it does not convert; any other extra of a
+    ///     supported JSON type as it is.
+    /// </summary>
+    private static void AddBodyExtra(JsonObject body, string key, object value)
+    {
+        if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var (key, value) in _profile.Extras)
+            if (ProtocolClientSupport.TryConvertBool(value, out var parallel))
             {
-                if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key))
-                {
-                    continue;
-                }
-
-                if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (ProtocolClientSupport.TryConvertBool(value, out var parallel))
-                    {
-                        body[_ParallelToolCallsExtra] = parallel;
-                    }
-                }
-                else if (ProtocolClientSupport.IsSupportedJsonType(value))
-                {
-                    body[key] = JsonSerializer.SerializeToNode(value);
-                }
+                body[_ParallelToolCallsExtra] = parallel;
             }
         }
-
-        return JsonSerializer.SerializeToUtf8Bytes(body);
+        else if (ProtocolClientSupport.IsSupportedJsonType(value))
+        {
+            body[key] = JsonSerializer.SerializeToNode(value);
+        }
     }
 
     /// <summary>
@@ -223,86 +234,96 @@ public sealed class ResponsesClient : ProtocolChatClient
         var input = new JsonArray();
         var leadingSystem = true;
 
-        foreach (var msg in chatMessages)
+        foreach (var message in chatMessages)
         {
-            if (msg.Role == ChatRole.System)
+            if (message.Role != ChatRole.System)
             {
-                var text = ProtocolClientSupport.ExtractText(msg);
-                if (leadingSystem)
-                {
-                    instructions.Add(text);
-                }
-                else
-
-                    // A system message later in the transcript cannot change the instructions; it is a developer message.
-                {
-                    input.Add(MessageItem("developer", "input_text", text));
-                }
-
-                continue;
+                leadingSystem = false;
+                AddInputItems(input, message, origin);
             }
-
-            leadingSystem = false;
-
-            if (msg.Role == ChatRole.User)
+            else if (leadingSystem)
             {
-                input.Add(MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(msg)));
-            }
-            else if (msg.Role == ChatRole.Assistant)
-            {
-                // Encrypted reasoning first, and only back to the origin that produced it (AD-3). Readable reasoning
-                // text is never sent on this protocol.
-                if (ProtocolClientSupport.HasOrigin(msg, origin))
-                {
-                    foreach (var reasoning in msg.Contents.OfType<TextReasoningContent>())
-                    {
-                        AddReasoningItems(input, reasoning.ProtectedData);
-                    }
-                }
-
-                var text = ProtocolClientSupport.ExtractText(msg);
-                if (!string.IsNullOrEmpty(text))
-                {
-                    input.Add(MessageItem("assistant", "output_text", text));
-                }
-
-                foreach (var call in msg.Contents.OfType<FunctionCallContent>())
-                {
-                    input.Add(new JsonObject
-                    {
-                        ["type"] = "function_call",
-                        ["call_id"] = call.CallId,
-                        ["name"] = call.Name,
-                        ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
-                    });
-                }
-            }
-            else if (msg.Role == ChatRole.Tool)
-            {
-                var results = msg.Contents.OfType<FunctionResultContent>().ToList();
-                foreach (var result in results)
-                {
-                    input.Add(new JsonObject
-                    {
-                        ["type"] = "function_call_output",
-                        ["call_id"] = result.CallId,
-                        ["output"] = ProtocolClientSupport.ToolResultText(result)
-                    });
-                }
-
-                // A tool message without results has no call to answer; its text still reaches the model.
-                if (results.Count == 0 && ProtocolClientSupport.ExtractText(msg) is { Length: > 0 } toolText)
-                {
-                    input.Add(MessageItem("user", "input_text", toolText));
-                }
+                instructions.Add(ProtocolClientSupport.ExtractText(message));
             }
             else
             {
-                input.Add(MessageItem(msg.Role.Value, "input_text", ProtocolClientSupport.ExtractText(msg)));
+                // A system message later in the transcript cannot change the instructions; it is a developer message.
+                input.Add(MessageItem("developer", "input_text", ProtocolClientSupport.ExtractText(message)));
             }
         }
 
         return new RequestInput(string.Join("\n\n", instructions.Where(t => t.Length > 0)), input);
+    }
+
+    /// <summary>The input items of a message that is not a system message.</summary>
+    private static void AddInputItems(JsonArray input, ChatMessage message, string origin)
+    {
+        if (message.Role == ChatRole.User)
+        {
+            input.Add(MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(message)));
+        }
+        else if (message.Role == ChatRole.Assistant)
+        {
+            AddAssistantItems(input, message, origin);
+        }
+        else if (message.Role == ChatRole.Tool)
+        {
+            AddToolItems(input, message);
+        }
+        else
+        {
+            input.Add(MessageItem(message.Role.Value, "input_text", ProtocolClientSupport.ExtractText(message)));
+        }
+    }
+
+    private static void AddAssistantItems(JsonArray input, ChatMessage message, string origin)
+    {
+        // Encrypted reasoning first, and only back to the origin that produced it. Readable reasoning
+        // text is never sent on this protocol.
+        if (ProtocolClientSupport.HasOrigin(message, origin))
+        {
+            foreach (var reasoning in message.Contents.OfType<TextReasoningContent>())
+            {
+                AddReasoningItems(input, reasoning.ProtectedData);
+            }
+        }
+
+        var text = ProtocolClientSupport.ExtractText(message);
+        if (!string.IsNullOrEmpty(text))
+        {
+            input.Add(MessageItem("assistant", "output_text", text));
+        }
+
+        foreach (var call in message.Contents.OfType<FunctionCallContent>())
+        {
+            input.Add(new JsonObject
+            {
+                ["type"] = "function_call",
+                ["call_id"] = call.CallId,
+                ["name"] = call.Name,
+                ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
+            });
+        }
+    }
+
+    private static void AddToolItems(JsonArray input, ChatMessage message)
+    {
+        var results = message.Contents.OfType<FunctionResultContent>().ToList();
+        foreach (var result in results)
+        {
+            input.Add(new JsonObject
+            {
+                ["type"] = "function_call_output",
+                ["call_id"] = result.CallId,
+                ["output"] = ProtocolClientSupport.ToolResultText(result)
+            });
+        }
+
+        // A tool message without results has no call to answer; its text still reaches the model.
+        if (results.Count == 0 && ProtocolClientSupport.ExtractText(message) is { Length: > 0 } toolText)
+        {
+            input.Add(MessageItem("user", "input_text", toolText));
+        }
     }
 
     private static JsonObject MessageItem(string role, string contentType, string text)
@@ -392,9 +413,8 @@ public sealed class ResponsesClient : ProtocolChatClient
     private static Uri ResolveRequestUri(Profile profile, bool chatGptAuth)
     {
         var endpoint = profile.Provider?.Endpoint;
-        var trimmed = string.IsNullOrWhiteSpace(endpoint)
-            ? chatGptAuth ? _DefaultChatGptEndpoint : _DefaultApiEndpoint
-            : endpoint.Trim().TrimEnd('/');
+        var defaultEndpoint = chatGptAuth ? _DefaultChatGptEndpoint : _DefaultApiEndpoint;
+        var trimmed = string.IsNullOrWhiteSpace(endpoint) ? defaultEndpoint : endpoint.Trim().TrimEnd('/');
 
         return trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
             ? new Uri(trimmed, UriKind.RelativeOrAbsolute)
@@ -435,7 +455,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         public override string UnterminatedMessage =>
             "SSE stream ended without a terminal event (response.completed or response.incomplete).";
 
-        /// <summary>Every reasoning item as one opaque JSON array, which goes back unchanged to the same origin (AD-3).</summary>
+        /// <summary>Every reasoning item as one opaque JSON array, which goes back unchanged to the same origin.</summary>
         public override string? ProtectedReasoning => _reasoningItems.Count > 0 ? "[" + string.Join(",", _reasoningItems) + "]" : null;
 
         /// <summary>A terminal event yields the finish reason and ends the read.</summary>
@@ -443,7 +463,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             var content = Read(item);
 
-            return Terminal ? new StreamStep(null, _finishReason, true) : StreamStep.Of(content);
+            return Terminal ? new StreamStep(null, _finishReason, Stop: true) : StreamStep.Of(content);
         }
 
         /// <exception cref="TurnFailureException">The event is a failure, or its data is not JSON.</exception>
@@ -466,11 +486,11 @@ public sealed class ResponsesClient : ProtocolChatClient
                 case "response.output_text.delta":
                     MarkTextDelta(root);
 
-                    return Text(root, "delta") is { Length: > 0 } text ? new TextContent(text) : null;
+                    return TextOf(Text(root, "delta"));
 
                 case "response.reasoning_summary_text.delta":
                 case "response.reasoning_text.delta":
-                    return Text(root, "delta") is { Length: > 0 } reasoning ? new TextReasoningContent(reasoning) : null;
+                    return ReasoningOf(Text(root, "delta"));
 
                 case "response.reasoning_summary_part.added":
                     // A blank line between the parts of a reasoning summary.
@@ -484,47 +504,68 @@ public sealed class ResponsesClient : ProtocolChatClient
                     return HandleItemDone(root);
 
                 case "response.completed":
-                    ReadUsage(root);
-                    Terminal = true;
-                    _finishReason = Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop;
+                    Complete(root);
 
                     return null;
 
                 case "response.incomplete":
-                    ReadUsage(root);
-                    var reason = root.TryGetProperty("response", out var incomplete) && incomplete.ValueKind == JsonValueKind.Object &&
-                                 incomplete.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object
-                        ? Text(details, "reason")
-                        : null;
-
-                    _finishReason = reason switch
-                    {
-                        "max_output_tokens" => ChatFinishReason.Length,
-                        "content_filter" => ChatFinishReason.ContentFilter,
-                        _ => throw new TurnFailureException($"Responses stream ended incomplete: {Clean(reason) ?? "no reason given"}")
-                    };
-
-                    Terminal = true;
+                    Incomplete(root);
 
                     return null;
 
                 case "response.failed":
-                    JsonElement? failure = root.TryGetProperty("response", out var failed) && failed.ValueKind == JsonValueKind.Object &&
-                                           failed.TryGetProperty("error", out var failedError) && failedError.ValueKind == JsonValueKind.Object
-                        ? failedError
-                        : null;
-
-                    throw new TurnFailureException($"Responses request failed: {DescribeError(failure)}");
+                    throw Failed(root);
 
                 case "error":
-                    // The error fields are on the event itself, or under "error".
-                    var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
-
-                    throw new TurnFailureException($"Responses stream error: {DescribeError(error)}");
+                    throw StreamError(root);
 
                 default:
                     return null;
             }
+        }
+
+        private void Complete(JsonElement root)
+        {
+            ReadUsage(root);
+            Terminal = true;
+            _finishReason = Calls.HasCalls ? ChatFinishReason.ToolCalls : ChatFinishReason.Stop;
+        }
+
+        /// <summary>An incomplete response that hit the output limit or the content filter ends the read; any other fails the turn.</summary>
+        private void Incomplete(JsonElement root)
+        {
+            ReadUsage(root);
+            var reason = root.TryGetProperty("response", out var incomplete) && incomplete.ValueKind == JsonValueKind.Object &&
+                         incomplete.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object
+                ? Text(details, "reason")
+                : null;
+
+            _finishReason = reason switch
+            {
+                "max_output_tokens" => ChatFinishReason.Length,
+                "content_filter" => ChatFinishReason.ContentFilter,
+                _ => throw new TurnFailureException($"Responses stream ended incomplete: {Clean(reason) ?? "no reason given"}")
+            };
+
+            Terminal = true;
+        }
+
+        private TurnFailureException Failed(JsonElement root)
+        {
+            JsonElement? failure = root.TryGetProperty("response", out var failed) && failed.ValueKind == JsonValueKind.Object &&
+                                   failed.TryGetProperty("error", out var failedError) && failedError.ValueKind == JsonValueKind.Object
+                ? failedError
+                : null;
+
+            return new TurnFailureException($"Responses request failed: {DescribeError(failure)}");
+        }
+
+        private TurnFailureException StreamError(JsonElement root)
+        {
+            // The error fields are on the event itself, or under "error".
+            var error = root.TryGetProperty("error", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
+
+            return new TurnFailureException($"Responses stream error: {DescribeError(error)}");
         }
 
         private AIContent? HandleItemDone(JsonElement root)
@@ -539,43 +580,62 @@ public sealed class ResponsesClient : ProtocolChatClient
 
             if (IsItem(root, "function_call", out item))
             {
-                var arguments = item.TryGetProperty("arguments", out var args)
-                    ? args.ValueKind == JsonValueKind.String ? args.GetString() : args.GetRawText()
-                    : null;
-
-                Calls.AddDelta(_callIndex++, Text(item, "call_id"), Text(item, "name"), arguments);
+                AddCall(item);
 
                 return null;
             }
 
-            if (IsItem(root, "message", out item))
+            return IsItem(root, "message", out item) ? MessageText(root, item) : null;
+        }
+
+        private void AddCall(JsonElement item)
+        {
+            string? arguments = null;
+            if (item.TryGetProperty("arguments", out var value))
             {
-                // The text already streamed as deltas; the finished item only fills in when none arrived for it.
-                if (_untrackedTextDelta ||
-                    (Text(item, "id") is { } id && _textItemIds.Contains(id)) ||
-                    (Number(root, "output_index") is { } index && _textOutputIndexes.Contains((int)index)))
-                {
-                    return null;
-                }
-
-                if (!item.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
-                {
-                    return null;
-                }
-
-                var text = new StringBuilder();
-                foreach (var part in content.EnumerateArray())
-                {
-                    if (part.ValueKind == JsonValueKind.Object && Text(part, "type") == "output_text")
-                    {
-                        text.Append(Text(part, "text"));
-                    }
-                }
-
-                return text.Length > 0 ? new TextContent(text.ToString()) : null;
+                arguments = value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText();
             }
 
-            return null;
+            Calls.AddDelta(_callIndex++, Text(item, "call_id"), Text(item, "name"), arguments);
+        }
+
+        /// <summary>The text of a finished message item, unless it already streamed as deltas.</summary>
+        private TextContent? MessageText(JsonElement root, JsonElement item)
+        {
+            // The text already streamed as deltas; the finished item only fills in when none arrived for it.
+            if (StreamedAsDeltas(root, item))
+            {
+                return null;
+            }
+
+            if (!item.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            return TextOf(OutputText(content));
+        }
+
+        private bool StreamedAsDeltas(JsonElement root, JsonElement item)
+        {
+            return _untrackedTextDelta ||
+                   (Text(item, "id") is { } id && _textItemIds.Contains(id)) ||
+                   (Number(root, "output_index") is { } index && _textOutputIndexes.Contains((int)index));
+        }
+
+        /// <summary>The <c>output_text</c> parts of a message's content, joined.</summary>
+        private static string OutputText(JsonElement content)
+        {
+            var text = new StringBuilder();
+            foreach (var part in content.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object && Text(part, "type") == "output_text")
+                {
+                    text.Append(Text(part, "text"));
+                }
+            }
+
+            return text.ToString();
         }
 
         private void MarkTextDelta(JsonElement root)

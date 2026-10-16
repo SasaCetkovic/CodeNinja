@@ -7,13 +7,13 @@ namespace CodeNinja.Providers;
 
 /// <summary>
 ///     What the protocol clients (<see cref="ChatCompletionsClient" />, <see cref="ResponsesClient" /> and
-///     <see cref="AnthropicMessagesClient" />) share (B1): their identity and metadata, the request that is retried only
+///     <see cref="AnthropicMessagesClient" />) share: their identity and metadata, the request that is retried only
 ///     before its first SSE event (<see cref="ProtocolClientSupport.OpenAsync" />), the stream driver and the collected
 ///     non-streaming response. A protocol supplies its request body and headers, its retryable statuses and its event
-///     reader (<see cref="ProtocolStreamState" />). The driver keeps the contract of AD-4: text and reasoning stream as they
-///     arrive, the opaque reasoning, the complete tool calls (with ids unique in the session) and the usage follow the
-///     terminal signal in that order, every update of one attempt carries its <c>MessageId</c> and the origin stamp, and a
-///     stream that breaks after its first event, or ends without its terminal signal, fails the turn.
+///     reader (<see cref="ProtocolStreamState" />). The driver keeps the protocol-client contract: text and reasoning
+///     stream as they arrive, the opaque reasoning, the complete tool calls (with ids unique in the session) and the usage
+///     follow the terminal signal in that order, every update of one attempt carries its <c>MessageId</c> and the origin
+///     stamp, and a stream that breaks after its first event, or ends without its terminal signal, fails the turn.
 /// </summary>
 public abstract class ProtocolChatClient : IChatClient
 {
@@ -28,8 +28,14 @@ public abstract class ProtocolChatClient : IChatClient
     /// <param name="maxRetries">Retries before the first SSE event; a negative value means 3.</param>
     /// <param name="initialBackoff">The first retry's wait, doubled for each further one; 50 ms by default.</param>
     /// <param name="sessionCallIds">The session's tool-call ids, so a reused id is replaced by a new one.</param>
-    private protected ProtocolChatClient(HttpClient httpClient, Profile profile, string? provider, int maxRetries,
-        TimeSpan? initialBackoff, ISet<string>? sessionCallIds, bool disposeHttpClient)
+    private protected ProtocolChatClient(
+        HttpClient httpClient,
+        Profile profile,
+        string? provider,
+        int maxRetries,
+        TimeSpan? initialBackoff,
+        ISet<string>? sessionCallIds,
+        bool disposeHttpClient)
     {
         HttpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         Profile = profile ?? throw new ArgumentNullException(nameof(profile));
@@ -55,7 +61,7 @@ public abstract class ProtocolChatClient : IChatClient
 
     /// <summary>
     ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> this client stamps on its updates when the
-    ///     request names no other model (AD-3).
+    ///     request names no other model.
     /// </summary>
     private string Origin => ProtocolClientSupport.Origin(_originProvider, ModelId, Protocol);
 
@@ -66,11 +72,7 @@ public abstract class ProtocolChatClient : IChatClient
     /// <summary>The origin provider part, which a <c>custom</c> provider extends with its endpoint's hash.</summary>
     private protected string OriginProvider => _originProvider;
 
-    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation]
-        CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(chatMessages);
 
@@ -80,8 +82,14 @@ public abstract class ProtocolChatClient : IChatClient
         // Built once: every attempt sends the same bytes.
         var body = BuildRequestBody(chatMessages, options, effectiveModelId, origin);
 
-        await using var attempt = await ProtocolClientSupport.OpenAsync(HttpClient, ct => PrepareRequestAsync(body, ct),
-            IsTransient, FailureHint, _maxRetries, _initialBackoff, cancellationToken);
+        var request = new SseRequest(
+            HttpClient,
+            ct => PrepareRequestAsync(body, ct),
+            IsTransient,
+            FailureHint,
+            _maxRetries,
+            _initialBackoff);
+        await using var attempt = await ProtocolClientSupport.OpenAsync(request, cancellationToken);
         var state = CreateStreamState(attempt.Secret);
 
         // One stamp per stream: every update of the attempt carries the same origin.
@@ -104,12 +112,7 @@ public abstract class ProtocolChatClient : IChatClient
         while (hasEvent)
         {
             // Text and reasoning go out as they arrive; a step that stops (a terminal event) ends the read.
-            StreamStep step;
-            using (var item = attempt.Events.Current.Data)
-            {
-                step = state.Handle(item);
-            }
-
+            var step = ReadStep(attempt, state);
             if (step.Contents is { Count: > 0 } || step.FinishReason != null)
             {
                 yield return Update(step.Contents, step.FinishReason);
@@ -120,20 +123,7 @@ public abstract class ProtocolChatClient : IChatClient
                 break;
             }
 
-            try
-            {
-                hasEvent = await attempt.Events.MoveNextAsync();
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // A break once the terminal signal arrived (a chat-completions finish_reason) ends a complete response.
-                if (state.Terminal)
-                {
-                    break;
-                }
-
-                throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
-            }
+            hasEvent = await MoveNextAsync(attempt, state);
         }
 
         // A clean end without the terminal signal is a truncated response; never commit it.
@@ -142,41 +132,79 @@ public abstract class ProtocolChatClient : IChatClient
             throw new TurnFailureException(state.UnterminatedMessage);
         }
 
+        foreach (var contents in TrailingContents(state))
+        {
+            yield return Update(contents);
+        }
+    }
+
+    /// <summary>The step of the attempt's current event, which is disposed once read.</summary>
+    private static StreamStep ReadStep(SseAttempt attempt, ProtocolStreamState state)
+    {
+        using var item = attempt.Events.Current.Data;
+
+        return state.Handle(item);
+    }
+
+    /// <summary>
+    ///     Moves to the attempt's next event; false at the end. A break after the terminal signal ends the read too; a break
+    ///     before it fails the turn.
+    /// </summary>
+    private static async ValueTask<bool> MoveNextAsync(SseAttempt attempt, ProtocolStreamState state)
+    {
+        try
+        {
+            return await attempt.Events.MoveNextAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A break once the terminal signal arrived (a chat-completions finish_reason) ends a complete response.
+            if (state.Terminal)
+            {
+                return false;
+            }
+
+            throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
+        }
+    }
+
+    /// <summary>
+    ///     What follows the terminal signal, one update each and in this order: the protected reasoning, the complete tool
+    ///     calls and the usage. Read lazily, so each part is taken only once the update before it has been consumed.
+    /// </summary>
+    private IEnumerable<List<AIContent>> TrailingContents(ProtocolStreamState state)
+    {
         // The loop keeps one protected string per assistant message, so all of it goes in one update.
         if (state.ProtectedReasoning is { } protectedReasoning)
         {
-            yield return Update([new TextReasoningContent(string.Empty) { ProtectedData = protectedReasoning }]);
+            yield return [new TextReasoningContent(string.Empty) { ProtectedData = protectedReasoning }];
         }
 
-        // Tool calls only now, as complete FunctionCallContent items with ids unique in the session (R3).
+        // Tool calls only now, as complete FunctionCallContent items with ids unique in the session.
         if (state.Calls.HasCalls)
         {
             var calls = state.Calls.GetFunctionCalls(SessionCallIds);
             if (calls.Count > 0)
             {
-                yield return Update(calls.Cast<AIContent>().ToList());
+                yield return calls.Cast<AIContent>().ToList();
             }
         }
 
         // Token usage last, as MEAI UsageContent; nothing above the client sees the wire field names.
         if (state.Usage is { } usage)
         {
-            yield return Update([new UsageContent(usage)]);
+            yield return [new UsageContent(usage)];
         }
     }
 
-    public async Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> chatMessages,
-        ChatOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> chatMessages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(chatMessages);
 
         var effectiveModelId = options?.ModelId ?? ModelId;
         var origin = ProtocolClientSupport.Origin(_originProvider, effectiveModelId, Protocol);
 
-        return await ProtocolClientSupport.CollectAsync(GetStreamingResponseAsync(chatMessages, options, cancellationToken),
-            effectiveModelId, origin);
+        return await ProtocolClientSupport.CollectAsync(GetStreamingResponseAsync(chatMessages, options, cancellationToken), effectiveModelId, origin);
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null)
@@ -209,9 +237,8 @@ public abstract class ProtocolChatClient : IChatClient
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>The request body, serialized once per request (A18).</summary>
-    private protected abstract byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options,
-        string effectiveModelId, string origin);
+    /// <summary>The request body, serialized once per request.</summary>
+    private protected abstract byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin);
 
     /// <summary>One attempt's request around <paramref name="body" />, and the credential it is signed with.</summary>
     private protected abstract ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken);

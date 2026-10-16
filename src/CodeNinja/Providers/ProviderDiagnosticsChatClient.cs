@@ -39,10 +39,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         _onCall = onCall;
     }
 
-    public override async Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
         await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken))
@@ -53,11 +50,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         return updates.ToChatResponse();
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation]
-        CancellationToken cancellationToken = default)
+    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var model = options?.ModelId ?? InnerClient.GetService<ChatClientMetadata>()?.DefaultModelId;
         string? finishReason = null;
@@ -103,13 +96,7 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                     finishReason = reason.Value;
                 }
 
-                foreach (var content in current.Contents)
-                {
-                    if (content is UsageContent uc)
-                    {
-                        usage = uc.Details;
-                    }
-                }
+                usage = LastUsage(current) ?? usage;
 
                 yield return current;
             }
@@ -127,6 +114,12 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
             usage?.CachedInputTokenCount,
             usage?.OutputTokenCount,
             usage?.ReasoningTokenCount));
+    }
+
+    /// <summary>The details of the update's last usage content; null when it has none.</summary>
+    private static UsageDetails? LastUsage(ChatResponseUpdate update)
+    {
+        return update.Contents.OfType<UsageContent>().LastOrDefault()?.Details;
     }
 
     private void ReportError(string? model, string? finishReason, UsageDetails? usage, Exception ex)

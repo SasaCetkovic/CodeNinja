@@ -1,7 +1,7 @@
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     Recognizes a provider's rejection of a request whose context is too long for the model (FR26, FR28). Providers
+///     Recognizes a provider's rejection of a request whose context is too long for the model. Providers
 ///     word it differently, so the check looks for known phrases in the error text: <see cref="ProtocolClientSupport" />
 ///     puts the response body into the <see cref="HttpRequestException" /> message, and the protocol clients raise a
 ///     <see cref="TurnFailureException" /> for a stream that fails.

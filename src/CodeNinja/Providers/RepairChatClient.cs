@@ -23,7 +23,7 @@ public sealed record DiscardedAttempt(
     IReadOnlyList<DiscardedCall> Calls);
 
 /// <summary>
-///     Repair decorator between FICC and the protocol client (AD-4): streams text and reasoning live, holds an
+///     Repair decorator between FICC and the protocol client: streams text and reasoning live, holds an
 ///     attempt's tool calls until its stream ends, and re-requests up to <c>providers.maxRepairs</c> times when
 ///     the attempt is malformed. Each rejected attempt is announced by a <c>cn.discard</c> marker update. When
 ///     repairs run out, every malformed call is rewritten to the reserved <c>InvalidToolCall {name, raw}</c> tool.
@@ -35,7 +35,7 @@ public sealed class RepairChatClient : DelegatingChatClient
 
     /// <summary>
     ///     Name of the reserved tool malformed calls are rewritten to. Must equal <c>CodeNinja.Tools.InvalidToolCallTool.Name</c>;
-    ///     duplicated as a literal because Providers may not reference Tools (ARCHITECTURE-SPINE), and pinned by a test.
+    ///     duplicated as a literal because Providers may not reference Tools, and pinned by a test.
     /// </summary>
     private const string _InvalidToolCallName = "InvalidToolCall";
 
@@ -62,10 +62,7 @@ public sealed class RepairChatClient : DelegatingChatClient
         _onDiscard = onDiscard;
     }
 
-    public override async Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
         var discardedHere = new HashSet<string>(StringComparer.Ordinal);
@@ -86,162 +83,153 @@ public sealed class RepairChatClient : DelegatingChatClient
             .ToChatResponse();
     }
 
-    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
-        IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        [EnumeratorCancellation]
-        CancellationToken cancellationToken = default)
+    public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messages);
 
         // Discarded attempts may have been folded into FICC's history; they never reach the model.
-        List<ChatMessage> request;
-        lock (_discarded)
-        {
-            request = messages.Where(m => m.MessageId == null || !_discarded.Contains(m.MessageId)).ToList();
-        }
-
-        var toolNames = new HashSet<string>(
-            options?.Tools?.Select(t => t.Name) ?? [],
-            StringComparer.Ordinal);
+        var request = WithoutDiscarded(messages);
+        var toolNames = new HashSet<string>(options?.Tools?.Select(t => t.Name) ?? [], StringComparer.Ordinal);
 
         for (var attempt = 1;; attempt++)
         {
-            var held = new List<ChatResponseUpdate>();
-            var text = new StringBuilder();
-            var reasoning = new StringBuilder();
-            string? messageId = null;
-            ChatFinishReason? finishReason = null;
-            var toolCallsFinish = false;
-            object? origin = null;
-
+            var state = new AttemptState(attempt);
             await foreach (var update in base.GetStreamingResponseAsync(request, options, cancellationToken))
             {
-                messageId ??= update.MessageId;
-                if (update.FinishReason != null)
-                {
-                    finishReason = update.FinishReason;
-                    toolCallsFinish |= update.FinishReason == ChatFinishReason.ToolCalls;
-                }
-
-                if (origin == null && update.AdditionalProperties != null)
-                {
-                    update.AdditionalProperties.TryGetValue("cn.origin", out origin);
-                }
-
-                var hasCalls = false;
-                foreach (var content in update.Contents)
-                {
-                    switch (content)
-                    {
-                        case FunctionCallContent:
-                            hasCalls = true;
-
-                            break;
-                        case TextReasoningContent trc:
-                            reasoning.Append(trc.Text);
-
-                            break;
-                        case TextContent tc:
-                            text.Append(tc.Text);
-
-                            break;
-                    }
-                }
-
-                if (hasCalls)
-                {
-                    held.Add(update);
-                }
-                else
+                // Text and reasoning stream live; an update with a tool call is held until the attempt is judged.
+                if (!state.Hold(update))
                 {
                     yield return update;
                 }
             }
 
-            var calls = held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
-            var reasoningText = reasoning.ToString();
-            var reason = Judge(calls, toolNames, toolCallsFinish, reasoningText);
-
-            if (reason == null)
+            foreach (var update in Conclude(state, toolNames))
             {
-                foreach (var update in held)
-                {
-                    yield return update;
-                }
-
-                yield break;
-            }
-
-            if (attempt <= _maxRepairs)
-            {
-                var rejectedId = messageId ?? string.Empty;
-                if (rejectedId.Length > 0)
-                {
-                    lock (_discarded)
-                    {
-                        _discarded.Add(rejectedId);
-                    }
-                }
-
-                ReportDiscard(new DiscardedAttempt(
-                    rejectedId,
-                    attempt,
-                    reason,
-                    finishReason?.Value,
-                    text.ToString(),
-                    reasoningText,
-                    calls.Select(c => new DiscardedCall(c.CallId, c.Name, RawArguments(c))).ToList()));
-
-                yield return new ChatResponseUpdate
-                {
-                    Role = ChatRole.Assistant,
-                    MessageId = messageId,
-                    AdditionalProperties = new AdditionalPropertiesDictionary
-                    {
-                        [DiscardKey] = rejectedId,
-                        [RetryReasonKey] = reason
-                    }
-                };
-
-                continue;
-            }
-
-            // Repairs exhausted: rewrite malformed calls to InvalidToolCall so the choke point answers with `error:`.
-            if (calls.Count == 0)
-            {
-                var raw = ExtractReasoningCall(reasoningText) ?? string.Empty;
-                var synthesized = CreateInvalidCall($"call_{Guid.NewGuid():N}", string.Empty, raw);
-                var update = new ChatResponseUpdate
-                {
-                    Role = ChatRole.Assistant,
-                    MessageId = messageId,
-                    Contents = [synthesized]
-                };
-
-                if (origin != null)
-                {
-                    update.AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = origin };
-                }
-
                 yield return update;
-
-                yield break;
             }
 
-            foreach (var update in held)
+            if (!state.Discarded)
             {
-                update.Contents = update.Contents
-                    .Select(c => c is FunctionCallContent fcc && IsMalformed(fcc, toolNames)
-                        ? CreateInvalidCall(fcc.CallId, fcc.Name, RawArguments(fcc))
-                        : c)
-                    .ToList();
+                yield break;
+            }
+        }
+    }
 
+    private List<ChatMessage> WithoutDiscarded(IEnumerable<ChatMessage> messages)
+    {
+        lock (_discarded)
+        {
+            return messages.Where(m => m.MessageId == null || !_discarded.Contains(m.MessageId)).ToList();
+        }
+    }
+
+    /// <summary>
+    ///     The updates that end an attempt: its held updates when it is well formed; a <c>cn.discard</c> marker when it is
+    ///     malformed and repairs remain, after which the attempt is <see cref="AttemptState.Discarded" />; otherwise its
+    ///     malformed calls rewritten to <c>InvalidToolCall</c>.
+    /// </summary>
+    private IEnumerable<ChatResponseUpdate> Conclude(AttemptState state, HashSet<string> toolNames)
+    {
+        var calls = state.Held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
+        var reasoningText = state.Reasoning.ToString();
+        var reason = Judge(calls, toolNames, state.ToolCallsFinish, reasoningText);
+
+        if (reason == null)
+        {
+            foreach (var update in state.Held)
+            {
                 yield return update;
             }
 
             yield break;
         }
+
+        if (state.Attempt <= _maxRepairs)
+        {
+            state.Discarded = true;
+
+            yield return Discard(state, reason, calls, reasoningText);
+
+            yield break;
+        }
+
+        // Repairs exhausted: rewrite malformed calls to InvalidToolCall so the choke point answers with `error:`.
+        if (calls.Count == 0)
+        {
+            yield return InvalidCallUpdate(state, reasoningText);
+
+            yield break;
+        }
+
+        foreach (var update in state.Held)
+        {
+            update.Contents = update.Contents.Select(c => RewriteMalformed(c, toolNames)).ToList();
+
+            yield return update;
+        }
+    }
+
+    /// <summary>Records the attempt as discarded, reports it, and returns the <c>cn.discard</c> marker that announces it.</summary>
+    private ChatResponseUpdate Discard(AttemptState state, string reason, List<FunctionCallContent> calls, string reasoningText)
+    {
+        var rejectedId = state.MessageId ?? string.Empty;
+        if (rejectedId.Length > 0)
+        {
+            lock (_discarded)
+            {
+                _discarded.Add(rejectedId);
+            }
+        }
+
+        ReportDiscard(new DiscardedAttempt(
+            rejectedId,
+            state.Attempt,
+            reason,
+            state.FinishReason?.Value,
+            state.Text.ToString(),
+            reasoningText,
+            calls.Select(c => new DiscardedCall(c.CallId, c.Name, RawArguments(c))).ToList()));
+
+        return new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            MessageId = state.MessageId,
+            AdditionalProperties = new AdditionalPropertiesDictionary
+            {
+                [DiscardKey] = rejectedId,
+                [RetryReasonKey] = reason
+            }
+        };
+    }
+
+    /// <summary>
+    ///     The one update of an attempt that made no call: a synthesized <c>InvalidToolCall</c> carrying the reasoning from
+    ///     its first tool-call marker, stamped with the attempt's origin.
+    /// </summary>
+    private static ChatResponseUpdate InvalidCallUpdate(AttemptState state, string reasoningText)
+    {
+        var raw = ExtractReasoningCall(reasoningText) ?? string.Empty;
+        var synthesized = CreateInvalidCall($"call_{Guid.NewGuid():N}", string.Empty, raw);
+        var update = new ChatResponseUpdate
+        {
+            Role = ChatRole.Assistant,
+            MessageId = state.MessageId,
+            Contents = [synthesized]
+        };
+
+        if (state.Origin != null)
+        {
+            update.AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = state.Origin };
+        }
+
+        return update;
+    }
+
+    private static AIContent RewriteMalformed(AIContent content, HashSet<string> toolNames)
+    {
+        return content is FunctionCallContent call && IsMalformed(call, toolNames)
+            ? CreateInvalidCall(call.CallId, call.Name, RawArguments(call))
+            : content;
     }
 
     /// <summary>
@@ -256,25 +244,36 @@ public sealed class RepairChatClient : DelegatingChatClient
 
         foreach (var call in calls)
         {
-            if (string.IsNullOrWhiteSpace(call.Name))
+            if (CallProblem(call, toolNames) is { } problem)
             {
-                return "tool call with no name";
-            }
-
-            if (!toolNames.Contains(call.Name))
-            {
-                return $"unknown tool '{call.Name}'";
-            }
-
-            if (call.Exception != null)
-            {
-                return $"unparseable arguments for {call.Name}";
+                return problem;
             }
         }
 
         if (calls.Count == 0 && ExtractReasoningCall(reasoning) != null)
         {
             return "tool call inside reasoning";
+        }
+
+        return null;
+    }
+
+    /// <summary>Why <paramref name="call" /> is malformed, or null when it is well formed.</summary>
+    private static string? CallProblem(FunctionCallContent call, HashSet<string> toolNames)
+    {
+        if (string.IsNullOrWhiteSpace(call.Name))
+        {
+            return "tool call with no name";
+        }
+
+        if (!toolNames.Contains(call.Name))
+        {
+            return $"unknown tool '{call.Name}'";
+        }
+
+        if (call.Exception != null)
+        {
+            return $"unparseable arguments for {call.Name}";
         }
 
         return null;
@@ -345,5 +344,77 @@ public sealed class RepairChatClient : DelegatingChatClient
         }
 
         return false;
+    }
+
+    /// <summary>
+    ///     What one attempt's stream has shown: the held tool-call updates, the streamed text and reasoning, the first
+    ///     message id, the last finish reason, whether any finish reason was <c>tool_calls</c>, and the first origin stamp.
+    /// </summary>
+    private sealed class AttemptState(int attempt)
+    {
+        private object? _origin;
+
+        /// <summary>The attempt's number, from 1.</summary>
+        public int Attempt { get; } = attempt;
+
+        public List<ChatResponseUpdate> Held { get; } = [];
+
+        public StringBuilder Text { get; } = new();
+
+        public StringBuilder Reasoning { get; } = new();
+
+        public string? MessageId { get; private set; }
+
+        public ChatFinishReason? FinishReason { get; private set; }
+
+        public bool ToolCallsFinish { get; private set; }
+
+        public object? Origin => _origin;
+
+        /// <summary>Whether the attempt was rejected and is requested again.</summary>
+        public bool Discarded { get; set; }
+
+        /// <summary>Records <paramref name="update" />; returns whether it carries a tool call, which holds it back.</summary>
+        public bool Hold(ChatResponseUpdate update)
+        {
+            MessageId ??= update.MessageId;
+            if (update.FinishReason != null)
+            {
+                FinishReason = update.FinishReason;
+                ToolCallsFinish |= update.FinishReason == ChatFinishReason.ToolCalls;
+            }
+
+            if (_origin == null && update.AdditionalProperties != null)
+            {
+                update.AdditionalProperties.TryGetValue("cn.origin", out _origin);
+            }
+
+            var hasCalls = false;
+            foreach (var content in update.Contents)
+            {
+                switch (content)
+                {
+                    case FunctionCallContent:
+                        hasCalls = true;
+
+                        break;
+                    case TextReasoningContent reasoning:
+                        Reasoning.Append(reasoning.Text);
+
+                        break;
+                    case TextContent text:
+                        Text.Append(text.Text);
+
+                        break;
+                }
+            }
+
+            if (hasCalls)
+            {
+                Held.Add(update);
+            }
+
+            return hasCalls;
+        }
     }
 }

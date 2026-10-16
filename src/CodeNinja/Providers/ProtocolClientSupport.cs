@@ -11,7 +11,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Providers;
 
 /// <summary>
-///     What every protocol client shares (AD-4): the origin an assistant message is stamped with and the check of that
+///     What every protocol client shares: the origin an assistant message is stamped with and the check of that
 ///     stamp, provider resolution (with the effective endpoint of an <c>anthropic</c> profile), header and body extras
 ///     classification, the request that is retried only before its first SSE event, the non-success throw, the collected
 ///     response, and the string forms of tool results and call arguments. One copy, so <see cref="ChatCompletionsClient" />,
@@ -19,7 +19,7 @@ namespace CodeNinja.Providers;
 /// </summary>
 internal static class ProtocolClientSupport
 {
-    /// <summary>The key of the origin stamp on updates and assistant messages (AD-3).</summary>
+    /// <summary>The key of the origin stamp on updates and assistant messages.</summary>
     public const string OriginKey = "cn.origin";
 
     /// <summary>The protocol of a profile whose <c>protocol</c> is blank.</summary>
@@ -47,6 +47,24 @@ internal static class ProtocolClientSupport
     /// <summary>The characters a wire id may hold where the API requires <c>^[a-zA-Z0-9_-]+$</c>.</summary>
     private static readonly SearchValues<char> _idChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+
+    /// <summary>
+    ///     Endpoint fragments that name a provider, checked in this order against the lower-cased endpoint; the first one the
+    ///     endpoint contains wins.
+    /// </summary>
+    private static readonly KeyValuePair<string, string>[] _providerFragments =
+    [
+        new("bigmodel.cn", "zhipu"),
+        new("zhipu", "zhipu"),
+        new("deepseek.com", "deepseek"),
+        new("moonshot.cn", "moonshot"),
+        new("kimi", "moonshot"),
+        new("dashscope.aliyuncs.com", "dashscope"),
+        new("aliyun", "dashscope"),
+        new("fireworks.ai", "fireworks"),
+        new("openrouter.ai", "openrouter"),
+        new("openai.com", "openai")
+    ];
 
     /// <summary>The profile's protocol as written, or <see cref="_DefaultProtocol" /> when it is blank.</summary>
     public static string ProtocolOf(Profile profile)
@@ -100,7 +118,7 @@ internal static class ProtocolClientSupport
 
     /// <summary>
     ///     The origin <c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c> a client built for <paramref name="profile" />
-    ///     stamps on its assistant messages (AD-3), whichever protocol client that is.
+    ///     stamps on its assistant messages, whichever protocol client that is.
     /// </summary>
     public static string OriginFor(Profile profile)
     {
@@ -140,72 +158,57 @@ internal static class ProtocolClientSupport
             return explicitProvider;
         }
 
-        if (profile.Extras != null && profile.Extras.TryGetValue("provider", out var p) && p != null)
+        if (ExtrasProvider(profile) is { } named)
         {
-            var pStr = p.ToString()!;
-
-            if (!string.IsNullOrWhiteSpace(pStr))
-            {
-                return pStr;
-            }
+            return named;
         }
 
         var endpoint = EffectiveEndpoint(profile)?.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
-            // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
-            if (IsOnChatGptHost(endpoint))
-            {
-                return _ChatGptProvider;
-            }
-
-            if (IsOnHost(endpoint, "api.anthropic.com"))
-            {
-                return _AnthropicProvider;
-            }
-
-            if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu"))
-            {
-                return "zhipu";
-            }
-
-            if (endpoint.Contains("deepseek.com"))
-            {
-                return "deepseek";
-            }
-
-            if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi"))
-            {
-                return "moonshot";
-            }
-
-            if (endpoint.Contains("dashscope.aliyuncs.com") || endpoint.Contains("aliyun"))
-            {
-                return "dashscope";
-            }
-
-            if (endpoint.Contains("fireworks.ai"))
-            {
-                return "fireworks";
-            }
-
-            if (endpoint.Contains("openrouter.ai"))
-            {
-                return "openrouter";
-            }
-
-            if (endpoint.Contains("openai.com"))
-            {
-                return "openai";
-            }
+            return ProviderOfEndpoint(endpoint) ?? "custom";
         }
-        else if (UsesChatGptSignIn(profile))
+
+        // No endpoint with the ChatGPT sign-in means the subscription endpoint.
+        return UsesChatGptSignIn(profile) ? _ChatGptProvider : "custom";
+    }
+
+    /// <summary>The non-blank text of the profile's <c>provider</c> extra, or null.</summary>
+    private static string? ExtrasProvider(Profile profile)
+    {
+        if (profile.Extras == null || !profile.Extras.TryGetValue("provider", out var value) || value == null)
         {
-            // No endpoint with the ChatGPT sign-in means the subscription endpoint.
+            return null;
+        }
+
+        var name = value.ToString()!;
+
+        return string.IsNullOrWhiteSpace(name) ? null : name;
+    }
+
+    /// <summary>The provider a lower-cased endpoint names, or null for an endpoint no known provider serves.</summary>
+    private static string? ProviderOfEndpoint(string endpoint)
+    {
+        // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
+        if (IsOnChatGptHost(endpoint))
+        {
             return _ChatGptProvider;
         }
 
-        return "custom";
+        if (IsOnHost(endpoint, "api.anthropic.com"))
+        {
+            return _AnthropicProvider;
+        }
+
+        foreach (var (fragment, provider) in _providerFragments)
+        {
+            if (endpoint.Contains(fragment))
+            {
+                return provider;
+            }
+        }
+
+        return null;
     }
 
     private static bool IsOnChatGptHost(string endpoint)
@@ -250,57 +253,87 @@ internal static class ProtocolClientSupport
             return;
         }
 
-        void Add(string name, string? value)
+        foreach (var (key, value) in profile.Extras)
         {
-            if (replace)
+            if (value != null)
             {
-                request.Headers.Remove(name);
+                ApplyHeaderExtra(request.Headers, key, value, replace);
             }
+        }
+    }
 
-            request.Headers.TryAddWithoutValidation(name, value);
+    /// <summary>Applies one extra, if it is a header extra; any other extra is left for the body.</summary>
+    private static void ApplyHeaderExtra(HttpRequestHeaders headers, string key, object value, bool replace)
+    {
+        if (_affinitySpellings.Contains(key))
+        {
+            var affinity = value.ToString() ?? string.Empty;
+            SetHeader(headers, "session-affinity", affinity, replace);
+            SetHeader(headers, "x-session-affinity", affinity, replace);
+        }
+        else if (key.StartsWith("header:", StringComparison.OrdinalIgnoreCase))
+        {
+            SetHeader(headers, key["header:".Length..], value.ToString(), replace);
+        }
+        else if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
+        {
+            SetHeader(headers, key, value.ToString(), replace);
+        }
+        else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyHeadersObject(headers, value, replace);
+        }
+    }
+
+    /// <summary>Applies each entry of the <c>headers</c> extra, a JSON object or a dictionary; a null entry is skipped.</summary>
+    private static void ApplyHeadersObject(HttpRequestHeaders headers, object value, bool replace)
+    {
+        if (value is JsonElement { ValueKind: JsonValueKind.Object } element)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                SetHeader(headers, property.Name, property.Value.GetString() ?? property.Value.ToString(), replace);
+            }
+        }
+        else if (value is IDictionary<string, object?> entries)
+        {
+            foreach (var (name, entry) in entries)
+            {
+                if (entry != null)
+                {
+                    SetHeader(headers, name, entry.ToString(), replace);
+                }
+            }
+        }
+    }
+
+    /// <summary>Adds a header value; with <paramref name="replace" />, any value the request already has is removed first.</summary>
+    private static void SetHeader(HttpRequestHeaders headers, string name, string? value, bool replace)
+    {
+        if (replace)
+        {
+            headers.Remove(name);
+        }
+
+        headers.TryAddWithoutValidation(name, value);
+    }
+
+    /// <summary>
+    ///     The profile's extras that go into a request body, in order: every one with a value that is neither a header extra
+    ///     nor a client flag.
+    /// </summary>
+    public static IEnumerable<KeyValuePair<string, object>> BodyExtras(Profile profile)
+    {
+        if (profile.Extras == null)
+        {
+            yield break;
         }
 
         foreach (var (key, value) in profile.Extras)
         {
-            if (value == null)
+            if (value != null && !IsHeaderExtra(key) && !IsClientFlagExtra(key))
             {
-                continue;
-            }
-
-            if (_affinitySpellings.Contains(key))
-            {
-                var strVal = value.ToString() ?? string.Empty;
-                Add("session-affinity", strVal);
-                Add("x-session-affinity", strVal);
-            }
-            else if (key.StartsWith("header:", StringComparison.OrdinalIgnoreCase))
-            {
-                var headerName = key["header:".Length..];
-                Add(headerName, value.ToString());
-            }
-            else if (key.StartsWith("x-", StringComparison.OrdinalIgnoreCase))
-            {
-                Add(key, value.ToString());
-            }
-            else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
-            {
-                if (value is JsonElement je && je.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in je.EnumerateObject())
-                    {
-                        Add(prop.Name, prop.Value.GetString() ?? prop.Value.ToString());
-                    }
-                }
-                else if (value is IDictionary<string, object?> dict)
-                {
-                    foreach (var (hName, hVal) in dict)
-                    {
-                        if (hVal != null)
-                        {
-                            Add(hName, hVal.ToString());
-                        }
-                    }
-                }
+                yield return new KeyValuePair<string, object>(key, value);
             }
         }
     }
@@ -332,8 +365,7 @@ internal static class ProtocolClientSupport
     ///     The wait before retry number <paramref name="attempt" />: <c>Retry-After</c> when the response has one (a date
     ///     is measured on <paramref name="time" />, the system clock by default), else exponential.
     /// </summary>
-    private static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null,
-        TimeProvider? time = null)
+    private static TimeSpan GetBackoff(TimeSpan initialBackoff, int attempt, RetryConditionHeaderValue? retryAfter = null, TimeProvider? time = null)
     {
         if (retryAfter != null)
         {
@@ -361,76 +393,98 @@ internal static class ProtocolClientSupport
     }
 
     /// <summary>
-    ///     Sends the request until its stream has produced a first SSE event (or ended cleanly) (B1). Each attempt is
-    ///     prepared afresh (<paramref name="prepareRequest" />: a ChatGPT sign-in is asked again) and gets a fresh
-    ///     <c>MessageId</c>. A network error, a status <paramref name="isTransient" /> accepts, and a connection that drops
-    ///     before the first event are retried with backoff up to <paramref name="maxRetries" /> times; nothing after the
-    ///     first event is. Any other non-success status throws (<see cref="ThrowForStatusAsync" />) with the attempt's
-    ///     secret cut out and <paramref name="failureHint" /> appended.
+    ///     Sends <paramref name="request" /> until its stream has produced a first SSE event (or ended cleanly). Each attempt
+    ///     is prepared afresh (<see cref="SseRequest.PrepareRequest" />: a ChatGPT sign-in is asked again) and gets a fresh
+    ///     <c>MessageId</c>. A network error, a status <see cref="SseRequest.IsTransient" /> accepts, and a connection that
+    ///     drops before the first event are retried with backoff up to <see cref="SseRequest.MaxRetries" /> times; nothing
+    ///     after the first event is. Any other non-success status throws (<see cref="ThrowForStatusAsync" />) with the
+    ///     attempt's secret cut out and <see cref="SseRequest.FailureHint" /> appended.
     /// </summary>
-    public static async Task<SseAttempt> OpenAsync(HttpClient httpClient,
-        Func<CancellationToken, ValueTask<PreparedRequest>> prepareRequest, Func<HttpStatusCode, bool> isTransient,
-        Func<HttpStatusCode, string?> failureHint, int maxRetries, TimeSpan initialBackoff,
-        CancellationToken cancellationToken, TimeProvider? time = null)
+    public static async Task<SseAttempt> OpenAsync(SseRequest request, CancellationToken cancellationToken)
     {
-        time ??= TimeProvider.System;
+        var time = request.Time ?? TimeProvider.System;
         for (var attempt = 1;; attempt++)
         {
             var messageId = $"msg_{Guid.NewGuid():N}";
 
             // A ChatGptSignInException fails the turn with its own message; signing in is not something a retry fixes.
-            var (request, secret) = await prepareRequest(cancellationToken);
-            using (request)
+            var prepared = await request.PrepareRequest(cancellationToken);
+            using (prepared.Request)
             {
-                HttpResponseMessage response;
-                try
+                var canRetry = attempt <= request.MaxRetries;
+                var sent = await SendAsync(request, prepared, canRetry, cancellationToken);
+                if (sent.Response is { } response)
                 {
-                    response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                        ;
-                }
-                catch (HttpRequestException) when (attempt <= maxRetries)
-                {
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken);
-
-                    continue;
+                    var opened = new SseAttempt(response, messageId, prepared.Secret);
+                    if (await TryReadFirstEventAsync(opened, canRetry, cancellationToken))
+                    {
+                        return opened;
+                    }
                 }
 
-                if (isTransient(response.StatusCode) && attempt <= maxRetries)
-                {
-                    var retryAfter = response.Headers.RetryAfter;
-                    response.Dispose();
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, retryAfter, time), time, cancellationToken);
-
-                    continue;
-                }
-
-                // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
-                if (!response.IsSuccessStatusCode)
-                {
-                    await ThrowForStatusAsync(response, cancellationToken, secret, failureHint(response.StatusCode));
-                }
-
-                var opened = new SseAttempt(response, messageId, secret);
-                try
-                {
-                    await opened.ReadFirstEventAsync(cancellationToken);
-
-                    return opened;
-                }
-                catch (Exception ex) when (ex is HttpRequestException or IOException && attempt <= maxRetries &&
-                                           !cancellationToken.IsCancellationRequested)
-                {
-                    // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
-                    await opened.DisposeAsync();
-                    await Task.Delay(GetBackoff(initialBackoff, attempt, null, time), time, cancellationToken);
-                }
-                catch
-                {
-                    await opened.DisposeAsync();
-
-                    throw;
-                }
+                await Task.Delay(GetBackoff(request.InitialBackoff, attempt, sent.RetryAfter, time), time, cancellationToken);
             }
+        }
+    }
+
+    /// <summary>
+    ///     Sends one attempt of <paramref name="request" />. A network error or a transient status that
+    ///     <paramref name="canRetry" /> lets through gives no response, only the <c>Retry-After</c> to back off with (null for
+    ///     none); any other non-success status throws.
+    /// </summary>
+    private static async Task<SendOutcome> SendAsync(SseRequest request, PreparedRequest prepared, bool canRetry, CancellationToken cancellationToken)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            response = await request.HttpClient.SendAsync(prepared.Request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch (HttpRequestException) when (canRetry)
+        {
+            return new SendOutcome(null, null);
+        }
+
+        if (request.IsTransient(response.StatusCode) && canRetry)
+        {
+            var retryAfter = response.Headers.RetryAfter;
+            response.Dispose();
+
+            return new SendOutcome(null, retryAfter);
+        }
+
+        // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
+        if (!response.IsSuccessStatusCode)
+        {
+            await ThrowForStatusAsync(response, cancellationToken, prepared.Secret, request.FailureHint(response.StatusCode));
+        }
+
+        return new SendOutcome(response, null);
+    }
+
+    /// <summary>
+    ///     Reads the first event of <paramref name="opened" />. A connection that drops before it, when
+    ///     <paramref name="canRetry" />, disposes the attempt and gives false; any other failure disposes it and propagates.
+    /// </summary>
+    private static async Task<bool> TryReadFirstEventAsync(SseAttempt opened, bool canRetry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await opened.ReadFirstEventAsync(cancellationToken);
+
+            return true;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException && canRetry && !cancellationToken.IsCancellationRequested)
+        {
+            // The connection dropped before any event arrived: nothing was streamed, so the request can be sent again.
+            await opened.DisposeAsync();
+
+            return false;
+        }
+        catch
+        {
+            await opened.DisposeAsync();
+
+            throw;
         }
     }
 
@@ -439,8 +493,7 @@ internal static class ProtocolClientSupport
     ///     (reasoning text with any protected data, then text, then the tool calls), stamped with <paramref name="origin" />,
     ///     with the last message id and finish reason the stream reported and its usage.
     /// </summary>
-    public static async Task<ChatResponse> CollectAsync(IAsyncEnumerable<ChatResponseUpdate> updates, string effectiveModelId,
-        string origin)
+    public static async Task<ChatResponse> CollectAsync(IAsyncEnumerable<ChatResponseUpdate> updates, string effectiveModelId, string origin)
     {
         var reasoning = new StringBuilder();
         var text = new StringBuilder();
@@ -509,7 +562,7 @@ internal static class ProtocolClientSupport
         };
     }
 
-    /// <summary>A request body as <c>application/json; charset=utf-8</c> content, sent as it is (A18).</summary>
+    /// <summary>A request body as <c>application/json; charset=utf-8</c> content, sent as it is.</summary>
     public static HttpContent JsonContent(byte[] body)
     {
         var content = new ByteArrayContent(body);
@@ -556,8 +609,7 @@ internal static class ProtocolClientSupport
     ///     <paramref name="secret" />, the credential the request was signed with, is cut out of the body first, and
     ///     <paramref name="hint" /> (what to do next) is appended after <c>; </c>.
     /// </summary>
-    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken,
-        string? secret = null, string? hint = null)
+    private static async Task ThrowForStatusAsync(HttpResponseMessage response, CancellationToken cancellationToken, string? secret = null, string? hint = null)
     {
         using (response)
         {
@@ -647,16 +699,15 @@ internal static class ProtocolClientSupport
     /// <summary>A tool result as the string a provider is sent: a string as it is, anything else as JSON, null as empty.</summary>
     public static string ToolResultText(FunctionResultContent result)
     {
-        if (result.Result is string strRes)
+        if (result.Result is string text)
         {
-            return strRes;
+            return text;
         }
 
-        if (result.Result is JsonElement { ValueKind: JsonValueKind.String } strElement)
-
-            // A result restored from a session file comes back as a JsonElement string.
+        // A result restored from a session file comes back as a JsonElement string.
+        if (result.Result is JsonElement { ValueKind: JsonValueKind.String } restored)
         {
-            return strElement.GetString() ?? string.Empty;
+            return restored.GetString() ?? string.Empty;
         }
 
         if (result.Result != null)
@@ -675,11 +726,14 @@ internal static class ProtocolClientSupport
             return JsonSerializer.Serialize(call.Arguments, _jsonOptions);
         }
 
-        if (call.RawRepresentation is string rawArgs && !string.IsNullOrWhiteSpace(rawArgs))
+        if (call.RawRepresentation is string rawArguments && !string.IsNullOrWhiteSpace(rawArguments))
         {
-            return rawArgs;
+            return rawArguments;
         }
 
         return "{}";
     }
+
+    /// <summary>One sent attempt: its successful response, or none and the <c>Retry-After</c> to back off with (null for none).</summary>
+    private readonly record struct SendOutcome(HttpResponseMessage? Response, RetryConditionHeaderValue? RetryAfter);
 }

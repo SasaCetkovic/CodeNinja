@@ -18,7 +18,7 @@ internal readonly record struct StreamStep(List<AIContent>? Contents, ChatFinish
 }
 
 /// <summary>
-///     What one protocol client's stream has produced so far (B1): <see cref="Handle" /> reads each SSE event, and the
+///     What one protocol client's stream has produced so far: <see cref="Handle" /> reads each SSE event, and the
 ///     shared driver (<see cref="ProtocolChatClient" />) streams the steps, then the protected reasoning, the complete tool
 ///     calls and the usage. Holds the helpers every protocol's event reader shares.
 /// </summary>
@@ -77,6 +77,18 @@ internal abstract class ProtocolStreamState(string? secret)
             (null, not null) => message,
             _ => "no error details"
         };
+    }
+
+    /// <summary>A text update for <paramref name="text" />; null for null or empty text.</summary>
+    protected static TextContent? TextOf(string? text)
+    {
+        return string.IsNullOrEmpty(text) ? null : new TextContent(text);
+    }
+
+    /// <summary>A reasoning update for <paramref name="text" />; null for null or empty text.</summary>
+    protected static TextReasoningContent? ReasoningOf(string? text)
+    {
+        return string.IsNullOrEmpty(text) ? null : new TextReasoningContent(text);
     }
 
     protected static string? Text(JsonElement parent, string name)
