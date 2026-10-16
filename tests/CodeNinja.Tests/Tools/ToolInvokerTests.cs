@@ -48,10 +48,10 @@ public sealed class ToolInvokerTests : IDisposable
         };
 
     private static ToolFunction Tool(string name, Func<AIFunctionArguments, CancellationToken, Task<string>> handler, string schema = EmptyObjectSchema) =>
-        new(name, name + " tool", schema, "read", handler);
+        new(name, name + " tool", schema, ToolAccess.Read, handler);
 
     private static ToolFunction BashMock(Func<AIFunctionArguments, CancellationToken, Task<string>> handler) =>
-        new("Bash", "Bash tool", """{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}}}""", "exec", handler);
+        new("Bash", "Bash tool", """{"type":"object","properties":{"command":{"type":"string"},"timeout":{"type":"integer"}}}""", ToolAccess.Exec, handler);
 
     private static Dictionary<string, object?> Command(string command) => new() { ["command"] = command };
 
@@ -193,7 +193,7 @@ public sealed class ToolInvokerTests : IDisposable
         var cleanupStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool cleanedUp = false;
-        var managed = new ToolFunction("Managed", "d", EmptyObjectSchema, "read", async (_, token) =>
+        var managed = new ToolFunction("Managed", "d", EmptyObjectSchema, ToolAccess.Read, async (_, token) =>
         {
             try
             {
@@ -280,7 +280,7 @@ public sealed class ToolInvokerTests : IDisposable
     public async Task Gate_BlockedCall_ToolNotInvoked_ReturnsGateError()
     {
         bool invoked = false;
-        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
+        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), ToolAccess.Write,
             (_, _) => { invoked = true; return Task.FromResult("x"); }, ["file_path"]);
         var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
         var args = new Dictionary<string, object?> { ["file_path"] = Path.Combine(_bashRoot, "a.txt"), ["content"] = "x" };
@@ -307,7 +307,7 @@ public sealed class ToolInvokerTests : IDisposable
 
         static Dictionary<string, object?> WriteArgs(string path) => new() { ["file_path"] = path, ["content"] = "x" };
         static ToolFunction PlanTool(string name, Func<AIFunctionArguments, CancellationToken, Task<string>> handler) =>
-            new(name, name, """{"type":"object"}""", "write", handler, ["file_path"]);
+            new(name, name, """{"type":"object"}""", ToolAccess.Write, handler, ["file_path"]);
 
         // Blocked (outside scope), error: results, throwing tools and a write that PostToolUse blocks are not reported.
         await invoker.InvokeAsync(Context(WriteTool.Create(), "c1", WriteArgs(Path.Combine(_bashRoot, "a.txt"))), CancellationToken.None);
@@ -396,7 +396,7 @@ public sealed class ToolInvokerTests : IDisposable
     public async Task PreToolUse_UpdatedInput_EscapingPlanMode_ReGateBlocks()
     {
         bool toolInvoked = false;
-        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
+        var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), ToolAccess.Write,
             (_, _) => { toolInvoked = true; return Task.FromResult("written"); }, ["file_path"]);
         var mock = HookOutput(_ => new
         {
@@ -658,7 +658,7 @@ public sealed class ToolInvokerTests : IDisposable
     public async Task LoopLimit_FourthIdenticalCall_IsStopped_WithoutValidationGateHooksOrTool_AndLogsLoop()
     {
         int runs = 0, completions = 0;
-        var probe = new ToolFunction("Probe", "d", ProbeSchema, "read", (_, _) => { runs++; return Task.FromResult("ok"); },
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, ToolAccess.Read, (_, _) => { runs++; return Task.FromResult("ok"); },
             invocationCompleted: (_, _) => completions++);
         var mock = new MockHookProcessExecutor();
         var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Probe", [new(Command: "pre")])],
@@ -701,8 +701,8 @@ public sealed class ToolInvokerTests : IDisposable
     [Fact]
     public async Task LoopLimit_ArgumentsAreComparedAsCanonicalJson_AndTheToolNameOrdinally()
     {
-        var probe = new ToolFunction("Probe", "d", EmptyObjectSchema.Replace("false", "true"), "read", (_, _) => Task.FromResult("ok"));
-        var lower = new ToolFunction("probe", "d", EmptyObjectSchema.Replace("false", "true"), "read", (_, _) => Task.FromResult("ok"));
+        var probe = new ToolFunction("Probe", "d", EmptyObjectSchema.Replace("false", "true"), ToolAccess.Read, (_, _) => Task.FromResult("ok"));
+        var lower = new ToolFunction("probe", "d", EmptyObjectSchema.Replace("false", "true"), ToolAccess.Read, (_, _) => Task.FromResult("ok"));
         var invoker = CreateInvoker();
         invoker.SetLoopLimit(1, "p");
 
@@ -738,7 +738,7 @@ public sealed class ToolInvokerTests : IDisposable
         {
             CallContent = call, Messages = messages, Arguments = new AIFunctionArguments(call.Arguments)
         }).ToArray();
-        var function = new ToolFunction("Skill", "d", SkillActivation.Schema, "read", async (args, ct) =>
+        var function = new ToolFunction("Skill", "d", SkillActivation.Schema, ToolAccess.Read, async (args, ct) =>
         {
             int index = Array.FindIndex(contexts, context => ReferenceEquals(context.Arguments, args));
             string result = await activation.ActivateAsync(ToolArgs.GetString(args, "name")!, contexts[index], messages, ct);
@@ -794,7 +794,7 @@ public sealed class ToolInvokerTests : IDisposable
     {
         string body = new string('x', 80) + "\r\n\r\n";
         object? completed = null;
-        var function = new ToolFunction("Preserved", "d", EmptyObjectSchema, "read", (_, _) => Task.FromResult(body),
+        var function = new ToolFunction("Preserved", "d", EmptyObjectSchema, ToolAccess.Read, (_, _) => Task.FromResult(body),
             preserveSuccessfulResult: true, invocationCompleted: (_, result) => completed = result);
         var mock = new MockHookProcessExecutor
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -37,14 +38,12 @@ public static class EditTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "write", ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
-
-        if (error is not null)
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
         {
             return error;
         }

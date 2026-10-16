@@ -1163,21 +1163,21 @@ public partial class Repl : IAsyncDisposable
     ///     unchanged and runs nothing; a <c>/</c>-prefixed answer declines too and is returned as the slash command to handle.
     ///     A UserPromptSubmit hook that blocks the handoff prompt (or throws) also leaves the mode unchanged and runs nothing.
     /// </summary>
-    private async Task<(TurnResult? Result, string? Command)> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
+    private async Task<PlanHandoff> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
     {
         _terminal.Write(_PlanOffer + " ");
         var answer = _terminal.ReadLine();
 
         if (answer?.Trim() is { } command && command.StartsWith('/'))
         {
-            return (null, command);
+            return new PlanHandoff(null, command);
         }
 
         var prompt = ParsePlanAnswer(answer);
 
         if (prompt == null)
         {
-            return (null, null);
+            return new PlanHandoff(null, null);
         }
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
@@ -1190,7 +1190,7 @@ public partial class Repl : IAsyncDisposable
         {
             _terminal.WriteError($"cannot read plan {relative}: {ex.Message}");
 
-            return (null, null);
+            return new PlanHandoff(null, null);
         }
 
         // DW-38: the UserPromptSubmit hook runs under the edit permission mode, but if it blocks (or throws) no edit turn
@@ -1214,7 +1214,7 @@ public partial class Repl : IAsyncDisposable
         {
             RequestMode(previousMode);
 
-            return (null, null);
+            return new PlanHandoff(null, null);
         }
 
         string? skillHint;
@@ -1243,7 +1243,7 @@ public partial class Repl : IAsyncDisposable
         var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
         var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
 
-        return (result, null);
+        return new PlanHandoff(result, null);
     }
 
     /// <summary>
@@ -1313,7 +1313,7 @@ public partial class Repl : IAsyncDisposable
     ///     Also gets each request's record: root-session pipelines pass one for the context meter
     ///     (FR26) and the jsonl <c>usage</c> events, and a child's pipeline passes one for its own <c>usage</c> events.
     /// </param>
-    private (IChatClient Pipeline, IChatClient Provider) CreateClient(Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics, Action<ProviderCallRecord>? onProviderCall = null)
+    private ClientPipeline CreateClient(Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics, Action<ProviderCallRecord>? onProviderCall = null)
     {
         var provider = _clientFactory(profile, callIds)
                        ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
@@ -1333,7 +1333,7 @@ public partial class Repl : IAsyncDisposable
                 invoker,
                 [_invalidToolCall]);
 
-            return (pipeline, provider);
+            return new ClientPipeline(pipeline, provider);
         }
         catch
         {
@@ -1963,6 +1963,15 @@ public partial class Repl : IAsyncDisposable
         ToolInvoker ToolInvoker,
         IChatClient Client,
         IChatClient Provider);
+
+    /// <summary>What <see cref="CreateClient" /> builds: the wrapped pipeline and the raw provider under it.</summary>
+    private sealed record ClientPipeline(IChatClient Pipeline, IChatClient Provider);
+
+    /// <summary>
+    ///     The end of <see cref="OfferPlanHandoffAsync" />: the edit turn's result when one ran, or the slash command the
+    ///     answer was; both null for a decline.
+    /// </summary>
+    private sealed record PlanHandoff(TurnResult? Result, string? Command);
 
     internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
     {

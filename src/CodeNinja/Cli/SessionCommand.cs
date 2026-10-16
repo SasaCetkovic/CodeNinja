@@ -52,8 +52,7 @@ internal sealed class SessionCommand(
             return true;
         }
 
-        var choice = StartProfileChooser.Choose(settings, p => Repl.SignInProblem(p, sessionSignIn.Get) is null, out var error);
-        if (choice is null)
+        if (!StartProfileChooser.TryChoose(settings, p => Repl.SignInProblem(p, sessionSignIn.Get) is null, out var choice, out var error))
         {
             streams.Error.WriteLine(error);
             profile = new Profile();
@@ -268,7 +267,7 @@ internal sealed class SessionCommand(
         catch (Exception ex) when (ex is OperationCanceledException or SessionInterruptedException)
         {
             // A cancellation, or Ctrl+C on an empty line once `await using` has disposed the REPL: exit 1, no message.
-            return Program.ExitFor(ex)!.Value.Code;
+            return Program.ExitFor(ex)!.Code;
         }
         finally
         {

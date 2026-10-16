@@ -89,7 +89,7 @@ public partial class Repl
                     AgentId: child.SessionId, AgentTranscriptPath: childScope.Store.FilePath, AgentType: type.Name),
                 current => !current.Succeeded,
                 current => current.SessionId is null
-                    ? ("no_resume_id", $"The {runner} run reported no session to resume")
+                    ? new StopRefusal("no_resume_id", $"The {runner} run reported no session to resume")
                     : null,
                 async (current, stopResult) =>
                 {

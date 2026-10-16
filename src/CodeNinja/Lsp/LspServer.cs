@@ -41,7 +41,7 @@ public sealed class LspServer : IAsyncDisposable
     private readonly Process _process;
 
     // Work-done progress in flight: token (raw JSON) → its title and begin order.
-    private readonly Dictionary<string, (string Title, long Order)> _progress = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Progress> _progress = new(StringComparer.Ordinal);
     private readonly Lock _progressLock = new();
     private readonly string _projectRoot;
     private readonly Queue<string> _stderrTail = new();
@@ -481,7 +481,7 @@ public sealed class LspServer : IAsyncDisposable
             {
                 case "begin":
                     var title = value.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
-                    _progress[key] = (title, ++_progressOrder);
+                    _progress[key] = new Progress(title, ++_progressOrder);
                     _lastTitle = title;
 
                     break;
@@ -621,8 +621,7 @@ public sealed class LspServer : IAsyncDisposable
     ///     (relative to the project root); a bare name is looked up on <c>PATH</c>. On Windows a <c>.cmd</c> or <c>.bat</c>
     ///     runs through <c>cmd.exe /d /c</c>.
     /// </summary>
-    private static (string FileName, IReadOnlyList<string> Arguments) ResolveLaunch(LspServerDefinition definition, string projectRoot,
-        Func<string, string?> findExecutable)
+    private static Launch ResolveLaunch(LspServerDefinition definition, string projectRoot, Func<string, string?> findExecutable)
     {
         var command = definition.Command;
         string? path;
@@ -642,10 +641,12 @@ public sealed class LspServer : IAsyncDisposable
 
         if (OperatingSystem.IsWindows() && Path.GetExtension(path).ToLowerInvariant() is ".cmd" or ".bat")
         {
-            return (Environment.GetEnvironmentVariable("ComSpec") is { Length: > 0 } comSpec ? comSpec : "cmd.exe", ["/d", "/c", path, .. definition.Args]);
+            var shell = Environment.GetEnvironmentVariable("ComSpec") is { Length: > 0 } comSpec ? comSpec : "cmd.exe";
+
+            return new Launch(shell, ["/d", "/c", path, .. definition.Args]);
         }
 
-        return (path, definition.Args);
+        return new Launch(path, definition.Args);
     }
 
     private async Task PumpStderrAsync(StreamReader stderr, CancellationToken cancellationToken)
@@ -711,6 +712,12 @@ public sealed class LspServer : IAsyncDisposable
             // Already exited, or a descendant could not be killed: nothing more to do.
         }
     }
+
+    /// <summary>A work-done progress in flight: its title and the order it began in.</summary>
+    private readonly record struct Progress(string Title, long Order);
+
+    /// <summary>The executable and arguments that start a server.</summary>
+    private sealed record Launch(string FileName, IReadOnlyList<string> Arguments);
 
     /// <summary>A file's size and last write time, compared to tell whether it changed between two syncs.</summary>
     private readonly record struct FileStamp(long Length, long LastWriteTicks)

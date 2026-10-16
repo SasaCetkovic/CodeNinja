@@ -279,8 +279,8 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             return 0;
         }, ex => ex switch
         {
-            UnknownPromptException => (unknownCode, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
-            PromptException => (1, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+            UnknownPromptException => new ExitFailure(unknownCode, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+            PromptException => new ExitFailure(1, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
             _ => null
         }, stderr.WriteLine);
     }

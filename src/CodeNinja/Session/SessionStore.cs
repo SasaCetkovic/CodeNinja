@@ -40,6 +40,9 @@ public sealed record LoadedSession(
     string? BaselineTree = null,
     string? Goal = null);
 
+/// <summary>A session file opened by <see cref="SessionStore.Open" />: the store that holds its lock, and what it loaded.</summary>
+public sealed record OpenedSession(SessionStore Store, LoadedSession Session);
+
 /// <summary>
 ///     The session file is locked by another process or store.
 /// </summary>
@@ -186,7 +189,7 @@ public sealed class SessionStore : IDisposable
     /// </summary>
     /// <exception cref="SessionInUseException">The file is locked elsewhere.</exception>
     /// <exception cref="SessionCorruptException">A line before the tail cannot be loaded.</exception>
-    public static (SessionStore Store, LoadedSession Session) Open(string path)
+    public static OpenedSession Open(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -207,7 +210,7 @@ public sealed class SessionStore : IDisposable
             // The file exists, so this store never writes a header or a baseline line.
             var store = new SessionStore(path, loaded.Header.SessionId, null, stream, loaded.BaselineTree);
 
-            return (store, loaded);
+            return new OpenedSession(store, loaded);
         }
         catch
         {

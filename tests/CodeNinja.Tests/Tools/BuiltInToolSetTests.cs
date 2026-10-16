@@ -19,23 +19,23 @@ public sealed class BuiltInToolSetTests
     /// whether the tool owns its timeout (the shell tools and LSP, which is bounded by lsp.timeout).
     /// </summary>
     [Theory]
-    [InlineData("Bash", "exec", null)]
-    [InlineData("PowerShell", "exec", null)]
-    [InlineData("Read", "read", null)]
-    [InlineData("Grep", "read", null)]
-    [InlineData("Glob", "read", null)]
-    [InlineData("Search", "read", null)]
-    [InlineData("Symbols", "read", null)]
-    [InlineData("LSP", "read", null)]
-    [InlineData("Write", "write", "file_path")]
-    [InlineData("Edit", "write", "file_path")]
-    [InlineData("Delete", "write", "file_path")]
-    public void EveryTool_CarriesItsAccessAndPathArgs(string name, string access, string? pathArg)
+    [InlineData("Bash", ToolAccess.Exec, null)]
+    [InlineData("PowerShell", ToolAccess.Exec, null)]
+    [InlineData("Read", ToolAccess.Read, null)]
+    [InlineData("Grep", ToolAccess.Read, null)]
+    [InlineData("Glob", ToolAccess.Read, null)]
+    [InlineData("Search", ToolAccess.Read, null)]
+    [InlineData("Symbols", ToolAccess.Read, null)]
+    [InlineData("LSP", ToolAccess.Read, null)]
+    [InlineData("Write", ToolAccess.Write, "file_path")]
+    [InlineData("Edit", ToolAccess.Write, "file_path")]
+    [InlineData("Delete", ToolAccess.Write, "file_path")]
+    public void EveryTool_CarriesItsAccessAndPathArgs(string name, ToolAccess access, string? pathArg)
     {
         var tools = Build(shell: name == "PowerShell" ? "powershell" : "bash");
         var tool = Assert.IsType<ToolFunction>(tools.Single(t => t.Name == name));
 
-        Assert.Equal(access, ToolFunction.ToolAccess(tool));
+        Assert.Equal(access, ToolFunction.GetAccess(tool));
         if (pathArg is null)
         {
             Assert.False(tool.AdditionalProperties.ContainsKey(ToolFunction.PathArgsKey));
@@ -44,7 +44,7 @@ public sealed class BuiltInToolSetTests
         {
             Assert.Equal([pathArg], Assert.IsAssignableFrom<IEnumerable<string>>(tool.AdditionalProperties[ToolFunction.PathArgsKey]));
         }
-        Assert.Equal(access == "exec" || name == "LSP", tool.ManagesOwnTimeout);
+        Assert.Equal(access == ToolAccess.Exec || name == "LSP", tool.ManagesOwnTimeout);
     }
 
     [Fact]

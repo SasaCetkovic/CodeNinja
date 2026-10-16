@@ -26,10 +26,10 @@ public sealed class ModeGateTests : IDisposable
         var gate = new ModeGate(_root, delegationDepth: 1, allowedTools: names) { Mode = AgentMode.Ask };
         names.Add("Grep"); // Gate owns its immutable snapshot.
         Assert.Null(gate.Check(ReadTool.Create(), Args(("file_path", "x"))));
-        Assert.NotNull(gate.Check(Custom("read", name: "read"), Args()));
-        Assert.NotNull(gate.Check(Custom("read", name: "Grep"), Args()));
+        Assert.NotNull(gate.Check(Custom(ToolAccess.Read, name: "read"), Args()));
+        Assert.NotNull(gate.Check(Custom(ToolAccess.Read, name: "Grep"), Args()));
         Assert.NotNull(gate.Check(WriteTool.Create(), WriteArgs("x"))); // listed, but ask mode
-        Assert.NotNull(gate.Check(Custom("read", name: "Agent"), Args())); // listed, but depth one
+        Assert.NotNull(gate.Check(Custom(ToolAccess.Read, name: "Agent"), Args())); // listed, but depth one
         var empty = new ModeGate(_root, allowedTools: []) { Mode = AgentMode.Edit };
         Assert.NotNull(empty.Check(ReadTool.Create(), Args()));
         Assert.Null(new ModeGate(_root).Check(ReadTool.Create(), Args()));
@@ -46,7 +46,7 @@ public sealed class ModeGateTests : IDisposable
 
     private static AIFunctionArguments DeleteArgs(string path) => Args(("file_path", path));
 
-    private static ToolFunction Custom(string access, IReadOnlyList<string>? pathArgs = null, string name = "Custom") =>
+    private static ToolFunction Custom(ToolAccess access, IReadOnlyList<string>? pathArgs = null, string name = "Custom") =>
         new(name, "custom", """{"type":"object"}""", access, (_, _) => Task.FromResult("ran"), pathArgs);
 
     /// <summary>A tool with no <c>cn.access</c> at all.</summary>
@@ -244,8 +244,8 @@ public sealed class ModeGateTests : IDisposable
         foreach (var (function, args) in new (AIFunction, AIFunctionArguments)[]
                  {
                      (new BareFunction(), Args()),
-                     (Custom("write"), WriteArgs(plansPath)),
-                     (Custom("exec"), Args())
+                     (Custom(ToolAccess.Write), WriteArgs(plansPath)),
+                     (Custom(ToolAccess.Exec), Args())
                  })
         {
             Assert.Equal(allowed, gate.Check(function, args) is null);
@@ -255,7 +255,7 @@ public sealed class ModeGateTests : IDisposable
     [Fact]
     public void WriteTool_EveryPathArgMustBeInScope()
     {
-        var tool = Custom("write", ["from", "to"]);
+        var tool = Custom(ToolAccess.Write, ["from", "to"]);
         var gate = Gate(AgentMode.Plan);
 
         Assert.Null(gate.Check(tool, Args(("from", ".agents/plans/a.md"), ("to", ".agents/plans/b.md"))));

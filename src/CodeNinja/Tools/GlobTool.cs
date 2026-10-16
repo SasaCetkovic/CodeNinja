@@ -45,7 +45,7 @@ public sealed class GlobTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
     /// <summary>

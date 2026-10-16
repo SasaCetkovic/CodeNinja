@@ -9,6 +9,12 @@ namespace CodeNinja.Config;
 public sealed record SettingsFile(Settings Settings, string Text, JsonElement Raw);
 
 /// <summary>
+///     The MCP settings with the project's <c>.mcp.json</c> applied (see <see cref="SettingsLoader.ApplyProjectMcpFile" />),
+///     the names of the file's valid servers, and the names it skips for an unknown key.
+/// </summary>
+internal sealed record ProjectMcpSettings(McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped);
+
+/// <summary>
 ///     Loads and merges layered settings files with XDG path resolution, strict validation, and AD-13 merge rules.
 /// </summary>
 public static class SettingsLoader
@@ -191,7 +197,7 @@ public static class SettingsLoader
     ///     name in common, and are empty without the file.
     /// </returns>
     /// <exception cref="SettingsValidationException">The file is invalid.</exception>
-    internal static (McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped) ApplyProjectMcpFile(
+    internal static ProjectMcpSettings ApplyProjectMcpFile(
         McpSettings? mcp,
         string projectRoot,
         TextWriter? stderr,
@@ -202,13 +208,13 @@ public static class SettingsLoader
         {
             var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            return (mcp, none, none);
+            return new ProjectMcpSettings(mcp, none, none);
         }
 
         var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, diagnostics);
         var names = new HashSet<string>(native.Servers?.Keys ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
 
-        return (MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped);
+        return new ProjectMcpSettings(MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped);
     }
 
     /// <summary>
@@ -312,13 +318,16 @@ public static class SettingsLoader
         }
     }
 
+    /// <summary>A loaded <c>.mcp.json</c>: its valid servers, and the names of the servers it skips for an unknown key.</summary>
+    private sealed record NativeMcpFile(McpSettings Settings, HashSet<string> Skipped);
+
     /// <summary>
     ///     Loads native <c>.mcp.json</c>. Syntax and type errors are strict, as are server names in one
     ///     <c>mcpServers</c> object that differ only in letter case; a server definition with a key CodeNinja does
     ///     not understand (e.g. written for another tool) is skipped with a warning. Also returns the names of the servers
     ///     skipped for an unknown key (excluding names later redefined validly in the same document).
     /// </summary>
-    private static (McpSettings Settings, HashSet<string> Skipped) LoadProjectMcpFileCore(string filePath, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, IHookDiagnostics? diagnostics)
     {
         var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         JsonDocument document;
@@ -400,7 +409,7 @@ public static class SettingsLoader
                 }
             }
 
-            return (new McpSettings(servers), skipped);
+            return new NativeMcpFile(new McpSettings(servers), skipped);
         }
     }
 
@@ -633,27 +642,32 @@ public static class SettingsLoader
         }
     };
 
-    private static readonly FrozenDictionary<string, Rule> _shellToolRules = Rules(
-        ("timeout", PositiveInt(" (seconds)")),
-        ("readonlyprefixes", _nonEmptyStrings));
+    private static readonly FrozenDictionary<string, Rule> _shellToolRules = Rules(new()
+    {
+        ["timeout"] = PositiveInt(" (seconds)"),
+        ["readonlyprefixes"] = _nonEmptyStrings
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _toolsRules = Rules(
-        ("maxresultchars", PositiveInt("")),
-        ("maxiterations", _numberValue),
-        ("timeoutseconds", _numberValue),
-        ("bash", Object(_shellToolRules)),
-        ("powershell", Object(_shellToolRules)),
-        ("shell", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _toolsRules = Rules(new()
+    {
+        ["maxresultchars"] = PositiveInt(""),
+        ["maxiterations"] = _numberValue,
+        ["timeoutseconds"] = _numberValue,
+        ["bash"] = Object(_shellToolRules),
+        ["powershell"] = Object(_shellToolRules),
+        ["shell"] = (f, k, v) =>
         {
             if (v.ValueKind != JsonValueKind.String || ReadString(f, k, v) is not (Shells.Bash or Shells.PowerShell))
             {
                 throw new SettingsValidationException(f, k, $"Expected '{Shells.Bash}' or '{Shells.PowerShell}' for key '{k}'");
             }
-        }));
+        }
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _searchRules = Rules(
-        ("respectignore", _booleanValue),
-        ("sensitivefiles", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _searchRules = Rules(new()
+    {
+        ["respectignore"] = _booleanValue,
+        ["sensitivefiles"] = (f, k, v) =>
         {
             _nonEmptyStrings(f, k, v);
 
@@ -661,69 +675,83 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"A pattern in '{k}' starts with '!'; patterns can only be added, never removed");
             }
-        }));
+        }
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _claudeRules = Rules(
-        ("hooks", _booleanValue),
-        ("skills", _booleanValue),
-        ("agents", _booleanValue));
+    private static readonly FrozenDictionary<string, Rule> _claudeRules = Rules(new()
+    {
+        ["hooks"] = _booleanValue,
+        ["skills"] = _booleanValue,
+        ["agents"] = _booleanValue
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _contextRules = Rules(
-        ("warnpercent", IntRange(1, 100)),
-        ("handoffpercent", IntRange(1, 100)),
-        ("maxhandoffs", IntRange(0, 100)));
+    private static readonly FrozenDictionary<string, Rule> _contextRules = Rules(new()
+    {
+        ["warnpercent"] = IntRange(1, 100),
+        ["handoffpercent"] = IntRange(1, 100),
+        ["maxhandoffs"] = IntRange(0, 100)
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _handoffRules = Rules(("testcommands", _nonEmptyStrings));
+    private static readonly FrozenDictionary<string, Rule> _handoffRules = Rules(new() { ["testcommands"] = _nonEmptyStrings });
 
     /// <summary>
     ///     <c>agents.runners</c>: an object whose values are each one of <see cref="AgentsSettings.RunnerValues" />, matched
     ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
     ///     discovered later.
     /// </summary>
-    private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(("runners", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _agentsRules = Rules(new()
     {
-        CheckValueKind(f, k, v, JsonValueKind.Object);
-        foreach (var entry in Properties(f, k, v))
+        ["runners"] = (f, k, v) =>
         {
-            var entryKey = $"{k}.{entry.Name}";
-            if (entry.Value.ValueKind != JsonValueKind.String ||
-                !AgentsSettings.RunnerValues.Contains(ReadString(f, entryKey, entry.Value)))
+            CheckValueKind(f, k, v, JsonValueKind.Object);
+            foreach (var entry in Properties(f, k, v))
             {
-                throw new SettingsValidationException(f, entryKey,
-                    $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
+                var entryKey = $"{k}.{entry.Name}";
+                if (entry.Value.ValueKind != JsonValueKind.String ||
+                    !AgentsSettings.RunnerValues.Contains(ReadString(f, entryKey, entry.Value)))
+                {
+                    throw new SettingsValidationException(f, entryKey,
+                        $"Expected {QuotedChoices(AgentsSettings.RunnerValues)} for key '{entryKey}'");
+                }
             }
         }
-    }));
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _codeIntelRules = Rules(("repomaptokens", _numberValue));
+    private static readonly FrozenDictionary<string, Rule> _codeIntelRules = Rules(new() { ["repomaptokens"] = _numberValue });
 
-    private static readonly FrozenDictionary<string, Rule> _jevPointRules = Rules(
-        ("threshold", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _jevPointRules = Rules(new()
+    {
+        ["threshold"] = (f, k, v) =>
         {
             if (v.ValueKind != JsonValueKind.Number || !v.TryGetDouble(out var threshold) ||
                 double.IsNaN(threshold) || threshold < 0 || threshold > 1)
             {
                 throw new SettingsValidationException(f, k, $"Expected a number in [0, 1] for key '{k}'");
             }
-        }),
-        ("enabled", _booleanValue));
+        },
+        ["enabled"] = _booleanValue
+    });
 
     private static readonly Rule _jevPoint = Object(_jevPointRules);
 
-    private static readonly FrozenDictionary<string, Rule> _jevRules = Rules(
-        ("timeout", PositiveInt(" (seconds)")),
-        ("enabled", _booleanValue),
-        ("preview", _booleanValue),
-        ("model", _stringValue),
-        ("apikey", _stringValue),
-        ("search", JevGroup("rerank")),
-        ("subagent", JevGroup("route")),
-        ("skill", JevGroup("hint")),
-        ("hook", JevGroup("askBrake")));
+    private static readonly FrozenDictionary<string, Rule> _jevRules = Rules(new()
+    {
+        ["timeout"] = PositiveInt(" (seconds)"),
+        ["enabled"] = _booleanValue,
+        ["preview"] = _booleanValue,
+        ["model"] = _stringValue,
+        ["apikey"] = _stringValue,
+        ["search"] = JevGroup("rerank"),
+        ["subagent"] = JevGroup("route"),
+        ["skill"] = JevGroup("hint"),
+        ["hook"] = JevGroup("askBrake")
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _mcpToolsRules = Rules(
-        ("allow", _stringArray),
-        ("deny", _stringArray));
+    private static readonly FrozenDictionary<string, Rule> _mcpToolsRules = Rules(new()
+    {
+        ["allow"] = _stringArray,
+        ["deny"] = _stringArray
+    });
 
     private static readonly Rule _mcpNamedStrings = (f, k, v) =>
     {
@@ -734,21 +762,24 @@ public static class SettingsLoader
         }
     };
 
-    private static readonly FrozenDictionary<string, Rule> _mcpServerRules = Rules(
-        ("command", _stringValue),
-        ("url", _stringValue),
-        ("type", _stringValue),
-        ("access", _stringValue),
-        ("args", _stringArray),
-        ("env", _mcpNamedStrings),
-        ("headers", _mcpNamedStrings),
-        ("readonlyhint", _booleanValue),
-        ("tools", Object(_mcpToolsRules, true)));
+    private static readonly FrozenDictionary<string, Rule> _mcpServerRules = Rules(new()
+    {
+        ["command"] = _stringValue,
+        ["url"] = _stringValue,
+        ["type"] = _stringValue,
+        ["access"] = _stringValue,
+        ["args"] = _stringArray,
+        ["env"] = _mcpNamedStrings,
+        ["headers"] = _mcpNamedStrings,
+        ["readonlyhint"] = _booleanValue,
+        ["tools"] = Object(_mcpToolsRules, true)
+    });
 
     private static readonly Rule _mcpServer = Object(_mcpServerRules, true);
 
-    private static readonly FrozenDictionary<string, Rule> _mcpRules = Rules(
-        ("connecttimeout", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _mcpRules = Rules(new()
+    {
+        ["connecttimeout"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Number);
 
@@ -756,8 +787,8 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, "Must be a positive integer number of seconds");
             }
-        }),
-        ("servers", (f, k, v) =>
+        },
+        ["servers"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Object);
 
@@ -776,17 +807,20 @@ public static class SettingsLoader
 
                 _mcpServer(f, $"{k}.{DisplayText.Safe(server.Name)}", server.Value);
             }
-        }));
+        }
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _lspServerRules = Rules(
-        ("command", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _lspServerRules = Rules(new()
+    {
+        ["command"] = (f, k, v) =>
         {
             if (v.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(ReadString(f, k, v)))
             {
                 throw new SettingsValidationException(f, k, $"Expected a non-empty string for key '{k}'");
             }
-        }),
-        ("args", _stringArray));
+        },
+        ["args"] = _stringArray
+    });
 
     private static readonly Rule _lspServer = Object(_lspServerRules);
 
@@ -794,9 +828,10 @@ public static class SettingsLoader
     ///     <c>lsp.servers</c>: an object keyed by one of <see cref="LspSettings.ServerIds" />, matched ignoring case, each
     ///     entry a complete server definition with a <c>command</c>.
     /// </summary>
-    private static readonly FrozenDictionary<string, Rule> _lspRules = Rules(
-        ("timeout", PositiveInt(" (seconds)")),
-        ("servers", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _lspRules = Rules(new()
+    {
+        ["timeout"] = PositiveInt(" (seconds)"),
+        ["servers"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Object);
 
@@ -826,21 +861,27 @@ public static class SettingsLoader
                     throw new SettingsValidationException(f, $"{serverKey}.command", $"Missing required key '{serverKey}.command'");
                 }
             }
-        }));
+        }
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _hookCommandRules = Rules(
-        ("type", _stringValue),
-        ("command", _stringValue),
-        ("timeout", _numberValue));
+    private static readonly FrozenDictionary<string, Rule> _hookCommandRules = Rules(new()
+    {
+        ["type"] = _stringValue,
+        ["command"] = _stringValue,
+        ["timeout"] = _numberValue
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _hookMatcherRules = Rules(
-        ("matcher", _stringValue),
-        ("hooks", Entries(_hookCommandRules)));
+    private static readonly FrozenDictionary<string, Rule> _hookMatcherRules = Rules(new()
+    {
+        ["matcher"] = _stringValue,
+        ["hooks"] = Entries(_hookCommandRules)
+    });
 
     private static readonly Rule _hookEvent = Entries(_hookMatcherRules);
 
-    private static readonly FrozenDictionary<string, Rule> _hooksRules = Rules(
-        ("askdefault", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _hooksRules = Rules(new()
+    {
+        ["askdefault"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.String);
             var askDefault = ReadString(f, k, v);
@@ -850,8 +891,8 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"'{askDefault}' is not supported; askDefault must be 'allow' or 'deny'");
             }
-        }),
-        ("maxstopcontinuations", (f, k, v) =>
+        },
+        ["maxstopcontinuations"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Number);
 
@@ -859,18 +900,20 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
             }
-        }),
-        ("sessionstart", _hookEvent),
-        ("userpromptsubmit", _hookEvent),
-        ("pretooluse", _hookEvent),
-        ("posttooluse", _hookEvent),
-        ("stop", _hookEvent),
-        ("subagentstop", _hookEvent));
+        },
+        ["sessionstart"] = _hookEvent,
+        ["userpromptsubmit"] = _hookEvent,
+        ["pretooluse"] = _hookEvent,
+        ["posttooluse"] = _hookEvent,
+        ["stop"] = _hookEvent,
+        ["subagentstop"] = _hookEvent
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(
-        ("endpoint", _stringValue),
-        ("apikey", _stringValue),
-        ("auth", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _providerRules = Rules(new()
+    {
+        ["endpoint"] = _stringValue,
+        ["apikey"] = _stringValue,
+        ["auth"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.String);
             var auth = ReadString(f, k, v);
@@ -879,19 +922,23 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"'{auth}' is not supported; auth must be '{ProviderSettings.ChatGptAuth}'");
             }
-        }));
+        }
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _samplingRules = Rules(
-        ("temperature", _numberValue),
-        ("topp", _numberValue),
-        ("topk", _numberValue));
+    private static readonly FrozenDictionary<string, Rule> _samplingRules = Rules(new()
+    {
+        ["temperature"] = _numberValue,
+        ["topp"] = _numberValue,
+        ["topk"] = _numberValue
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(
-        ("modelid", _stringValue),
-        ("reasoningeffort", _stringValue),
-        ("promptvariant", _stringValue),
-        ("apikey", _stringValue),
-        ("editformat", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _profileRules = Rules(new()
+    {
+        ["modelid"] = _stringValue,
+        ["reasoningeffort"] = _stringValue,
+        ["promptvariant"] = _stringValue,
+        ["apikey"] = _stringValue,
+        ["editformat"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.String);
             var editFormat = ReadString(f, k, v);
@@ -900,8 +947,8 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"'{editFormat}' is not supported; editFormat must be '{EditFormats.SearchReplace}'");
             }
-        }),
-        ("protocol", (f, k, v) =>
+        },
+        ["protocol"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.String);
             var protocol = ReadString(f, k, v);
@@ -912,44 +959,50 @@ public static class SettingsLoader
             {
                 throw new SettingsValidationException(f, k, $"'{protocol}' is not supported; protocol must be {QuotedChoices(Profile.Protocols)}");
             }
-        }),
-        ("provider", Object(_providerRules)),
-        ("sampling", Object(_samplingRules)),
-        ("extras", (f, k, v) =>
+        },
+        ["provider"] = Object(_providerRules),
+        ["sampling"] = Object(_samplingRules),
+        ["extras"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Object);
             CheckExtrasText(f, k, v);
-        }),
-        ("contextwindow", PositiveInt(" (tokens)")),
-        ("looplimit", PositiveInt("")));
+        },
+        ["contextwindow"] = PositiveInt(" (tokens)"),
+        ["looplimit"] = PositiveInt("")
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _providersRules = Rules(("maxrepairs", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _providersRules = Rules(new()
     {
-        if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var maxRepairs) || maxRepairs < 0)
+        ["maxrepairs"] = (f, k, v) =>
         {
-            throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+            if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var maxRepairs) || maxRepairs < 0)
+            {
+                throw new SettingsValidationException(f, k, $"Expected a non-negative integer for key '{k}'");
+            }
         }
-    }));
+    });
 
-    private static readonly FrozenDictionary<string, Rule> _rootRules = Rules(
-        ("defaultprofile", _stringValue),
-        ("profiles", (f, k, v) =>
+    private static readonly FrozenDictionary<string, Rule> _rootRules = Rules(new()
+    {
+        ["defaultprofile"] = _stringValue,
+        ["profiles"] = (f, k, v) =>
         {
             CheckValueKind(f, k, v, JsonValueKind.Object);
             ValidateProfilesObject(f, v);
-        }),
-        ("providers", Section("providers", _providersRules)),
-        ("tools", Section("tools", _toolsRules)),
-        ("hooks", Section("hooks", _hooksRules)),
-        ("jev", Section("jev", _jevRules)),
-        ("mcp", Section("mcp", _mcpRules, true)),
-        ("codeintel", Section("codeIntel", _codeIntelRules)),
-        ("search", Section("search", _searchRules)),
-        ("claude", Section("claude", _claudeRules)),
-        ("context", Section("context", _contextRules)),
-        ("handoff", Section("handoff", _handoffRules)),
-        ("agents", Section("agents", _agentsRules)),
-        ("lsp", Section("lsp", _lspRules)));
+        },
+        ["providers"] = Section("providers", _providersRules),
+        ["tools"] = Section("tools", _toolsRules),
+        ["hooks"] = Section("hooks", _hooksRules),
+        ["jev"] = Section("jev", _jevRules),
+        ["mcp"] = Section("mcp", _mcpRules, true),
+        ["codeintel"] = Section("codeIntel", _codeIntelRules),
+        ["search"] = Section("search", _searchRules),
+        ["claude"] = Section("claude", _claudeRules),
+        ["context"] = Section("context", _contextRules),
+        ["handoff"] = Section("handoff", _handoffRules),
+        ["agents"] = Section("agents", _agentsRules),
+        ["lsp"] = Section("lsp", _lspRules)
+    });
 
     /// <summary>
     ///     Checks every key of the object <paramref name="element" /> against <paramref name="rules" />, in document order;
@@ -974,9 +1027,9 @@ public static class SettingsLoader
     }
 
     /// <summary>A rule table; names are given in lowercase.</summary>
-    private static FrozenDictionary<string, Rule> Rules(params (string Name, Rule Rule)[] rules)
+    private static FrozenDictionary<string, Rule> Rules(Dictionary<string, Rule> rules)
     {
-        return rules.ToFrozenDictionary(rule => rule.Name, rule => rule.Rule, StringComparer.Ordinal);
+        return rules.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     /// <summary>A root section: an object whose keys' paths start with its canonical <paramref name="name" />.</summary>

@@ -220,7 +220,7 @@ public class TurnLoopTests
     {
         // AC: when round 2's request is issued, round 1's assistant message and its results are already committed.
         var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", "read",
+        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", ToolAccess.Read,
             (_, _) => Task.FromResult("file body"));
 
         int transcriptCountAtRequest2 = -1;
@@ -280,7 +280,7 @@ public class TurnLoopTests
         bool firstRoundHasCalls, bool handOff)
     {
         var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
-        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", "read",
+        var readTool = new CodeNinja.Tools.ToolFunction("Read", "d", """{"type":"object","properties":{}}""", ToolAccess.Read,
             (_, _) => Task.FromResult("file body"));
         var model = new CodeNinja.Tests.Contracts.ScriptedChatClient();
         int requests = 0;
@@ -351,7 +351,7 @@ public class TurnLoopTests
     {
         using var cts = new CancellationTokenSource();
         var toolStarted = new TaskCompletionSource();
-        var waitingTool = new CodeNinja.Tools.ToolFunction("Wait", "d", """{"type":"object"}""", "read", async (_, ct) =>
+        var waitingTool = new CodeNinja.Tools.ToolFunction("Wait", "d", """{"type":"object"}""", ToolAccess.Read, async (_, ct) =>
         {
             toolStarted.TrySetResult();
             await Task.Delay(Timeout.Infinite, ct);

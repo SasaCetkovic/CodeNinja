@@ -217,7 +217,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     ///     The system messages before the first other message become <c>instructions</c>; everything after becomes
     ///     <c>input</c> items in transcript order.
     /// </summary>
-    private static (string Instructions, JsonArray Input) BuildInput(IEnumerable<ChatMessage> chatMessages, string origin)
+    private static RequestInput BuildInput(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var instructions = new List<string>();
         var input = new JsonArray();
@@ -302,7 +302,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             }
         }
 
-        return (string.Join("\n\n", instructions.Where(t => t.Length > 0)), input);
+        return new RequestInput(string.Join("\n\n", instructions.Where(t => t.Length > 0)), input);
     }
 
     private static JsonObject MessageItem(string role, string contentType, string text)
@@ -641,4 +641,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             return root.TryGetProperty("item", out item) && item.ValueKind == JsonValueKind.Object && Text(item, "type") == type;
         }
     }
+
+    /// <summary>A request's <c>instructions</c> and its <c>input</c> items.</summary>
+    private sealed record RequestInput(string Instructions, JsonArray Input);
 }

@@ -6,7 +6,7 @@ namespace CodeNinja.Config;
 /// </summary>
 public sealed class BufferedHookDiagnostics : IHookDiagnostics
 {
-    private readonly List<(string Kind, object Fields)> _entries = new();
+    private readonly List<Entry> _entries = new();
     private readonly Lock _lock = new();
 
     /// <summary>
@@ -16,7 +16,7 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
     {
         lock (_lock)
         {
-            _entries.Add((kind, fields));
+            _entries.Add(new Entry(kind, fields));
         }
     }
 
@@ -28,7 +28,7 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
     {
         ArgumentNullException.ThrowIfNull(target);
 
-        List<(string Kind, object Fields)> toDrain;
+        List<Entry> toDrain;
         lock (_lock)
         {
             if (_entries.Count == 0)
@@ -36,7 +36,7 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
                 return;
             }
 
-            toDrain = new List<(string Kind, object Fields)>(_entries);
+            toDrain = new List<Entry>(_entries);
             _entries.Clear();
         }
 
@@ -45,4 +45,6 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
             target.Write(kind, fields);
         }
     }
+
+    private readonly record struct Entry(string Kind, object Fields);
 }

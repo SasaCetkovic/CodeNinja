@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -45,7 +46,7 @@ public class RepairChatClientTests
 
     private static readonly ChatOptions Options = new()
     {
-        Tools = [ReadTool.Create(), new ToolFunction("Grep", "g", """{"type":"object"}""", "read", (_, _) => Task.FromResult(""))]
+        Tools = [ReadTool.Create(), new ToolFunction("Grep", "g", """{"type":"object"}""", ToolAccess.Read, (_, _) => Task.FromResult(""))]
     };
 
     private static ChatResponseUpdate Text(string id, string text) =>

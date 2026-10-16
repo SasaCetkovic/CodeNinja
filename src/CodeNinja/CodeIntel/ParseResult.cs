@@ -28,7 +28,7 @@ public sealed class CodeParserException : Exception
 
     private static string DescribeFailure(LanguageDefinition language, string stage, string detail)
     {
-        return $"R5 TreeSitter.DotNet 1.3.0 contract failed for {language.Name} (grammar {language.GrammarName}) " +
+        return $"TreeSitter.DotNet 1.3.0 contract failed for {language.Name} (grammar {language.GrammarName}) " +
                $"on {RuntimeInformation.RuntimeIdentifier} during {stage}: {detail}. " +
                "Fallback: build natives from the binding repository at 8cae484bc033dac6e492ed15166877f3d784850f or fork it.";
     }

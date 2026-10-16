@@ -4,6 +4,9 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
+/// <summary>A repository map as <c>BuildOrFallbackAsync</c> gives it: the map built, or the empty map and the failure that replaced it.</summary>
+public sealed record RepoMapResult(RepoMapSnapshot Snapshot, Exception? Failure);
+
 /// <summary>
 ///     Encapsulates repository map discovery, construction, and error fallback.
 /// </summary>
@@ -34,10 +37,10 @@ public static class RepoMapHelper
     }
 
     /// <summary>
-    ///     Runs the map factory; any non-cancellation failure prints one warning and yields an empty map (DW-43).
+    ///     Runs the map factory; any non-cancellation failure prints one warning and yields an empty map.
     ///     The failure is returned so the caller can log it once a diagnostics log exists.
     /// </summary>
-    public static async Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildOrFallbackAsync(
+    public static async Task<RepoMapResult> BuildOrFallbackAsync(
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory,
         string projectRoot,
         int tokenBudget,
@@ -52,7 +55,7 @@ public static class RepoMapHelper
         {
             var snapshot = await factory(projectRoot, tokenBudget, cancellationToken);
 
-            return (snapshot ?? RepoMapSnapshot.Empty, null);
+            return new RepoMapResult(snapshot ?? RepoMapSnapshot.Empty, null);
         }
         catch (OperationCanceledException)
         {
@@ -62,11 +65,11 @@ public static class RepoMapHelper
         {
             writeError($"warning: repository map unavailable ({ex.GetType().Name}: {ex.Message.ReplaceLineEndings(" ")}); continuing without it");
 
-            return (RepoMapSnapshot.Empty, ex);
+            return new RepoMapResult(RepoMapSnapshot.Empty, ex);
         }
     }
 
-    public static Task<(RepoMapSnapshot Snapshot, Exception? Failure)> BuildOrFallbackAsync(
+    public static Task<RepoMapResult> BuildOrFallbackAsync(
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory,
         string projectRoot,
         int tokenBudget,

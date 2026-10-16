@@ -125,6 +125,9 @@ public sealed record ChatGptLoginEnvironment
     }
 }
 
+/// <summary>The <c>login</c> and <c>logout</c> commands <see cref="LoginCommand.Create" /> builds.</summary>
+internal sealed record LoginCommands(Command Login, Command Logout);
+
 /// <summary>
 ///     <c>codeninja login chatgpt [--device]</c>, <c>codeninja login status</c> and <c>codeninja logout chatgpt</c> (FR32,
 ///     NFR23). They load no settings and run no prerequisite check. <c>login</c> and <c>logout</c> write plain lines to
@@ -153,7 +156,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
     ///     <see cref="CommandLineBuilder.InvocationConfigurationFor" /> keeps on for these two commands.
     /// </summary>
     /// <param name="scopes">Runs each action on a <see cref="LoginCommand" /> of its own scope.</param>
-    public static (Command Login, Command Logout) Create(CommandScopes scopes)
+    public static LoginCommands Create(CommandScopes scopes)
     {
         ArgumentNullException.ThrowIfNull(scopes);
 
@@ -182,7 +185,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
 
         logout.Add(logoutChatgpt);
 
-        return (login, logout);
+        return new LoginCommands(login, logout);
     }
 
     private Task<int> LoginChatGptAsync(bool device, CancellationToken cancellationToken)

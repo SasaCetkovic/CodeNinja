@@ -59,7 +59,7 @@ public sealed class LspToolTests : IDisposable
         var tool = Tool(manager);
         var args = new AIFunctionArguments(Args("hover", "greet.go", 4, "Greet"));
 
-        Assert.Equal("read", ToolFunction.ToolAccess(tool));
+        Assert.Equal(ToolAccess.Read, ToolFunction.GetAccess(tool));
         Assert.Null(new ModeGate(_fake.Root) { Mode = mode }.Check(tool, args));
         Assert.Null(new ModeGate(_fake.Root, delegationDepth: 1) { Mode = mode }.Check(tool, args));
     }

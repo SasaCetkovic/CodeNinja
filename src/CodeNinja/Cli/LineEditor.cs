@@ -37,6 +37,9 @@ public enum LineEditorOutcome
     Interrupted
 }
 
+/// <summary>What <see cref="LineEditor.ReadLine" /> read: how it ended, and the line when it was submitted.</summary>
+public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string? Line);
+
 /// <summary>
 ///     A one-row line editor for an interactive terminal, with a live suggestion list under the input. It reads keys from
 ///     a key source and writes ANSI output through a writer, so it runs without a console.
@@ -198,7 +201,7 @@ public sealed class LineEditor
     ///     redrawn with the input. Returns the line for <see cref="LineEditorOutcome.Submitted" />, otherwise null. Calls the
     ///     source's <see cref="ISuggestionSource.BeginPrompt" /> first; an exception from the source shows no list.
     /// </summary>
-    public (LineEditorOutcome Outcome, string? Line) ReadLine(string prompt)
+    public LineEditorResult ReadLine(string prompt)
     {
         _prompt = prompt ?? string.Empty;
         Text = string.Empty;
@@ -280,7 +283,7 @@ public sealed class LineEditor
                 Cursor = saved.Length;
                 Finish("\r\n");
 
-                return (LineEditorOutcome.Submitted, Text);
+                return new LineEditorResult(LineEditorOutcome.Submitted, Text);
             }
             else if (key.Key == ConsoleKey.Enter || c is '\r' or '\n')
             {
@@ -292,7 +295,7 @@ public sealed class LineEditor
                 {
                     Finish("\r\n");
 
-                    return (LineEditorOutcome.Submitted, Text);
+                    return new LineEditorResult(LineEditorOutcome.Submitted, Text);
                 }
             }
             else if (c == '\u0003' || (control && key.Key == ConsoleKey.C))
@@ -301,7 +304,7 @@ public sealed class LineEditor
                 {
                     Finish("\r\n");
 
-                    return (LineEditorOutcome.Interrupted, null);
+                    return new LineEditorResult(LineEditorOutcome.Interrupted, null);
                 }
 
                 Clear();
@@ -312,7 +315,7 @@ public sealed class LineEditor
                 {
                     Finish(string.Empty);
 
-                    return (LineEditorOutcome.EndOfInput, null);
+                    return new LineEditorResult(LineEditorOutcome.EndOfInput, null);
                 }
 
                 continue;

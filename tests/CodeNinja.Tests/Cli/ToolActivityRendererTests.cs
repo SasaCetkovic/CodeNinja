@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Cli;
+using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -22,7 +23,7 @@ public sealed class ToolActivityRendererTests : IDisposable
     }
 
     private static AIFunction Function(string name) =>
-        new ToolFunction(name, "d", """{"type":"object"}""", "read", (_, _) => Task.FromResult("ok"));
+        new ToolFunction(name, "d", """{"type":"object"}""", ToolAccess.Read, (_, _) => Task.FromResult("ok"));
 
     private static (FunctionInvocationContext Context, AIFunction Function, AIFunctionArguments Arguments) Call(
         string name, IDictionary<string, object?> arguments)

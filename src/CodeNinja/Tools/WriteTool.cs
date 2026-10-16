@@ -1,4 +1,5 @@
 using System.Text;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -31,7 +32,7 @@ public static class WriteTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "write", ExecuteAsync, ["file_path"]);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Write, ExecuteAsync, ["file_path"]);
     }
 
     /// <summary>
@@ -40,9 +41,12 @@ public static class WriteTool
     /// </summary>
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
+        {
+            return error;
+        }
 
-        if ((error ?? ToolArgs.DirectoryError(filePath)) is { } failure)
+        if (ToolArgs.DirectoryError(filePath) is { } failure)
         {
             return failure;
         }

@@ -77,7 +77,7 @@ public sealed class GrepTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
     /// <summary>
@@ -209,7 +209,7 @@ public sealed class GrepTool
     ///     cannot be framed unambiguously): a match counts, a context line does not. A notice never counts, and one that
     ///     names a sensitive file is dropped. A trailing piece that never reaches its terminator is dropped uncounted.
     /// </remarks>
-    private (string Output, int Withheld) ContentLines(string output, bool lineNumbers)
+    private FilteredOutput ContentLines(string output, bool lineNumbers)
     {
         var kept = new StringBuilder(output.Length);
         var withheld = 0;
@@ -327,7 +327,7 @@ public sealed class GrepTool
             separatorPending = false;
         }
 
-        return (kept.ToString(), withheld);
+        return new FilteredOutput(kept.ToString(), withheld);
     }
 
     private static bool IsExistingFile(string path)
@@ -375,7 +375,7 @@ public sealed class GrepTool
     ///     Filters <c>--count --null</c> output (<c>path NUL N</c> records) and rebuilds each kept record as the v1
     ///     <c>path:N</c> line. A withheld record counts its N; a trailing piece without a NUL is dropped uncounted.
     /// </summary>
-    private (string Output, int Withheld) CountLines(string output)
+    private FilteredOutput CountLines(string output)
     {
         var kept = new List<string>();
         var withheld = 0;
@@ -404,7 +404,7 @@ public sealed class GrepTool
             kept.Add(path + ":" + count);
         }
 
-        return (string.Join('\n', kept), withheld);
+        return new FilteredOutput(string.Join('\n', kept), withheld);
     }
 
     /// <summary>
@@ -565,7 +565,7 @@ internal static class SearchPaths
     ///     Filters NUL-terminated backend paths (see <see cref="SplitNul" />) and returns the kept paths joined with
     ///     <c>\n</c>, as v1 printed them, and the number withheld (one per path).
     /// </summary>
-    public static (string Output, int Withheld) WithoutSensitivePaths(string output, SensitiveFiles sensitiveFiles)
+    public static FilteredOutput WithoutSensitivePaths(string output, SensitiveFiles sensitiveFiles)
     {
         var withheld = 0;
         var kept = new List<string>();
@@ -581,6 +581,6 @@ internal static class SearchPaths
             kept.Add(path);
         }
 
-        return (string.Join('\n', kept), withheld);
+        return new FilteredOutput(string.Join('\n', kept), withheld);
     }
 }

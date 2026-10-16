@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace CodeNinja.Config;
 
 /// <summary>
@@ -16,9 +18,10 @@ public static class StartProfileChooser
     ///     Whether a resolved profile's ChatGPT sign-in is usable; true for a profile that needs
     ///     none. It reads credential files only.
     /// </param>
+    /// <param name="choice">The chosen profile, or null when no candidate is usable.</param>
     /// <param name="error">When no candidate is usable, the one line that says what each needs; otherwise null.</param>
-    /// <returns>The chosen profile, or null when no candidate is usable.</returns>
-    public static Choice? Choose(Settings settings, Func<Profile, bool> hasSignIn, out string? error)
+    /// <returns>Whether a candidate is usable.</returns>
+    public static bool TryChoose(Settings settings, Func<Profile, bool> hasSignIn, [NotNullWhen(true)] out Choice? choice, [NotNullWhen(false)] out string? error)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(hasSignIn);
@@ -43,8 +46,9 @@ public static class StartProfileChooser
                     var note = reason == null
                         ? null
                         : $"note: no profile chosen and {reason}; using '{DisplayText.Safe(name)}'";
+                    choice = new Choice(name, resolved, note);
 
-                    return new Choice(name, resolved, note);
+                    return true;
                 }
 
                 need = _SignInNeed;
@@ -59,9 +63,10 @@ public static class StartProfileChooser
             needs.Add($"{DisplayText.Safe(name)} needs {DisplayText.Safe(need)}");
         }
 
+        choice = null;
         error = $"no model profile is usable: {string.Join("; ", needs)}; set one, or choose a profile with --profile or defaultProfile";
 
-        return null;
+        return false;
     }
 
     /// <summary>The chosen profile: its settings key, the resolved profile and the note for the session log (null for the default).</summary>

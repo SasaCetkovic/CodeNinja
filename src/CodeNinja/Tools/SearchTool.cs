@@ -48,7 +48,7 @@ public sealed class SearchTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)

@@ -14,7 +14,7 @@ public sealed record McpToolDescriptor(
     string Name,
     string Description,
     JsonElement InputSchema,
-    string Access,
+    ToolAccess Access,
     Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<string>> Invoke);
 
 /// <summary>
@@ -36,9 +36,9 @@ public sealed partial class McpConnections : IAsyncDisposable
     private McpConnections(Connected[] connections)
     {
         _connections = connections;
-        var names = McpToolNames.Create(connections.SelectMany(c => c.Tools.Select(t => (c.Server, t.Name))));
+        var names = McpToolNames.Create(connections.SelectMany(c => c.Tools.Select(t => new McpToolKey(c.Server, t.Name))));
         Tools = Array.AsReadOnly(connections.SelectMany(c => c.Tools.Select(t =>
-            new McpToolDescriptor(c.Server, t.Name, names[(c.Server, t.Name)], t.Description ?? "",
+            new McpToolDescriptor(c.Server, t.Name, names[new McpToolKey(c.Server, t.Name)], t.Description ?? "",
                 t.ProtocolTool.InputSchema.Clone(), EffectiveAccess(c.Access, t.ProtocolTool), async (arguments, ct) =>
                 {
                     ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -101,13 +101,14 @@ public sealed partial class McpConnections : IAsyncDisposable
         return ReleaseOwnedAsync(false);
     }
 
-    private static string EffectiveAccess(string? access, Tool tool)
+    private static ToolAccess EffectiveAccess(string? access, Tool tool)
     {
         return access switch
         {
-            "read" or "write" or "exec" => access,
-            null => tool.Annotations?.ReadOnlyHint == true ? "read" : "exec",
-            _ => "exec"
+            "read" => ToolAccess.Read,
+            "write" => ToolAccess.Write,
+            null => tool.Annotations?.ReadOnlyHint == true ? ToolAccess.Read : ToolAccess.Exec,
+            _ => ToolAccess.Exec
         };
     }
 

@@ -1,3 +1,4 @@
+using CodeNinja.Config;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
@@ -37,7 +38,7 @@ public static class SkillToolFactory
             SkillActivation.Name,
             description ?? _DefaultDescription,
             SkillActivation.Schema,
-            "read",
+            ToolAccess.Read,
             (args, ct) =>
             {
                 var context = FunctionInvokingChatClient.CurrentContext;

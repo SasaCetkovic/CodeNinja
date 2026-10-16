@@ -33,6 +33,12 @@ public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer 
 /// </summary>
 public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
 
+/// <summary>A key and its value as shown, already merged over the defaults.</summary>
+public sealed record SettingsKeyValue(SettingsKey Key, string Value);
+
+/// <summary>A key's value in each file that sets it, lowest layer first, and its effective value.</summary>
+public sealed record SettingsKeyLayers(IReadOnlyList<SettingsLayerValue> Layers, SettingsValue Effective);
+
 /// <summary>
 ///     A saved <c>/config</c> change: the file, the value written (null for an unset), the path of a higher layer whose value
 ///     still applies, and the settings now in effect (defaults, user, project and local merged), or null when another layer
@@ -119,17 +125,17 @@ public sealed partial class SettingsEditor
     }
 
     /// <summary>The value of every catalog key in <paramref name="settings" />, already merged over the defaults.</summary>
-    public static IReadOnlyList<(SettingsKey Key, string Value)> Values(Settings settings)
+    public static IReadOnlyList<SettingsKeyValue> Values(Settings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var merged = Merged(settings);
 
-        return Catalog.Select(key => (key, EffectiveText(merged, key))).ToArray();
+        return Catalog.Select(key => new SettingsKeyValue(key, EffectiveText(merged, key))).ToArray();
     }
 
     /// <summary>The value of <paramref name="key" /> in each file that sets it, lowest layer first, and its effective value.</summary>
     /// <exception cref="SettingsEditException">A file cannot be read or fails validation.</exception>
-    public (IReadOnlyList<SettingsLayerValue> Layers, SettingsValue Effective) Show(SettingsKey key)
+    public SettingsKeyLayers Show(SettingsKey key)
     {
         ArgumentNullException.ThrowIfNull(key);
         var layers = ReadLayers();
@@ -144,7 +150,7 @@ public sealed partial class SettingsEditor
 
         var effective = new SettingsValue(key, EffectiveText(Merged(Merge(layers)), key), Source(layers, key));
 
-        return (values, effective);
+        return new SettingsKeyLayers(values, effective);
     }
 
     /// <summary>

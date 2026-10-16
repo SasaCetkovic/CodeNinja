@@ -83,7 +83,11 @@ public sealed class LineEditorTests : IDisposable
                 keyAvailable ? () => _keys.Count > 0 && !_keys.Peek().Waits : null, history, rotate, editor);
         }
 
-        public (LineEditorOutcome Outcome, string? Line) Read(string prompt = "> ") => _editor.ReadLine(prompt);
+        public (LineEditorOutcome Outcome, string? Line) Read(string prompt = "> ")
+        {
+            var r = _editor.ReadLine(prompt);
+            return (r.Outcome, r.Line);
+        }
 
         /// <summary>Feeds every key, then returns the output of the editor still reading.</summary>
         public string Pause(string prompt = "> ")

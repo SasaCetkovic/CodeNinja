@@ -36,7 +36,7 @@ returned. Identical captures are deduplicated; different capture kinds remain.
 results carry the name range and captured definition/reference node range.
 Offsets and columns count **UTF-16 code units**, lines and columns start at zero,
 and range ends are exclusive. Malformed source sets `HasSyntaxErrors`; resource,
-grammar and query failures throw `CodeParserException` with R5, language,
+grammar and query failures throw `CodeParserException` naming the TreeSitter.DotNet contract, language,
 platform, failure stage and fallback details.
 
 ## Reproduce verification

@@ -195,13 +195,15 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
                 return await StartSessionAsync(projectRoot);
             }
 
-            var (worktree, error) = await WorktreeSession.EnterAsync(projectRoot, worktreeName, projectRoots, streams.Error, cancellationToken);
-            if (worktree == null)
+            var entry = await WorktreeSession.EnterAsync(projectRoot, worktreeName, projectRoots, streams.Error, cancellationToken);
+            if (!entry.Succeeded)
             {
-                await streams.Error.WriteLineAsync(DisplayText.Safe(error!));
+                await streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
 
                 return 2;
             }
+
+            var worktree = entry.Worktree;
 
             // The session's failures are reported before the worktree is left, and leaving never changes the exit code.
             try
@@ -276,13 +278,13 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     ///     here because System.CommandLine would otherwise report it as an unhandled exception with exit code 1). Null for
     ///     anything else.
     /// </summary>
-    private static (int Code, string Line)? SettingsFailure(Exception ex, bool sessionStart)
+    private static ExitFailure? SettingsFailure(Exception ex, bool sessionStart)
     {
         return ex switch
         {
-            SettingsValidationException or UnsetEnvironmentVariableException => (2, ex.Message),
-            KeyNotFoundException when sessionStart => (2, ex.Message),
-            PromptException when sessionStart => (2, DisplayText.Safe(ex.Message)),
+            SettingsValidationException or UnsetEnvironmentVariableException => new ExitFailure(2, ex.Message),
+            KeyNotFoundException when sessionStart => new ExitFailure(2, ex.Message),
+            PromptException when sessionStart => new ExitFailure(2, DisplayText.Safe(ex.Message)),
             _ => null
         };
     }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -34,14 +35,17 @@ public static class ReadTool
 
     public static ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
     private static async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
-        var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var filePath, out var error))
+        {
+            return error;
+        }
 
-        if ((error ?? ToolArgs.ExistingFileError(filePath)) is { } failure)
+        if (ToolArgs.ExistingFileError(filePath) is { } failure)
         {
             return failure;
         }

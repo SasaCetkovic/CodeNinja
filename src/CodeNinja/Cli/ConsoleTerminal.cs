@@ -454,7 +454,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             Rotate,
             editorHook);
 
-        (LineEditorOutcome Outcome, string? Line) result;
+        LineEditorResult result;
         try
         {
             if (_keyAvailable != null)

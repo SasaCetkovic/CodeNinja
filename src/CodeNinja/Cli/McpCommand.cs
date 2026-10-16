@@ -153,7 +153,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             HelpName = "<NAME>=<value>"
         };
 
-        var (addProject, addLocal) = TargetOptions();
+        var (addProject, addLocal) = TargetOptions.Create();
         var add = new Command("add", "Add an MCP server to the user settings file, or the project's with --project or --local")
         {
             addName, command, url, header, env, addProject, addLocal
@@ -182,7 +182,7 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         mcp.Add(add);
 
         var removeName = new Argument<string>("name") { Description = "The server name, matched ignoring case" };
-        var (removeProject, removeLocal) = TargetOptions();
+        var (removeProject, removeLocal) = TargetOptions.Create();
         var remove = new Command("remove", "Remove an MCP server from the user settings file, or the project's with --project or --local")
         {
             removeName, removeProject, removeLocal
@@ -223,18 +223,21 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         Action<string> Stderr,
         Action? Prepare);
 
-    private static (Option<bool> Project, Option<bool> Local) TargetOptions()
+    /// <summary>The <c>--project</c> and <c>--local</c> options that choose the settings file a command changes.</summary>
+    private sealed record TargetOptions(Option<bool> Project, Option<bool> Local)
     {
-        return (
-            new Option<bool>("--project") { Description = "Change the project's .codeninja/settings.json" },
-            new Option<bool>("--local") { Description = "Change the project's .codeninja/settings.local.json" }
-        );
+        public static TargetOptions Create()
+        {
+            return new TargetOptions(
+                new Option<bool>("--project") { Description = "Change the project's .codeninja/settings.json" },
+                new Option<bool>("--local") { Description = "Change the project's .codeninja/settings.local.json" });
+        }
     }
 
     private static Task<int> RunAsync(Action? prepare, Action<string> stderr, Func<Task<int>> action)
     {
         prepare?.Invoke();
-        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? (_Failed, DisplayText.Safe(ex.Message)) : null, stderr);
+        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? new ExitFailure(_Failed, DisplayText.Safe(ex.Message)) : null, stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)

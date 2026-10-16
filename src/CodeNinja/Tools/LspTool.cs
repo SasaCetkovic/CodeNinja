@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
@@ -49,17 +50,17 @@ public sealed class LspTool
                                    """;
 
     /// <summary>The operations, each with the server capability it needs and whether it takes a position.</summary>
-    private static readonly Dictionary<string, (string Capability, bool Position)> _operations = new(StringComparer.Ordinal)
+    private static readonly Dictionary<string, Operation> _operations = new(StringComparer.Ordinal)
     {
-        ["goToDefinition"] = ("definitionProvider", true),
-        ["goToImplementation"] = ("implementationProvider", true),
-        ["findReferences"] = ("referencesProvider", true),
-        ["hover"] = ("hoverProvider", true),
-        ["documentSymbol"] = ("documentSymbolProvider", false),
-        ["workspaceSymbol"] = ("workspaceSymbolProvider", false),
-        ["prepareCallHierarchy"] = ("callHierarchyProvider", true),
-        ["incomingCalls"] = ("callHierarchyProvider", true),
-        ["outgoingCalls"] = ("callHierarchyProvider", true)
+        ["goToDefinition"] = new Operation("definitionProvider", TakesPosition: true),
+        ["goToImplementation"] = new Operation("implementationProvider", TakesPosition: true),
+        ["findReferences"] = new Operation("referencesProvider", TakesPosition: true),
+        ["hover"] = new Operation("hoverProvider", TakesPosition: true),
+        ["documentSymbol"] = new Operation("documentSymbolProvider", TakesPosition: false),
+        ["workspaceSymbol"] = new Operation("workspaceSymbolProvider", TakesPosition: false),
+        ["prepareCallHierarchy"] = new Operation("callHierarchyProvider", TakesPosition: true),
+        ["incomingCalls"] = new Operation("callHierarchyProvider", TakesPosition: true),
+        ["outgoingCalls"] = new Operation("callHierarchyProvider", TakesPosition: true)
     };
 
     /// <summary>LSP <c>SymbolKind</c> names in lower case, indexed by kind number minus one.</summary>
@@ -79,7 +80,7 @@ public sealed class LspTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync, managesOwnTimeout: true);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync, managesOwnTimeout: true);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
@@ -103,8 +104,7 @@ public sealed class LspTool
             return $"error: operation must be one of {string.Join(", ", _operations.Keys)}";
         }
 
-        var path = ToolArgs.AbsoluteFilePath(args, out var error);
-        if (error is not null)
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
         {
             return error;
         }
@@ -123,15 +123,15 @@ public sealed class LspTool
 
         Position? position = null;
         string? query = null;
-        if (spec.Position)
+        if (spec.TakesPosition)
         {
-            var (resolved, positionError) = await ResolvePositionAsync(args, operation, path, cancellationToken);
-            if (positionError is not null)
+            var resolved = await ResolvePositionAsync(args, operation, path, cancellationToken);
+            if (!resolved.Succeeded)
             {
-                return positionError;
+                return resolved.Error;
             }
 
-            position = resolved;
+            position = resolved.Position;
         }
         else if (operation == "workspaceSymbol")
         {
@@ -150,24 +150,23 @@ public sealed class LspTool
     ///     The 0-based position <c>line</c> and <c>character</c> or <c>symbol</c> name, checked against the file's current
     ///     text; or the <c>error:</c> line for the argument that is missing or out of range.
     /// </summary>
-    private static async Task<(Position Position, string? Error)> ResolvePositionAsync(AIFunctionArguments args, string operation, string path,
-        CancellationToken cancellationToken)
+    private static async Task<PositionResult> ResolvePositionAsync(AIFunctionArguments args, string operation, string path, CancellationToken cancellationToken)
     {
         var line = ToolArgs.GetInt(args, "line");
         if (!Has(args, "line"))
         {
-            return (default, $"error: line is required for {operation}");
+            return PositionResult.Failed($"error: line is required for {operation}");
         }
 
         if (line is not >= 1)
         {
-            return (default, "error: line must be a positive integer");
+            return PositionResult.Failed("error: line must be a positive integer");
         }
 
         var hasCharacter = Has(args, "character");
         if (hasCharacter == Has(args, "symbol"))
         {
-            return (default, $"error: provide exactly one of character or symbol for {operation}");
+            return PositionResult.Failed($"error: provide exactly one of character or symbol for {operation}");
         }
 
         string text;
@@ -177,13 +176,13 @@ public sealed class LspTool
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return (default, $"error: cannot read {path}: {DisplayText.OneLine(ex.Message)}");
+            return PositionResult.Failed($"error: cannot read {path}: {DisplayText.OneLine(ex.Message)}");
         }
 
         var lines = SplitLines(text);
         if (line > lines.Count)
         {
-            return (default, $"error: line {line} is past the end of {path} ({lines.Count} lines)");
+            return PositionResult.Failed($"error: line {line} is past the end of {path} ({lines.Count} lines)");
         }
 
         var lineText = lines[line.Value - 1];
@@ -192,28 +191,28 @@ public sealed class LspTool
             var character = ToolArgs.GetInt(args, "character");
             if (character is not >= 1)
             {
-                return (default, "error: character must be a positive integer");
+                return PositionResult.Failed("error: character must be a positive integer");
             }
 
             if (character > lineText.Length + 1)
             {
-                return (default, $"error: character {character} is past the end of line {line} of {path} ({lineText.Length} characters)");
+                return PositionResult.Failed($"error: character {character} is past the end of line {line} of {path} ({lineText.Length} characters)");
             }
 
-            return (new Position(line.Value - 1, character.Value - 1), null);
+            return PositionResult.Resolved(new Position(line.Value - 1, character.Value - 1));
         }
 
         var symbol = ToolArgs.GetString(args, "symbol");
         if (string.IsNullOrWhiteSpace(symbol))
         {
-            return (default, "error: symbol must not be blank");
+            return PositionResult.Failed("error: symbol must not be blank");
         }
 
         var column = FindSymbol(lineText, symbol);
 
         return column < 0
-            ? (default, $"error: symbol '{DisplayText.OneLine(symbol)}' is not on line {line} of {path}")
-            : (new Position(line.Value - 1, column), null);
+            ? PositionResult.Failed($"error: symbol '{DisplayText.OneLine(symbol)}' is not on line {line} of {path}")
+            : PositionResult.Resolved(new Position(line.Value - 1, column));
     }
 
     private static async Task<string> RunAsync(LspServer server, string operation, string path, Position? position, string? query,
@@ -649,6 +648,37 @@ public sealed class LspTool
 
     /// <summary>A 0-based LSP position (UTF-16 columns).</summary>
     private readonly record struct Position(int Line, int Character);
+
+    /// <summary>An operation's server capability, and whether it takes a position.</summary>
+    private sealed record Operation(string Capability, bool TakesPosition);
+
+    /// <summary>A position checked against the file's text, or the <c>error:</c> line for the argument that is wrong.</summary>
+    private sealed record PositionResult
+    {
+        private PositionResult(bool succeeded, Position position, string? error)
+        {
+            Succeeded = succeeded;
+            Position = position;
+            Error = error;
+        }
+
+        [MemberNotNullWhen(false, nameof(Error))]
+        public bool Succeeded { get; }
+
+        public Position Position { get; }
+
+        public string? Error { get; }
+
+        public static PositionResult Resolved(Position position)
+        {
+            return new PositionResult(true, position, null);
+        }
+
+        public static PositionResult Failed(string error)
+        {
+            return new PositionResult(false, default, error);
+        }
+    }
 
     /// <summary>A location: a local path (<see cref="IsFile" />) or another URI, and a 0-based position.</summary>
     private readonly record struct Location(string Target, bool IsFile, int Line, int Character);

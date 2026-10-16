@@ -4,17 +4,19 @@ using System.Text.Json;
 
 namespace CodeNinja.Mcp;
 
+/// <summary>An MCP tool's identity: the server that offers it and the tool's own name.</summary>
+public readonly record struct McpToolKey(string Server, string Tool);
+
 public static class McpToolNames
 {
-    public static IReadOnlyDictionary<(string Server, string Tool), string> Create(
-        IEnumerable<(string Server, string Tool)> identities)
+    public static IReadOnlyDictionary<McpToolKey, string> Create(IEnumerable<McpToolKey> identities)
     {
         var sorted = identities.Distinct().OrderBy(x => x.Server, StringComparer.Ordinal)
             .ThenBy(x => x.Tool, StringComparer.Ordinal).ToArray();
 
         var bases = sorted.ToDictionary(x => x, x => Sanitize($"mcp__{x.Server}__{x.Tool}"));
         var lengths = sorted.ToDictionary(x => x, _ => 0);
-        var result = new Dictionary<(string Server, string Tool), string>();
+        var result = new Dictionary<McpToolKey, string>();
         while (true)
         {
             foreach (var identity in sorted)

@@ -66,12 +66,12 @@ public static class Program
     /// settings error, an unset <c>${VAR}</c> or an unknown profile prints its message and exits 2. The same failure
     /// wrapped one level deep counts too. Anything else is null and propagates.
     /// </summary>
-    internal static (int Code, string? Message)? ExitFor(Exception ex) => ex switch
+    internal static ExitFailure? ExitFor(Exception ex) => ex switch
     {
-        OperationCanceledException or SessionInterruptedException => (1, null),
-        SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException => (2, ex.Message),
-        { InnerException: OperationCanceledException } => (1, null),
-        { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } => (2, ex.InnerException.Message),
+        OperationCanceledException or SessionInterruptedException => new ExitFailure(1, null),
+        SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException => new ExitFailure(2, ex.Message),
+        { InnerException: OperationCanceledException } => new ExitFailure(1, null),
+        { InnerException: SettingsValidationException or UnsetEnvironmentVariableException or KeyNotFoundException } => new ExitFailure(2, ex.InnerException.Message),
         _ => null
     };
 }

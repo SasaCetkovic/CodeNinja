@@ -268,7 +268,7 @@ public sealed class ToolInvoker
     private static string? EditTarget(AIFunction function, AIFunctionArguments arguments)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name or DeleteTool.Name) ||
-            ToolFunction.ToolAccess(function) != "write")
+            ToolFunction.GetAccess(function) != ToolAccess.Write)
         {
             return null;
         }
@@ -426,12 +426,12 @@ public sealed class ToolInvoker
                 // Deleting a symbolic link removes the link, not the text a read would follow it to.
                 if (CallCompleted != null && EditTarget(function, arguments) is { } target && !(function.Name == DeleteTool.Name && IsLink(target)))
                 {
-                    var (read, before) = await _displayReads.TryReadTextAsync(target, true, cancellationToken);
+                    var before = await _displayReads.ReadTextAsync(target, missingIsNull: true, cancellationToken);
 
-                    if (read)
+                    if (before.Succeeded)
                     {
                         report.TargetPath = target;
-                        report.Before = before;
+                        report.Before = before.Text;
                     }
                 }
             }
@@ -443,11 +443,11 @@ public sealed class ToolInvoker
             {
                 // A deleted file reads as missing and diffs as all of its lines removed.
                 var deleted = function.Name == DeleteTool.Name;
-                var (read, after) = await _displayReads.TryReadTextAsync(changed, deleted, cancellationToken);
+                var after = await _displayReads.ReadTextAsync(changed, deleted, cancellationToken);
 
-                if (read && (after != null || (deleted && report.Before != null)))
+                if (after.Succeeded && (after.Text != null || (deleted && report.Before != null)))
                 {
-                    report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
+                    report.Change = new ToolFileChange(changed, report.Before, after.Text ?? string.Empty);
                 }
             }
 
@@ -570,7 +570,7 @@ public sealed class ToolInvoker
     private async Task<string> CheckSyntaxAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
-            ToolFunction.ToolAccess(function) != "write")
+            ToolFunction.GetAccess(function) != ToolAccess.Write)
         {
             return string.Empty;
         }
@@ -697,7 +697,7 @@ public sealed class ToolInvoker
         // prefers an enum (see EnumError) and falls back to the node's first error.
         var all = Flatten(results).ToList();
         var entries = all
-            .Select(node => (Node: node, Path: node.EvaluationPath.ToString(), Location: node.InstanceLocation.ToString()))
+            .Select(node => new SchemaNode(node, node.EvaluationPath.ToString(), node.InstanceLocation.ToString()))
             .ToList();
 
         var failed = entries.Where(entry => entry.Node.Errors is { Count: > 0 }).ToList();
@@ -722,7 +722,7 @@ public sealed class ToolInvoker
     ///     <c>not</c>, <c>if</c>, <c>then</c>, <c>else</c> or <c>contains</c>, or through an <c>anyOf</c>/<c>oneOf</c> with a
     ///     valid branch at the ancestor's location.
     /// </summary>
-    private static bool Decides(string path, string location, IReadOnlyList<(EvaluationResults Node, string Path, string Location)> all)
+    private static bool Decides(string path, string location, IReadOnlyList<SchemaNode> all)
     {
         // The list output keeps errors of subschemas that did not decide the result, and their deeper location would
         // otherwise win: not, if and a failing branch of a passing anyOf/oneOf did not decide the failure (a not
@@ -923,6 +923,9 @@ public sealed class ToolInvoker
             _ => element.Clone()
         };
     }
+
+    /// <summary>A node of a schema evaluation, with its evaluation path and instance location as text.</summary>
+    private readonly record struct SchemaNode(EvaluationResults Node, string Path, string Location);
 
     /// <summary>
     ///     One observed call's state through the pipeline; only created while a call event has an observer.

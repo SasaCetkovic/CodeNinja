@@ -200,12 +200,12 @@ public sealed class McpConnectionsTests
     [Fact]
     public void AliasesAreUniqueValidBoundedAndIndependentOfOrderIncludingSeparatorAndTruncationCollisions()
     {
-        (string, string)[] names = [("a.b", "x"), ("a_b", "x"), ("a__b", "c"), ("a", "b__c"),
-            ("server", new string('x', 100) + "a"), ("server", new string('x', 100) + "b"), ("字", "💡"), ("ok", "plain")];
+        McpToolKey[] names = [new("a.b", "x"), new("a_b", "x"), new("a__b", "c"), new("a", "b__c"),
+            new("server", new string('x', 100) + "a"), new("server", new string('x', 100) + "b"), new("字", "💡"), new("ok", "plain")];
         var forward = McpToolNames.Create(names); var reverse = McpToolNames.Create(names.Reverse());
         Assert.Equal(names.Length, forward.Values.Distinct().Count());
         Assert.All(forward, pair => { Assert.Equal(pair.Value, reverse[pair.Key]); Assert.Matches("^[A-Za-z0-9_-]{1,64}$", pair.Value); });
-        Assert.Equal("mcp__ok__plain", forward[("ok", "plain")]);
+        Assert.Equal("mcp__ok__plain", forward[new McpToolKey("ok", "plain")]);
     }
 
     internal static async Task WaitForAsync(Func<bool> predicate)

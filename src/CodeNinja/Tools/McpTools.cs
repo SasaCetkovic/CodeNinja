@@ -1,3 +1,4 @@
+using CodeNinja.Config;
 using CodeNinja.Mcp;
 
 namespace CodeNinja.Tools;

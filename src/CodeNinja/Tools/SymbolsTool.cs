@@ -1,4 +1,5 @@
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 
@@ -43,7 +44,7 @@ public sealed class SymbolsTool
 
     public ToolFunction Create()
     {
-        return new ToolFunction(Name, _Description, _Schema, "read", ExecuteAsync);
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, ExecuteAsync);
     }
 
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
@@ -58,9 +59,7 @@ public sealed class SymbolsTool
             cancellationToken.ThrowIfCancellationRequested();
             if (args.ContainsKey("file_path"))
             {
-                var path = ToolArgs.AbsoluteFilePath(args, out var error);
-
-                if (error is not null)
+                if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
                 {
                     return error;
                 }

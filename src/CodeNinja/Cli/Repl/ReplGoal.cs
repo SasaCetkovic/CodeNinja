@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
@@ -69,24 +70,26 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The condition of a one-shot prompt whose command word is <c>/goal</c> (any case); null for any other prompt, which
-    ///     is never read as a command. <paramref name="error" /> is the line to print, for exit code 2, when the argument is
-    ///     missing, a clear word or too long.
+    ///     The <paramref name="condition" /> of a one-shot prompt whose command word is <c>/goal</c> (any case); null for any
+    ///     other prompt, which is never read as a command. False with <paramref name="error" />, the line to print for exit
+    ///     code 2, when the argument is missing, a clear word or too long.
     /// </summary>
-    private static string? OneShotGoalCondition(string prompt, out string? error)
+    private static bool TryReadOneShotGoal(string prompt, out string? condition, [NotNullWhen(false)] out string? error)
     {
+        condition = null;
         error = null;
         var word = CommandWord(prompt);
 
         if (!string.Equals(word, "/goal", StringComparison.OrdinalIgnoreCase))
         {
-            return null;
+            return true;
         }
 
         var argument = prompt[word.Length..].Trim();
         error = argument.Length == 0 || GoalCheck.IsClearWord(argument) ? _OneShotGoalUsage : GoalTooLong(argument);
+        condition = error == null ? argument : null;
 
-        return error == null ? argument : null;
+        return error == null;
     }
 
     private void SetGoal(string condition)

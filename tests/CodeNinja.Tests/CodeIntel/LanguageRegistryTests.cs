@@ -80,7 +80,7 @@ public class LanguageRegistryTests
     {
         var error = Assert.Throws<CodeParserException>(() => new CodeParser().Parse(Fixture("Python", "python", resource), ""));
         Assert.Contains(stage, error.Message);
-        Assert.Contains("R5", error.Message);
+        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for ", error.Message);
         Assert.NotNull(error.InnerException);
     }
 

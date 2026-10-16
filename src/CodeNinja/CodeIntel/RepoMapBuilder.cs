@@ -103,7 +103,7 @@ public sealed class RepoMapBuilder
 
         var definitions = new SymbolDefinition[located.Length];
         var fileOf = new int[located.Length];
-        var byFile = new List<(SymbolDefinition Definition, int Index)>?[parsed.Count];
+        var byFile = new List<IndexedDefinition>?[parsed.Count];
         var byNameList = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var filesByName = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
         for (var i = 0; i < located.Length; i++)
@@ -111,7 +111,7 @@ public sealed class RepoMapBuilder
             var (definition, file) = located[i];
             definitions[i] = definition;
             fileOf[i] = file;
-            (byFile[file] ??= []).Add((definition, i));
+            (byFile[file] ??= []).Add(new IndexedDefinition(definition, i));
             if (!byNameList.TryGetValue(definition.Name, out var indexes))
             {
                 byNameList[definition.Name] = indexes = [];
@@ -280,7 +280,7 @@ public sealed class RepoMapBuilder
     ///     The innermost declaration of <paramref name="local" /> (definitions in index order) that encloses
     ///     <paramref name="name" />: the shortest one, the lowest index among equals; null when none does (A6).
     /// </summary>
-    private static int? Owner(List<(SymbolDefinition Definition, int Index)> local, SourceRange name)
+    private static int? Owner(List<IndexedDefinition> local, SourceRange name)
     {
         int? owner = null;
         var shortest = int.MaxValue;
@@ -412,4 +412,7 @@ public sealed class RepoMapBuilder
             .Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal)
             .Replace("\t", "\\t", StringComparison.Ordinal);
     }
+
+    /// <summary>A definition of one file, with its index in that file's definitions.</summary>
+    private readonly record struct IndexedDefinition(SymbolDefinition Definition, int Index);
 }

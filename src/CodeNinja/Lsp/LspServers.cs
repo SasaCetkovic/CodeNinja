@@ -50,22 +50,39 @@ public static class LspServers
     /// <summary>The servers in <see cref="LspSettings.ServerIds" /> order, with their default commands.</summary>
     public static IReadOnlyList<LspServerDefinition> BuiltIn { get; } =
     [
-        new("csharp", "C#", Ids((".cs", "csharp")), "csharp-ls", [],
+        new(
+            "csharp",
+            "C#",
+            Ids(new() { [".cs"] = "csharp" }),
+            "csharp-ls",
+            [],
             ["*.csproj", "*.sln", "*.slnx", "Directory.Build.props", "Directory.Packages.props"]),
-        new("go", "Go", Ids((".go", "go")), "gopls", [], ["go.mod", "go.sum", "go.work"]),
-        new("python", "Python", Ids((".py", "python"), (".pyi", "python")), "pyright-langserver", ["--stdio"],
+        new("go", "Go", Ids(new() { [".go"] = "go" }), "gopls", [], ["go.mod", "go.sum", "go.work"]),
+        new(
+            "python",
+            "Python",
+            Ids(new() { [".py"] = "python", [".pyi"] = "python" }),
+            "pyright-langserver",
+            ["--stdio"],
             ["pyproject.toml", "pyrightconfig.json"]),
-        new("rust", "Rust", Ids((".rs", "rust")), "rust-analyzer", [], ["Cargo.toml", "Cargo.lock"]),
-        new("typescript", "TypeScript", Ids(
-                (".ts", "typescript"),
-                (".mts", "typescript"),
-                (".cts", "typescript"),
-                (".tsx", "typescriptreact"),
-                (".js", "javascript"),
-                (".mjs", "javascript"),
-                (".cjs", "javascript"),
-                (".jsx", "javascriptreact")),
-            "tsc", ["--lsp", "--stdio"], ["package.json", "tsconfig.json", "jsconfig.json"])
+        new("rust", "Rust", Ids(new() { [".rs"] = "rust" }), "rust-analyzer", [], ["Cargo.toml", "Cargo.lock"]),
+        new(
+            "typescript",
+            "TypeScript",
+            Ids(new()
+            {
+                [".ts"] = "typescript",
+                [".mts"] = "typescript",
+                [".cts"] = "typescript",
+                [".tsx"] = "typescriptreact",
+                [".js"] = "javascript",
+                [".mjs"] = "javascript",
+                [".cjs"] = "javascript",
+                [".jsx"] = "javascriptreact"
+            }),
+            "tsc",
+            ["--lsp", "--stdio"],
+            ["package.json", "tsconfig.json", "jsconfig.json"])
     ];
 
     /// <summary>
@@ -92,8 +109,9 @@ public static class LspServers
             : server with { Command = entry.Command, Args = (entry.Args ?? []).ToArray() };
     }
 
-    private static Dictionary<string, string> Ids(params (string Extension, string LanguageId)[] ids)
+    /// <summary>The language ids of a server's file extensions, the extensions matched ignoring case.</summary>
+    private static Dictionary<string, string> Ids(Dictionary<string, string> ids)
     {
-        return ids.ToDictionary(id => id.Extension, id => id.LanguageId, StringComparer.OrdinalIgnoreCase);
+        return new Dictionary<string, string>(ids, StringComparer.OrdinalIgnoreCase);
     }
 }

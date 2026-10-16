@@ -26,8 +26,7 @@ public partial class Repl
         var trimmedPrompt = prompt.Trim();
 
         // /goal is the only command a one-shot prompt can be; every other prompt is sent as typed.
-        var goal = OneShotGoalCondition(trimmedPrompt, out var goalError);
-        if (goalError != null)
+        if (!TryReadOneShotGoal(trimmedPrompt, out var goal, out var goalError))
         {
             _terminal.WriteError(goalError);
 

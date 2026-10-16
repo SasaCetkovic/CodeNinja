@@ -50,20 +50,20 @@ public sealed class DisplayReadBudget
     /// <param name="missingIsNull">True to report a file that does not exist as null text instead of a failure.</param>
     /// <param name="cancellationToken">Ends the wait early; the read itself is left to finish.</param>
     /// <returns>
-    ///     <c>Ok</c> true with the text, or with null for a missing file when <paramref name="missingIsNull" /> is true;
-    ///     <c>Ok</c> false when no read started, or it failed, was over the cap, timed out or was canceled.
+    ///     A read that succeeded with the text, or with null for a missing file when <paramref name="missingIsNull" /> is
+    ///     true; <see cref="DisplayReadResult.Failed" /> when no read started, or it failed, was over the cap, timed out or
+    ///     was canceled.
     /// </returns>
-    public async Task<(bool Ok, string? Text)> TryReadTextAsync(string path, bool missingIsNull,
-        CancellationToken cancellationToken)
+    public async Task<DisplayReadResult> ReadTextAsync(string path, bool missingIsNull, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(path);
 
         if (cancellationToken.IsCancellationRequested || !TryTakeSlot())
         {
-            return (false, null);
+            return DisplayReadResult.Failed;
         }
 
-        Task<(bool Ok, string? Text)> read;
+        Task<DisplayReadResult> read;
         try
         {
             // No token: a read that never starts would never give its slot back.
@@ -73,7 +73,7 @@ public sealed class DisplayReadBudget
         {
             Interlocked.Decrement(ref _outstanding);
 
-            return (false, null);
+            return DisplayReadResult.Failed;
         }
 
         try
@@ -83,7 +83,7 @@ public sealed class DisplayReadBudget
         catch
         {
             // Abandoned: the read keeps its slot until it finishes, and it never throws.
-            return (false, null);
+            return DisplayReadResult.Failed;
         }
     }
 
@@ -109,20 +109,20 @@ public sealed class DisplayReadBudget
     ///     The read itself; it catches every exception, so an abandoned read leaves nothing unobserved, and gives its slot
     ///     back when it ends.
     /// </summary>
-    private (bool Ok, string? Text) ReadAndRelease(string path, bool missingIsNull)
+    private DisplayReadResult ReadAndRelease(string path, bool missingIsNull)
     {
         try
         {
             if (missingIsNull && !File.Exists(path))
             {
-                return (true, null);
+                return DisplayReadResult.Read(null);
             }
 
-            return Read(path) is { } text ? (true, text) : (false, null);
+            return Read(path) is { } text ? DisplayReadResult.Read(text) : DisplayReadResult.Failed;
         }
         catch
         {
-            return (false, null);
+            return DisplayReadResult.Failed;
         }
         finally
         {
@@ -179,5 +179,31 @@ public sealed class DisplayReadBudget
         using var reader = new StreamReader(bytes, Encoding.UTF8, true);
 
         return reader.ReadToEnd();
+    }
+}
+
+/// <summary>
+///     The outcome of <see cref="DisplayReadBudget.ReadTextAsync" />: whether the read succeeded, and its text (null for a
+///     missing file the caller reads as missing).
+/// </summary>
+public sealed record DisplayReadResult
+{
+    private DisplayReadResult(bool succeeded, string? text)
+    {
+        Succeeded = succeeded;
+        Text = text;
+    }
+
+    /// <summary>No read started, or it failed, was over the cap, timed out or was canceled.</summary>
+    public static DisplayReadResult Failed { get; } = new(false, null);
+
+    public bool Succeeded { get; }
+
+    public string? Text { get; }
+
+    /// <summary>A read that succeeded with <paramref name="text" />.</summary>
+    public static DisplayReadResult Read(string? text)
+    {
+        return new DisplayReadResult(true, text);
     }
 }

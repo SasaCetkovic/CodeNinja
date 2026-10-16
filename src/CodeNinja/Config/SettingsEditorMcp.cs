@@ -251,8 +251,7 @@ public sealed partial class SettingsEditor
     ///     <paramref name="warnings" />.
     /// </summary>
     /// <exception cref="SettingsEditException"><c>.mcp.json</c> cannot be read or fails validation.</exception>
-    private (McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped) ApplyProjectMcp(
-        McpSettings? layered, TextWriter warnings)
+    private ProjectMcpSettings ApplyProjectMcp(McpSettings? layered, TextWriter warnings)
     {
         try
         {

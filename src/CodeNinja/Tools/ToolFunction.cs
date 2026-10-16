@@ -1,13 +1,15 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     A built-in tool exposed to the model as an <see cref="AIFunction" /> (AD-7).
-///     Carries a canonical (recursively key-sorted) JSON schema and <c>cn.access</c> metadata.
+///     A built-in tool exposed to the model as an <see cref="AIFunction" />.
+///     Carries a canonical (recursively key-sorted) JSON schema and <c>cn.access</c> metadata (its <see cref="ToolAccess" />).
 ///     Argument validation is not done here: the choke point validates before invoking.
 /// </summary>
 public sealed class ToolFunction : AIFunction
@@ -21,7 +23,7 @@ public sealed class ToolFunction : AIFunction
         string name,
         string description,
         string schemaJson,
-        string access,
+        ToolAccess access,
         Func<AIFunctionArguments, CancellationToken, Task<string>> handler,
         IReadOnlyList<string>? pathArgs = null,
         bool managesOwnTimeout = false,
@@ -30,7 +32,6 @@ public sealed class ToolFunction : AIFunction
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(schemaJson);
-        ArgumentException.ThrowIfNullOrWhiteSpace(access);
         Name = name;
         Description = description ?? string.Empty;
         JsonSchema = Canonicalize(schemaJson);
@@ -67,16 +68,14 @@ public sealed class ToolFunction : AIFunction
 
     public override IReadOnlyDictionary<string, object?> AdditionalProperties { get; }
 
-    /// <summary>
-    ///     The tool's <c>cn.access</c> (<c>read</c>, <c>write</c> or <c>exec</c>); a tool without it is treated as <c>exec</c>.
-    /// </summary>
-    public static string ToolAccess(AIFunction function)
+    /// <summary>The tool's <c>cn.access</c>; a tool without it is treated as <see cref="ToolAccess.Exec" />.</summary>
+    public static ToolAccess GetAccess(AIFunction function)
     {
         ArgumentNullException.ThrowIfNull(function);
 
-        return function.AdditionalProperties.TryGetValue(_AccessKey, out var value) && value is string access && !string.IsNullOrWhiteSpace(access)
+        return function.AdditionalProperties.TryGetValue(_AccessKey, out var value) && value is ToolAccess access
             ? access
-            : "exec";
+            : ToolAccess.Exec;
     }
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
@@ -130,15 +129,15 @@ public static class ToolArgs
 
     /// <summary>
     ///     The preamble the file tools (<c>Read</c>, <c>Edit</c>, <c>Write</c>, <c>Delete</c>, <c>Symbols</c>, <c>LSP</c>) share: the
-    ///     <c>file_path</c> argument (empty when missing) and, when it is not absolute, <paramref name="error" />, the result
-    ///     the tool returns for it.
+    ///     <c>file_path</c> argument (empty when missing), and false with <paramref name="error" />, the result the tool
+    ///     returns, when it is not absolute.
     /// </summary>
-    public static string AbsoluteFilePath(AIFunctionArguments args, out string? error)
+    public static bool TryGetAbsoluteFilePath(AIFunctionArguments args, out string filePath, [NotNullWhen(false)] out string? error)
     {
-        var filePath = GetString(args, "file_path") ?? string.Empty;
+        filePath = GetString(args, "file_path") ?? string.Empty;
         error = Path.IsPathFullyQualified(filePath) ? null : _NotAbsoluteFilePath;
 
-        return filePath;
+        return error is null;
     }
 
     /// <summary>The result for a <paramref name="filePath" /> that is a directory; null otherwise.</summary>

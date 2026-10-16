@@ -1,3 +1,5 @@
+using CodeNinja.Config;
+
 namespace CodeNinja.Tools;
 
 /// <summary>
@@ -27,7 +29,7 @@ public static class InvalidToolCallTool
         ArgumentNullException.ThrowIfNull(toolNames);
         var known = toolNames.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
 
-        return new ToolFunction(Name, _Description, _Schema, "read", (args, _) =>
+        return new ToolFunction(Name, _Description, _Schema, ToolAccess.Read, (args, _) =>
         {
             var name = ToolArgs.GetString(args, "name") ?? string.Empty;
             var raw = ToolArgs.GetString(args, "raw") ?? string.Empty;

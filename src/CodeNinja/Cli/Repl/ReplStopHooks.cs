@@ -31,7 +31,7 @@ public partial class Repl
         string hookEvent,
         Func<bool, HookContext> context,
         Func<T, bool> settled,
-        Func<T, (string Outcome, string Reason)?>? refused,
+        Func<T, StopRefusal?>? refused,
         Func<T, MergedHookResult, Task<T>> continueAsync,
         CancellationToken cancellationToken)
     {
@@ -47,7 +47,7 @@ public partial class Repl
             }
 
             var refusal = refused?.Invoke(result)
-                          ?? (continuations >= maxStopContinuations ? ("cap_reached", "Max stop continuations reached") : null);
+                          ?? (continuations >= maxStopContinuations ? new StopRefusal("cap_reached", "Max stop continuations reached") : null);
             if (refusal is { } stop)
             {
                 diagnostics?.Write("hook", new
@@ -68,4 +68,7 @@ public partial class Repl
 
         return result;
     }
+
+    /// <summary>Why a blocked result is not continued: the <c>outcome</c> and <c>reason</c> of the <c>hook</c> record.</summary>
+    private sealed record StopRefusal(string Outcome, string Reason);
 }

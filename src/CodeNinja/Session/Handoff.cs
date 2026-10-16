@@ -611,7 +611,7 @@ public static partial class Handoff
     ///     The front matter's lines, from after the opening <c>---</c> to before the closing one; null when the first line
     ///     is not <c>---</c> or nothing closes it.
     /// </summary>
-    private static (int Start, int End)? FrontMatter(List<string> lines)
+    private static LineRange? FrontMatter(List<string> lines)
     {
         if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---")
         {
@@ -622,7 +622,7 @@ public static partial class Handoff
         {
             if (Content(lines[i]).TrimEnd() == "---")
             {
-                return (1, i);
+                return new LineRange(1, i);
             }
         }
 
@@ -656,4 +656,7 @@ public static partial class Handoff
 
         return $"{_HandoffBlockOpen}\n{HookModels.EscapeContextTags(fileText)}\n{_ContextClose}";
     }
+
+    /// <summary>The lines from <c>Start</c> up to, not including, <c>End</c>.</summary>
+    private readonly record struct LineRange(int Start, int End);
 }

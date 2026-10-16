@@ -31,7 +31,7 @@ public sealed class WriteSequencerTests : IDisposable
         lock (_lock) _events.Add(e);
     }
 
-    private ToolFunction Tool(string name, string access) =>
+    private ToolFunction Tool(string name, ToolAccess access) =>
         new(name, name + " tool", IdSchema, access, async (args, ct) =>
         {
             string id = ToolArgs.GetString(args, "id")!;
@@ -100,7 +100,7 @@ public sealed class WriteSequencerTests : IDisposable
     [Fact]
     public async Task OneMessage_WritesRunInOrderWithoutOverlap_ReadRunsConcurrently()
     {
-        var tools = new List<AITool> { Tool("Write", "write"), Tool("Edit", "write"), Tool("Read", "read") };
+        var tools = new List<AITool> { Tool("Write", ToolAccess.Write), Tool("Edit", ToolAccess.Write), Tool("Read", ToolAccess.Read) };
         FunctionCallContent[] Batch() =>
         [
             Call("c0", "Write", "A", 300),
@@ -120,8 +120,8 @@ public sealed class WriteSequencerTests : IDisposable
     [Fact]
     public async Task FirstWriteThrows_RestStillRun()
     {
-        var failing = new ToolFunction("Boom", "d", IdSchema, "exec", (_, _) => throw new InvalidOperationException("kaboom"));
-        var tools = new List<AITool> { failing, Tool("Write", "write"), Tool("Edit", "write") };
+        var failing = new ToolFunction("Boom", "d", IdSchema, ToolAccess.Exec, (_, _) => throw new InvalidOperationException("kaboom"));
+        var tools = new List<AITool> { failing, Tool("Write", ToolAccess.Write), Tool("Edit", ToolAccess.Write) };
         FunctionCallContent[] Batch() =>
         [
             Call("c0", "Boom", "X"),
@@ -142,7 +142,7 @@ public sealed class WriteSequencerTests : IDisposable
     [Fact]
     public async Task CanceledWait_ReturnsCanceledError_AndReleasesLaterCalls()
     {
-        var write = Tool("Write", "write");
+        var write = Tool("Write", ToolAccess.Write);
         var invoker = CreateInvoker();
         var c0 = Call("c0", "Write", "A");
         var c1 = Call("c1", "Write", "B");
@@ -184,7 +184,7 @@ public sealed class WriteSequencerTests : IDisposable
     [Fact]
     public async Task CallsNotInMessages_UseFallbackLock_AndNeverInterleave()
     {
-        var write = Tool("Write", "write");
+        var write = Tool("Write", ToolAccess.Write);
         var invoker = CreateInvoker();
 
         FunctionInvocationContext Context(string callId, string id) => new()
@@ -213,7 +213,7 @@ public sealed class WriteSequencerTests : IDisposable
     [Fact]
     public async Task ToolInvoker_DroppedPrecedingCall_ReturnsTimedOutError()
     {
-        var write = Tool("Write", "write");
+        var write = Tool("Write", ToolAccess.Write);
         var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 1), new DisplayReadBudget());
         var c0 = Call("c0", "Write", "A");
         var c1 = Call("c1", "Write", "B");

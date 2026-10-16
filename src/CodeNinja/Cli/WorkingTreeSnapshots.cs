@@ -261,7 +261,7 @@ public static class WorkingTreeSnapshots
     ///     repository's index and object paths (resolved against the project root) inside a work tree, otherwise the status.
     ///     A git that exits with an error, or answers <c>false</c>, means the project is not in a git work tree.
     /// </summary>
-    private static async Task<(SnapshotResult Status, Repository? Repository)> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<GitLocation> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var run = await RunGitAsync(projectRoot, "rev-parse",
             ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects"],
@@ -269,28 +269,29 @@ public static class WorkingTreeSnapshots
 
         if (run.Failure != null)
         {
-            return (SnapshotResult.Failed(run.Failure), null);
+            return new GitLocation(SnapshotResult.Failed(run.Failure), null);
         }
 
         if (run.ExitCode != 0)
         {
-            return (SnapshotResult.NotGit, null);
+            return new GitLocation(SnapshotResult.NotGit, null);
         }
 
         var lines = run.Stdout.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
 
         if (lines.Length < 3 || lines[0] != "true")
         {
-            return (SnapshotResult.NotGit, null);
+            return new GitLocation(SnapshotResult.NotGit, null);
         }
 
         if (lines[1].Length == 0 || lines[2].Length == 0)
         {
-            return (SnapshotResult.Failed("unexpected git rev-parse output"), null);
+            return new GitLocation(SnapshotResult.Failed("unexpected git rev-parse output"), null);
         }
 
-        return (SnapshotResult.Ok(string.Empty),
-            new Repository(Path.GetFullPath(lines[1], projectRoot), Path.GetFullPath(lines[2], projectRoot)));
+        var repository = new Repository(Path.GetFullPath(lines[1], projectRoot), Path.GetFullPath(lines[2], projectRoot));
+
+        return new GitLocation(SnapshotResult.Ok(string.Empty), repository);
     }
 
     /// <summary>
@@ -476,4 +477,7 @@ public static class WorkingTreeSnapshots
     private sealed record GitRun(int ExitCode, string Stdout, string Stderr, string? Failure = null);
 
     private sealed record Repository(string IndexPath, string ObjectsPath);
+
+    /// <summary>What <see cref="LocateAsync" /> found: the status, and the repository inside a work tree.</summary>
+    private sealed record GitLocation(SnapshotResult Status, Repository? Repository);
 }

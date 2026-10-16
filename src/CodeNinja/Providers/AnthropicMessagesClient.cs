@@ -194,7 +194,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     ///     <c>messages</c> in transcript order, with consecutive messages of one role merged (tool results first) and
     ///     empty text blocks, and messages left without blocks, dropped.
     /// </summary>
-    private static (string System, JsonArray Messages) BuildMessages(IEnumerable<ChatMessage> chatMessages, string origin)
+    private static RequestMessages BuildMessages(IEnumerable<ChatMessage> chatMessages, string origin)
     {
         var transcript = chatMessages as IReadOnlyList<ChatMessage> ?? chatMessages.ToList();
         var system = new List<string>();
@@ -328,7 +328,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
         Flush();
 
-        return (string.Join("\n\n", system.Where(t => t.Length > 0)), messages);
+        return new RequestMessages(string.Join("\n\n", system.Where(t => t.Length > 0)), messages);
     }
 
     /// <summary>
@@ -783,4 +783,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             return Number(root, "index") is long index and >= 0 and <= int.MaxValue ? (int)index : 0;
         }
     }
+
+    /// <summary>A request's <c>system</c> text and its <c>messages</c>.</summary>
+    private sealed record RequestMessages(string System, JsonArray Messages);
 }

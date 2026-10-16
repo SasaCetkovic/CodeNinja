@@ -21,7 +21,7 @@ public static partial class PromptVariants
     private const string _ResourceSuffix = ".md";
 
     // The shipped names in ordinal order and their texts, read once, on first use.
-    private static readonly Lazy<(string[] Names, FrozenDictionary<string, string> Texts)> _shipped = new(LoadShipped);
+    private static readonly Lazy<ShippedPrompts> _shipped = new(LoadShipped);
 
     /// <summary>The shipped prompt names, in ordinal order.</summary>
     public static IReadOnlyList<string> ShippedNames => _shipped.Value.Names;
@@ -60,7 +60,7 @@ public static partial class PromptVariants
         return IsValidName(normalized) && _shipped.Value.Texts.TryGetValue(normalized, out text);
     }
 
-    private static (string[] Names, FrozenDictionary<string, string> Texts) LoadShipped()
+    private static ShippedPrompts LoadShipped()
     {
         var assembly = typeof(PromptVariants).Assembly;
         var names = assembly.GetManifestResourceNames()
@@ -70,16 +70,21 @@ public static partial class PromptVariants
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-        return (names, names.ToFrozenDictionary(name => name, name =>
+        var texts = names.ToFrozenDictionary(name => name, name =>
         {
             using var stream = assembly.GetManifestResourceStream(_ResourcePrefix + name + _ResourceSuffix)!;
             using var reader = new StreamReader(stream, Encoding.UTF8);
 
             return reader.ReadToEnd();
-        }, StringComparer.Ordinal));
+        }, StringComparer.Ordinal);
+
+        return new ShippedPrompts(names, texts);
     }
 
     // \z, not $: $ would also match before a final line feed.
     [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex NamePattern();
+
+    /// <summary>The shipped names in ordinal order, and the text of each.</summary>
+    private sealed record ShippedPrompts(string[] Names, FrozenDictionary<string, string> Texts);
 }

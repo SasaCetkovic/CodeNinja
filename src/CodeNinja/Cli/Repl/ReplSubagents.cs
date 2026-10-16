@@ -38,7 +38,7 @@ public partial class Repl
               "effort":{"type":"string","minLength":1},
               "writeScope":{"type":"array","items":{"type":"string","minLength":1}}
             },"required":["description","prompt"],"additionalProperties":false}
-            """, "read", RunChildAsync, managesOwnTimeout: true);
+            """, ToolAccess.Read, RunChildAsync, managesOwnTimeout: true);
     }
 
     /// <summary>

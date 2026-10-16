@@ -86,16 +86,16 @@ public sealed class ModeGate
         }
 
         var mode = _mode;
-        var access = ToolFunction.ToolAccess(function);
+        var access = ToolFunction.GetAccess(function);
 
-        if (access == "read")
+        if (access == ToolAccess.Read)
         {
             return null;
         }
 
         var pathArgs = PathArgs(function);
 
-        if (access == "write" && pathArgs.Count > 0)
+        if (access == ToolAccess.Write && pathArgs.Count > 0)
         {
             return CheckWrite(mode, pathArgs, arguments);
         }
@@ -113,7 +113,7 @@ public sealed class ModeGate
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write" || function.Name == DeleteTool.Name)
+        if (_mode != AgentMode.Plan || ToolFunction.GetAccess(function) != ToolAccess.Write || function.Name == DeleteTool.Name)
         {
             return null;
         }
