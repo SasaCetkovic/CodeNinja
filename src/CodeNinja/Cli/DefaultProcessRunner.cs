@@ -17,8 +17,7 @@ public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
 
     private readonly TimeSpan _timeout = timeout ?? DefaultTimeout;
 
-    public async Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory,
-        CancellationToken cancellationToken)
+    public async Task<ProcessResult> RunAsync(string fileName, string arguments, string? workingDirectory, CancellationToken cancellationToken)
     {
         try
         {

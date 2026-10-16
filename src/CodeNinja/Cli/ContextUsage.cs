@@ -50,8 +50,7 @@ public static class ContextUsage
     ///     is not an MCP tool), one row per MCP server with a tool in <paramref name="mcpTools" /> (by server name, ordinal)
     ///     and the history. The blank lines that join the system message's parts are not counted.
     /// </summary>
-    public static IReadOnlyList<ContextPart> MeasureParts(PrefixParts prefix, IEnumerable<AITool> tools,
-        IEnumerable<McpToolDescriptor> mcpTools, IEnumerable<ChatMessage> history)
+    public static IReadOnlyList<ContextPart> MeasureParts(PrefixParts prefix, IEnumerable<AITool> tools, IEnumerable<McpToolDescriptor> mcpTools, IEnumerable<ChatMessage> history)
     {
         ArgumentNullException.ThrowIfNull(prefix);
         ArgumentNullException.ThrowIfNull(tools);

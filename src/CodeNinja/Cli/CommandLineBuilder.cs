@@ -31,9 +31,7 @@ public sealed record CliRequest(
 public static partial class CommandLineBuilder
 {
     private const string _RedactedPlaceholder = "[redacted]";
-
-    private static readonly string[] _secretKeyFragments =
-        ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
+    private static readonly string[] _secretKeyFragments = ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
 
     /// <summary>
     ///     The <c>codeninja</c> command tree. Every action is asynchronous and uses only the token its invocation hands it
@@ -48,8 +46,7 @@ public static partial class CommandLineBuilder
     ///     Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
     ///     the real one.
     /// </param>
-    public static RootCommand BuildRootCommand(Func<CliRequest, CancellationToken, Task<int>> onExecute,
-        Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
+    public static RootCommand BuildRootCommand(Func<CliRequest, CancellationToken, Task<int>> onExecute, Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 

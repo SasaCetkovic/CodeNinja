@@ -77,8 +77,7 @@ internal static class PromptCommand
     }
 
     /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the console.</summary>
-    private static async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand,
-        CancellationToken cancellationToken)
+    private static async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
     {
         var stdout = Console.Out;
         var stderr = Console.Error;
@@ -111,10 +110,12 @@ internal static class PromptCommand
         var nameWidth = rows.Select(r => r.Name.Length).Append("NAME".Length).Max();
         var sourceWidth = rows.Select(r => r.Source.Length).Append("SOURCE".Length).Max();
         stdout.WriteLine($"{"NAME".PadRight(nameWidth)}  {"SOURCE".PadRight(sourceWidth)}  USER COPY");
-        foreach (var (name, source, userCopy) in rows)
 
+        foreach (var (name, source, userCopy) in rows)
+        {
             // Listed names are valid prompt names, which are printable ASCII.
             stdout.WriteLine($"{name.PadRight(nameWidth)}  {source.PadRight(sourceWidth)}  {userCopy}");
+        }
 
         return 0;
     }
