@@ -9,14 +9,14 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     Shows the main session's tool calls as they run (FR21): one line per call,
+///     Shows the main session's tool calls as they run: one line per call,
 ///     <c>
 ///         &lt;tool name&gt; &lt;main
 ///         argument&gt;
 ///     </c>
 ///     , written when the call is about to run; a two-space-indented outcome line for a failure or a block;
 ///     and a capped unified diff for a successful <c>Write</c>, <c>Edit</c> or <c>Delete</c>. Display-only: nothing it writes reaches the
-///     transcript (NFR18).
+///     transcript.
 /// </summary>
 /// <remarks>
 ///     Every write is one whole block under one lock that stderr status lines written while calls run (<see cref="WriteStatus" />:
@@ -342,75 +342,5 @@ public sealed class ToolActivityRenderer
         }
 
         return safe[..DisplayWidth.PrefixLength(safe, width - 1)] + "…";
-    }
-}
-
-/// <summary>
-///     Whether the process's stderr is a terminal a line can be rewritten on: not redirected, and <c>TERM</c> set and not
-///     <c>dumb</c>; and the sequence that moves to the start of the last line and clears it.
-/// </summary>
-public static class ErrorLineRewritable
-{
-    /// <summary><c>ESC[1A</c> <c>\r</c> <c>ESC[2K</c>: up one line, to its start, and clear it.</summary>
-    public const string Replace = "\u001b[1A\r\u001b[2K";
-
-    private static readonly Lazy<bool> _rewritable = new(() =>
-    {
-        try
-        {
-            return Evaluate(Console.IsErrorRedirected, Environment.GetEnvironmentVariable("TERM"));
-        }
-        catch
-        {
-            return false;
-        }
-    });
-
-    /// <summary>The process's stderr, evaluated once.</summary>
-    public static bool Value => _rewritable.Value;
-
-    /// <summary>
-    ///     False when stderr is redirected, or when <paramref name="term" /> is unset, empty or <c>dumb</c> (an unknown
-    ///     terminal may print the escape sequence instead of acting on it).
-    /// </summary>
-    private static bool Evaluate(bool errorRedirected, string? term)
-    {
-        return !errorRedirected && !string.IsNullOrEmpty(term) && !string.Equals(term, "dumb", StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
-///     The tool activity width of a terminal: an injected width, else <see cref="Console.WindowWidth" /> on a real console,
-///     else <see cref="Default" />.
-/// </summary>
-internal static class TerminalWidth
-{
-    public const int Default = 80;
-
-    public static int Resolve(int? injected, bool realConsole)
-    {
-        if (injected is > 0)
-        {
-            return injected.Value;
-        }
-
-        if (realConsole)
-        {
-            try
-            {
-                var width = Console.WindowWidth;
-
-                if (width > 0)
-                {
-                    return width;
-                }
-            }
-            catch
-            {
-                // No terminal to measure (for example, a redirected stream).
-            }
-        }
-
-        return Default;
     }
 }

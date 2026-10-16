@@ -1,7 +1,7 @@
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The Ctrl+C handling both terminals share (B5): the turn being run, registered for its duration, and what a Ctrl+C
+///     The Ctrl+C handling both terminals share: the turn being run, registered for its duration, and what a Ctrl+C
 ///     does. The first one cancels the registered turn through its token (the key's default action, ending the process,
 ///     is canceled); any other, with no turn running or its turn already canceled, keeps that default action and runs
 ///     the terminal's own second-press action, under the same lock.
@@ -39,7 +39,7 @@ internal sealed class TurnCancellation
         {
             if (_active != null && !_active.IsCancellationRequested)
             {
-                // First Ctrl+C: Cancel current turn through the cancellation token (AC)
+                // First Ctrl+C: Cancel current turn through the cancellation token
                 if (e != null)
                 {
                     e.Cancel = true;
@@ -55,7 +55,7 @@ internal sealed class TurnCancellation
             }
             else
             {
-                // Second Ctrl+C: the key's default action stays, and the terminal decides the rest (AC)
+                // Second Ctrl+C: the key's default action stays, and the terminal decides the rest
                 if (e != null)
                 {
                     e.Cancel = false;
@@ -126,35 +126,5 @@ internal sealed class TurnCancellation
             _disposed = true;
             owner.Unregister();
         }
-    }
-}
-
-/// <summary>The text both terminals write the same way (B5).</summary>
-internal static class TerminalText
-{
-    /// <summary>Streamed reasoning, dimmed (ANSI 2m).</summary>
-    public static string Dimmed(string text)
-    {
-        return $"\u001b[2m{text}\u001b[0m";
-    }
-
-    /// <summary>The dimmed line that replaces shown reasoning once it ends: <c>thought for &lt;n&gt;s</c>, at least 1 s.</summary>
-    public static string Thought(TimeSpan duration)
-    {
-        var seconds = Math.Max(1, (int)Math.Round(duration.TotalSeconds));
-
-        return Dimmed($"thought for {seconds}s");
-    }
-
-    /// <summary>The line a discarded attempt leaves.</summary>
-    public static string Retry(string reason)
-    {
-        return $"↻ retrying: {reason}";
-    }
-
-    /// <summary>What rewrites the last stderr line with <paramref name="line" />.</summary>
-    public static string ReplacedErrorLine(string line)
-    {
-        return ErrorLineRewritable.Replace + line + "\n";
     }
 }
