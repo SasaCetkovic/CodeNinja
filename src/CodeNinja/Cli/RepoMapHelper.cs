@@ -16,10 +16,7 @@ public static class RepoMapHelper
     ///     CLI composition keeps the ignore-respecting walker outside CodeIntel and Session. Unrelated traversal
     ///     errors and unreadable files are skipped; a hard failure (e.g. a missing root) throws.
     /// </summary>
-    public static async Task<RepoMapSnapshot> BuildAsync(
-        string projectRoot,
-        int tokenBudget,
-        CancellationToken cancellationToken = default)
+    public static async Task<RepoMapSnapshot> BuildAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(projectRoot);
         cancellationToken.ThrowIfCancellationRequested();

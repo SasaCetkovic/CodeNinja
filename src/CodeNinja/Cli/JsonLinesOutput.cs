@@ -245,7 +245,7 @@ public sealed class JsonLinesOutput
     }
 
     /// <summary>
-    ///     An automatic handoff (FR28): the project-relative handoff <paramref name="file" />, and the session the run left
+    ///     An automatic handoff: the project-relative handoff <paramref name="file" />, and the session the run left
     ///     and the one it continues in.
     /// </summary>
     public void Handoff(string file, string from, string to)
@@ -277,13 +277,13 @@ public sealed class JsonLinesOutput
     /// <summary>The final answer text mode prints; it closes the stream.</summary>
     public void Result(string text)
     {
-        Close(new JsonObject { ["type"] = "result", ["text"] = text }, true);
+        Close(new JsonObject { ["type"] = "result", ["text"] = text }, isResult: true);
     }
 
     /// <summary>A failed or canceled run's last line; it closes the stream.</summary>
     public void Error(string message, bool canceled)
     {
-        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["canceled"] = canceled }, false);
+        Close(new JsonObject { ["type"] = "error", ["message"] = message, ["canceled"] = canceled }, isResult: false);
     }
 
     private static JsonObject AssistantEvent(string text, string? reasoning)
@@ -291,8 +291,7 @@ public sealed class JsonLinesOutput
         return new JsonObject { ["type"] = "assistant", ["text"] = text, ["reasoning"] = reasoning };
     }
 
-    private static JsonObject ToolCallEvent(FunctionInvocationContext context, AIFunction function,
-        AIFunctionArguments arguments, string? agentId)
+    private static JsonObject ToolCallEvent(FunctionInvocationContext context, AIFunction function, AIFunctionArguments arguments, string? agentId)
     {
         var toolCall = new JsonObject
         {
@@ -353,7 +352,7 @@ public sealed class JsonLinesOutput
 
     private void Write(params ReadOnlySpan<JsonObject> events)
     {
-        Write(false, events);
+        Write(rootToolEvent: false, events);
     }
 
     /// <param name="rootToolEvent">
@@ -367,8 +366,7 @@ public sealed class JsonLinesOutput
             if (rootToolEvent && !_responseWritten)
             {
                 _responseWritten = true;
-                WriteOpen(AssistantEvent(_responseText.ToString(),
-                    _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
+                WriteOpen(AssistantEvent(_responseText.ToString(), _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
             }
 
             foreach (var item in events)

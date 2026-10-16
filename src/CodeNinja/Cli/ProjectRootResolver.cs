@@ -1,12 +1,12 @@
 namespace CodeNinja.Cli;
 
-/// <summary>Finds the project root (AD-17), probing git through <paramref name="processRunner" />.</summary>
+/// <summary>Finds the project root, probing git through <paramref name="processRunner" />.</summary>
 public class ProjectRootResolver(IProcessRunner processRunner)
 {
     private readonly IProcessRunner _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
 
     /// <summary>
-    ///     The project root (AD-17): <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />
+    ///     The project root: <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />
     ///     (else <c>CODENINJA_PROJECT_ROOT</c>, else the current directory), or that directory itself outside a repository.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>

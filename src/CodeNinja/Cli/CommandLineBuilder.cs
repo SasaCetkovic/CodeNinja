@@ -410,7 +410,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
 
         if (profile.Extras != null && profile.Extras.Count > 0)
         {
-            var extras = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
+            var extras = string.Join(", ", profile.Extras.Select(extra => $"{extra.Key}={FormatProfileValue(extra.Key, extra.Value)}"));
             WriteLabelled(stdout, $"      Extras: {extras}");
         }
     }

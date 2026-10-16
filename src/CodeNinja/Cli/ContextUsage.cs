@@ -13,7 +13,7 @@ namespace CodeNinja.Cli;
 public sealed record ContextPart(string Label, long Tokens);
 
 /// <summary>
-///     Measures what fills the model's context (FR26) and formats the <c>/context</c> listing. Every part is CodeNinja's
+///     Measures what fills the model's context and formats the <c>/context</c> listing. Every part is CodeNinja's
 ///     estimate (<see cref="TokenEstimator" />, one token per four UTF-8 bytes, not the model's tokenizer); the total is the
 ///     provider-reported prompt tokens of the last request when there are any. Display-only: nothing here reaches a
 ///     request, the transcript, the session file or a diagnostics record.
@@ -77,7 +77,8 @@ public static class ContextUsage
 
         foreach (var server in mcpList.GroupBy(d => d.Server, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
-            parts.Add(new ContextPart(McpServerLabel(server.Key),
+            parts.Add(new ContextPart(
+                McpServerLabel(server.Key),
                 server.Sum(d => toolsByName.TryGetValue(d.Name, out var tool) ? EstimateTool(tool) : 0)));
         }
 
@@ -101,12 +102,14 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(tool);
 
         return tool is AIFunction function
-            ? TokenEstimator.Estimate(JsonSerializer.Serialize(new
-            {
-                name = function.Name,
-                description = function.Description,
-                parameters = function.JsonSchema
-            }, _wireJsonOptions))
+            ? TokenEstimator.Estimate(JsonSerializer.Serialize(
+                new
+                {
+                    name = function.Name,
+                    description = function.Description,
+                    parameters = function.JsonSchema
+                },
+                _wireJsonOptions))
             : 0;
     }
 

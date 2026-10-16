@@ -5,7 +5,7 @@ using CodeNinja.Prompts;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     <c>codeninja prompt list|show|edit|reset</c> (FR23, FR24): manages the prompt files of <see cref="PromptLibrary" />.
+///     <c>codeninja prompt list|show|edit|reset</c>: manages the prompt files of <see cref="PromptLibrary" />.
 ///     The subcommands load no settings; the project root comes from <see cref="ProjectRootResolver" />. Each one first opens
 ///     the real library, which seeds the user copies. Output never enters a model context. Exit codes: 0 on success, 1 when
 ///     a file cannot be read or written or the editor fails, 2 for usage errors (a missing or unknown subcommand, a missing
@@ -47,9 +47,9 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
 
         var showName = NameArgument();
         var show = new Command("show", "Print the effective text of a prompt for this project") { showName };
-        show.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
-            command.RunAsync((library, stdout, stderr) =>
-                Show(library, parseResult.GetValue(showName), stdout, command.OpenStandardOutput, stderr), cancellationToken)));
+        show.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command => command.RunAsync(
+            (library, stdout, stderr) => Show(library, parseResult.GetValue(showName), stdout, command.OpenStandardOutput, stderr),
+            cancellationToken)));
         prompt.Add(show);
 
         var editName = NameArgument();
@@ -64,9 +64,9 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             projectOption
         };
 
-        edit.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
-            command.RunAsync((library, _, stderr) =>
-                Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr), cancellationToken)));
+        edit.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command => command.RunAsync(
+            (library, _, stderr) => Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr),
+            cancellationToken)));
 
         prompt.Add(edit);
 
@@ -159,15 +159,23 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     }
 
     /// <summary>Writes the effective text's bytes to standard output unchanged, like <c>cat</c>.</summary>
-    private static int Show(PromptLibrary library, string? argument, TextWriter text, Func<Stream> openStandardOutput, TextWriter stderr)
+    private static int Show(
+        PromptLibrary library,
+        string? argument,
+        TextWriter text,
+        Func<Stream> openStandardOutput,
+        TextWriter stderr)
     {
         var name = NormalizeArgument(argument);
         ResolvedPrompt resolved = null!;
 
         // An invalid name (a blank one included) is unknown and reads no file.
-        var failed = Attempt(() => resolved = PromptVariants.IsValidName(name)
-            ? library.Resolve(name)
-            : throw new UnknownPromptException(name, library.ProjectDirectory, library.UserDirectory), stderr, 2);
+        var failed = Attempt(
+            () => resolved = PromptVariants.IsValidName(name)
+                ? library.Resolve(name)
+                : throw new UnknownPromptException(name, library.ProjectDirectory, library.UserDirectory),
+            stderr,
+            unknownCode: 2);
 
         if (failed != 0)
         {
@@ -272,16 +280,19 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     /// </summary>
     private static int Attempt(Action step, TextWriter stderr, int unknownCode = 1, bool warning = false)
     {
-        return CommandFailures.Run(() =>
-        {
-            step();
+        return CommandFailures.Run(
+            () =>
+            {
+                step();
 
-            return 0;
-        }, ex => ex switch
-        {
-            UnknownPromptException => new ExitFailure(unknownCode, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
-            PromptException => new ExitFailure(1, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
-            _ => null
-        }, stderr.WriteLine);
+                return 0;
+            },
+            ex => ex switch
+            {
+                UnknownPromptException => new ExitFailure(unknownCode, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+                PromptException => new ExitFailure(1, DisplayText.Safe((warning ? "warning: " : "") + ex.Message)),
+                _ => null
+            },
+            stderr.WriteLine);
     }
 }

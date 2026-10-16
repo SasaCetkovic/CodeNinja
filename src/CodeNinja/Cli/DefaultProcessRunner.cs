@@ -21,7 +21,7 @@ public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
     {
         try
         {
-            var psi = new ProcessStartInfo
+            var startInfo = new ProcessStartInfo
             {
                 FileName = fileName,
                 Arguments = arguments,
@@ -29,11 +29,10 @@ public class DefaultProcessRunner(TimeSpan? timeout = null) : IProcessRunner
                 CreateNoWindow = true
             };
 
-            var run = await ProcessRunner.RunAsync(psi, new ProcessRunOptions(_timeout), cancellationToken);
+            var run = await ProcessRunner.RunAsync(startInfo, new ProcessRunOptions(_timeout), cancellationToken);
 
             return run.TimedOut
-                ? new ProcessResult(-1, string.Empty,
-                    $"{fileName} timed out after {_timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds")
+                ? new ProcessResult(-1, string.Empty, $"{fileName} timed out after {_timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds")
                 : new ProcessResult(run.ExitCode!.Value, run.StandardOutput, run.StandardError);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

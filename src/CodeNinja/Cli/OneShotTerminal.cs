@@ -3,7 +3,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     Implementation of <see cref="ITerminal" /> for non-interactive one-shot execution (AD-14).
+///     Implementation of <see cref="ITerminal" /> for non-interactive one-shot execution.
 ///     Keeps stdout reserved exclusively for the model's final response text.
 ///     Reasoning, retries, errors and tool activity are routed to stderr.
 ///     Intermediate output before tool execution is suppressed from stdout.
@@ -202,14 +202,14 @@ public class OneShotTerminal : ITerminal, IDisposable
     // Runs under the Ctrl+C lock.
     private void ExitOnSecondPress()
     {
-        // Second Ctrl+C, or one with no turn to cancel: Exit with code 1 (AC); the event stream still ends with
+        // Second Ctrl+C, or one with no turn to cancel: Exit with code 1; the event stream still ends with
         // its error line. Once the run's successful outcome is on stdout (the text answer, or the jsonl
         // result event), the run has succeeded and only its teardown remains (MCP shutdown, Repl dispose):
-        // exit with the run's own code 0 and write nothing (DW-200). The key still ends the process, as
+        // exit with the run's own code 0 and write nothing. The key still ends the process, as
         // teardown can hang.
         // Error is dropped on a stream already closed, by result or by error, so nothing follows the last
         // line. Reading ClosedByResult after it also covers a result the Repl wrote just before it.
-        JsonLines?.Error("Exited on Ctrl+C.", true);
+        JsonLines?.Error("Exited on Ctrl+C.", canceled: true);
         var answered = JsonLines?.ClosedByResult ?? _answerDelivered;
         _onExit(answered ? 0 : 1);
     }

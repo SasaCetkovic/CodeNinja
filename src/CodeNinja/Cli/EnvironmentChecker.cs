@@ -5,7 +5,7 @@ namespace CodeNinja.Cli;
 public record CheckResult(bool Success, string? ErrorMessage, int ExitCode);
 
 /// <summary>
-///     The startup check of the runtime prerequisites (AD-17): <c>git</c>, <c>bash</c> and <c>rg</c> 15 or later, on every
+///     The startup check of the runtime prerequisites: <c>git</c>, <c>bash</c> and <c>rg</c> 15 or later, on every
 ///     OS. A missing or too old one fails with exit code 2 and an install hint for the OS: <c>winget</c> on Windows,
 ///     Homebrew on macOS and the common package managers elsewhere.
 /// </summary>
@@ -18,10 +18,7 @@ public partial class EnvironmentChecker
     /// <param name="processRunner">Runs the <c>--version</c> probes.</param>
     /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
     /// <param name="isMacOs">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
-    public EnvironmentChecker(
-        IProcessRunner processRunner,
-        Func<bool>? isWindows = null,
-        Func<bool>? isMacOs = null)
+    public EnvironmentChecker(IProcessRunner processRunner, Func<bool>? isWindows = null, Func<bool>? isMacOs = null)
     {
         _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
         _isWindows = isWindows ?? OperatingSystem.IsWindows;
@@ -52,7 +49,7 @@ public partial class EnvironmentChecker
             return rgCheck;
         }
 
-        return new CheckResult(true, null, 0);
+        return Passed();
     }
 
     private async Task<CheckResult> CheckGitAsync(CancellationToken cancellationToken)
@@ -61,13 +58,10 @@ public partial class EnvironmentChecker
 
         if (result.ExitCode != 0)
         {
-            return new CheckResult(
-                false,
-                $"Missing prerequisite: git.\n{GetInstallHint("git")}",
-                2);
+            return Failed($"Missing prerequisite: git.\n{GetInstallHint("git")}");
         }
 
-        return new CheckResult(true, null, 0);
+        return Passed();
     }
 
     private async Task<CheckResult> CheckBashAsync(CancellationToken cancellationToken)
@@ -76,13 +70,10 @@ public partial class EnvironmentChecker
 
         if (result.ExitCode != 0)
         {
-            return new CheckResult(
-                false,
-                $"Missing prerequisite: bash.\n{GetInstallHint("bash")}",
-                2);
+            return Failed($"Missing prerequisite: bash.\n{GetInstallHint("bash")}");
         }
 
-        return new CheckResult(true, null, 0);
+        return Passed();
     }
 
     private async Task<CheckResult> CheckRipgrepAsync(CancellationToken cancellationToken)
@@ -91,33 +82,35 @@ public partial class EnvironmentChecker
 
         if (result.ExitCode != 0)
         {
-            return new CheckResult(
-                false,
-                $"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}",
-                2);
+            return Failed($"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}");
         }
 
         var match = RipgrepVersion().Match(result.StandardOutput);
 
         if (!match.Success || !int.TryParse(match.Groups["major"].Value, out var majorVersion))
         {
-            return new CheckResult(
-                false,
-                $"Missing prerequisite: rg version could not be parsed from '{result.StandardOutput.Trim()}'.\n{GetInstallHint("rg")}",
-                2);
+            return Failed($"Missing prerequisite: rg version could not be parsed from '{result.StandardOutput.Trim()}'.\n{GetInstallHint("rg")}");
         }
 
         if (majorVersion < 15)
         {
             var foundVersion = match.Value;
 
-            return new CheckResult(
-                false,
-                $"ripgrep version is older than required 15 (found: {foundVersion}).\n{GetUpgradeHint("rg")}",
-                2);
+            return Failed($"ripgrep version is older than required 15 (found: {foundVersion}).\n{GetUpgradeHint("rg")}");
         }
 
-        return new CheckResult(true, null, 0);
+        return Passed();
+    }
+
+    private static CheckResult Passed()
+    {
+        return new CheckResult(Success: true, ErrorMessage: null, ExitCode: 0);
+    }
+
+    /// <summary>A failed check: exit code 2, with <paramref name="message" /> as its error.</summary>
+    private static CheckResult Failed(string message)
+    {
+        return new CheckResult(Success: false, message, ExitCode: 2);
     }
 
     private string GetInstallHint(string tool)

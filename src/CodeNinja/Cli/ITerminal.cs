@@ -3,7 +3,7 @@ using CodeNinja.Session;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     Abstraction for terminal I/O, live streaming, dimmed reasoning, and cancellation (FR1, AC).
+///     Abstraction for terminal I/O, live streaming, dimmed reasoning, and cancellation.
 ///     The turn-loop members are inherited from <see cref="ITurnTerminal" />.
 /// </summary>
 public interface ITerminal : ITurnTerminal
@@ -41,7 +41,7 @@ public interface ITerminal : ITurnTerminal
     string? ReadLine();
 
     /// <summary>
-    ///     Writes one block of tool activity (FR21): whole lines, each ending in <c>\n</c>, written in one piece. It is
+    ///     Writes one block of tool activity: whole lines, each ending in <c>\n</c>, written in one piece. It is
     ///     display-only and never part of the transcript. The interactive terminal writes it to stdout, starting a new line
     ///     first when streamed text left the cursor mid-line; a one-shot run writes it to stderr.
     /// </summary>

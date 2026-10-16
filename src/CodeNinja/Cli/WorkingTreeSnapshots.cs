@@ -36,7 +36,7 @@ public sealed record SnapshotResult(SnapshotStatus Status, string Text)
 }
 
 /// <summary>
-///     Working tree snapshots for <c>/diff</c> (FR22): the one place that runs git for the session baseline. A snapshot is
+///     Working tree snapshots for <c>/diff</c>: the one place that runs git for the session baseline. A snapshot is
 ///     a git tree object of the working tree, untracked files included and ignored files left out, written to a
 ///     CodeNinja-owned object store, <c>&lt;session folder&gt;/baseline-objects</c>, never to the repository.
 /// </summary>
@@ -150,17 +150,27 @@ public static class WorkingTreeSnapshots
             return status;
         }
 
-        return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
-        {
-            var run = await RunGitAsync(projectRoot, "diff",
-                [
-                    "--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
-                    baselineTree, current
-                ],
-                environment, timeout, cancellationToken);
+        return await WithSnapshotAsync(
+            projectRoot,
+            store,
+            repository,
+            async (environment, current) =>
+            {
+                var run = await RunGitAsync(
+                    projectRoot,
+                    "diff",
+                    [
+                        "--no-pager", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+                        baselineTree, current
+                    ],
+                    environment,
+                    timeout,
+                    cancellationToken);
 
-            return run.ExitCode == 0 ? SnapshotResult.Ok(run.Stdout) : FailureOf(run, "diff");
-        }, timeout, cancellationToken);
+                return run.ExitCode == 0 ? SnapshotResult.Ok(run.Stdout) : FailureOf(run, "diff");
+            },
+            timeout,
+            cancellationToken);
     }
 
     /// <summary>
@@ -188,32 +198,42 @@ public static class WorkingTreeSnapshots
             return status;
         }
 
-        return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
-        {
-            var run = await RunGitAsync(projectRoot, "diff",
-                ["--no-pager", "diff", "--name-status", "--no-renames", "-z", baselineTree, current],
-                environment, timeout, cancellationToken);
-
-            if (run.ExitCode != 0)
+        return await WithSnapshotAsync(
+            projectRoot,
+            store,
+            repository,
+            async (environment, current) =>
             {
-                return FailureOf(run, "diff");
-            }
+                var run = await RunGitAsync(
+                    projectRoot,
+                    "diff",
+                    ["--no-pager", "diff", "--name-status", "--no-renames", "-z", baselineTree, current],
+                    environment,
+                    timeout,
+                    cancellationToken);
 
-            // -z: a status field, then its path, each ended by NUL.
-            var fields = run.Stdout.Split('\0');
-            var lines = new List<string>();
-            for (var i = 0; i + 1 < fields.Length; i += 2)
-            {
-                if (fields[i].Length == 0)
+                if (run.ExitCode != 0)
                 {
-                    break;
+                    return FailureOf(run, "diff");
                 }
 
-                lines.Add(fields[i] + " " + DisplayPath(fields[i + 1]));
-            }
+                // -z: a status field, then its path, each ended by NUL.
+                var fields = run.Stdout.Split('\0');
+                var lines = new List<string>();
+                for (var i = 0; i + 1 < fields.Length; i += 2)
+                {
+                    if (fields[i].Length == 0)
+                    {
+                        break;
+                    }
 
-            return SnapshotResult.Ok(string.Join('\n', lines));
-        }, timeout, cancellationToken);
+                    lines.Add(fields[i] + " " + DisplayPath(fields[i + 1]));
+                }
+
+                return SnapshotResult.Ok(string.Join('\n', lines));
+            },
+            timeout,
+            cancellationToken);
     }
 
     /// <summary>A path as shown in a file list: as it is, or C-quoted when it holds a control character, <c>"</c> or <c>\</c>.</summary>
@@ -263,9 +283,13 @@ public static class WorkingTreeSnapshots
     /// </summary>
     private static async Task<GitLocation> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var run = await RunGitAsync(projectRoot, "rev-parse",
+        var run = await RunGitAsync(
+            projectRoot,
+            "rev-parse",
             ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects"],
-            null, timeout, cancellationToken);
+            null,
+            timeout,
+            cancellationToken);
 
         if (run.Failure != null)
         {
@@ -338,9 +362,7 @@ public static class WorkingTreeSnapshots
                 return FailureOf(add, "add");
             }
 
-            var write = await RunGitAsync(projectRoot, "write-tree", [.. _snapshotConfig, "write-tree"], environment,
-                    timeout, cancellationToken)
-                ;
+            var write = await RunGitAsync(projectRoot, "write-tree", [.. _snapshotConfig, "write-tree"], environment, timeout, cancellationToken);
 
             if (write.ExitCode != 0)
             {
@@ -447,12 +469,10 @@ public static class WorkingTreeSnapshots
         try
         {
             // A diff is read whole: /diff pages it, and the snapshot steps need every byte.
-            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken)
-                ;
+            var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(timeout, int.MaxValue), cancellationToken);
 
             return run.TimedOut
-                ? new GitRun(-1, string.Empty, string.Empty,
-                    $"git {command} timed out after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s")
+                ? new GitRun(-1, string.Empty, string.Empty, $"git {command} timed out after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s")
                 : new GitRun(run.ExitCode!.Value, run.StandardOutput, run.StandardError);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
