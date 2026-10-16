@@ -87,7 +87,6 @@ public static class PromptAssembler
         string? userHomeDir = null,
         RepoMapSnapshot? repoMap = null,
         string catalogText = "",
-        string typePrompt = "",
         PromptLibrary? prompts = null,
         string shellTool = BashTool.Name)
     {
@@ -112,7 +111,7 @@ public static class PromptAssembler
             AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
         }
 
-        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt, ProjectRootLine(projectRoot));
+        return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, ProjectRoot: ProjectRootLine(projectRoot));
     }
 
     /// <summary>
