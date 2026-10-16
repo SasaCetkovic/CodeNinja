@@ -95,8 +95,11 @@ public static partial class Handoff
     /// <param name="projectRoot">The project root the active plan's path is made relative to.</param>
     /// <param name="testCommands">The <c>handoff.testCommands</c> entries.</param>
     /// <param name="readSpill">Reads a truncated result's spill file by the path its marker names; null when it cannot.</param>
-    public static HandoffFacts ExtractFacts(IReadOnlyList<ChatMessage> transcript, string projectRoot,
-        IReadOnlyList<string> testCommands, Func<string, string?> readSpill)
+    public static HandoffFacts ExtractFacts(
+        IReadOnlyList<ChatMessage> transcript,
+        string projectRoot,
+        IReadOnlyList<string> testCommands,
+        Func<string, string?> readSpill)
     {
         ArgumentNullException.ThrowIfNull(transcript);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -105,34 +108,46 @@ public static partial class Handoff
 
         var results = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var message in transcript.Where(m => m.Role == ChatRole.Tool))
-        foreach (var result in message.Contents.OfType<FunctionResultContent>())
-            results[result.CallId] = ProtocolClientSupport.ToolResultText(result);
+        {
+            foreach (var result in message.Contents.OfType<FunctionResultContent>())
+            {
+                results[result.CallId] = ProtocolClientSupport.ToolResultText(result);
+            }
+        }
 
         var commands = new List<HandoffCommand>();
         HandoffCommand? latestTest = null;
         string? activePlan = null;
         foreach (var message in transcript.Where(m => m.Role == ChatRole.Assistant))
-        foreach (var call in message.Contents.OfType<FunctionCallContent>())
         {
-            var result = results.GetValueOrDefault(call.CallId) ?? string.Empty;
-            var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
-            switch (call.Name)
+            foreach (var call in message.Contents.OfType<FunctionCallContent>())
             {
-                case BashTool.Name or PowerShellTool.Name:
-                    var command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
-                    var ran = Command(command, result, readSpill);
-                    commands.Add(ran);
-                    if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry))) latestTest = ran;
+                var result = results.GetValueOrDefault(call.CallId) ?? string.Empty;
+                var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
+                switch (call.Name)
+                {
+                    case BashTool.Name or PowerShellTool.Name:
+                        var command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
+                        var ran = Command(command, result, readSpill);
+                        commands.Add(ran);
+                        if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry)))
+                        {
+                            latestTest = ran;
+                        }
 
-                    break;
-                case WriteTool.Name or EditTool.Name when Succeeded(result):
-                    activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
+                        break;
+                    case WriteTool.Name or EditTool.Name when Succeeded(result):
+                        activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
 
-                    break;
-                case DeleteTool.Name when Succeeded(result):
-                    if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan) activePlan = null;
+                        break;
+                    case DeleteTool.Name when Succeeded(result):
+                        if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan)
+                        {
+                            activePlan = null;
+                        }
 
-                    break;
+                        break;
+                }
             }
         }
 
@@ -155,12 +170,22 @@ public static partial class Handoff
         {
             var close = rest.IndexOf(_ContextClose, StringComparison.Ordinal);
 
-            if (close < 0) break;
+            if (close < 0)
+            {
+                break;
+            }
 
             var block = rest[..close];
-            if (chained == null && block.StartsWith(_HandoffBlockOpen, StringComparison.Ordinal)) chained = OriginalTaskSection(block[_HandoffBlockOpen.Length..]);
+            if (chained == null && block.StartsWith(_HandoffBlockOpen, StringComparison.Ordinal))
+            {
+                chained = OriginalTaskSection(block[_HandoffBlockOpen.Length..]);
+            }
+
             rest = rest[(close + _ContextClose.Length)..];
-            if (rest.StartsWith('\n')) rest = rest[1..];
+            if (rest.StartsWith('\n'))
+            {
+                rest = rest[1..];
+            }
         }
 
         // Render writes None. for an empty task.
@@ -177,7 +202,10 @@ public static partial class Handoff
         var lines = text.Replace("\r\n", "\n").Split('\n');
         var start = Array.FindIndex(lines, line => line.TrimEnd() == _OriginalTaskHeading);
 
-        if (start < 0) return null;
+        if (start < 0)
+        {
+            return null;
+        }
 
         var end = Array.FindIndex(lines, start + 1, line => line.TrimEnd() == _FilesChangedHeading);
 
@@ -200,7 +228,10 @@ public static partial class Handoff
         ArgumentNullException.ThrowIfNull(command);
         entry = entry?.Trim() ?? string.Empty;
 
-        if (entry.Length == 0) return false;
+        if (entry.Length == 0)
+        {
+            return false;
+        }
 
         for (var index = command.IndexOf(entry, StringComparison.Ordinal);
              index >= 0;
@@ -208,7 +239,10 @@ public static partial class Handoff
         {
             var after = index + entry.Length;
 
-            if ((index == 0 || IsBoundary(command[index - 1])) && (after == command.Length || IsBoundary(command[after]))) return true;
+            if ((index == 0 || IsBoundary(command[index - 1])) && (after == command.Length || IsBoundary(command[after])))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -243,7 +277,10 @@ public static partial class Handoff
 
         var newline = text.IndexOf('\n');
 
-        if (text.Length == 0) return new HandoffCommand(command, "no result", string.Empty);
+        if (text.Length == 0)
+        {
+            return new HandoffCommand(command, "no result", string.Empty);
+        }
 
         return newline < 0
             ? new HandoffCommand(command, text.TrimEnd('\r'), string.Empty)
@@ -259,7 +296,10 @@ public static partial class Handoff
         if (tail.Length > _TailChars)
         {
             tail = tail[^_TailChars..];
-            if (char.IsLowSurrogate(tail[0])) tail = tail[1..];
+            if (char.IsLowSurrogate(tail[0]))
+            {
+                tail = tail[1..];
+            }
         }
 
         return tail;
@@ -280,7 +320,10 @@ public static partial class Handoff
     /// <summary>The project-relative path of <paramref name="filePath" /> when it is inside <c>.agents/plans/</c>, else null.</summary>
     private static string? PlanPath(string projectRoot, string? filePath)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || !Path.IsPathFullyQualified(filePath)) return null;
+        if (string.IsNullOrWhiteSpace(filePath) || !Path.IsPathFullyQualified(filePath))
+        {
+            return null;
+        }
 
         var relative = Path.GetRelativePath(projectRoot, Path.GetFullPath(filePath)).Replace(Path.DirectorySeparatorChar, '/');
 
@@ -307,12 +350,20 @@ public static partial class Handoff
         var slug = new StringBuilder();
 
         foreach (var word in words)
+        {
             if (slug.Length == 0)
+            {
                 slug.Append(word.Length > _MaxSlugLength ? word[.._MaxSlugLength] : word);
+            }
             else if (slug.Length + 1 + word.Length <= _MaxSlugLength)
+            {
                 slug.Append('-').Append(word);
+            }
             else
+            {
                 break;
+            }
+        }
 
         return slug.Length == 0 ? "handoff" : slug.ToString();
     }
@@ -388,8 +439,14 @@ public static partial class Handoff
     /// </summary>
     /// <param name="filesChanged">The files-changed fact as it is shown: lines, or one <c>Not available: …</c>/<c>None.</c> line.</param>
     /// <param name="reviewed">False for an automatic handoff nobody has read yet (FR28); <c>/handoff</c> writes true.</param>
-    public static string Render(string sourceSession, DateTime createdUtc, HandoffFacts facts, string filesChanged,
-        string? notes, string? notesMissingReason, bool reviewed = true)
+    public static string Render(
+        string sourceSession,
+        DateTime createdUtc,
+        HandoffFacts facts,
+        string filesChanged,
+        string? notes,
+        string? notesMissingReason,
+        bool reviewed = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceSession);
         ArgumentNullException.ThrowIfNull(facts);
@@ -436,7 +493,11 @@ public static partial class Handoff
     /// <summary>A Markdown code span holding <paramref name="text" />, whatever backticks it contains.</summary>
     private static string CodeSpan(string text)
     {
-        if (text.Length == 0) return "(no command)";
+        if (text.Length == 0)
+        {
+            return "(no command)";
+        }
+
         string ticks = new('`', LongestRun(text, '`') + 1);
         var pad = text.StartsWith('`') || text.EndsWith('`') ? " " : string.Empty;
 
@@ -470,11 +531,18 @@ public static partial class Handoff
         ArgumentNullException.ThrowIfNull(fileText);
         var lines = SplitLines(fileText);
 
-        if (FrontMatter(lines) is not { } range) return false;
+        if (FrontMatter(lines) is not { } range)
+        {
+            return false;
+        }
 
         for (var i = range.Start; i < range.End; i++)
+        {
             if (ReviewedValue(lines[i]) is { } value)
+            {
                 return string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+            }
+        }
 
         return false;
     }
@@ -489,18 +557,26 @@ public static partial class Handoff
         ArgumentNullException.ThrowIfNull(fileText);
         var lines = SplitLines(fileText);
 
-        if (FrontMatter(lines) is not { } range) return null;
+        if (FrontMatter(lines) is not { } range)
+        {
+            return null;
+        }
 
         var newline = LineBreak(lines[0]);
         var found = false;
         for (var i = range.Start; i < range.End; i++)
+        {
             if (ReviewedValue(lines[i]) is not null)
             {
                 lines[i] = "reviewed: true" + LineBreak(lines[i]);
                 found = true;
             }
+        }
 
-        if (!found) lines.Insert(range.End, "reviewed: true" + newline);
+        if (!found)
+        {
+            lines.Insert(range.End, "reviewed: true" + newline);
+        }
 
         return string.Concat(lines);
     }
@@ -537,11 +613,18 @@ public static partial class Handoff
     /// </summary>
     private static (int Start, int End)? FrontMatter(List<string> lines)
     {
-        if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---") return null;
+        if (lines.Count == 0 || Content(lines[0]).TrimStart('\uFEFF').TrimEnd() != "---")
+        {
+            return null;
+        }
 
         for (var i = 1; i < lines.Count; i++)
+        {
             if (Content(lines[i]).TrimEnd() == "---")
+            {
                 return (1, i);
+            }
+        }
 
         return null;
     }
@@ -563,8 +646,13 @@ public static partial class Handoff
     {
         ArgumentNullException.ThrowIfNull(fileText);
         if (fileText.EndsWith("\r\n", StringComparison.Ordinal))
+        {
             fileText = fileText[..^2];
-        else if (fileText.EndsWith('\n')) fileText = fileText[..^1];
+        }
+        else if (fileText.EndsWith('\n'))
+        {
+            fileText = fileText[..^1];
+        }
 
         return $"{_HandoffBlockOpen}\n{HookModels.EscapeContextTags(fileText)}\n{_ContextClose}";
     }

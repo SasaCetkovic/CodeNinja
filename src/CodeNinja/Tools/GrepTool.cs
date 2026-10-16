@@ -127,7 +127,10 @@ public sealed class GrepTool
                 break;
         }
 
-        if (ToolArgs.GetBool(args, "-i") == true) argv.Add("--ignore-case");
+        if (ToolArgs.GetBool(args, "-i") == true)
+        {
+            argv.Add("--ignore-case");
+        }
 
         if (ToolArgs.GetBool(args, "multiline") == true)
         {
@@ -136,7 +139,10 @@ public sealed class GrepTool
         }
 
         var glob = ToolArgs.GetString(args, "glob");
-        if (!string.IsNullOrEmpty(glob)) RipgrepRunner.AddGlob(argv, glob);
+        if (!string.IsNullOrEmpty(glob))
+        {
+            RipgrepRunner.AddGlob(argv, glob);
+        }
 
         var type = ToolArgs.GetString(args, "type");
         if (!string.IsNullOrEmpty(type))
@@ -246,7 +252,10 @@ public sealed class GrepTool
                 unconfirmed = false;
                 if (ambiguous || SearchPaths.IsWithheld(path, _sensitiveFiles))
                 {
-                    if (numbered && rest[digits] == ':') withheld++;
+                    if (numbered && rest[digits] == ':')
+                    {
+                        withheld++;
+                    }
 
                     continue;
                 }
@@ -290,7 +299,10 @@ public sealed class GrepTool
                 start = lineStart = next;
                 unconfirmed = false;
 
-                if (_sensitiveFiles.IsSensitive(noticePath)) continue;
+                if (_sensitiveFiles.IsSensitive(noticePath))
+                {
+                    continue;
+                }
             }
             else
             {
@@ -300,8 +312,16 @@ public sealed class GrepTool
                 continue;
             }
 
-            if (anyKept) kept.Append('\n');
-            if (separatorPending) kept.Append("--\n");
+            if (anyKept)
+            {
+                kept.Append('\n');
+            }
+
+            if (separatorPending)
+            {
+                kept.Append("--\n");
+            }
+
             kept.Append(text);
             anyKept = true;
             separatorPending = false;
@@ -325,16 +345,28 @@ public sealed class GrepTool
     /// </summary>
     private static int NoticeSuffixStart(ReadOnlySpan<char> line)
     {
-        if (line.IsEmpty || line[^1] != ')') return -1;
+        if (line.IsEmpty || line[^1] != ')')
+        {
+            return -1;
+        }
+
         var digits = line.Length - 1;
         while (digits > 0 && char.IsAsciiDigit(line[digits - 1])) digits--;
 
-        if (digits == line.Length - 1 || !line[..digits].EndsWith(_NoticeOffset, StringComparison.Ordinal)) return -1;
+        if (digits == line.Length - 1 || !line[..digits].EndsWith(_NoticeOffset, StringComparison.Ordinal))
+        {
+            return -1;
+        }
+
         var head = line[..(digits - _NoticeOffset.Length)];
 
         foreach (var kind in _noticeKinds)
+        {
             if (head.EndsWith(kind, StringComparison.Ordinal))
+            {
                 return head.Length - kind.Length;
+            }
+        }
 
         return -1;
     }
@@ -352,7 +384,11 @@ public sealed class GrepTool
         {
             var nul = output.IndexOf('\0', start);
 
-            if (nul < 0) break;
+            if (nul < 0)
+            {
+                break;
+            }
+
             var newline = output.IndexOf('\n', nul + 1);
             var end = newline < 0 ? output.Length : newline;
             var path = output[start..nul];
@@ -392,7 +428,10 @@ public sealed class GrepTool
 
         var listing = await GlobTool.RunAsync(listArgv, true, _projectRoot, cancellationToken, type);
 
-        if (listing.ExitCode >= 2 && listing.StandardOutput.Length == 0) return listing;
+        if (listing.ExitCode >= 2 && listing.StandardOutput.Length == 0)
+        {
+            return listing;
+        }
 
         var files = SearchPaths.SplitNul(listing.StandardOutput);
         var output = new List<string>();
@@ -424,7 +463,10 @@ public sealed class GrepTool
             }
         }
 
-        if (output.Count == 0 && errors.Count > 0) return new RipgrepResult(2, string.Empty, errors[0]);
+        if (output.Count == 0 && errors.Count > 0)
+        {
+            return new RipgrepResult(2, string.Empty, errors[0]);
+        }
 
         return new RipgrepResult(exitCode, string.Join(nulTerminated ? string.Empty : "\n", output), string.Empty, capped);
     }
@@ -449,7 +491,10 @@ internal static class SearchPaths
     /// </summary>
     public static string Resolve(string projectRoot, string? path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return Path.GetFullPath(projectRoot);
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return Path.GetFullPath(projectRoot);
+        }
 
         return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(projectRoot, path));
     }
@@ -464,7 +509,10 @@ internal static class SearchPaths
         var notice = withheld > 0 ? SensitiveFiles.WithheldNotice(withheld) + "\n" : string.Empty;
         var output = result.StandardOutput.TrimEnd('\n', '\r');
 
-        if (output.Length == 0) return notice + (result.ExitCode >= 2 ? $"error: {result.FirstErrorLine}" : noHitsMessage);
+        if (output.Length == 0)
+        {
+            return notice + (result.ExitCode >= 2 ? $"error: {result.FirstErrorLine}" : noHitsMessage);
+        }
 
         // The first `limit` lines: everything before the limit-th line break, when there is one.
         if (headLimit is int limit && limit > 0)
@@ -483,7 +531,10 @@ internal static class SearchPaths
                 end += next + 1;
             }
 
-            if (end >= 0) output = output[..end];
+            if (end >= 0)
+            {
+                output = output[..end];
+            }
         }
 
         return notice + output;

@@ -45,7 +45,10 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         CancellationToken cancellationToken = default)
     {
         var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken)) updates.Add(update);
+        await foreach (var update in GetStreamingResponseAsync(messages, options, cancellationToken))
+        {
+            updates.Add(update);
+        }
 
         return updates.ToChatResponse();
     }
@@ -81,7 +84,10 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                 ChatResponseUpdate current;
                 try
                 {
-                    if (!await enumerator.MoveNextAsync()) break;
+                    if (!await enumerator.MoveNextAsync())
+                    {
+                        break;
+                    }
 
                     current = enumerator.Current;
                 }
@@ -92,11 +98,18 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
                     throw;
                 }
 
-                if (current.FinishReason is { } reason) finishReason = reason.Value;
+                if (current.FinishReason is { } reason)
+                {
+                    finishReason = reason.Value;
+                }
 
                 foreach (var content in current.Contents)
+                {
                     if (content is UsageContent uc)
+                    {
                         usage = uc.Details;
+                    }
+                }
 
                 yield return current;
             }
@@ -119,7 +132,10 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
     private void ReportError(string? model, string? finishReason, UsageDetails? usage, Exception ex)
     {
         var message = ex.Message;
-        if (message.Length > _MaxErrorChars) message = message[.._MaxErrorChars];
+        if (message.Length > _MaxErrorChars)
+        {
+            message = message[.._MaxErrorChars];
+        }
 
         Report(new ProviderCallRecord(
             model,

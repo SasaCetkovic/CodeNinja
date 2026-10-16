@@ -37,7 +37,11 @@ public partial class Repl
     /// </summary>
     private string? RotatePrompt()
     {
-        if (!_atPrompt) return null;
+        if (!_atPrompt)
+        {
+            return null;
+        }
+
         RequestMode(Mode.Next());
 
         return Prompt;

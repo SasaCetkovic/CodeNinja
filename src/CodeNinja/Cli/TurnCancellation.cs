@@ -40,7 +40,11 @@ internal sealed class TurnCancellation
             if (_active != null && !_active.IsCancellationRequested)
             {
                 // First Ctrl+C: Cancel current turn through the cancellation token (AC)
-                if (e != null) e.Cancel = true;
+                if (e != null)
+                {
+                    e.Cancel = true;
+                }
+
                 try
                 {
                     _active.Cancel();
@@ -52,7 +56,11 @@ internal sealed class TurnCancellation
             else
             {
                 // Second Ctrl+C: the key's default action stays, and the terminal decides the rest (AC)
-                if (e != null) e.Cancel = false;
+                if (e != null)
+                {
+                    e.Cancel = false;
+                }
+
                 _onSecondPress();
             }
         }
@@ -75,7 +83,11 @@ internal sealed class TurnCancellation
     /// <summary>Stops routing the console's Ctrl+C; a no-op when <see cref="SubscribeToConsole" /> did not subscribe.</summary>
     public void UnsubscribeFromConsole()
     {
-        if (!_subscribed) return;
+        if (!_subscribed)
+        {
+            return;
+        }
+
         try
         {
             Console.CancelKeyPress -= OnCancelKeyPress;
@@ -106,7 +118,11 @@ internal sealed class TurnCancellation
 
         public void Dispose()
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             owner.Unregister();
         }

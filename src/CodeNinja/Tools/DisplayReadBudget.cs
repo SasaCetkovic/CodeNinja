@@ -58,7 +58,10 @@ public sealed class DisplayReadBudget
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        if (cancellationToken.IsCancellationRequested || !TryTakeSlot()) return (false, null);
+        if (cancellationToken.IsCancellationRequested || !TryTakeSlot())
+        {
+            return (false, null);
+        }
 
         Task<(bool Ok, string? Text)> read;
         try
@@ -90,8 +93,15 @@ public sealed class DisplayReadBudget
         {
             var current = Volatile.Read(ref _outstanding);
 
-            if (current >= MaxOutstanding) return false;
-            if (Interlocked.CompareExchange(ref _outstanding, current + 1, current) == current) return true;
+            if (current >= MaxOutstanding)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _outstanding, current + 1, current) == current)
+            {
+                return true;
+            }
         }
     }
 
@@ -103,7 +113,10 @@ public sealed class DisplayReadBudget
     {
         try
         {
-            if (missingIsNull && !File.Exists(path)) return (true, null);
+            if (missingIsNull && !File.Exists(path))
+            {
+                return (true, null);
+            }
 
             return Read(path) is { } text ? (true, text) : (false, null);
         }
@@ -131,7 +144,10 @@ public sealed class DisplayReadBudget
         {
             expected = stream.Length;
 
-            if (expected > MaxBytes) return null;
+            if (expected > MaxBytes)
+            {
+                return null;
+            }
         }
 
         // At most MaxBytes + 1 bytes are ever read: one byte past the cap is enough to know the file is over it.
@@ -144,10 +160,18 @@ public sealed class DisplayReadBudget
             var wanted = (int)Math.Min(chunk.Length, limit - total);
             var count = stream.Read(chunk, 0, wanted);
 
-            if (count == 0) break;
+            if (count == 0)
+            {
+                break;
+            }
+
             total += count;
 
-            if (total > MaxBytes) return null;
+            if (total > MaxBytes)
+            {
+                return null;
+            }
+
             bytes.Write(chunk, 0, count);
         }
 

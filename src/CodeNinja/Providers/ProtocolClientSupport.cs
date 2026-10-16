@@ -80,7 +80,10 @@ internal static class ProtocolClientSupport
     {
         ArgumentNullException.ThrowIfNull(profile);
         var endpoint = profile.Provider?.Endpoint;
-        if (!string.IsNullOrWhiteSpace(endpoint) || !IsAnthropic(profile)) return endpoint;
+        if (!string.IsNullOrWhiteSpace(endpoint) || !IsAnthropic(profile))
+        {
+            return endpoint;
+        }
 
         var baseUrl = Environment.GetEnvironmentVariable(AnthropicMessagesClient.BaseUrlVariable);
 
@@ -115,40 +118,86 @@ internal static class ProtocolClientSupport
     public static string ResolveOriginProvider(Profile profile, string provider)
     {
         var effective = EffectiveEndpoint(profile);
-        if (provider != "custom" || string.IsNullOrWhiteSpace(effective)) return provider;
+        if (provider != "custom" || string.IsNullOrWhiteSpace(effective))
+        {
+            return provider;
+        }
 
         // Classification remains "custom"; reasoning provenance must distinguish its actual endpoint.
         var endpoint = effective.TrimEnd('/');
         if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+        {
             endpoint = uri.AbsoluteUri.TrimEnd('/');
+        }
 
         return "custom:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint)));
     }
 
     public static string ResolveProvider(Profile profile, string? explicitProvider)
     {
-        if (!string.IsNullOrWhiteSpace(explicitProvider)) return explicitProvider;
+        if (!string.IsNullOrWhiteSpace(explicitProvider))
+        {
+            return explicitProvider;
+        }
 
         if (profile.Extras != null && profile.Extras.TryGetValue("provider", out var p) && p != null)
         {
             var pStr = p.ToString()!;
 
-            if (!string.IsNullOrWhiteSpace(pStr)) return pStr;
+            if (!string.IsNullOrWhiteSpace(pStr))
+            {
+                return pStr;
+            }
         }
 
         var endpoint = EffectiveEndpoint(profile)?.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(endpoint))
         {
             // The ChatGPT subscription endpoint, whichever way the profile signs its requests.
-            if (IsOnChatGptHost(endpoint)) return _ChatGptProvider;
-            if (IsOnHost(endpoint, "api.anthropic.com")) return _AnthropicProvider;
-            if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu")) return "zhipu";
-            if (endpoint.Contains("deepseek.com")) return "deepseek";
-            if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi")) return "moonshot";
-            if (endpoint.Contains("dashscope.aliyuncs.com") || endpoint.Contains("aliyun")) return "dashscope";
-            if (endpoint.Contains("fireworks.ai")) return "fireworks";
-            if (endpoint.Contains("openrouter.ai")) return "openrouter";
-            if (endpoint.Contains("openai.com")) return "openai";
+            if (IsOnChatGptHost(endpoint))
+            {
+                return _ChatGptProvider;
+            }
+
+            if (IsOnHost(endpoint, "api.anthropic.com"))
+            {
+                return _AnthropicProvider;
+            }
+
+            if (endpoint.Contains("bigmodel.cn") || endpoint.Contains("zhipu"))
+            {
+                return "zhipu";
+            }
+
+            if (endpoint.Contains("deepseek.com"))
+            {
+                return "deepseek";
+            }
+
+            if (endpoint.Contains("moonshot.cn") || endpoint.Contains("kimi"))
+            {
+                return "moonshot";
+            }
+
+            if (endpoint.Contains("dashscope.aliyuncs.com") || endpoint.Contains("aliyun"))
+            {
+                return "dashscope";
+            }
+
+            if (endpoint.Contains("fireworks.ai"))
+            {
+                return "fireworks";
+            }
+
+            if (endpoint.Contains("openrouter.ai"))
+            {
+                return "openrouter";
+            }
+
+            if (endpoint.Contains("openai.com"))
+            {
+                return "openai";
+            }
         }
         else if (UsesChatGptSignIn(profile))
         {
@@ -173,7 +222,10 @@ internal static class ProtocolClientSupport
     /// <summary>Whether <paramref name="msg" /> is stamped with <paramref name="origin" /> (provider, model and protocol, ignoring case).</summary>
     public static bool HasOrigin(ChatMessage msg, string origin)
     {
-        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(OriginKey, out var value)) return false;
+        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue(OriginKey, out var value))
+        {
+            return false;
+        }
 
         // An origin restored from a session file comes back as a JsonElement string.
         var stamped = value switch
@@ -193,17 +245,27 @@ internal static class ProtocolClientSupport
     /// </summary>
     public static void ApplyHeaderExtras(HttpRequestMessage request, Profile profile, bool replace = false)
     {
-        if (profile.Extras == null) return;
+        if (profile.Extras == null)
+        {
+            return;
+        }
 
         void Add(string name, string? value)
         {
-            if (replace) request.Headers.Remove(name);
+            if (replace)
+            {
+                request.Headers.Remove(name);
+            }
+
             request.Headers.TryAddWithoutValidation(name, value);
         }
 
         foreach (var (key, value) in profile.Extras)
         {
-            if (value == null) continue;
+            if (value == null)
+            {
+                continue;
+            }
 
             if (_affinitySpellings.Contains(key))
             {
@@ -223,12 +285,22 @@ internal static class ProtocolClientSupport
             else if (string.Equals(key, "headers", StringComparison.OrdinalIgnoreCase))
             {
                 if (value is JsonElement je && je.ValueKind == JsonValueKind.Object)
+                {
                     foreach (var prop in je.EnumerateObject())
+                    {
                         Add(prop.Name, prop.Value.GetString() ?? prop.Value.ToString());
+                    }
+                }
                 else if (value is IDictionary<string, object?> dict)
+                {
                     foreach (var (hName, hVal) in dict)
+                    {
                         if (hVal != null)
+                        {
                             Add(hName, hVal.ToString());
+                        }
+                    }
+                }
             }
         }
     }
@@ -265,7 +337,11 @@ internal static class ProtocolClientSupport
     {
         if (retryAfter != null)
         {
-            if (retryAfter.Delta.HasValue) return retryAfter.Delta.Value;
+            if (retryAfter.Delta.HasValue)
+            {
+                return retryAfter.Delta.Value;
+            }
+
             if (retryAfter.Date.HasValue)
             {
                 var delay = retryAfter.Date.Value - (time ?? TimeProvider.System).GetUtcNow();
@@ -274,7 +350,10 @@ internal static class ProtocolClientSupport
             }
         }
 
-        if (initialBackoff == TimeSpan.Zero) return TimeSpan.Zero;
+        if (initialBackoff == TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
 
         var factor = Math.Pow(2, attempt - 1);
 
@@ -327,7 +406,9 @@ internal static class ProtocolClientSupport
 
                 // A "prompt is too long" rejection keeps its body, so ContextOverflow recognizes it.
                 if (!response.IsSuccessStatusCode)
+                {
                     await ThrowForStatusAsync(response, cancellationToken, secret, failureHint(response.StatusCode));
+                }
 
                 var opened = new SseAttempt(response, messageId, secret);
                 try
@@ -372,6 +453,7 @@ internal static class ProtocolClientSupport
         await foreach (var update in updates)
         {
             foreach (var content in update.Contents)
+            {
                 switch (content)
                 {
                     case UsageContent uc:
@@ -393,6 +475,7 @@ internal static class ProtocolClientSupport
 
                         break;
                 }
+            }
 
             messageId = update.MessageId ?? messageId;
             finishReason = update.FinishReason ?? finishReason;
@@ -400,9 +483,14 @@ internal static class ProtocolClientSupport
 
         var contents = new List<AIContent>();
         if (reasoning.Length > 0 || protectedReasoning != null)
+        {
             contents.Add(new TextReasoningContent(reasoning.ToString()) { ProtectedData = protectedReasoning });
+        }
 
-        if (text.Length > 0) contents.Add(new TextContent(text.ToString()));
+        if (text.Length > 0)
+        {
+            contents.Add(new TextContent(text.ToString()));
+        }
 
         contents.AddRange(toolCalls);
 
@@ -437,7 +525,10 @@ internal static class ProtocolClientSupport
     public static bool IsValidId(string id)
     {
         var span = id.AsSpan();
-        if (span.EndsWith('\n')) span = span[..^1];
+        if (span.EndsWith('\n'))
+        {
+            span = span[..^1];
+        }
 
         return span.Length > 0 && !span.ContainsAnyExcept(_idChars);
     }
@@ -445,11 +536,17 @@ internal static class ProtocolClientSupport
     /// <summary><paramref name="id" /> with every character outside <c>[a-zA-Z0-9_-]</c> (each UTF-16 unit) replaced by <c>_</c>.</summary>
     public static string ReplaceInvalidIdChars(string id)
     {
-        if (!id.AsSpan().ContainsAnyExcept(_idChars)) return id;
+        if (!id.AsSpan().ContainsAnyExcept(_idChars))
+        {
+            return id;
+        }
 
         return string.Create(id.Length, id, static (chars, source) =>
         {
-            for (var i = 0; i < source.Length; i++) chars[i] = _idChars.Contains(source[i]) ? source[i] : '_';
+            for (var i = 0; i < source.Length; i++)
+            {
+                chars[i] = _idChars.Contains(source[i]) ? source[i] : '_';
+            }
         });
     }
 
@@ -475,13 +572,22 @@ internal static class ProtocolClientSupport
             }
 
             body = Redact(body, secret);
-            if (body.Length > MaxErrorBodyChars) body = body[..MaxErrorBodyChars];
+            if (body.Length > MaxErrorBodyChars)
+            {
+                body = body[..MaxErrorBodyChars];
+            }
 
             var code = (int)response.StatusCode;
             var message = $"Provider returned HTTP {code} ({response.ReasonPhrase ?? response.StatusCode.ToString()})";
-            if (!string.IsNullOrWhiteSpace(body)) message += ": " + body.Trim();
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                message += ": " + body.Trim();
+            }
 
-            if (!string.IsNullOrEmpty(hint)) message += "; " + hint;
+            if (!string.IsNullOrEmpty(hint))
+            {
+                message += "; " + hint;
+            }
 
             throw new HttpRequestException(message, null, response.StatusCode);
         }
@@ -509,7 +615,11 @@ internal static class ProtocolClientSupport
             return true;
         }
 
-        if (bool.TryParse(value?.ToString(), out result)) return true;
+        if (bool.TryParse(value?.ToString(), out result))
+        {
+            return true;
+        }
+
         result = false;
 
         return false;
@@ -526,7 +636,10 @@ internal static class ProtocolClientSupport
     {
         var textItems = msg.Contents.OfType<TextContent>().ToList();
 
-        if (textItems.Count > 0) return string.Join(string.Empty, textItems.Select(t => t.Text ?? string.Empty));
+        if (textItems.Count > 0)
+        {
+            return string.Join(string.Empty, textItems.Select(t => t.Text ?? string.Empty));
+        }
 
         return msg.Text ?? string.Empty;
     }
@@ -534,14 +647,22 @@ internal static class ProtocolClientSupport
     /// <summary>A tool result as the string a provider is sent: a string as it is, anything else as JSON, null as empty.</summary>
     public static string ToolResultText(FunctionResultContent result)
     {
-        if (result.Result is string strRes) return strRes;
+        if (result.Result is string strRes)
+        {
+            return strRes;
+        }
 
         if (result.Result is JsonElement { ValueKind: JsonValueKind.String } strElement)
 
             // A result restored from a session file comes back as a JsonElement string.
+        {
             return strElement.GetString() ?? string.Empty;
+        }
 
-        if (result.Result != null) return JsonSerializer.Serialize(result.Result, _jsonOptions);
+        if (result.Result != null)
+        {
+            return JsonSerializer.Serialize(result.Result, _jsonOptions);
+        }
 
         return string.Empty;
     }
@@ -549,9 +670,15 @@ internal static class ProtocolClientSupport
     /// <summary>A call's arguments as the JSON string a provider is sent; the raw text when they never parsed, else <c>{}</c>.</summary>
     public static string ArgumentsJson(FunctionCallContent call)
     {
-        if (call.Arguments != null) return JsonSerializer.Serialize(call.Arguments, _jsonOptions);
+        if (call.Arguments != null)
+        {
+            return JsonSerializer.Serialize(call.Arguments, _jsonOptions);
+        }
 
-        if (call.RawRepresentation is string rawArgs && !string.IsNullOrWhiteSpace(rawArgs)) return rawArgs;
+        if (call.RawRepresentation is string rawArgs && !string.IsNullOrWhiteSpace(rawArgs))
+        {
+            return rawArgs;
+        }
 
         return "{}";
     }

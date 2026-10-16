@@ -76,7 +76,11 @@ public sealed class SearchEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
             var filePath = Path.GetFullPath(hit.FilePath);
-            if (!byFile.TryGetValue(filePath, out var byLine)) byFile[filePath] = byLine = new Dictionary<int, SearchHit>();
+            if (!byFile.TryGetValue(filePath, out var byLine))
+            {
+                byFile[filePath] = byLine = new Dictionary<int, SearchHit>();
+            }
+
             byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
         }
 
@@ -84,8 +88,16 @@ public sealed class SearchEngine
         var withheld = 0;
         var kept = new List<SearchHit>();
         foreach (var (filePath, byLine) in byFile)
-            if (_sensitiveFiles.IsSensitive(filePath)) withheld += byLine.Count;
-            else kept.AddRange(byLine.Values);
+        {
+            if (_sensitiveFiles.IsSensitive(filePath))
+            {
+                withheld += byLine.Count;
+            }
+            else
+            {
+                kept.AddRange(byLine.Values);
+            }
+        }
 
         var candidates = FallbackSearchRanker.GrepOrder(kept)
             .Take(_MaxShortlistEntries)
@@ -136,12 +148,19 @@ public sealed class SearchEngine
             argv.AddRange(batch);
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             var records = ParseMatches(result.StandardOutput, cancellationToken);
-            if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result)) error ??= result.FirstErrorLine;
+            if (result.ExitCode >= 2 && !IsRecoverableTraversalFailure(result))
+            {
+                error ??= result.FirstErrorLine;
+            }
+
             hits.AddRange(records.Select(record => new SearchHit(Path.GetFullPath(record.Path),
                 record.LineNumber, record.Content)));
         }
 
-        if (hits.Count == 0 && error is not null) throw new SearchException(error);
+        if (hits.Count == 0 && error is not null)
+        {
+            throw new SearchException(error);
+        }
 
         return hits;
     }
@@ -158,7 +177,9 @@ public sealed class SearchEngine
             var fileLength = QuotedLength(file);
 
             if (fixedLength + fileLength > _MaxCommandLineCharacters)
+            {
                 throw new SearchException("search arguments are too long");
+            }
 
             if (batch.Count == _FilesPerBatch || length + fileLength > _MaxCommandLineCharacters)
             {
@@ -171,7 +192,10 @@ public sealed class SearchEngine
             length += fileLength;
         }
 
-        if (batch.Count > 0) yield return batch;
+        if (batch.Count > 0)
+        {
+            yield return batch;
+        }
     }
 
     private static int QuotedLength(string argument)
@@ -193,9 +217,15 @@ public sealed class SearchEngine
         var records = ParseMatches(result.StandardOutput, cancellationToken);
 
         if (result.ExitCode >= 2 && records.Count == 0 &&
-            !(directoryScope && IsRecoverableTraversalFailure(result))) throw new SearchException(result.FirstErrorLine);
+            !(directoryScope && IsRecoverableTraversalFailure(result)))
+        {
+            throw new SearchException(result.FirstErrorLine);
+        }
 
-        foreach (var record in records) hits.Add(new SearchHit(Path.GetFullPath(record.Path), record.LineNumber, record.Content));
+        foreach (var record in records)
+        {
+            hits.Add(new SearchHit(Path.GetFullPath(record.Path), record.LineNumber, record.Content));
+        }
     }
 
     private static bool IsRecoverableTraversalFailure(RipgrepResult result)
@@ -222,7 +252,10 @@ public sealed class SearchEngine
             }
         }
 
-        if (definitions.Count == 0) return [];
+        if (definitions.Count == 0)
+        {
+            return [];
+        }
 
         // Match all names in one backend invocation so regex dialect and case sensitivity agree
         // with text retrieval and no per-definition backtracking timeout can accumulate.
@@ -233,7 +266,11 @@ public sealed class SearchEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (match.LineNumber < 1 || match.LineNumber > definitions.Count) continue;
+            if (match.LineNumber < 1 || match.LineNumber > definitions.Count)
+            {
+                continue;
+            }
+
             var definition = definitions[match.LineNumber - 1];
             hits.Add(new SearchHit(definition.FilePath, definition.NameLine, $"{definition.Kind} {definition.Name}"));
         }
@@ -247,7 +284,10 @@ public sealed class SearchEngine
         argv.AddRange(["--", "-"]);
         var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, names);
 
-        if (result.ExitCode >= 2) throw new SearchException(result.FirstErrorLine);
+        if (result.ExitCode >= 2)
+        {
+            throw new SearchException(result.FirstErrorLine);
+        }
 
         return ParseMatches(result.StandardOutput, cancellationToken);
     }
@@ -267,17 +307,35 @@ public sealed class SearchEngine
             {
                 var end = root.GetProperty("data");
                 if (end.TryGetProperty("binary_offset", out var offset) && offset.ValueKind != JsonValueKind.Null)
+                {
                     binaryPaths.Add(Decode(end.GetProperty("path")));
+                }
             }
 
-            if (type != "match") continue;
+            if (type != "match")
+            {
+                continue;
+            }
+
             var data = root.GetProperty("data");
             var number = data.GetProperty("line_number").GetInt32();
 
-            if (number <= 0) continue;
+            if (number <= 0)
+            {
+                continue;
+            }
+
             var content = Decode(data.GetProperty("lines"));
-            if (content.EndsWith('\n')) content = content[..^1];
-            if (content.EndsWith('\r')) content = content[..^1];
+            if (content.EndsWith('\n'))
+            {
+                content = content[..^1];
+            }
+
+            if (content.EndsWith('\r'))
+            {
+                content = content[..^1];
+            }
+
             content = TruncateLine(content);
             matches.Add(new MatchRecord(Decode(data.GetProperty("path")), number, content));
         }
@@ -290,9 +348,16 @@ public sealed class SearchEngine
     /// </summary>
     private static string TruncateLine(string content)
     {
-        if (content.Length <= RipgrepRunner.MaxLineColumns) return content;
+        if (content.Length <= RipgrepRunner.MaxLineColumns)
+        {
+            return content;
+        }
+
         var length = RipgrepRunner.MaxLineColumns;
-        if (char.IsHighSurrogate(content[length - 1]) && char.IsLowSurrogate(content[length])) length--;
+        if (char.IsHighSurrogate(content[length - 1]) && char.IsLowSurrogate(content[length]))
+        {
+            length--;
+        }
 
         return string.Concat(content.AsSpan(0, length), RipgrepRunner.OmittedLineMarker);
     }

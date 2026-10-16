@@ -64,8 +64,12 @@ public sealed class CodeParser
             cursor.Execute(query, tree.RootNode);
             var lineStarts = new List<int> { 0 };
             for (var i = 0; i < source.Length; i++)
+            {
                 if (source[i] == '\n')
+                {
                     lineStarts.Add(i + 1);
+                }
+            }
 
             var captures = new List<TagCapture>();
             foreach (var match in cursor.Matches)
@@ -81,12 +85,16 @@ public sealed class CodeParser
 
                     // Some upstream patterns capture a sibling (e.g. call arguments) as @reference.call.
                     foreach (var name in contained.Length > 0 ? contained : names)
+                    {
                         captures.Add(new TagCapture(name.Node.Text, tag.Name, Range(name.Node), Range(tag.Node)));
+                    }
                 }
             }
 
             if (cursor.IsMatchLimitExceeded)
+            {
                 throw new InvalidOperationException("Native query cursor exceeded its match limit.");
+            }
 
             var result = new ParseResult(language.Name, tree.RootNode.HasError, Array.AsReadOnly(captures.Distinct().ToArray()))
             {
@@ -104,7 +112,10 @@ public sealed class CodeParser
             SourceLocation Location(int offset)
             {
                 var line = lineStarts.BinarySearch(offset);
-                if (line < 0) line = ~line - 1;
+                if (line < 0)
+                {
+                    line = ~line - 1;
+                }
 
                 return new SourceLocation(offset, line, offset - lineStarts[line]);
             }
@@ -133,20 +144,36 @@ public sealed class CodeParser
     /// </summary>
     private static void Release(LanguageDefinition language, NativeGrammar? native, bool succeeded)
     {
-        if (native is null) return;
+        if (native is null)
+        {
+            return;
+        }
 
-        if (succeeded) _pools.GetValue(language, static _ => new NativePool()).Add(native);
-        else native.Dispose();
+        if (succeeded)
+        {
+            _pools.GetValue(language, static _ => new NativePool()).Add(native);
+        }
+        else
+        {
+            native.Dispose();
+        }
     }
 
     private static IReadOnlyList<SyntaxDiagnostic> SyntaxDiagnostics(Node root, string source)
     {
-        if (!root.HasError) return [];
+        if (!root.HasError)
+        {
+            return [];
+        }
 
         var lineStarts = new List<int> { 0 };
         for (var i = 0; i < source.Length; i++)
+        {
             if (source[i] == '\n')
+            {
                 lineStarts.Add(i + 1);
+            }
+        }
 
         var diagnostics = new List<SyntaxDiagnostic>();
         var nodes = new Stack<Node>();
@@ -154,15 +181,23 @@ public sealed class CodeParser
         while (nodes.TryPop(out var node))
         {
             if (node.IsError)
+            {
                 diagnostics.Add(new SyntaxDiagnostic("ERROR", node.Type, Range(node)));
+            }
 
             if (node.IsMissing)
+            {
                 diagnostics.Add(new SyntaxDiagnostic("MISSING", node.Type, Range(node)));
+            }
 
             // Include anonymous children and continue below errors: every native error node is reported.
             foreach (var child in node.Children.Reverse())
+            {
                 if (child.HasError || child.IsError || child.IsMissing)
+                {
                     nodes.Push(child);
+                }
+            }
         }
 
         return Array.AsReadOnly(diagnostics.ToArray());
@@ -175,7 +210,10 @@ public sealed class CodeParser
         SourceLocation Location(int offset)
         {
             var line = lineStarts.BinarySearch(offset);
-            if (line < 0) line = ~line - 1;
+            if (line < 0)
+            {
+                line = ~line - 1;
+            }
 
             return new SourceLocation(offset, line, offset - lineStarts[line]);
         }

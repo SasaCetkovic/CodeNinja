@@ -57,7 +57,9 @@ public sealed class AgentTypeCatalog
             (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
 
         if (defaultRunner is not null)
+        {
             Text += $"\nCalls without subagent_type run in {defaultRunner}: model and effort are {defaultRunner}'s own values, not profile names";
+        }
     }
 
     public static AgentTypeCatalog Default { get; } = new([_reviewer]);
@@ -84,7 +86,11 @@ public sealed class AgentTypeCatalog
         ArgumentNullException.ThrowIfNull(toolNames);
         ArgumentNullException.ThrowIfNull(skillNames);
 
-        if (warning is null) return;
+        if (warning is null)
+        {
+            return;
+        }
+
         var tools = new HashSet<string>(toolNames, StringComparer.Ordinal);
         var skills = new HashSet<string>(skillNames, StringComparer.Ordinal);
 
@@ -93,10 +99,14 @@ public sealed class AgentTypeCatalog
         {
             var where = $"agent type '{entry.Name}' at {entry.FilePath ?? entry.Name}";
             foreach (var tool in Unknown(entry.Tools, tools))
+            {
                 Emit($"warning: {where}: unknown tool '{tool}' never matches the case-sensitive tools allow-list");
+            }
 
             foreach (var skill in Unknown(entry.Skills, skills))
+            {
                 Emit($"warning: {where}: unknown skill '{skill}' is omitted from its skill catalog");
+            }
         }
 
         void Emit(string message)
@@ -126,9 +136,16 @@ public sealed class AgentTypeCatalog
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var claude = settings?.Claude?.Agents ?? true;
         var roots = new List<string> { Path.Combine(projectRoot, ".agents", "agents") };
-        if (claude) roots.Add(Path.Combine(projectRoot, ".claude", "agents"));
+        if (claude)
+        {
+            roots.Add(Path.Combine(projectRoot, ".claude", "agents"));
+        }
+
         roots.Add(Path.Combine(home, ".agents", "agents"));
-        if (claude) roots.Add(Path.Combine(home, ".claude", "agents"));
+        if (claude)
+        {
+            roots.Add(Path.Combine(home, ".claude", "agents"));
+        }
 
         // Names match ordinally whatever comparer the settings' map was built with.
         var runners = settings?.Agents?.Runners is { Count: > 0 } map
@@ -137,6 +154,7 @@ public sealed class AgentTypeCatalog
 
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
         foreach (var root in roots)
+        {
             DefinitionFiles.Walk(root, "agent root is not a directory",
                 path => Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase),
                 path =>
@@ -145,10 +163,16 @@ public sealed class AgentTypeCatalog
                     entries.TryAdd(definition.Name, definition);
                 },
                 (path, reason) => Warn(warning, path, reason));
+        }
+
         entries.TryAdd(_reviewer.Name, _reviewer);
         foreach (var runnerType in _runnerTypes)
+        {
             if (resolveExecutable?.Invoke(runnerType.Runner!) is not null)
+            {
                 entries.TryAdd(runnerType.Name, runnerType);
+            }
+        }
 
         return runners is null ? new AgentTypeCatalog(entries.Values) : ForceBuiltIns(entries, runners, warning);
     }
@@ -163,15 +187,23 @@ public sealed class AgentTypeCatalog
         Dictionary<string, string> runners, Action<string>? warning)
     {
         foreach (var name in runners.Keys.Where(n => n != AgentsSettings.AllTypes && !entries.ContainsKey(n)).Order(StringComparer.Ordinal))
+        {
             warning?.Invoke($"warning: agents.runners names agent type '{name}', which was not found".ReplaceLineEndings(" "));
+        }
 
         if (ReferenceEquals(entries[_reviewer.Name], _reviewer))
+        {
             entries[_reviewer.Name] = _reviewer with { Runner = EffectiveRunner(runners, _reviewer.Name, null) };
+        }
 
         foreach (var runnerType in _runnerTypes)
+        {
             if (entries.TryGetValue(runnerType.Name, out var entry) && ReferenceEquals(entry, runnerType) &&
                 EffectiveRunner(runners, runnerType.Name, runnerType.Runner) != runnerType.Runner)
+            {
                 entries.Remove(runnerType.Name);
+            }
+        }
 
         return new AgentTypeCatalog(entries.Values, EffectiveRunner(runners, AgentsSettings.AllTypes, null));
     }
@@ -184,7 +216,9 @@ public sealed class AgentTypeCatalog
     {
         if (runners is null ||
             (!runners.TryGetValue(name, out var forced) && !runners.TryGetValue(AgentsSettings.AllTypes, out forced)))
+        {
             return own;
+        }
 
         return forced == AgentsSettings.CodeNinjaRunner ? null : forced;
     }
@@ -193,11 +227,19 @@ public sealed class AgentTypeCatalog
         Action<string>? warning)
     {
         // Avoid opening empty files and special files such as named pipes.
-        if (new FileInfo(path).Length == 0) throw new FormatException("empty agent definition");
+        if (new FileInfo(path).Length == 0)
+        {
+            throw new FormatException("empty agent definition");
+        }
+
         var source = File.ReadAllText(path, _utf8);
         var split = Frontmatter.Split(source);
 
-        if (split.Status != FrontmatterStatus.Found) throw new FormatException("missing or unclosed YAML frontmatter");
+        if (split.Status != FrontmatterStatus.Found)
+        {
+            throw new FormatException("missing or unclosed YAML frontmatter");
+        }
+
         var mapping = Frontmatter.Mapping(split.Header);
 
         string Scalar(YamlNode node, string key)
@@ -205,7 +247,9 @@ public sealed class AgentTypeCatalog
             if (node is not YamlScalarNode s || string.IsNullOrWhiteSpace(s.Value) ||
                 s.Tag == "tag:yaml.org,2002:null" ||
                 (s.Tag != "tag:yaml.org,2002:str" && s.Style == ScalarStyle.Plain && s.Value is "~" or "null" or "Null" or "NULL"))
+            {
                 throw new FormatException($"'{key}' must be a nonblank scalar");
+            }
 
             return s.Value;
         }
@@ -224,7 +268,11 @@ public sealed class AgentTypeCatalog
 
         IReadOnlyList<string>? List(string key, bool commaList = false)
         {
-            if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node)) return null;
+            if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node))
+            {
+                return null;
+            }
+
             string[] values;
             if (node is YamlSequenceNode sequence)
             {
@@ -234,7 +282,10 @@ public sealed class AgentTypeCatalog
             {
                 values = Scalar(node, key).Split(',').Select(s => s.Trim()).ToArray();
 
-                if (values.Any(string.IsNullOrWhiteSpace)) throw new FormatException($"'{key}' must contain nonblank names");
+                if (values.Any(string.IsNullOrWhiteSpace))
+                {
+                    throw new FormatException($"'{key}' must contain nonblank names");
+                }
             }
             else
             {
@@ -247,13 +298,23 @@ public sealed class AgentTypeCatalog
         string name = Required("name"), description = Required("description");
         string? mode = Optional("mode"), permissionMode = Optional("permissionMode"), context = Optional("context");
 
-        if (mode is not null && mode is not ("ask" or "plan" or "edit")) throw new FormatException("invalid mode; expected ask, plan or edit");
-        if (context is not null && context is not ("fresh" or "fork")) throw new FormatException("invalid context; expected fresh or fork");
+        if (mode is not null && mode is not ("ask" or "plan" or "edit"))
+        {
+            throw new FormatException("invalid mode; expected ask, plan or edit");
+        }
+
+        if (context is not null && context is not ("fresh" or "fork"))
+        {
+            throw new FormatException("invalid context; expected fresh or fork");
+        }
+
         mode ??= permissionMode is null ? null : permissionMode == "plan" ? "plan" : "edit";
         var runner = Optional("runner");
 
         if (runner is not null && !ExternalRunner.IsKnown(runner))
+        {
             throw new FormatException($"runner must be {ExternalRunner.Claude} or {ExternalRunner.Agy}");
+        }
 
         var tools = List("tools", true);
         var skills = List("skills");
@@ -273,10 +334,12 @@ public sealed class AgentTypeCatalog
                 effective is null || skills is null ? null : "skills"
             }.OfType<string>().ToArray();
             if (ignored.Length > 0)
+            {
                 warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in " +
                                 $"{effective ?? AgentsSettings.CodeNinjaRunner}, so its " +
                                 (ignored.Length == 1 ? ignored[0] : $"{string.Join(", ", ignored[..^1])} and {ignored[^1]}") +
                                 (ignored is ["model"] or ["effort"] ? " is ignored" : " are ignored"));
+            }
 
             // The CLI refuses these on every call (fork) or every edit-mode call (writeScope), so say so now.
             var refused = new[]
@@ -285,8 +348,10 @@ public sealed class AgentTypeCatalog
                 effective is null || writeScope is null ? null : "its writeScope in edit mode"
             }.OfType<string>().ToArray();
             if (refused.Length > 0)
+            {
                 warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, " +
                                 $"which refuses {string.Join(" and ", refused)}");
+            }
 
             model = null;
             effort = null;
@@ -294,14 +359,20 @@ public sealed class AgentTypeCatalog
         else if (runner is not null)
         {
             if (tools is not null || skills is not null)
+            {
                 warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {runner} runner");
+            }
 
             // A runner's model is the CLI's own model name, passed through as given.
         }
         else if (model is not null)
         {
             var canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
-            if (canonical is null) Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
+            if (canonical is null)
+            {
+                Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
+            }
+
             model = canonical;
         }
 

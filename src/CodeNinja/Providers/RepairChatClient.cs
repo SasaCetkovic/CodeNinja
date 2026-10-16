@@ -124,10 +124,14 @@ public sealed class RepairChatClient : DelegatingChatClient
                     toolCallsFinish |= update.FinishReason == ChatFinishReason.ToolCalls;
                 }
 
-                if (origin == null && update.AdditionalProperties != null) update.AdditionalProperties.TryGetValue("cn.origin", out origin);
+                if (origin == null && update.AdditionalProperties != null)
+                {
+                    update.AdditionalProperties.TryGetValue("cn.origin", out origin);
+                }
 
                 var hasCalls = false;
                 foreach (var content in update.Contents)
+                {
                     switch (content)
                     {
                         case FunctionCallContent:
@@ -143,11 +147,16 @@ public sealed class RepairChatClient : DelegatingChatClient
 
                             break;
                     }
+                }
 
                 if (hasCalls)
+                {
                     held.Add(update);
+                }
                 else
+                {
                     yield return update;
+                }
             }
 
             var calls = held.SelectMany(u => u.Contents.OfType<FunctionCallContent>()).ToList();
@@ -156,7 +165,10 @@ public sealed class RepairChatClient : DelegatingChatClient
 
             if (reason == null)
             {
-                foreach (var update in held) yield return update;
+                foreach (var update in held)
+                {
+                    yield return update;
+                }
 
                 yield break;
             }
@@ -165,10 +177,12 @@ public sealed class RepairChatClient : DelegatingChatClient
             {
                 var rejectedId = messageId ?? string.Empty;
                 if (rejectedId.Length > 0)
+                {
                     lock (_discarded)
                     {
                         _discarded.Add(rejectedId);
                     }
+                }
 
                 ReportDiscard(new DiscardedAttempt(
                     rejectedId,
@@ -205,7 +219,10 @@ public sealed class RepairChatClient : DelegatingChatClient
                     Contents = [synthesized]
                 };
 
-                if (origin != null) update.AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = origin };
+                if (origin != null)
+                {
+                    update.AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = origin };
+                }
 
                 yield return update;
 
@@ -232,18 +249,33 @@ public sealed class RepairChatClient : DelegatingChatClient
     /// </summary>
     private static string? Judge(List<FunctionCallContent> calls, HashSet<string> toolNames, bool toolCallsFinish, string reasoning)
     {
-        if (toolCallsFinish && calls.Count == 0) return "tool_calls finish with no tool calls";
+        if (toolCallsFinish && calls.Count == 0)
+        {
+            return "tool_calls finish with no tool calls";
+        }
 
         foreach (var call in calls)
         {
-            if (string.IsNullOrWhiteSpace(call.Name)) return "tool call with no name";
+            if (string.IsNullOrWhiteSpace(call.Name))
+            {
+                return "tool call with no name";
+            }
 
-            if (!toolNames.Contains(call.Name)) return $"unknown tool '{call.Name}'";
+            if (!toolNames.Contains(call.Name))
+            {
+                return $"unknown tool '{call.Name}'";
+            }
 
-            if (call.Exception != null) return $"unparseable arguments for {call.Name}";
+            if (call.Exception != null)
+            {
+                return $"unparseable arguments for {call.Name}";
+            }
         }
 
-        if (calls.Count == 0 && ExtractReasoningCall(reasoning) != null) return "tool call inside reasoning";
+        if (calls.Count == 0 && ExtractReasoningCall(reasoning) != null)
+        {
+            return "tool call inside reasoning";
+        }
 
         return null;
     }
@@ -262,7 +294,10 @@ public sealed class RepairChatClient : DelegatingChatClient
         foreach (var marker in _reasoningMarkers)
         {
             var index = reasoning.IndexOf(marker, StringComparison.Ordinal);
-            if (index >= 0 && (first < 0 || index < first)) first = index;
+            if (index >= 0 && (first < 0 || index < first))
+            {
+                first = index;
+            }
         }
 
         return first < 0 ? null : reasoning[first..];

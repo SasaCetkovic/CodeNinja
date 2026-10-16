@@ -37,7 +37,10 @@ public static class UserSettingsFile
         ArgumentNullException.ThrowIfNull(stderr);
         var path = SettingsLoader.ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride);
 
-        if (!Path.IsPathFullyQualified(path) || File.Exists(path)) return false;
+        if (!Path.IsPathFullyQualified(path) || File.Exists(path))
+        {
+            return false;
+        }
 
         try
         {

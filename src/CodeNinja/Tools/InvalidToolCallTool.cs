@@ -34,11 +34,17 @@ public static class InvalidToolCallTool
 
             string result;
             if (string.IsNullOrWhiteSpace(name))
+            {
                 result = $"error: malformed tool call with no tool name; raw: {raw}";
+            }
             else if (known.Contains(name, StringComparer.Ordinal))
+            {
                 result = $"error: arguments for {name} are not a valid JSON object: {raw}";
+            }
             else
+            {
                 result = $"error: unknown tool '{name}'; available tools: {string.Join(", ", known)}";
+            }
 
             return Task.FromResult(result);
         });

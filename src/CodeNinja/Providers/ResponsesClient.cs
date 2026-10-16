@@ -67,8 +67,10 @@ public sealed class ResponsesClient : ProtocolChatClient
         _chatGptAuth = ProtocolClientSupport.UsesChatGptSignIn(profile);
 
         if (_chatGptAuth && access == null)
+        {
             throw new ArgumentException(
                 $"A profile with provider.auth '{ProviderSettings.ChatGptAuth}' needs the ChatGPT sign-in.", nameof(access));
+        }
 
         _access = _chatGptAuth ? access : null;
         RequestUri = ResolveRequestUri(profile, _chatGptAuth);
@@ -112,9 +114,15 @@ public sealed class ResponsesClient : ProtocolChatClient
         var request = new HttpRequestMessage(HttpMethod.Post, RequestUri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-        if (!string.IsNullOrWhiteSpace(secret)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        if (!string.IsNullOrWhiteSpace(secret))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        }
 
-        if (!string.IsNullOrWhiteSpace(access?.AccountId)) request.Headers.TryAddWithoutValidation(_AccountIdHeader, access.AccountId);
+        if (!string.IsNullOrWhiteSpace(access?.AccountId))
+        {
+            request.Headers.TryAddWithoutValidation(_AccountIdHeader, access.AccountId);
+        }
 
         request.Headers.TryAddWithoutValidation(_OriginatorHeader, ChatGptOAuth.Originator);
         request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
@@ -141,13 +149,19 @@ public sealed class ResponsesClient : ProtocolChatClient
         };
 
         var tools = BuildTools(options);
-        if (tools.Count > 0) body["tools"] = tools;
+        if (tools.Count > 0)
+        {
+            body["tools"] = tools;
+        }
 
         body["tool_choice"] = BuildToolChoice(options);
         body[_ParallelToolCallsExtra] = true;
 
         var reasoning = new JsonObject();
-        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort)) reasoning["effort"] = _profile.ReasoningEffort;
+        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
+        {
+            reasoning["effort"] = _profile.ReasoningEffort;
+        }
 
         reasoning["summary"] = "auto";
         body["reasoning"] = reasoning;
@@ -156,28 +170,45 @@ public sealed class ResponsesClient : ProtocolChatClient
         body["prompt_cache_key"] = SessionId;
 
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
-        if (temperature.HasValue) body["temperature"] = temperature.Value;
+        if (temperature.HasValue)
+        {
+            body["temperature"] = temperature.Value;
+        }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
-        if (topP.HasValue) body["top_p"] = topP.Value;
+        if (topP.HasValue)
+        {
+            body["top_p"] = topP.Value;
+        }
 
-        if (options?.MaxOutputTokens is int maxOutputTokens) body["max_output_tokens"] = maxOutputTokens;
+        if (options?.MaxOutputTokens is int maxOutputTokens)
+        {
+            body["max_output_tokens"] = maxOutputTokens;
+        }
 
         // Body extras last: one with the name of a field above replaces it. Header extras and client flags stay out.
         if (_profile.Extras != null)
+        {
             foreach (var (key, value) in _profile.Extras)
             {
-                if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key)) continue;
+                if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key))
+                {
+                    continue;
+                }
 
                 if (string.Equals(key, _ParallelToolCallsExtra, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (ProtocolClientSupport.TryConvertBool(value, out var parallel)) body[_ParallelToolCallsExtra] = parallel;
+                    if (ProtocolClientSupport.TryConvertBool(value, out var parallel))
+                    {
+                        body[_ParallelToolCallsExtra] = parallel;
+                    }
                 }
                 else if (ProtocolClientSupport.IsSupportedJsonType(value))
                 {
                     body[key] = JsonSerializer.SerializeToNode(value);
                 }
             }
+        }
 
         return JsonSerializer.SerializeToUtf8Bytes(body);
     }
@@ -198,11 +229,15 @@ public sealed class ResponsesClient : ProtocolChatClient
             {
                 var text = ProtocolClientSupport.ExtractText(msg);
                 if (leadingSystem)
+                {
                     instructions.Add(text);
+                }
                 else
 
                     // A system message later in the transcript cannot change the instructions; it is a developer message.
+                {
                     input.Add(MessageItem("developer", "input_text", text));
+                }
 
                 continue;
             }
@@ -218,13 +253,21 @@ public sealed class ResponsesClient : ProtocolChatClient
                 // Encrypted reasoning first, and only back to the origin that produced it (AD-3). Readable reasoning
                 // text is never sent on this protocol.
                 if (ProtocolClientSupport.HasOrigin(msg, origin))
+                {
                     foreach (var reasoning in msg.Contents.OfType<TextReasoningContent>())
+                    {
                         AddReasoningItems(input, reasoning.ProtectedData);
+                    }
+                }
 
                 var text = ProtocolClientSupport.ExtractText(msg);
-                if (!string.IsNullOrEmpty(text)) input.Add(MessageItem("assistant", "output_text", text));
+                if (!string.IsNullOrEmpty(text))
+                {
+                    input.Add(MessageItem("assistant", "output_text", text));
+                }
 
                 foreach (var call in msg.Contents.OfType<FunctionCallContent>())
+                {
                     input.Add(new JsonObject
                     {
                         ["type"] = "function_call",
@@ -232,20 +275,26 @@ public sealed class ResponsesClient : ProtocolChatClient
                         ["name"] = call.Name,
                         ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
                     });
+                }
             }
             else if (msg.Role == ChatRole.Tool)
             {
                 var results = msg.Contents.OfType<FunctionResultContent>().ToList();
                 foreach (var result in results)
+                {
                     input.Add(new JsonObject
                     {
                         ["type"] = "function_call_output",
                         ["call_id"] = result.CallId,
                         ["output"] = ProtocolClientSupport.ToolResultText(result)
                     });
+                }
 
                 // A tool message without results has no call to answer; its text still reaches the model.
-                if (results.Count == 0 && ProtocolClientSupport.ExtractText(msg) is { Length: > 0 } toolText) input.Add(MessageItem("user", "input_text", toolText));
+                if (results.Count == 0 && ProtocolClientSupport.ExtractText(msg) is { Length: > 0 } toolText)
+                {
+                    input.Add(MessageItem("user", "input_text", toolText));
+                }
             }
             else
             {
@@ -272,7 +321,10 @@ public sealed class ResponsesClient : ProtocolChatClient
     /// </summary>
     private static void AddReasoningItems(JsonArray input, string? protectedData)
     {
-        if (string.IsNullOrWhiteSpace(protectedData)) return;
+        if (string.IsNullOrWhiteSpace(protectedData))
+        {
+            return;
+        }
 
         JsonNode? parsed;
         try
@@ -284,21 +336,33 @@ public sealed class ResponsesClient : ProtocolChatClient
             return;
         }
 
-        if (parsed is not JsonArray items) return;
+        if (parsed is not JsonArray items)
+        {
+            return;
+        }
 
         foreach (var item in items)
+        {
             if (item is JsonObject)
+            {
                 input.Add(item.DeepClone());
+            }
+        }
     }
 
     private static JsonArray BuildTools(ChatOptions? options)
     {
         var tools = new JsonArray();
 
-        if (options?.Tools == null) return tools;
+        if (options?.Tools == null)
+        {
+            return tools;
+        }
 
         foreach (var tool in options.Tools)
+        {
             if (tool is AIFunction function)
+            {
                 tools.Add(new JsonObject
                 {
                     ["type"] = "function",
@@ -307,6 +371,8 @@ public sealed class ResponsesClient : ProtocolChatClient
                     ["strict"] = false,
                     ["parameters"] = JsonSerializer.SerializeToNode(function.JsonSchema)
                 });
+            }
+        }
 
         return tools;
     }
@@ -383,11 +449,17 @@ public sealed class ResponsesClient : ProtocolChatClient
         /// <exception cref="TurnFailureException">The event is a failure, or its data is not JSON.</exception>
         private AIContent? Read(SseEvent item)
         {
-            if (item.IsBlank || item.IsDone) return null;
+            if (item.IsBlank || item.IsDone)
+            {
+                return null;
+            }
 
             var root = JsonOf(item).RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
 
             switch (Text(root, "type") ?? item.EventType)
             {
@@ -482,14 +554,23 @@ public sealed class ResponsesClient : ProtocolChatClient
                 if (_untrackedTextDelta ||
                     (Text(item, "id") is { } id && _textItemIds.Contains(id)) ||
                     (Number(root, "output_index") is { } index && _textOutputIndexes.Contains((int)index)))
+                {
                     return null;
+                }
 
-                if (!item.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) return null;
+                if (!item.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array)
+                {
+                    return null;
+                }
 
                 var text = new StringBuilder();
                 foreach (var part in content.EnumerateArray())
+                {
                     if (part.ValueKind == JsonValueKind.Object && Text(part, "type") == "output_text")
+                    {
                         text.Append(Text(part, "text"));
+                    }
+                }
 
                 return text.Length > 0 ? new TextContent(text.ToString()) : null;
             }
@@ -519,7 +600,9 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             if (!root.TryGetProperty("response", out var response) || response.ValueKind != JsonValueKind.Object ||
                 !response.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            {
                 return;
+            }
 
             var cached = usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object
                 ? Number(inputDetails, "cached_tokens")
@@ -542,7 +625,10 @@ public sealed class ResponsesClient : ProtocolChatClient
         /// <summary><c>&lt;code&gt;: &lt;message&gt;</c>, with whichever of the two the error names.</summary>
         private string DescribeError(JsonElement? error)
         {
-            if (error is not { } e) return Describe(null, null);
+            if (error is not { } e)
+            {
+                return Describe(null, null);
+            }
 
             // Some errors name their kind in "type" and have no "code"; the error event's own type is not one.
             var code = Clean(Text(e, "code")) ?? (Text(e, "type") is { } type && type != "error" ? Clean(type) : null);

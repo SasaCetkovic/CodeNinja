@@ -39,7 +39,11 @@ public sealed class ToolFunction : AIFunction
         PreserveSuccessfulResult = preserveSuccessfulResult;
         InvocationCompleted = invocationCompleted;
         var properties = new Dictionary<string, object?> { [_AccessKey] = access };
-        if (pathArgs is { Count: > 0 }) properties[PathArgsKey] = pathArgs.ToArray();
+        if (pathArgs is { Count: > 0 })
+        {
+            properties[PathArgsKey] = pathArgs.ToArray();
+        }
+
         AdditionalProperties = properties;
     }
 
@@ -96,12 +100,18 @@ public sealed class ToolFunction : AIFunction
         {
             case JsonObject obj:
                 var sorted = new JsonObject();
-                foreach (var kvp in obj.OrderBy(p => p.Key, StringComparer.Ordinal).ToList()) sorted[kvp.Key] = SortKeys(kvp.Value?.DeepClone());
+                foreach (var kvp in obj.OrderBy(p => p.Key, StringComparer.Ordinal).ToList())
+                {
+                    sorted[kvp.Key] = SortKeys(kvp.Value?.DeepClone());
+                }
 
                 return sorted;
             case JsonArray arr:
                 var copy = new JsonArray();
-                foreach (var item in arr) copy.Add(SortKeys(item?.DeepClone()));
+                foreach (var item in arr)
+                {
+                    copy.Add(SortKeys(item?.DeepClone()));
+                }
 
                 return copy;
             default:
@@ -145,7 +155,10 @@ public static class ToolArgs
 
     public static string? GetString(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null) return null;
+        if (!args.TryGetValue(name, out var value) || value is null)
+        {
+            return null;
+        }
 
         return value switch
         {
@@ -160,7 +173,10 @@ public static class ToolArgs
 
     public static int? GetInt(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null) return null;
+        if (!args.TryGetValue(name, out var value) || value is null)
+        {
+            return null;
+        }
 
         switch (value)
         {
@@ -171,7 +187,10 @@ public static class ToolArgs
             case double d:
                 return (int)Math.Clamp(d, int.MinValue, int.MaxValue);
             case JsonElement { ValueKind: JsonValueKind.Number } je:
-                if (je.TryGetInt32(out var n)) return n;
+                if (je.TryGetInt32(out var n))
+                {
+                    return n;
+                }
 
                 return (int)Math.Clamp(je.GetDouble(), int.MinValue, int.MaxValue);
             case JsonElement { ValueKind: JsonValueKind.String } js when int.TryParse(js.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var p):
@@ -185,7 +204,10 @@ public static class ToolArgs
 
     public static bool? GetBool(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null) return null;
+        if (!args.TryGetValue(name, out var value) || value is null)
+        {
+            return null;
+        }
 
         return value switch
         {

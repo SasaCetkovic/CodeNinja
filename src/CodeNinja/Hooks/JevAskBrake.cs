@@ -78,9 +78,15 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
         // Halve the string cap (down to 0) until state plus the question fits; then replace the input with a marker so
         // the state stays whole JSON. JevLimits.Enforce remains the last resort.
         var state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, _MaxInputStringBytes));
-        for (var cap = _MaxInputStringBytes / 2; cap >= 0 && !Fits(state, questionBytes); cap = cap == 0 ? -1 : cap / 2) state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, cap));
+        for (var cap = _MaxInputStringBytes / 2; cap >= 0 && !Fits(state, questionBytes); cap = cap == 0 ? -1 : cap / 2)
+        {
+            state = BuildState(input.ToolName, hookReason, CapStrings(toolInput, cap));
+        }
 
-        if (!Fits(state, questionBytes)) state = BuildState(input.ToolName, hookReason, JsonValue.Create(_InputOmitted));
+        if (!Fits(state, questionBytes))
+        {
+            state = BuildState(input.ToolName, hookReason, JsonValue.Create(_InputOmitted));
+        }
 
         return new JevRequest(state, [_riskyQuestion]);
     }
@@ -97,7 +103,9 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
         if (result.Answers == null
             || !result.Answers.TryGetValue(_RiskyQuestionId, out var risky) || risky == null
             || risky.Noul is not { } p || double.IsNaN(p))
+        {
             return null;
+        }
 
         return p >= 0.5 ? new JevInterpretation<bool>(true, p) : new JevInterpretation<bool>(false, 1 - p);
     }
@@ -115,10 +123,15 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
             || filePath is not JsonValue value
             || value.GetValueKind() != JsonValueKind.String
             || !_sensitiveFiles.IsSensitive(value.GetValue<string>()))
+        {
             return node;
+        }
 
         var withheld = new JsonObject();
-        foreach (var (key, item) in obj) withheld[key] = key == _FilePathKey ? item?.DeepClone() : JsonValue.Create(_SensitiveFileWithheld);
+        foreach (var (key, item) in obj)
+        {
+            withheld[key] = key == _FilePathKey ? item?.DeepClone() : JsonValue.Create(_SensitiveFileWithheld);
+        }
 
         return withheld;
     }
@@ -157,6 +170,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
                 case string text:
                     var trimmed = text.Trim();
                     if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
+                    {
                         try
                         {
                             using var document = JsonDocument.Parse(trimmed);
@@ -167,19 +181,26 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
                         {
                             return JsonValue.Create(text);
                         }
+                    }
 
                     return JsonValue.Create(text);
                 case IEnumerable<KeyValuePair<string, object?>> pairs:
                 {
                     var obj = new JsonObject();
-                    foreach (var (key, item) in pairs) obj[key] = ToNode(item);
+                    foreach (var (key, item) in pairs)
+                    {
+                        obj[key] = ToNode(item);
+                    }
 
                     return obj;
                 }
                 case IDictionary dictionary:
                 {
                     var obj = new JsonObject();
-                    foreach (DictionaryEntry entry in dictionary) obj[entry.Key.ToString() ?? string.Empty] = ToNode(entry.Value);
+                    foreach (DictionaryEntry entry in dictionary)
+                    {
+                        obj[entry.Key.ToString() ?? string.Empty] = ToNode(entry.Value);
+                    }
 
                     return obj;
                 }
@@ -201,14 +222,20 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
             case JsonValueKind.Object:
             {
                 var obj = new JsonObject();
-                foreach (var property in element.EnumerateObject()) obj[property.Name] = FromElement(property.Value);
+                foreach (var property in element.EnumerateObject())
+                {
+                    obj[property.Name] = FromElement(property.Value);
+                }
 
                 return obj;
             }
             case JsonValueKind.Array:
             {
                 var array = new JsonArray();
-                foreach (var item in element.EnumerateArray()) array.Add(FromElement(item));
+                foreach (var item in element.EnumerateArray())
+                {
+                    array.Add(FromElement(item));
+                }
 
                 return array;
             }
@@ -247,14 +274,20 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
             case JsonObject obj:
             {
                 var copy = new JsonObject();
-                foreach (var (key, value) in obj) copy[key] = CapStrings(value, cap);
+                foreach (var (key, value) in obj)
+                {
+                    copy[key] = CapStrings(value, cap);
+                }
 
                 return copy;
             }
             case JsonArray array:
             {
                 var copy = new JsonArray();
-                foreach (var item in array) copy.Add(CapStrings(item, cap));
+                foreach (var item in array)
+                {
+                    copy.Add(CapStrings(item, cap));
+                }
 
                 return copy;
             }
@@ -273,11 +306,17 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     {
         var collapsed = JevText.Collapse(text);
 
-        if (JevText.FitsUtf8(collapsed, maxBytes)) return collapsed;
+        if (JevText.FitsUtf8(collapsed, maxBytes))
+        {
+            return collapsed;
+        }
 
         var ellipsisBytes = Encoding.UTF8.GetByteCount(Ellipsis);
 
-        if (maxBytes < ellipsisBytes) return string.Empty;
+        if (maxBytes < ellipsisBytes)
+        {
+            return string.Empty;
+        }
 
         return string.Concat(JevText.CutUtf8(collapsed, maxBytes - ellipsisBytes).TrimEnd(), Ellipsis);
     }

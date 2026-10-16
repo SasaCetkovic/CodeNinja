@@ -21,7 +21,11 @@ public static class RepoMapHelper
         ArgumentNullException.ThrowIfNull(projectRoot);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
+        if (tokenBudget <= 0)
+        {
+            return RepoMapSnapshot.Empty;
+        }
+
         var root = Path.GetFullPath(projectRoot);
         var files = await RepositoryFiles.DiscoverAsync(root, null, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();

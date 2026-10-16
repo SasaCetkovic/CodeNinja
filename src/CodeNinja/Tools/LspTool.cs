@@ -99,29 +99,47 @@ public sealed class LspTool
         // The schema's enum and requirements are checked again: a client may strip them (the Anthropic one drops oneOf).
         var operation = ToolArgs.GetString(args, "operation");
         if (operation is null || !_operations.TryGetValue(operation, out var spec))
+        {
             return $"error: operation must be one of {string.Join(", ", _operations.Keys)}";
+        }
 
         var path = ToolArgs.AbsoluteFilePath(args, out var error);
-        if (error is not null) return error;
+        if (error is not null)
+        {
+            return error;
+        }
 
         path = Path.GetFullPath(path);
         var server = _manager.ServerFor(path);
-        if (server is null) return $"error: LSP supports {LspServers.SupportedLanguages} files: {path}";
-        if (ToolArgs.ExistingFileError(path) is { } missing) return missing;
+        if (server is null)
+        {
+            return $"error: LSP supports {LspServers.SupportedLanguages} files: {path}";
+        }
+
+        if (ToolArgs.ExistingFileError(path) is { } missing)
+        {
+            return missing;
+        }
 
         Position? position = null;
         string? query = null;
         if (spec.Position)
         {
             var (resolved, positionError) = await ResolvePositionAsync(args, operation, path, cancellationToken);
-            if (positionError is not null) return positionError;
+            if (positionError is not null)
+            {
+                return positionError;
+            }
 
             position = resolved;
         }
         else if (operation == "workspaceSymbol")
         {
             query = ToolArgs.GetString(args, "query");
-            if (string.IsNullOrWhiteSpace(query)) return "error: query is required for workspaceSymbol and must not be blank";
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                return "error: query is required for workspaceSymbol and must not be blank";
+            }
         }
 
         return await _manager.RunAsync(server, path, operation, spec.Capability,
@@ -136,11 +154,21 @@ public sealed class LspTool
         CancellationToken cancellationToken)
     {
         var line = ToolArgs.GetInt(args, "line");
-        if (!Has(args, "line")) return (default, $"error: line is required for {operation}");
-        if (line is not >= 1) return (default, "error: line must be a positive integer");
+        if (!Has(args, "line"))
+        {
+            return (default, $"error: line is required for {operation}");
+        }
+
+        if (line is not >= 1)
+        {
+            return (default, "error: line must be a positive integer");
+        }
 
         var hasCharacter = Has(args, "character");
-        if (hasCharacter == Has(args, "symbol")) return (default, $"error: provide exactly one of character or symbol for {operation}");
+        if (hasCharacter == Has(args, "symbol"))
+        {
+            return (default, $"error: provide exactly one of character or symbol for {operation}");
+        }
 
         string text;
         try
@@ -153,21 +181,33 @@ public sealed class LspTool
         }
 
         var lines = SplitLines(text);
-        if (line > lines.Count) return (default, $"error: line {line} is past the end of {path} ({lines.Count} lines)");
+        if (line > lines.Count)
+        {
+            return (default, $"error: line {line} is past the end of {path} ({lines.Count} lines)");
+        }
 
         var lineText = lines[line.Value - 1];
         if (hasCharacter)
         {
             var character = ToolArgs.GetInt(args, "character");
-            if (character is not >= 1) return (default, "error: character must be a positive integer");
+            if (character is not >= 1)
+            {
+                return (default, "error: character must be a positive integer");
+            }
+
             if (character > lineText.Length + 1)
+            {
                 return (default, $"error: character {character} is past the end of line {line} of {path} ({lineText.Length} characters)");
+            }
 
             return (new Position(line.Value - 1, character.Value - 1), null);
         }
 
         var symbol = ToolArgs.GetString(args, "symbol");
-        if (string.IsNullOrWhiteSpace(symbol)) return (default, "error: symbol must not be blank");
+        if (string.IsNullOrWhiteSpace(symbol))
+        {
+            return (default, "error: symbol must not be blank");
+        }
 
         var column = FindSymbol(lineText, symbol);
 
@@ -211,15 +251,23 @@ public sealed class LspTool
         }
 
         var items = await server.RequestAsync("textDocument/prepareCallHierarchy", PositionParams(), cancellationToken);
-        if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0) return $"No call hierarchy item found at {at}";
+        if (items.ValueKind != JsonValueKind.Array || items.GetArrayLength() == 0)
+        {
+            return $"No call hierarchy item found at {at}";
+        }
 
-        if (operation == "prepareCallHierarchy") return Limit(items.EnumerateArray().Select(ItemLine).Distinct().ToList());
+        if (operation == "prepareCallHierarchy")
+        {
+            return Limit(items.EnumerateArray().Select(ItemLine).Distinct().ToList());
+        }
 
         // The first item is the one the position names; it is sent back as the server returned it (with its data).
         var item = new JsonObject { ["item"] = JsonNode.Parse(items[0].GetRawText()) };
         if (operation == "incomingCalls")
+        {
             return IncomingCallLines(await server.RequestAsync("callHierarchy/incomingCalls", item, cancellationToken), sources)
                    ?? $"No incoming calls found at {at}";
+        }
 
         return OutgoingCallLines(await server.RequestAsync("callHierarchy/outgoingCalls", item, cancellationToken))
                ?? $"No outgoing calls found at {at}";
@@ -244,12 +292,21 @@ public sealed class LspTool
     {
         var locations = new List<Location>();
         if (result.ValueKind == JsonValueKind.Object)
+        {
             AddLocation(locations, result);
+        }
         else if (result.ValueKind == JsonValueKind.Array)
+        {
             foreach (var entry in result.EnumerateArray())
+            {
                 AddLocation(locations, entry);
+            }
+        }
 
-        if (locations.Count == 0) return null;
+        if (locations.Count == 0)
+        {
+            return null;
+        }
 
         // Sorted and deduplicated first, so only the lines shown read their source.
         return Limit(locations.Distinct().OrderBy(l => l.Target, StringComparer.Ordinal).ThenBy(l => l.Line).ThenBy(l => l.Character).ToList(),
@@ -258,7 +315,10 @@ public sealed class LspTool
 
     private static void AddLocation(List<Location> locations, JsonElement entry)
     {
-        if (entry.ValueKind != JsonValueKind.Object) return;
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
 
         if (entry.TryGetProperty("targetUri", out var targetUri))
         {
@@ -273,7 +333,10 @@ public sealed class LspTool
 
     private static string? HoverText(JsonElement result)
     {
-        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("contents", out var contents)) return null;
+        if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("contents", out var contents))
+        {
+            return null;
+        }
 
         var parts = new List<string>();
         AddHover(parts, contents);
@@ -292,7 +355,10 @@ public sealed class LspTool
 
                 break;
             case JsonValueKind.Array:
-                foreach (var part in contents.EnumerateArray()) AddHover(parts, part);
+                foreach (var part in contents.EnumerateArray())
+                {
+                    AddHover(parts, part);
+                }
 
                 break;
             case JsonValueKind.Object when String(contents, "value") is { } value:
@@ -310,7 +376,10 @@ public sealed class LspTool
     /// </summary>
     private static string? DocumentSymbolLines(JsonElement result, string path)
     {
-        if (result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0) return null;
+        if (result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0)
+        {
+            return null;
+        }
 
         var lines = new List<string>();
         AddSymbols(result, 0);
@@ -325,7 +394,10 @@ public sealed class LspTool
                 var target = symbol.TryGetProperty("location", out var location) ? Target(String(location, "uri")) : path;
                 var range = SymbolRange(symbol);
                 lines.Add($"{new string(' ', depth * 2)}{target}:{Start(range).Line + 1}-{EndLine(range)}: {Kind(symbol)} {SymbolName(symbol)}");
-                if (symbol.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array) AddSymbols(children, depth + 1);
+                if (symbol.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
+                {
+                    AddSymbols(children, depth + 1);
+                }
             }
         }
     }
@@ -333,7 +405,10 @@ public sealed class LspTool
     /// <summary><c>SymbolInformation[]</c> or <c>WorkspaceSymbol[]</c> in the server's order; null when there are none.</summary>
     private static string? WorkspaceSymbolLines(JsonElement result)
     {
-        if (result.ValueKind != JsonValueKind.Array) return null;
+        if (result.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
 
         var lines = new List<string>();
         foreach (var symbol in result.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object))
@@ -360,7 +435,10 @@ public sealed class LspTool
     /// <summary>One line per call site: <c>path:line:col: kind caller: source</c>, sorted; null when there are none.</summary>
     private static string? IncomingCallLines(JsonElement result, SourceLines sources)
     {
-        if (result.ValueKind != JsonValueKind.Array) return null;
+        if (result.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
 
         var calls = new List<(Location Site, string Caller)>();
         foreach (var call in result.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object))
@@ -369,13 +447,22 @@ public sealed class LspTool
             var uri = String(from, "uri");
             var caller = $"{Kind(from)} {SymbolName(from)}";
             if (call.TryGetProperty("fromRanges", out var ranges) && ranges.ValueKind == JsonValueKind.Array && ranges.GetArrayLength() > 0)
+            {
                 foreach (var range in ranges.EnumerateArray())
+                {
                     calls.Add((LocationOf(uri, range), caller));
+                }
+            }
             else
+            {
                 calls.Add((LocationOf(uri, Property(from, "selectionRange")), caller));
+            }
         }
 
-        if (calls.Count == 0) return null;
+        if (calls.Count == 0)
+        {
+            return null;
+        }
 
         return Limit(calls.Distinct().OrderBy(c => c.Site.Target, StringComparer.Ordinal).ThenBy(c => c.Site.Line).ThenBy(c => c.Site.Character).ToList(),
             c =>
@@ -390,14 +477,20 @@ public sealed class LspTool
     /// <summary>The callees' definitions: <c>path:line:col: kind name</c>, sorted and deduplicated; null when there are none.</summary>
     private static string? OutgoingCallLines(JsonElement result)
     {
-        if (result.ValueKind != JsonValueKind.Array) return null;
+        if (result.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
 
         var callees = result.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
             .Select(c => Property(c, "to"))
             .Select(to => (Site: LocationOf(String(to, "uri"), Property(to, "selectionRange")), Callee: $"{Kind(to)} {SymbolName(to)}"))
             .Distinct().ToList();
 
-        if (callees.Count == 0) return null;
+        if (callees.Count == 0)
+        {
+            return null;
+        }
 
         return Limit(callees.OrderBy(c => c.Site.Target, StringComparer.Ordinal).ThenBy(c => c.Site.Line).ThenBy(c => c.Site.Character)
             .Select(c => $"{Place(c.Site)}: {c.Callee}").ToList());
@@ -520,9 +613,16 @@ public sealed class LspTool
         var first = -1;
         for (var i = line.IndexOf(symbol, StringComparison.Ordinal); i >= 0; i = line.IndexOf(symbol, i + 1, StringComparison.Ordinal))
         {
-            if (first < 0) first = i;
+            if (first < 0)
+            {
+                first = i;
+            }
+
             var end = i + symbol.Length;
-            if ((i == 0 || !IsWordChar(line[i - 1])) && (end >= line.Length || !IsWordChar(line[end]))) return i;
+            if ((i == 0 || !IsWordChar(line[i - 1])) && (end >= line.Length || !IsWordChar(line[end])))
+            {
+                return i;
+            }
         }
 
         return first;
@@ -539,7 +639,10 @@ public sealed class LspTool
     private static List<string> SplitLines(string text)
     {
         var lines = text.Split(["\r\n", "\r", "\n"], StringSplitOptions.None).ToList();
-        if (lines.Count > 1 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        if (lines.Count > 1 && lines[^1].Length == 0)
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
 
         return lines;
     }
@@ -575,10 +678,16 @@ public sealed class LspTool
                 _files[path] = lines;
             }
 
-            if (lines is null || line < 0 || line >= lines.Count) return null;
+            if (lines is null || line < 0 || line >= lines.Count)
+            {
+                return null;
+            }
 
             var text = lines[line].Trim();
-            if (text.Length <= _MaxSourceChars) return text;
+            if (text.Length <= _MaxSourceChars)
+            {
+                return text;
+            }
 
             var cut = char.IsHighSurrogate(text[_MaxSourceChars - 1]) ? _MaxSourceChars - 1 : _MaxSourceChars;
 

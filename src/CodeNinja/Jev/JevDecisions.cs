@@ -128,7 +128,10 @@ public sealed class JevDecisions
     /// <summary><c>jev.preview: true</c> selects <c>jev-preview</c>; otherwise <c>jev.model</c>, or <c>jev-latest</c> when blank.</summary>
     private static string ResolveModel(JevSettings? settings)
     {
-        if (settings?.Preview == true) return _PreviewModel;
+        if (settings?.Preview == true)
+        {
+            return _PreviewModel;
+        }
 
         return string.IsNullOrWhiteSpace(settings?.Model) ? _LatestModel : settings.Model.Trim();
     }
@@ -183,9 +186,15 @@ public sealed class JevDecisions
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        if (!EnabledFor(point)) return FallBack(point, input, name, JevFallbackReasons.Disabled, null);
+        if (!EnabledFor(point))
+        {
+            return FallBack(point, input, name, JevFallbackReasons.Disabled, null);
+        }
 
-        if (_client == null) return FallBack(point, input, name, JevFallbackReasons.NoKey, null);
+        if (_client == null)
+        {
+            return FallBack(point, input, name, JevFallbackReasons.NoKey, null);
+        }
 
         JevRequest request;
         try
@@ -249,11 +258,17 @@ public sealed class JevDecisions
             return FallBack(point, input, name, JevFallbackReasons.InterpretError, result);
         }
 
-        if (interpretation == null) return FallBack(point, input, name, JevFallbackReasons.NoInterpretation, result);
+        if (interpretation == null)
+        {
+            return FallBack(point, input, name, JevFallbackReasons.NoInterpretation, result);
+        }
 
         var threshold = ThresholdFor(point);
 
-        if (!(interpretation.Confidence >= threshold)) return FallBack(point, input, name, JevFallbackReasons.LowConfidence, result, interpretation.Confidence);
+        if (!(interpretation.Confidence >= threshold))
+        {
+            return FallBack(point, input, name, JevFallbackReasons.LowConfidence, result, interpretation.Confidence);
+        }
 
         Log(new JevDecisionLogEntry(name, result.Model, result.RawAnswers, interpretation.Confidence,
             interpretation.Value, false, null));

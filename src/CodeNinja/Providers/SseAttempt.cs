@@ -26,13 +26,19 @@ internal sealed class SseAttempt(HttpResponseMessage response, string messageId,
     {
         try
         {
-            if (_events != null) await _events.DisposeAsync();
+            if (_events != null)
+            {
+                await _events.DisposeAsync();
+            }
         }
         finally
         {
             try
             {
-                if (_stream != null) await _stream.DisposeAsync();
+                if (_stream != null)
+                {
+                    await _stream.DisposeAsync();
+                }
             }
             finally
             {

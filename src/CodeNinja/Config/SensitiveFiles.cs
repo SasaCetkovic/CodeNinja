@@ -22,8 +22,7 @@ public sealed class SensitiveFiles
     private const string _EnvPattern = ".env*";
 
     /// <summary>The built-in patterns, always applied.</summary>
-    private static readonly IReadOnlyList<string> _defaultPatterns =
-        [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"];
+    private static readonly IReadOnlyList<string> _defaultPatterns = [".env*", "*.pem", "*.key", "*.pfx", "id_*", ".npmrc", "secrets.*", "auth.json"];
 
     /// <summary>Env templates exempt from the default <c>.env*</c> only; a pattern a user or project adds still applies.</summary>
     private static readonly IReadOnlyList<string> _templateExceptions = [".env.example", ".env.sample", ".env.template"];
@@ -42,8 +41,12 @@ public sealed class SensitiveFiles
         var extras = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var pattern in extraPatterns ?? [])
+        {
             if (!string.IsNullOrWhiteSpace(pattern) && seen.Add(pattern))
+            {
                 extras.Add(pattern);
+            }
+        }
 
         _extraNamePatterns = extras.Where(p => !p.Contains('/')).ToArray();
 
@@ -63,7 +66,11 @@ public sealed class SensitiveFiles
     /// </summary>
     public bool IsSensitive(string path)
     {
-        if (string.IsNullOrEmpty(path)) return false;
+        if (string.IsNullOrEmpty(path))
+        {
+            return false;
+        }
+
         string full;
         try
         {
@@ -77,21 +84,39 @@ public sealed class SensitiveFiles
 
         var name = Path.GetFileName(full);
 
-        if (name.Length == 0) return false;
+        if (name.Length == 0)
+        {
+            return false;
+        }
 
         foreach (var pattern in _defaultPatterns)
+        {
             if (Matches(pattern, name) && !(pattern == _EnvPattern && IsTemplate(name)))
+            {
                 return true;
+            }
+        }
 
         foreach (var pattern in _extraNamePatterns)
+        {
             if (Matches(pattern, name))
+            {
                 return true;
+            }
+        }
 
-        if (_extraPathPatterns.Length == 0 || RelativeToRoot(full) is not { } relative) return false;
+        if (_extraPathPatterns.Length == 0 || RelativeToRoot(full) is not { } relative)
+        {
+            return false;
+        }
 
         foreach (var pattern in _extraPathPatterns)
+        {
             if (Matches(pattern, relative))
+            {
                 return true;
+            }
+        }
 
         return false;
     }
@@ -119,11 +144,21 @@ public sealed class SensitiveFiles
     {
         var prefix = Path.EndsInDirectorySeparator(_root) ? _root : _root + Path.DirectorySeparatorChar;
 
-        if (full.Length <= prefix.Length || !full.StartsWith(prefix, ProjectPaths.Comparison)) return null;
+        if (full.Length <= prefix.Length || !full.StartsWith(prefix, ProjectPaths.Comparison))
+        {
+            return null;
+        }
+
         var relative = full[prefix.Length..];
-        if (Path.DirectorySeparatorChar != '/') relative = relative.Replace(Path.DirectorySeparatorChar, '/');
+        if (Path.DirectorySeparatorChar != '/')
+        {
+            relative = relative.Replace(Path.DirectorySeparatorChar, '/');
+        }
+
         if (Path.AltDirectorySeparatorChar != '/' && Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar)
+        {
             relative = relative.Replace(Path.AltDirectorySeparatorChar, '/');
+        }
 
         return relative;
     }

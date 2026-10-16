@@ -78,7 +78,10 @@ public partial class Repl
         error = null;
         var word = CommandWord(prompt);
 
-        if (!string.Equals(word, "/goal", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!string.Equals(word, "/goal", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
 
         var argument = prompt[word.Length..].Trim();
         error = argument.Length == 0 || GoalCheck.IsClearWord(argument) ? _OneShotGoalUsage : GoalTooLong(argument);
@@ -186,7 +189,10 @@ public partial class Repl
     /// <summary>A fresh session started by a handoff carries the goal: its set event follows the fresh file's handoff event.</summary>
     private void AppendCarriedGoal(SessionStore store)
     {
-        if (_goal is { } goal) store.AppendGoalEvent(goal.Condition, null);
+        if (_goal is { } goal)
+        {
+            store.AppendGoalEvent(goal.Condition, null);
+        }
     }
 
     /// <summary>
@@ -197,7 +203,10 @@ public partial class Repl
     /// </summary>
     private string? CarriedGoalBlock(string? extraBlock)
     {
-        if (_goal is not { } goal) return null;
+        if (_goal is not { } goal)
+        {
+            return null;
+        }
 
         var block = GoalCheck.ContextBlock(goal.Condition);
 
@@ -211,7 +220,10 @@ public partial class Repl
     /// </summary>
     private async Task<TurnResult> PursueGoalAsync(TurnResult result, CancellationToken cancellationToken)
     {
-        if (_goal is null) return result;
+        if (_goal is null)
+        {
+            return result;
+        }
 
         var planPath = result.PlanPath;
         while (true)
@@ -224,12 +236,18 @@ public partial class Repl
 
             var step = await CheckGoalAsync(result.ToolCalls, cancellationToken);
 
-            if (step.Kind != GoalStepKind.Continue) break;
+            if (step.Kind != GoalStepKind.Continue)
+            {
+                break;
+            }
 
             var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
             result = await turnLoop.RunTurnAsync(GoalCheck.ContinuationPrompt(step.Text), _currentPrefix, cancellationToken, GoalContinuationBlocks());
             result = await HandleStopHooksAsync(result, cancellationToken);
-            if (result.PlanPath != null) planPath = result.PlanPath;
+            if (result.PlanPath != null)
+            {
+                planPath = result.PlanPath;
+            }
         }
 
         return result with { PlanPath = planPath };
@@ -293,7 +311,10 @@ public partial class Repl
                 : PauseGoal($"the goal check failed: {ex.Message}");
         }
 
-        if (GoalCheck.ParseVerdict(response.Text) is not { } verdict) return PauseGoal("the goal check gave no verdict");
+        if (GoalCheck.ParseVerdict(response.Text) is not { } verdict)
+        {
+            return PauseGoal("the goal check gave no verdict");
+        }
 
         goal.Checks++;
         goal.LastReason = verdict.Reason;

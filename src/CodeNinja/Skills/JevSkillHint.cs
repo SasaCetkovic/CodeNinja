@@ -61,7 +61,10 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
         ArgumentNullException.ThrowIfNull(input);
         var candidates = Candidates(input.Skills);
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var skill in candidates) options[skill.Name] = "skill " + skill.Name;
+        foreach (var skill in candidates)
+        {
+            options[skill.Name] = "skill " + skill.Name;
+        }
 
         JevQuestion[] questions =
         [
@@ -77,7 +80,9 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
         for (var cap = _MaxDescriptionChars / 2;
              cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > JevLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
+        {
             state = BuildState(request, candidates, cap);
+        }
 
         // Still over at cap 0: cut the prompt further (same rule) so the state stays whole JSON, shrinking the prompt
         // budget by the overflow until it fits. JevLimits.Enforce remains the last resort.
@@ -109,14 +114,21 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
             || !result.Answers.TryGetValue(_FitsQuestionId, out var fits) || fits == null
             || skill.Confidence is not { } choiceConfidence || double.IsNaN(choiceConfidence)
             || fits.Noul is not { } p || double.IsNaN(p))
+        {
             return null;
+        }
 
         // Same scale combination as search.rerank: a confident "no" is 1 - p; a "yes" is only as sure as the pick.
-        if (p < 0.5) return new JevInterpretation<string?>(null, 1 - p);
+        if (p < 0.5)
+        {
+            return new JevInterpretation<string?>(null, 1 - p);
+        }
 
         if (skill.Choice is not { } choice
             || !Candidates(input.Skills).Any(s => string.Equals(s.Name, choice, StringComparison.Ordinal)))
+        {
             return null;
+        }
 
         return new JevInterpretation<string?>(choice, Math.Min(choiceConfidence, p));
     }
@@ -126,7 +138,10 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     {
         var collapsed = JevText.Collapse(prompt);
 
-        if (JevText.FitsUtf8(collapsed, maxBytes)) return collapsed;
+        if (JevText.FitsUtf8(collapsed, maxBytes))
+        {
+            return collapsed;
+        }
 
         var budget = Math.Max(0, maxBytes - Encoding.UTF8.GetByteCount(Ellipsis));
 
@@ -138,10 +153,16 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     {
         var collapsed = JevText.Collapse(text);
 
-        if (collapsed.Length <= cap) return collapsed;
+        if (collapsed.Length <= cap)
+        {
+            return collapsed;
+        }
 
         var length = cap;
-        if (length > 0 && char.IsHighSurrogate(collapsed[length - 1])) length--;
+        if (length > 0 && char.IsHighSurrogate(collapsed[length - 1]))
+        {
+            length--;
+        }
 
         return string.Concat(collapsed.AsSpan(0, length).TrimEnd(), Ellipsis);
     }

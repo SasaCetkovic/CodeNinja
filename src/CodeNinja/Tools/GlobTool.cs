@@ -87,7 +87,10 @@ public sealed class GlobTool
     {
         var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
 
-        if ((!respectIgnore && string.IsNullOrEmpty(type)) || result.StandardOutput.Length == 0) return result;
+        if ((!respectIgnore && string.IsNullOrEmpty(type)) || result.StandardOutput.Length == 0)
+        {
+            return result;
+        }
 
         var listArgv = RipgrepRunner.BuildBaseArguments(true);
         listArgv.Add("--files");

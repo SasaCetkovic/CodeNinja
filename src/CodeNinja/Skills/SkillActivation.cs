@@ -59,11 +59,17 @@ public sealed class SkillActivation
             }
 
             if (identityState?.Loaded == true || LoadedIdentities(history).Contains(name))
+            {
                 return $"Skill already loaded: {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
+            }
 
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
 
-            if (skill is null) return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
+            if (skill is null)
+            {
+                return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
+            }
+
             var text = await File.ReadAllTextAsync(skill.FilePath, _utf8, cancellationToken);
             var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
@@ -71,6 +77,7 @@ public sealed class SkillActivation
             if (max > 0 && body.Length > max)
 
                 // Diagnostic failures cannot turn a completed read into a failed activation.
+            {
                 try
                 {
                     _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body");
@@ -78,6 +85,7 @@ public sealed class SkillActivation
                 catch
                 {
                 }
+            }
 
             return _SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
                    JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), JsonText.Relaxed) + "\n\n" + body;
@@ -95,15 +103,31 @@ public sealed class SkillActivation
     /// <summary>Release same-batch waiters only after validation, hooks and cancellation have finished.</summary>
     public void Complete(FunctionInvocationContext context, object? result)
     {
-        if (context.CallContent is not { } call) return;
+        if (context.CallContent is not { } call)
+        {
+            return;
+        }
+
         var pending = _pending.GetValue(call, _ => new PendingCall());
         lock (pending)
         {
-            if (pending.Completed) return;
+            if (pending.Completed)
+            {
+                return;
+            }
+
             pending.Completed = true;
 
-            if (pending.State is not { } state) return;
-            if (SuccessfulIdentity(ResultText(result)) == pending.Identity) state.Loaded = true;
+            if (pending.State is not { } state)
+            {
+                return;
+            }
+
+            if (SuccessfulIdentity(ResultText(result)) == pending.Identity)
+            {
+                state.Loaded = true;
+            }
+
             state.Gate.Release();
         }
     }
@@ -113,15 +137,21 @@ public sealed class SkillActivation
         var loaded = new HashSet<string>(StringComparer.Ordinal);
         var calls = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in messages)
-        foreach (var content in message.Contents)
         {
-            if (message.Role == ChatRole.Assistant && content is FunctionCallContent { Name: Name } call)
-                calls.Add(call.CallId);
+            foreach (var content in message.Contents)
+            {
+                if (message.Role == ChatRole.Assistant && content is FunctionCallContent { Name: Name } call)
+                {
+                    calls.Add(call.CallId);
+                }
 
-            if (message.Role == ChatRole.Tool && content is FunctionResultContent result &&
-                result.Exception is null && calls.Contains(result.CallId) &&
-                SuccessfulIdentity(ResultText(result.Result)) is { } identity)
-                loaded.Add(identity);
+                if (message.Role == ChatRole.Tool && content is FunctionResultContent result &&
+                    result.Exception is null && calls.Contains(result.CallId) &&
+                    SuccessfulIdentity(ResultText(result.Result)) is { } identity)
+                {
+                    loaded.Add(identity);
+                }
+            }
         }
 
         return loaded;
@@ -139,10 +169,17 @@ public sealed class SkillActivation
 
     private static string? SuccessfulIdentity(string? text)
     {
-        if (text is null || !text.StartsWith(_SuccessPrefix, StringComparison.Ordinal)) return null;
+        if (text is null || !text.StartsWith(_SuccessPrefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         var end = text.IndexOf('\n');
 
-        if (end < 0 || !text.AsSpan(end + 1).StartsWith("Base directory: ")) return null;
+        if (end < 0 || !text.AsSpan(end + 1).StartsWith("Base directory: "))
+        {
+            return null;
+        }
 
         // Decoding accepts both relaxed markers and legacy default-escaped markers from resumed transcripts.
         try
@@ -165,7 +202,11 @@ public sealed class SkillActivation
 
     private static FunctionCallContent? BatchKey(FunctionInvocationContext? context)
     {
-        if (context?.Messages is not { } messages || context.CallContent is null) return null;
+        if (context?.Messages is not { } messages || context.CallContent is null)
+        {
+            return null;
+        }
+
         var start = messages.Count;
         while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
         var calls = messages.Skip(start).SelectMany(message => message.Contents.OfType<FunctionCallContent>()).ToArray();

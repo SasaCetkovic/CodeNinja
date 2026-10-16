@@ -24,7 +24,10 @@ public abstract record JevQuestion(string Id, string Instructions)
         };
 
         var criteria = CriteriaNode();
-        if (criteria != null) node["criteria"] = criteria;
+        if (criteria != null)
+        {
+            node["criteria"] = criteria;
+        }
 
         return node;
     }
@@ -40,11 +43,21 @@ public sealed record NoulQuestion(string Id, string Instructions, string? TrueCr
 
     internal override JsonNode? CriteriaNode()
     {
-        if (TrueCriteria == null && FalseCriteria == null) return null;
+        if (TrueCriteria == null && FalseCriteria == null)
+        {
+            return null;
+        }
 
         var criteria = new JsonObject();
-        if (TrueCriteria != null) criteria["true"] = TrueCriteria;
-        if (FalseCriteria != null) criteria["false"] = FalseCriteria;
+        if (TrueCriteria != null)
+        {
+            criteria["true"] = TrueCriteria;
+        }
+
+        if (FalseCriteria != null)
+        {
+            criteria["false"] = FalseCriteria;
+        }
 
         return criteria;
     }
@@ -61,7 +74,10 @@ public sealed record ChoiceQuestion(string Id, string Instructions, IReadOnlyDic
     internal override JsonNode? CriteriaNode()
     {
         var criteria = new JsonObject();
-        foreach (var (option, description) in Options) criteria[option] = description;
+        foreach (var (option, description) in Options)
+        {
+            criteria[option] = description;
+        }
 
         return criteria;
     }
@@ -78,7 +94,10 @@ public sealed record ScoreQuestion(string Id, string Instructions, IReadOnlyList
     internal override JsonNode? CriteriaNode()
     {
         var criteria = new JsonArray();
-        foreach (var level in Levels) criteria.Add(level);
+        foreach (var level in Levels)
+        {
+            criteria.Add(level);
+        }
 
         return criteria;
     }
@@ -109,7 +128,10 @@ internal static class JevWire
         var questionsNode = new JsonObject();
         foreach (var question in questions)
         {
-            if (questionsNode.ContainsKey(question.Id)) throw new ArgumentException($"Duplicate Jev question id '{question.Id}'.", nameof(questions));
+            if (questionsNode.ContainsKey(question.Id))
+            {
+                throw new ArgumentException($"Duplicate Jev question id '{question.Id}'.", nameof(questions));
+            }
 
             questionsNode[question.Id] = question.ToWire();
         }

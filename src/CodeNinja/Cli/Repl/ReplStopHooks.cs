@@ -41,7 +41,10 @@ public partial class Repl
         {
             var stopResult = await hooks.RunHooksAsync(hookEvent, context(continuations > 0), cancellationToken);
 
-            if (!stopResult.IsBlocked) break;
+            if (!stopResult.IsBlocked)
+            {
+                break;
+            }
 
             var refusal = refused?.Invoke(result)
                           ?? (continuations >= maxStopContinuations ? ("cap_reached", "Max stop continuations reached") : null);

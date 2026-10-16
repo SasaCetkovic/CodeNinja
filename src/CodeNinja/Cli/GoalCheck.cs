@@ -108,19 +108,28 @@ internal static class GoalCheck
     /// </summary>
     public static GoalVerdict? ParseVerdict(string? text)
     {
-        if (string.IsNullOrEmpty(text)) return null;
+        if (string.IsNullOrEmpty(text))
+        {
+            return null;
+        }
 
         var start = text.IndexOf('{');
         var end = text.LastIndexOf('}');
 
-        if (start < 0 || end < start) return null;
+        if (start < 0 || end < start)
+        {
+            return null;
+        }
 
         try
         {
             using var document = JsonDocument.Parse(text.AsMemory(start, end - start + 1), _verdictOptions);
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var verdict) || verdict.ValueKind != JsonValueKind.String) return null;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var verdict) || verdict.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
 
             GoalVerdictKind? kind = verdict.GetString()!.Trim().ToLowerInvariant() switch
             {
@@ -130,7 +139,10 @@ internal static class GoalCheck
                 _ => null
             };
 
-            if (kind is not { } known) return null;
+            if (kind is not { } known)
+            {
+                return null;
+            }
 
             var reason = root.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString()!.Trim()

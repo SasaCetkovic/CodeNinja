@@ -14,8 +14,12 @@ public sealed class LanguageRegistry
             ArgumentNullException.ThrowIfNull(definition);
 
             foreach (var extension in definition.Extensions)
+            {
                 if (!_extensions.TryAdd(extension, definition))
+                {
                     throw new ArgumentException($"Extension '{extension}' has more than one language registration.", nameof(definitions));
+                }
+            }
         }
     }
 

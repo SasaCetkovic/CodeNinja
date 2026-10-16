@@ -75,19 +75,30 @@ public sealed class ModeGate
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        if (function.Name == "Agent" && DelegationDepth >= 1) return "tool call blocked: sub-agents cannot delegate below depth one";
+        if (function.Name == "Agent" && DelegationDepth >= 1)
+        {
+            return "tool call blocked: sub-agents cannot delegate below depth one";
+        }
 
         if (_allowedTools is not null && !_allowedTools.Contains(function.Name))
+        {
             return $"tool call blocked: tool '{function.Name}' is not allowed by the agent type";
+        }
 
         var mode = _mode;
         var access = ToolFunction.ToolAccess(function);
 
-        if (access == "read") return null;
+        if (access == "read")
+        {
+            return null;
+        }
 
         var pathArgs = PathArgs(function);
 
-        if (access == "write" && pathArgs.Count > 0) return CheckWrite(mode, pathArgs, arguments);
+        if (access == "write" && pathArgs.Count > 0)
+        {
+            return CheckWrite(mode, pathArgs, arguments);
+        }
 
         return CheckExec(mode, function, arguments);
     }
@@ -102,7 +113,10 @@ public sealed class ModeGate
         ArgumentNullException.ThrowIfNull(function);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write" || function.Name == DeleteTool.Name) return null;
+        if (_mode != AgentMode.Plan || ToolFunction.ToolAccess(function) != "write" || function.Name == DeleteTool.Name)
+        {
+            return null;
+        }
 
         var pathArgs = PathArgs(function);
         string? last = null;
@@ -112,7 +126,9 @@ public sealed class ModeGate
 
             if (relative == null || !_planScope.Any(glob => glob.IsMatch(relative)) ||
                 !_inheritedScopes.All(scope => scope.Any(glob => glob.IsMatch(relative))))
+            {
                 return null;
+            }
 
             last = relative;
         }
@@ -122,27 +138,37 @@ public sealed class ModeGate
 
     private string? CheckExec(AgentMode mode, AIFunction function, AIFunctionArguments arguments)
     {
-        if (mode == AgentMode.Edit) return null;
+        if (mode == AgentMode.Edit)
+        {
+            return null;
+        }
 
         if (string.Equals(function.Name, BashTool.Name, StringComparison.Ordinal))
+        {
             return BashReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), ReadOnlyPrefixes)
                 ? null
                 : $"tool call blocked: not available in {mode.ToWire()} mode: Bash runs only read-only commands starting with one of: " +
                   $"{string.Join(", ", ReadOnlyPrefixes)} (without $(, backticks, or unquoted ; | & > < or newlines)";
+        }
 
         if (string.Equals(function.Name, PowerShellTool.Name, StringComparison.Ordinal))
+        {
             return PowerShellReadOnlyCheck.IsReadOnly(ToolArgs.GetString(arguments, "command"), PowerShellReadOnlyPrefixes)
                 ? null
                 : $"tool call blocked: not available in {mode.ToWire()} mode: PowerShell runs only read-only commands starting with one of: " +
                   $"{string.Join(", ", PowerShellReadOnlyPrefixes)} (without $ outside single quotes, backticks, curly quotes, " +
                   "or unquoted ; | & > < ( ) { } or newlines)";
+        }
 
         return $"tool call blocked: not available in {mode.ToWire()} mode";
     }
 
     private string? CheckWrite(AgentMode mode, IReadOnlyList<string> pathArgs, AIFunctionArguments arguments)
     {
-        if (mode == AgentMode.Ask) return "tool call blocked: not available in ask mode";
+        if (mode == AgentMode.Ask)
+        {
+            return "tool call blocked: not available in ask mode";
+        }
 
         var scope = mode == AgentMode.Plan ? _planScope : _editScope;
         foreach (var argName in pathArgs)
@@ -150,9 +176,11 @@ public sealed class ModeGate
             var value = ToolArgs.GetString(arguments, argName);
 
             if (!InScope(value, scope) || !_inheritedScopes.All(inherited => InScope(value, inherited)))
+            {
                 return mode == AgentMode.Plan
                     ? "tool call blocked: not available in plan mode"
                     : $"error: {Describe(value, argName)} is outside the write scope";
+            }
         }
 
         return null;
@@ -175,7 +203,10 @@ public sealed class ModeGate
     /// </summary>
     private string? RelativeToRoot(string? value)
     {
-        if (string.IsNullOrEmpty(value)) return null;
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
 
         string full;
         try
@@ -192,7 +223,10 @@ public sealed class ModeGate
 
     private static IReadOnlyList<string> PathArgs(AIFunction function)
     {
-        if (!function.AdditionalProperties.TryGetValue(ToolFunction.PathArgsKey, out var value) || value is null) return [];
+        if (!function.AdditionalProperties.TryGetValue(ToolFunction.PathArgsKey, out var value) || value is null)
+        {
+            return [];
+        }
 
         return value switch
         {

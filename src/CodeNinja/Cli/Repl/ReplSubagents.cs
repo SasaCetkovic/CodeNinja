@@ -77,19 +77,25 @@ public partial class Repl
         var type = string.IsNullOrEmpty(typeName) ? null : _agentCatalog.Find(typeName);
 
         if (!string.IsNullOrEmpty(typeName) && type is null)
+        {
             return $"error: unknown Agent subagent_type '{typeName}'; available types: {string.Join(", ", _agentCatalog.Entries.Select(e => e.Name))}";
+        }
 
         var context = ToolArgs.GetString(arguments, "context") ?? type?.Context;
 
         if (context is not null && context is not ("fresh" or "fork"))
+        {
             return $"error: Agent context '{context}' is unsupported; supported contexts are fresh and fork";
+        }
 
         var fork = context == "fork";
         var description = ToolArgs.GetString(arguments, "description")!;
         var prompt = ToolArgs.GetString(arguments, "prompt")!;
 
         if (string.IsNullOrWhiteSpace(description) || string.IsNullOrWhiteSpace(prompt))
+        {
             return "error: Agent description and prompt must be nonempty";
+        }
 
         string? callEffort = null;
         if (arguments.TryGetValue("effort", out var effortValue))
@@ -97,7 +103,9 @@ public partial class Repl
             var effortElement = JsonSerializer.SerializeToElement(effortValue);
 
             if (effortElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effortElement.GetString()))
+            {
                 return "error: Agent effort must be a nonempty string";
+            }
 
             callEffort = effortElement.GetString();
         }
@@ -108,8 +116,10 @@ public partial class Repl
             : null);
 
         if (runnerType?.Runner is not null)
+        {
             return await RunExternalChildAsync(runnerType, arguments, description, prompt, context, callEffort, cancellationToken)
                 ;
+        }
 
         var parent = Session;
         var parentStore = _store;
@@ -145,14 +155,20 @@ public partial class Repl
         var profile = resolution.Profile;
 
         // A profile without its ChatGPT sign-in is refused like one whose ${VAR} is unset: no child starts.
-        if (SignInProblem(profile) is { } signInProblem) return "error: " + signInProblem.Message;
+        if (SignInProblem(profile) is { } signInProblem)
+        {
+            return "error: " + signInProblem.Message;
+        }
 
         var scope = type?.WriteScope?.ToArray();
         if (arguments.TryGetValue("writeScope", out var value))
         {
             scope = JsonSerializer.SerializeToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
 
-            if (scope.Any(string.IsNullOrWhiteSpace)) return "error: Agent writeScope globs must be nonempty";
+            if (scope.Any(string.IsNullOrWhiteSpace))
+            {
+                return "error: Agent writeScope globs must be nonempty";
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -239,7 +255,9 @@ public partial class Repl
             {
                 blocks.Add(await GitContextAsync(cancellationToken));
                 if (scope is not null)
+                {
                     blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(scope) + "</cn-context>");
+                }
             }
 
             // In a jsonl run the child's calls that never ran are events too, tagged like its other calls.
@@ -268,7 +286,9 @@ public partial class Repl
                     // Rebuild effective mode and intersected scopes on every continuation; the prefix stays frozen.
                     var continuationBlocks = new List<string> { ForkModeContext(childGate) };
                     if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                    {
                         continuationBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                    }
 
                     // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
                     var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
@@ -286,10 +306,17 @@ public partial class Repl
                 return "error: canceled";
             }
 
-            if (!result.IsSuccess) return "error: child failed: " + DisplayText.OneLine(result.Error?.Message ?? "unknown failure");
+            if (!result.IsSuccess)
+            {
+                return "error: child failed: " + DisplayText.OneLine(result.Error?.Message ?? "unknown failure");
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (ReachedIterationLimit(result)) return "error: child reached the tool iteration limit without a final answer";
+            if (ReachedIterationLimit(result))
+            {
+                return "error: child reached the tool iteration limit without a final answer";
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             childScope.Outcome = "completed";
@@ -331,8 +358,14 @@ public partial class Repl
     private string ForkModeContext(ModeGate gate)
     {
         var scopes = gate.WriteScopes.ToList();
-        if (gate.Mode == AgentMode.Ask) scopes.Add(Array.Empty<string>());
-        else if (gate.Mode == AgentMode.Plan) scopes.Add(ModeGate.PlanScope);
+        if (gate.Mode == AgentMode.Ask)
+        {
+            scopes.Add(Array.Empty<string>());
+        }
+        else if (gate.Mode == AgentMode.Plan)
+        {
+            scopes.Add(ModeGate.PlanScope);
+        }
 
         const string closingTag = "</cn-context>";
 

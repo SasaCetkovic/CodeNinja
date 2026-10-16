@@ -16,22 +16,37 @@ public static class PowerShellReadOnlyCheck
     {
         ArgumentNullException.ThrowIfNull(prefixes);
 
-        if (string.IsNullOrWhiteSpace(command)) return false;
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return false;
+        }
 
         var tokens = Tokenize(command);
 
-        if (tokens == null || tokens.Count == 0) return false;
+        if (tokens == null || tokens.Count == 0)
+        {
+            return false;
+        }
 
         foreach (var prefix in prefixes)
         {
             var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
 
-            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count) continue;
+            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
+            {
+                continue;
+            }
 
             var match = true;
-            for (var i = 0; i < prefixTokens.Length && match; i++) match = string.Equals(prefixTokens[i], tokens[i], StringComparison.OrdinalIgnoreCase);
+            for (var i = 0; i < prefixTokens.Length && match; i++)
+            {
+                match = string.Equals(prefixTokens[i], tokens[i], StringComparison.OrdinalIgnoreCase);
+            }
 
-            if (match) return true;
+            if (match)
+            {
+                return true;
+            }
         }
 
         return false;
@@ -47,7 +62,10 @@ public static class PowerShellReadOnlyCheck
     {
         ArgumentNullException.ThrowIfNull(command);
 
-        if (command.AsSpan().ContainsAny(_rejectedAnywhere) || HasStopParsing(command)) return null;
+        if (command.AsSpan().ContainsAny(_rejectedAnywhere) || HasStopParsing(command))
+        {
+            return null;
+        }
 
         var tokens = new List<string>();
         var current = new StringBuilder();
@@ -110,12 +128,19 @@ public static class PowerShellReadOnlyCheck
                             break;
                         }
 
-                        if (d == '$' && c == '"') return null;
+                        if (d == '$' && c == '"')
+                        {
+                            return null;
+                        }
+
                         current.Append(d);
                         i++;
                     }
 
-                    if (!closed) return null;
+                    if (!closed)
+                    {
+                        return null;
+                    }
 
                     break;
                 }
@@ -129,7 +154,10 @@ public static class PowerShellReadOnlyCheck
             }
         }
 
-        if (inToken) tokens.Add(current.ToString());
+        if (inToken)
+        {
+            tokens.Add(current.ToString());
+        }
 
         return tokens;
     }
@@ -148,8 +176,12 @@ public static class PowerShellReadOnlyCheck
     private static bool HasStopParsing(string command)
     {
         for (var i = 2; i < command.Length; i++)
+        {
             if (command[i] == '%' && IsDash(command[i - 1]) && IsDash(command[i - 2]))
+            {
                 return true;
+            }
+        }
 
         return false;
     }

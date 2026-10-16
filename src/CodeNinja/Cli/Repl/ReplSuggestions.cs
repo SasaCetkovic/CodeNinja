@@ -140,7 +140,10 @@ public sealed class ReplSuggestions : ISuggestionSource
     {
         ArgumentNullException.ThrowIfNull(line);
 
-        if (cursor < 0 || cursor > line.Length) return null;
+        if (cursor < 0 || cursor > line.Length)
+        {
+            return null;
+        }
 
         var firstStart = 0;
         while (firstStart < line.Length && char.IsWhiteSpace(line[firstStart])) firstStart++;
@@ -148,14 +151,20 @@ public sealed class ReplSuggestions : ISuggestionSource
         while (firstEnd < line.Length && !char.IsWhiteSpace(line[firstEnd])) firstEnd++;
         var first = line[firstStart..firstEnd];
 
-        if (cursor >= firstStart && cursor <= firstEnd && first.StartsWith('/')) return List(firstStart, firstEnd, Filter(CommandItems(), first), true);
+        if (cursor >= firstStart && cursor <= firstEnd && first.StartsWith('/'))
+        {
+            return List(firstStart, firstEnd, Filter(CommandItems(), first), true);
+        }
 
         var start = cursor;
         while (start > 0 && line[start - 1] != ' ') start--;
         var end = cursor;
         while (end < line.Length && line[end] != ' ') end++;
 
-        if (line[start..end].StartsWith('@')) return List(start, end, MatchFiles(line[(start + 1)..end]), false);
+        if (line[start..end].StartsWith('@'))
+        {
+            return List(start, end, MatchFiles(line[(start + 1)..end]), false);
+        }
 
         if (cursor > firstEnd && ArgumentItems(first.ToLowerInvariant()) is { } arguments)
         {
@@ -277,8 +286,16 @@ public sealed class ReplSuggestions : ISuggestionSource
     private IReadOnlyList<Suggestion> MatchFiles(string query)
     {
         // Never waits: a listing still running, failed, canceled or timed out offers no files.
-        if (_listing is not { IsCompletedSuccessfully: true, Result: { } files }) return [];
-        if (query.StartsWith("./", StringComparison.Ordinal)) query = query[2..];
+        if (_listing is not { IsCompletedSuccessfully: true, Result: { } files })
+        {
+            return [];
+        }
+
+        if (query.StartsWith("./", StringComparison.Ordinal))
+        {
+            query = query[2..];
+        }
+
         var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         // The best MaxFileSuggestions matches, kept in a heap whose root is the worst kept one, so a keystroke over a
@@ -286,16 +303,27 @@ public sealed class ReplSuggestions : ISuggestionSource
         var best = new PriorityQueue<FileMatch, FileMatch>(_MaxFileSuggestions + 1, FileMatchWorstFirst.Instance);
         foreach (var path in files)
         {
-            if (Match(path, query, pieces) is not { } segmentStart) continue;
+            if (Match(path, query, pieces) is not { } segmentStart)
+            {
+                continue;
+            }
+
             var match = new FileMatch(path, segmentStart);
             if (best.Count < _MaxFileSuggestions)
+            {
                 best.Enqueue(match, match);
+            }
             else if (FileMatchWorstFirst.Instance.Compare(match, best.Peek()) > 0)
+            {
                 best.DequeueEnqueue(match, match);
+            }
         }
 
         var kept = new FileMatch[best.Count];
-        for (var i = kept.Length - 1; i >= 0; i--) kept[i] = best.Dequeue();
+        for (var i = kept.Length - 1; i >= 0; i--)
+        {
+            kept[i] = best.Dequeue();
+        }
 
         return kept.Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)).ToArray();
     }
@@ -312,8 +340,15 @@ public sealed class ReplSuggestions : ISuggestionSource
 
         public int Compare(FileMatch x, FileMatch y)
         {
-            if (x.SegmentStart != y.SegmentStart) return x.SegmentStart ? 1 : -1;
-            if (x.Path.Length != y.Path.Length) return y.Path.Length.CompareTo(x.Path.Length);
+            if (x.SegmentStart != y.SegmentStart)
+            {
+                return x.SegmentStart ? 1 : -1;
+            }
+
+            if (x.Path.Length != y.Path.Length)
+            {
+                return y.Path.Length.CompareTo(x.Path.Length);
+            }
 
             return string.CompareOrdinal(y.Path, x.Path);
         }
@@ -327,14 +362,28 @@ public sealed class ReplSuggestions : ISuggestionSource
              at >= 0;
              at = at + 1 <= path.Length ? path.IndexOf(query, at + 1, StringComparison.OrdinalIgnoreCase) : -1)
         {
-            if (IsSegmentStart(path, at)) return true;
+            if (IsSegmentStart(path, at))
+            {
+                return true;
+            }
+
             found = true;
 
-            if (query.Length == 0) break;
+            if (query.Length == 0)
+            {
+                break;
+            }
         }
 
-        if (found) return false;
-        if (pieces.Length < 2 || !query.Contains('/')) return null;
+        if (found)
+        {
+            return false;
+        }
+
+        if (pieces.Length < 2 || !query.Contains('/'))
+        {
+            return null;
+        }
 
         var from = 0;
         foreach (var piece in pieces)
@@ -342,7 +391,11 @@ public sealed class ReplSuggestions : ISuggestionSource
             var at = path.IndexOf(piece, from, StringComparison.OrdinalIgnoreCase);
             while (at >= 0 && !IsSegmentStart(path, at)) at = path.IndexOf(piece, at + 1, StringComparison.OrdinalIgnoreCase);
 
-            if (at < 0) return null;
+            if (at < 0)
+            {
+                return null;
+            }
+
             from = at + piece.Length;
         }
 

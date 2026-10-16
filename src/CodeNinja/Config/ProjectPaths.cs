@@ -20,11 +20,17 @@ public static class ProjectPaths
     {
         var relative = Path.GetRelativePath(root, path);
 
-        if (relative == ".") return string.Empty;
+        if (relative == ".")
+        {
+            return string.Empty;
+        }
+
         if (Path.IsPathRooted(relative) || relative == ".." ||
             relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
             relative.StartsWith("../", StringComparison.Ordinal))
+        {
             return null;
+        }
 
         return Path.DirectorySeparatorChar == '/' ? relative : relative.Replace(Path.DirectorySeparatorChar, '/');
     }

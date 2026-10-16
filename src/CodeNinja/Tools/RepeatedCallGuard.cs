@@ -77,14 +77,20 @@ internal sealed class RepeatedCallGuard
         var call = context.CallContent;
         lock (_lock)
         {
-            if (call != null && _decisions.TryGetValue(call, out var known)) return known;
+            if (call != null && _decisions.TryGetValue(call, out var known))
+            {
+                return known;
+            }
 
             var batch = WriteSequencer.CurrentBatch(context.Messages);
             var index = WriteSequencer.IndexOf(batch, call, context.FunctionCallIndex);
             if (index < 0)
             {
                 var alone = Count(call?.Name ?? context.Function.Name, call?.Arguments ?? context.Arguments);
-                if (call != null) _decisions.AddOrUpdate(call, alone);
+                if (call != null)
+                {
+                    _decisions.AddOrUpdate(call, alone);
+                }
 
                 return alone;
             }
@@ -98,7 +104,10 @@ internal sealed class RepeatedCallGuard
                     _decisions.AddOrUpdate(batch[i], decision);
                 }
 
-                if (i == index) mine = decision;
+                if (i == index)
+                {
+                    mine = decision;
+                }
             }
 
             return mine!;

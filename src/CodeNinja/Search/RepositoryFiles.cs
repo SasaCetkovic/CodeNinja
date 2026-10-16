@@ -16,7 +16,11 @@ public static class RepositoryFiles
         ArgumentException.ThrowIfNullOrWhiteSpace(discoveryRoot);
         var argv = RipgrepRunner.BuildBaseArguments(true);
         argv.AddRange(["--files", "--null"]);
-        if (follow) argv.Add("--follow");
+        if (follow)
+        {
+            argv.Add("--follow");
+        }
+
         argv.AddRange(["--", discoveryRoot]);
 
         return argv;
@@ -55,7 +59,9 @@ public static class RepositoryFiles
                                              error.StartsWith(current + ": ", StringComparison.Ordinal));
 
                 if (scopeError is not null)
+                {
                     throw new SearchException(new RipgrepResult(2, string.Empty, scopeError).FirstErrorLine);
+                }
             }
 
             // Only recoverable traversal errors may yield an empty listing; anything else (bad flag, crash) is a failure.
@@ -63,7 +69,9 @@ public static class RepositoryFiles
 
             if (listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).Length == 0 &&
                 !errors.All(error => error.Contains("(os error ", StringComparison.Ordinal)))
+            {
                 throw new SearchException(listing.FirstErrorLine);
+            }
         }
 
         // Traversal may fail in an unrelated directory after producing useful records. Keep those records;
@@ -75,7 +83,10 @@ public static class RepositoryFiles
             cancellationToken.ThrowIfCancellationRequested();
             var absolute = Path.GetFullPath(file, root);
             if ((fileScope ? ProjectPaths.Comparer.Equals(absolute, target) : IsWithin(absolute, target)) &&
-                !links.Has(absolute)) files.Add(absolute);
+                !links.Has(absolute))
+            {
+                files.Add(absolute);
+            }
         }
 
         return files.Order(StringComparer.Ordinal).ToList();
@@ -84,7 +95,11 @@ public static class RepositoryFiles
     /// <summary>The backend runs in the project root, so a missing or unenterable root is a clean scope error.</summary>
     private static void EnsureWorkingDirectory(string root)
     {
-        if (!Directory.Exists(root)) throw new SearchException($"path does not exist: {root}");
+        if (!Directory.Exists(root))
+        {
+            throw new SearchException($"path does not exist: {root}");
+        }
+
         try
         {
             using var entries = Directory.EnumerateFileSystemEntries(root).GetEnumerator();
@@ -104,11 +119,15 @@ public static class RepositoryFiles
         // An explicit ignored directory overrides walker filtering at the starting point. Start outside
         // every enclosing ignore/repository context so exclusions of ancestor directories still apply.
         for (var ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+        {
             if (IsWithin(root, ancestor) &&
                 (Directory.Exists(Path.Combine(ancestor, ".git")) || File.Exists(Path.Combine(ancestor, ".git")) ||
                  File.Exists(Path.Combine(ancestor, ".gitignore")) || File.Exists(Path.Combine(ancestor, ".ignore")) ||
                  File.Exists(Path.Combine(ancestor, ".rgignore"))))
+            {
                 root = ancestor;
+            }
+        }
 
         return root;
     }
@@ -124,8 +143,15 @@ public static class RepositoryFiles
              current is not null && IsWithin(current, root);
              current = Path.GetDirectoryName(current))
         {
-            if (!includeRoot && ProjectPaths.Comparer.Equals(current, root)) break;
-            if (IsLink(current)) return true;
+            if (!includeRoot && ProjectPaths.Comparer.Equals(current, root))
+            {
+                break;
+            }
+
+            if (IsLink(current))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -169,16 +195,31 @@ public static class RepositoryFiles
                     break;
                 }
 
-                if (ProjectPaths.Comparer.Equals(current, root)) break;
-                if (!ReferenceEquals(current, file)) _visited.Add(current);
-                if (!IsLink(current)) continue;
+                if (ProjectPaths.Comparer.Equals(current, root))
+                {
+                    break;
+                }
+
+                if (!ReferenceEquals(current, file))
+                {
+                    _visited.Add(current);
+                }
+
+                if (!IsLink(current))
+                {
+                    continue;
+                }
+
                 found = true;
 
                 break;
             }
 
             // Every directory walked through leads to the same answer from there on up.
-            foreach (var directory in _visited) _directories[directory] = found;
+            foreach (var directory in _visited)
+            {
+                _directories[directory] = found;
+            }
 
             return found;
         }

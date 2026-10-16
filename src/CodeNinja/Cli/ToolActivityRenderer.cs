@@ -80,10 +80,20 @@ public sealed class ToolActivityRenderer
         ArgumentNullException.ThrowIfNull(call);
         var width = _terminal.Width;
         var body = new StringBuilder();
-        if (OutcomeText(call) is { } outcome) body.Append(Fit(_Indent + outcome, width)).Append('\n');
-        if (call.Change is { } change) AppendDiff(body, UnifiedDiff.Lines(change.Before, change.After));
+        if (OutcomeText(call) is { } outcome)
+        {
+            body.Append(Fit(_Indent + outcome, width)).Append('\n');
+        }
 
-        if (call.Started && body.Length == 0) return;
+        if (call.Change is { } change)
+        {
+            AppendDiff(body, UnifiedDiff.Lines(change.Before, change.After));
+        }
+
+        if (call.Started && body.Length == 0)
+        {
+            return;
+        }
 
         var line = Fit(CallLine(call.Function.Name, call.Arguments), width);
         lock (_lock)
@@ -110,16 +120,24 @@ public sealed class ToolActivityRenderer
     /// </param>
     public void WriteStatus(string line, object? progressKey = null)
     {
-        if (progressKey != null && _terminal.CanReplaceErrorLine) line = Fit(line, _terminal.Width);
+        if (progressKey != null && _terminal.CanReplaceErrorLine)
+        {
+            line = Fit(line, _terminal.Width);
+        }
+
         lock (_lock)
         {
             var replace = progressKey != null && ReferenceEquals(_lastProgress, progressKey) && _terminal.CanReplaceErrorLine;
             _lastCall = null;
             _lastProgress = null;
             if (replace)
+            {
                 _terminal.ReplaceErrorLine(line);
+            }
             else
+            {
                 _terminal.WriteError(line);
+            }
         }
     }
 
@@ -134,7 +152,10 @@ public sealed class ToolActivityRenderer
     {
         ArgumentNullException.ThrowIfNull(key);
 
-        if (!_terminal.CanReplaceErrorLine) return;
+        if (!_terminal.CanReplaceErrorLine)
+        {
+            return;
+        }
 
         line = Fit(line, _terminal.Width);
         lock (_lock)
@@ -143,9 +164,13 @@ public sealed class ToolActivityRenderer
             _lastCall = null;
             _lastProgress = null;
             if (replace)
+            {
                 _terminal.ReplaceErrorLine(line);
+            }
             else
+            {
                 _terminal.WriteError(line);
+            }
 
             _lastProgress = key;
         }
@@ -197,18 +222,27 @@ public sealed class ToolActivityRenderer
     /// </summary>
     private string? RelativePath(string? path)
     {
-        if (string.IsNullOrEmpty(path)) return path;
+        if (string.IsNullOrEmpty(path))
+        {
+            return path;
+        }
 
         try
         {
-            if (!Path.IsPathFullyQualified(path)) return path;
+            if (!Path.IsPathFullyQualified(path))
+            {
+                return path;
+            }
 
             var relative = Path.GetRelativePath(_projectRoot, Path.GetFullPath(path));
             var outside = Path.IsPathRooted(relative) ||
                           (relative.StartsWith("..", StringComparison.Ordinal) &&
                            (relative.Length == 2 || relative[2] == Path.DirectorySeparatorChar || relative[2] == Path.AltDirectorySeparatorChar));
 
-            if (outside) return path;
+            if (outside)
+            {
+                return path;
+            }
 
             return Path.DirectorySeparatorChar == '/' ? relative : relative.Replace(Path.DirectorySeparatorChar, '/');
         }
@@ -224,6 +258,7 @@ public sealed class ToolActivityRenderer
     private static string? FirstArgument(AIFunctionArguments arguments)
     {
         foreach (var (_, value) in arguments)
+        {
             switch (value)
             {
                 case string text:
@@ -242,6 +277,7 @@ public sealed class ToolActivityRenderer
                         return Convert.ToString(value, CultureInfo.InvariantCulture);
                     }
             }
+        }
 
         return null;
     }
@@ -261,17 +297,25 @@ public sealed class ToolActivityRenderer
     private static void AppendDiff(StringBuilder body, IReadOnlyList<string> lines)
     {
         var shown = Math.Min(lines.Count, _MaxDiffLines);
-        for (var i = 0; i < shown; i++) body.Append(_Indent).Append(lines[i]).Append('\n');
+        for (var i = 0; i < shown; i++)
+        {
+            body.Append(_Indent).Append(lines[i]).Append('\n');
+        }
 
         var more = lines.Count - shown;
         if (more > 0)
+        {
             body.Append(_Indent).Append("… ").Append(more.ToString(CultureInfo.InvariantCulture))
                 .Append(more == 1 ? " more line" : " more lines").Append('\n');
+        }
     }
 
     private static string? FirstLine(string? text)
     {
-        if (text == null) return null;
+        if (text == null)
+        {
+            return null;
+        }
 
         var end = text.AsSpan().IndexOfAny('\r', '\n');
 
@@ -287,9 +331,15 @@ public sealed class ToolActivityRenderer
     internal static string Fit(string line, int width)
     {
         var safe = DisplayText.Safe(line);
-        if (width <= 0) width = TerminalWidth.Default;
+        if (width <= 0)
+        {
+            width = TerminalWidth.Default;
+        }
 
-        if (DisplayWidth.Of(safe) <= width) return safe;
+        if (DisplayWidth.Of(safe) <= width)
+        {
+            return safe;
+        }
 
         return safe[..DisplayWidth.PrefixLength(safe, width - 1)] + "…";
     }
@@ -339,19 +389,27 @@ internal static class TerminalWidth
 
     public static int Resolve(int? injected, bool realConsole)
     {
-        if (injected is > 0) return injected.Value;
+        if (injected is > 0)
+        {
+            return injected.Value;
+        }
 
         if (realConsole)
+        {
             try
             {
                 var width = Console.WindowWidth;
 
-                if (width > 0) return width;
+                if (width > 0)
+                {
+                    return width;
+                }
             }
             catch
             {
                 // No terminal to measure (for example, a redirected stream).
             }
+        }
 
         return Default;
     }

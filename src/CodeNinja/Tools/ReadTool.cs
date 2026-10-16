@@ -41,11 +41,17 @@ public static class ReadTool
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if ((error ?? ToolArgs.ExistingFileError(filePath)) is { } failure) return failure;
+        if ((error ?? ToolArgs.ExistingFileError(filePath)) is { } failure)
+        {
+            return failure;
+        }
 
         var offset = Math.Max(1, ToolArgs.GetInt(args, "offset") ?? 1);
         var limit = ToolArgs.GetInt(args, "limit") ?? _DefaultLimit;
-        if (limit < 1) limit = _DefaultLimit;
+        if (limit < 1)
+        {
+            limit = _DefaultLimit;
+        }
 
         var sb = new StringBuilder();
         var lineNumber = 0;
@@ -54,21 +60,36 @@ public static class ReadTool
         {
             lineNumber++;
 
-            if (lineNumber < offset) continue;
+            if (lineNumber < offset)
+            {
+                continue;
+            }
 
-            if (emitted >= limit) continue; // keep counting so the reply can say how much is left
+            if (emitted >= limit)
+            {
+                continue; // keep counting so the reply can say how much is left
+            }
 
             var text = line.Length > _MaxLineLength ? line[.._MaxLineLength] : line;
             sb.Append(lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append('\t').Append(text).Append('\n');
             emitted++;
         }
 
-        if (lineNumber == 0) return "(file is empty)";
+        if (lineNumber == 0)
+        {
+            return "(file is empty)";
+        }
 
-        if (emitted == 0) return $"(no lines at offset {offset}; the file has {lineNumber} lines)";
+        if (emitted == 0)
+        {
+            return $"(no lines at offset {offset}; the file has {lineNumber} lines)";
+        }
 
         var remaining = lineNumber - (offset - 1) - emitted;
-        if (remaining > 0) sb.Append($"(file continues: {remaining} more lines; use offset to read more)\n");
+        if (remaining > 0)
+        {
+            sb.Append($"(file continues: {remaining} more lines; use offset to read more)\n");
+        }
 
         return sb.ToString();
     }

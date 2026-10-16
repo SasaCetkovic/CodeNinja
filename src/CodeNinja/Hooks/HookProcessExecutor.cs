@@ -39,7 +39,10 @@ public class DefaultHookProcessExecutor : IHookProcessExecutor
             ? timeoutSeconds.Value
             : DefaultTimeoutSeconds;
 
-        if (!string.IsNullOrEmpty(stdinPayload) && !stdinPayload.EndsWith('\n')) stdinPayload += "\n";
+        if (!string.IsNullOrEmpty(stdinPayload) && !stdinPayload.EndsWith('\n'))
+        {
+            stdinPayload += "\n";
+        }
 
         var psi = new ProcessStartInfo
         {

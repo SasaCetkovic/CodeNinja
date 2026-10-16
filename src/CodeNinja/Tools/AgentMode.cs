@@ -107,8 +107,13 @@ public static class AgentModes
     {
         ArgumentNullException.ThrowIfNull(content);
         if (content.EndsWith("\r\n", StringComparison.Ordinal))
+        {
             content = content[..^2];
-        else if (content.EndsWith('\n')) content = content[..^1];
+        }
+        else if (content.EndsWith('\n'))
+        {
+            content = content[..^1];
+        }
 
         return "<cn-context kind=\"plan\">\n" + HookModels.EscapeContextTags(content) + "\n</cn-context>";
     }

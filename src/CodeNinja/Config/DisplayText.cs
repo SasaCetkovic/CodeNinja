@@ -66,7 +66,10 @@ public static class DisplayText
     public static string Safe(string name)
     {
         // Printable ASCII holds no line ending and no Control or Format character: nothing to replace.
-        if (!name.AsSpan().ContainsAnyExceptInRange(' ', '~')) return name;
+        if (!name.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+        {
+            return name;
+        }
 
         var text = name.ReplaceLineEndings(" ");
         var builder = new StringBuilder(text.Length);
@@ -74,9 +77,13 @@ public static class DisplayText
         {
             var length = char.IsSurrogatePair(text, i) ? 2 : 1;
             if (CharUnicodeInfo.GetUnicodeCategory(text, i) is UnicodeCategory.Control or UnicodeCategory.Format)
+            {
                 builder.Append('_');
+            }
             else
+            {
                 builder.Append(text, i, length);
+            }
 
             i += length;
         }
@@ -90,7 +97,10 @@ public static class DisplayText
     /// </summary>
     public static string OneLine(string text)
     {
-        if (!text.AsSpan().ContainsAny('\r', '\n')) return text.Trim();
+        if (!text.AsSpan().ContainsAny('\r', '\n'))
+        {
+            return text.Trim();
+        }
 
         return string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
     }

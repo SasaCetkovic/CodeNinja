@@ -44,17 +44,29 @@ public static class EditTool
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if (error is not null) return error;
+        if (error is not null)
+        {
+            return error;
+        }
 
         var oldString = ToolArgs.GetString(args, "old_string") ?? string.Empty;
         var newString = ToolArgs.GetString(args, "new_string") ?? string.Empty;
         var replaceAll = ToolArgs.GetBool(args, "replace_all") ?? false;
 
-        if (oldString.Length == 0) return "error: old_string must not be empty";
+        if (oldString.Length == 0)
+        {
+            return "error: old_string must not be empty";
+        }
 
-        if (string.Equals(oldString, newString, StringComparison.Ordinal)) return "error: old_string and new_string are identical";
+        if (string.Equals(oldString, newString, StringComparison.Ordinal))
+        {
+            return "error: old_string and new_string are identical";
+        }
 
-        if (ToolArgs.ExistingFileError(filePath) is { } missing) return missing;
+        if (ToolArgs.ExistingFileError(filePath) is { } missing)
+        {
+            return missing;
+        }
 
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
         var hasBom = bytes.AsSpan().StartsWith(_bom);
@@ -82,8 +94,10 @@ public static class EditTool
         }
 
         if (count > 1 && !replaceAll)
+        {
             return $"error: old_string found {count.ToString(CultureInfo.InvariantCulture)} times in {filePath}; " +
                    "set replace_all to true or include more surrounding context to make it unique";
+        }
 
         var updated = replaceAll
             ? text.Replace(oldString, newString, StringComparison.Ordinal)

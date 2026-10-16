@@ -51,7 +51,10 @@ public sealed class LspManager : IAsyncDisposable
         Task<LspServer>[] starts;
         lock (_lock)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
 
             _disposed = true;
             starts = _servers.Values.ToArray();
@@ -99,7 +102,9 @@ public sealed class LspManager : IAsyncDisposable
             started = await GetServerAsync(server, bound.Token);
 
             if (!started.Supports(capability))
+            {
                 return $"error: the {server.Language} language server ({server.Command}) does not support {operation}";
+            }
 
             await started.SyncAsync(filePath, bound.Token);
             loading = true;
@@ -110,7 +115,10 @@ public sealed class LspManager : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && bound.IsCancellationRequested)
         {
-            if (!loading) return $"error: the {server.Language} language server did not answer within {TimeoutSeconds} s";
+            if (!loading)
+            {
+                return $"error: the {server.Language} language server did not answer within {TimeoutSeconds} s";
+            }
 
             return started?.LoadingTitle is { Length: > 0 } title
                 ? $"error: the {server.Language} language server is still loading the project ({DisplayText.OneLine(title)})"
@@ -138,7 +146,10 @@ public sealed class LspManager : IAsyncDisposable
         LspServer? exited = null;
         lock (_lock)
         {
-            if (_disposed) throw new LspException("the session is ending");
+            if (_disposed)
+            {
+                throw new LspException("the session is ending");
+            }
 
             if (_servers.TryGetValue(definition.Id, out var existing) && !IsDead(existing))
             {
@@ -146,7 +157,11 @@ public sealed class LspManager : IAsyncDisposable
             }
             else
             {
-                if (existing is { IsCompletedSuccessfully: true }) exited = existing.Result;
+                if (existing is { IsCompletedSuccessfully: true })
+                {
+                    exited = existing.Result;
+                }
+
                 var token = _lifetime.Token;
                 start = Task.Run(() => StartAsync(definition, token), token);
 
@@ -156,7 +171,10 @@ public sealed class LspManager : IAsyncDisposable
             }
         }
 
-        if (exited is not null) await exited.DisposeAsync();
+        if (exited is not null)
+        {
+            await exited.DisposeAsync();
+        }
 
         return await start.WaitAsync(cancellationToken);
     }

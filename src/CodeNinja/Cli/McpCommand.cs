@@ -83,7 +83,11 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         var parseResult = root.Parse(["mcp", .. words]);
         if (parseResult.Errors.Count > 0)
         {
-            foreach (var error in parseResult.Errors) stderr(DisplayText.Safe(error.Message));
+            foreach (var error in parseResult.Errors)
+            {
+                stderr(DisplayText.Safe(error.Message));
+            }
+
             stdout(_ReplUsage);
 
             return _UsageError;
@@ -94,7 +98,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
         var code = await parseResult.InvokeAsync(new InvocationConfiguration { Output = output, Error = errors, ProcessTerminationTimeout = null }, cancellationToken);
         Forward(output, stdout);
         Forward(errors, stderr);
-        if (code == _UsageError) stdout(_ReplUsage);
+        if (code == _UsageError)
+        {
+            stdout(_ReplUsage);
+        }
 
         return code;
     }
@@ -103,8 +110,15 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     {
         var text = captured.ToString().ReplaceLineEndings("\n");
 
-        if (text.Length == 0) return;
-        foreach (var line in text.TrimEnd('\n').Split('\n')) sink(DisplayText.Safe(line));
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        foreach (var line in text.TrimEnd('\n').Split('\n'))
+        {
+            sink(DisplayText.Safe(line));
+        }
     }
 
     /// <param name="withIo">Runs one action with the <see cref="Io" /> of its run.</param>
@@ -227,9 +241,14 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     {
         stdout(DisplayText.Safe($"{line} {_NextStart}"));
         if (change.SkippedBy is { } skippedBy)
+        {
             stderr(DisplayText.Safe(
                 $"note: {skippedBy} skips its own {change.Name} for an unknown key, so no {change.Name} is configured."));
-        else if (change.OverriddenBy is { } path) stderr(DisplayText.Safe($"note: {path} also defines {change.Name}, and its definition applies."));
+        }
+        else if (change.OverriddenBy is { } path)
+        {
+            stderr(DisplayText.Safe($"note: {path} also defines {change.Name}, and its definition applies."));
+        }
     }
 
     /// <summary>
@@ -255,7 +274,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
         var nameWidth = rows.Max(row => row.Name.Length);
         var typeWidth = rows.Max(row => row.Type.Length);
-        foreach (var row in rows) stdout($"{row.Name.PadRight(nameWidth)}  {row.Type.PadRight(typeWidth)}  {row.Target}  ({row.Source})");
+        foreach (var row in rows)
+        {
+            stdout($"{row.Name.PadRight(nameWidth)}  {row.Type.PadRight(typeWidth)}  {row.Target}  ({row.Source})");
+        }
 
         return 0;
     }
@@ -319,7 +341,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     {
         request = null;
 
-        if (!TryReadTarget(parseResult, project, local, out var target, out problem)) return false;
+        if (!TryReadTarget(parseResult, project, local, out var target, out problem))
+        {
+            return false;
+        }
 
         var name = parseResult.GetValue(nameArgument) ?? string.Empty;
         var url = parseResult.GetValue(urlOption);
@@ -352,7 +377,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
                                                 ? "the command after -- is blank"
                                                 : null;
 
-        if (problem is not null) return false;
+        if (problem is not null)
+        {
+            return false;
+        }
 
         if (!TryReadPairs(headers, ':', StringComparer.OrdinalIgnoreCase, out var headerMap, out var repeated))
         {
@@ -405,7 +433,11 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             var at = pair.IndexOf(separator, StringComparison.Ordinal);
             var key = at < 0 ? string.Empty : trim ? pair[..at].Trim() : pair[..at];
 
-            if (key.Length == 0 || key.Any(char.IsWhiteSpace)) return false;
+            if (key.Length == 0 || key.Any(char.IsWhiteSpace))
+            {
+                return false;
+            }
+
             var value = trim ? pair[(at + 1)..].Trim() : pair[(at + 1)..];
             if (!map.TryAdd(key, value))
             {
@@ -437,7 +469,11 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             var c = text[i];
             if (char.IsWhiteSpace(c))
             {
-                if (inWord) words.Add(word.ToString());
+                if (inWord)
+                {
+                    words.Add(word.ToString());
+                }
+
                 word.Clear();
                 inWord = false;
 
@@ -470,8 +506,16 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
                             return false;
                         }
 
-                        if (text[i] == '"') break;
-                        if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\' or '$' or '`') i++;
+                        if (text[i] == '"')
+                        {
+                            break;
+                        }
+
+                        if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\' or '$' or '`')
+                        {
+                            i++;
+                        }
+
                         word.Append(text[i]);
                     }
 
@@ -494,7 +538,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             }
         }
 
-        if (inWord) words.Add(word.ToString());
+        if (inWord)
+        {
+            words.Add(word.ToString());
+        }
 
         return true;
     }

@@ -42,12 +42,19 @@ public static class Frontmatter
         ArgumentNullException.ThrowIfNull(text);
         var position = 0;
 
-        if (NextLine(text, ref position)?.TrimStart('\uFEFF') != _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+        if (NextLine(text, ref position)?.TrimStart('\uFEFF') != _Delimiter)
+        {
+            return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+        }
 
         var header = new StringBuilder();
         while (NextLine(text, ref position) is { } line)
         {
-            if (line == _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), position);
+            if (line == _Delimiter)
+            {
+                return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), position);
+            }
+
             header.Append(line).Append('\n');
         }
 
@@ -67,12 +74,19 @@ public static class Frontmatter
         var reader = new LineReader(handle, encoding);
         try
         {
-            if (reader.Next()?.TrimStart('\uFEFF') != _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+            if (reader.Next()?.TrimStart('\uFEFF') != _Delimiter)
+            {
+                return new FrontmatterSplit(FrontmatterStatus.Missing, string.Empty, 0);
+            }
 
             var header = new StringBuilder();
             while (reader.Next() is { } line)
             {
-                if (line == _Delimiter) return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), reader.Consumed);
+                if (line == _Delimiter)
+                {
+                    return new FrontmatterSplit(FrontmatterStatus.Found, header.ToString(), reader.Consumed);
+                }
+
                 header.Append(line).Append('\n');
             }
 
@@ -93,16 +107,26 @@ public static class Frontmatter
         yaml.Load(new StringReader(header));
 
         if (yaml.Documents.Count != 1 || yaml.Documents[0].RootNode is not YamlMappingNode mapping)
+        {
             throw new FormatException("frontmatter must be a YAML mapping");
+        }
 
         return mapping;
     }
 
     private static string? NextLine(string text, ref int position)
     {
-        if (position >= text.Length) return null;
+        if (position >= text.Length)
+        {
+            return null;
+        }
+
         var end = text.IndexOf('\n', position);
-        if (end < 0) end = text.Length;
+        if (end < 0)
+        {
+            end = text.Length;
+        }
+
         var line = text[position..end];
         position = end < text.Length ? end + 1 : end;
 
@@ -146,7 +170,11 @@ public static class Frontmatter
                 scanned = _count - _start;
                 if (_end)
                 {
-                    if (scanned == 0) return null;
+                    if (scanned == 0)
+                    {
+                        return null;
+                    }
+
                     var last = Decode(_buffer.AsSpan(_start, scanned));
                     _start = _count;
                     Consumed += scanned;
@@ -160,7 +188,10 @@ public static class Frontmatter
 
         private string Decode(ReadOnlySpan<byte> line)
         {
-            if (line.Length > 0 && line[^1] == '\r') line = line[..^1];
+            if (line.Length > 0 && line[^1] == '\r')
+            {
+                line = line[..^1];
+            }
 
             return encoding.GetString(line);
         }
@@ -185,7 +216,11 @@ public static class Frontmatter
             }
 
             var read = RandomAccess.Read(handle, _buffer.AsSpan(_count), _fileOffset);
-            if (read == 0) _end = true;
+            if (read == 0)
+            {
+                _end = true;
+            }
+
             _count += read;
             _fileOffset += read;
         }
@@ -205,7 +240,11 @@ public static class DefinitionFiles
     /// <param name="include">Which files to load, by path.</param>
     /// <param name="load">Loads one file; an I/O, YAML, format or decoding failure is reported for that file.</param>
     /// <param name="warn">Receives the path and reason of each failure.</param>
-    public static void Walk(string root, string notDirectoryReason, Func<string, bool> include, Action<string> load,
+    public static void Walk(
+        string root,
+        string notDirectoryReason,
+        Func<string, bool> include,
+        Action<string> load,
         Action<string, string> warn)
     {
         string[] children;
@@ -213,9 +252,16 @@ public static class DefinitionFiles
         {
             var attributes = File.GetAttributes(root);
 
-            if ((attributes & FileAttributes.ReparsePoint) != 0) return;
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return;
+            }
 
-            if ((attributes & FileAttributes.Directory) == 0) throw new IOException(notDirectoryReason);
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                throw new IOException(notDirectoryReason);
+            }
+
             children = Directory.GetFileSystemEntries(root).Order(StringComparer.Ordinal).ToArray();
         }
         catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
@@ -230,12 +276,16 @@ public static class DefinitionFiles
         }
 
         foreach (var child in children)
+        {
             try
             {
                 var attributes = File.GetAttributes(child);
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
-                    if ((attributes & FileAttributes.ReparsePoint) == 0) Walk(child, notDirectoryReason, include, load, warn);
+                    if ((attributes & FileAttributes.ReparsePoint) == 0)
+                    {
+                        Walk(child, notDirectoryReason, include, load, warn);
+                    }
                 }
                 else if (include(child))
                 {
@@ -247,5 +297,6 @@ public static class DefinitionFiles
             {
                 warn(child, ex.Message);
             }
+        }
     }
 }

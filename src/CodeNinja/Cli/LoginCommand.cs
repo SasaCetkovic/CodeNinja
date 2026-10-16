@@ -47,7 +47,11 @@ public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrows
             return $"{launcher} could not start: {ex.Message}";
         }
 
-        if (process is null) return $"{launcher} could not start";
+        if (process is null)
+        {
+            return $"{launcher} could not start";
+        }
+
         using (process)
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -112,10 +116,12 @@ public sealed record ChatGptLoginEnvironment
     {
         ArgumentNullException.ThrowIfNull(getVariable);
 
-        if (isMacOs) return string.IsNullOrEmpty(getVariable("SSH_CONNECTION")) && string.IsNullOrEmpty(getVariable("SSH_TTY"));
+        if (isMacOs)
+        {
+            return string.IsNullOrEmpty(getVariable("SSH_CONNECTION")) && string.IsNullOrEmpty(getVariable("SSH_TTY"));
+        }
 
-        return isLinux && (!string.IsNullOrWhiteSpace(getVariable("DISPLAY"))
-                           || !string.IsNullOrWhiteSpace(getVariable("WAYLAND_DISPLAY")));
+        return isLinux && (!string.IsNullOrWhiteSpace(getVariable("DISPLAY")) || !string.IsNullOrWhiteSpace(getVariable("WAYLAND_DISPLAY")));
     }
 }
 
@@ -197,7 +203,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,
         CancellationToken cancellationToken)
     {
-        stderr.WriteLine(_UnofficialWarning);
+        await stderr.WriteLineAsync(_UnofficialWarning);
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
         var codexHome = AuthPaths.CodexHome();
         using var http = CreateHttpClient(environment);
@@ -257,7 +263,10 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
             // 3. A new sign-in.
             var tokens = await NewSignInAsync(device, environment, oauth, stderr, cancellationToken);
 
-            if (tokens is null) return 1;
+            if (tokens is null)
+            {
+                return 1;
+            }
 
             var credentials = ChatGptCredentials.FromTokens(tokens.IdToken!, tokens.AccessToken!, tokens.RefreshToken!,
                 environment.Time.GetUtcNow());
@@ -315,7 +324,10 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
             {
                 var browser = await BrowserSignInAsync(environment, oauth, stderr, cancellationToken);
 
-                if (browser.Tokens is not null || browser.Failed) return browser.Tokens;
+                if (browser.Tokens is not null || browser.Failed)
+                {
+                    return browser.Tokens;
+                }
             }
         }
 
@@ -434,8 +446,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         return 0;
     }
 
-    private static async Task<int> LogoutChatGptAsync(ChatGptLoginEnvironment environment, TextWriter stderr,
-        CancellationToken cancellationToken)
+    private static async Task<int> LogoutChatGptAsync(ChatGptLoginEnvironment environment, TextWriter stderr, CancellationToken cancellationToken)
     {
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
         bool removed;
@@ -447,6 +458,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                 // Wait for a refresh in progress, so it cannot write the file back after it is deleted. When it holds
                 // the lock past the wait, nothing is deleted. A lock file that can't even be created can't be held by a
                 // refresh either, so the file is then deleted without it.
+            {
                 try
                 {
                     fileLock = await store.AcquireLockAsync(environment.LogoutLockTimeout, cancellationToken);
@@ -460,6 +472,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                 catch (ChatGptStoreException)
                 {
                 }
+            }
 
             using (fileLock)
             {
@@ -482,7 +495,10 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         Write(stderr, removed ? $"Signed out of ChatGPT: removed {store.FilePath}" : "CodeNinja has no ChatGPT sign-in to remove");
 
         var codex = CodexAuthReader.Read(AuthPaths.CodexHome());
-        if (codex.State == CodexAuthState.Usable) Write(stderr, $"The Codex CLI sign-in at {codex.AuthPath} was left as is, and CodeNinja will keep reusing it");
+        if (codex.State == CodexAuthState.Usable)
+        {
+            Write(stderr, $"The Codex CLI sign-in at {codex.AuthPath} was left as is, and CodeNinja will keep reusing it");
+        }
 
         return 0;
     }

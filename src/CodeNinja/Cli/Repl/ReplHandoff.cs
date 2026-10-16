@@ -30,17 +30,22 @@ public partial class Repl
 
         var written = await WriteHandoffAsync(true, false, cancellationToken);
 
-        if (written.Path is not { } path || written.Relative is not { } relative) return;
+        if (written.Path is not { } path || written.Relative is not { } relative)
+        {
+            return;
+        }
 
         _terminal.WriteLine($"Handoff written to {DisplayText.Safe(relative)}");
 
         var fileText = OfferFreshSession(path, relative);
         if (fileText != null)
+        {
             await StartFreshSessionAsync(
                 relative,
                 fileText,
                 sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} (profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). Your next prompt carries the handoff."),
                 cancellationToken);
+        }
     }
 
     /// <summary>
@@ -56,13 +61,19 @@ public partial class Repl
 
         var filesChanged = await FilesChangedFactAsync(cancellationToken);
 
-        if (filesChanged == null) return HandoffWritten.WasCanceled;
+        if (filesChanged == null)
+        {
+            return HandoffWritten.WasCanceled;
+        }
 
         var notes = skipNotes
             ? new HandoffNotes(null, Handoff.NotesTooFull, false)
             : await RequestHandoffNotesAsync(cancellationToken);
 
-        if (notes.Canceled) return HandoffWritten.WasCanceled;
+        if (notes.Canceled)
+        {
+            return HandoffWritten.WasCanceled;
+        }
 
         var created = DateTime.UtcNow;
         var content = Handoff.Render(Session.SessionId, created, facts, filesChanged, notes.Text, notes.MissingReason, reviewed);
@@ -100,16 +111,27 @@ public partial class Repl
     {
         var written = await WriteHandoffAsync(false, skipNotes, cancellationToken);
 
-        if (written.Canceled) return new AutoHandoffOutcome(false, null, true);
-        if (written.Relative is not { } relative || written.Content is not { } content) return new AutoHandoffOutcome(false, written.Failure ?? "cannot write handoff", false);
+        if (written.Canceled)
+        {
+            return new AutoHandoffOutcome(false, null, true);
+        }
+
+        if (written.Relative is not { } relative || written.Content is not { } content)
+        {
+            return new AutoHandoffOutcome(false, written.Failure ?? "cannot write handoff", false);
+        }
 
         var from = Session.SessionId;
         var failure = await StartFreshSessionAsync(relative, content, to =>
         {
             if (jsonLines != null)
+            {
                 jsonLines.Handoff(relative, from, to);
+            }
             else
+            {
                 _terminal.WriteError($"handoff: wrote {DisplayText.Safe(relative)}; continuing in session {to}");
+            }
         }, cancellationToken);
 
         return new AutoHandoffOutcome(failure == null, failure, false);
@@ -192,7 +214,11 @@ public partial class Repl
         var turnLoop = new TurnLoop(Session, client, _terminal, Tools);
         var result = await turnLoop.RunTurnAsync(Handoff.NotesPrompt, _currentPrefix, cancellationToken);
 
-        if (result.IsCanceled) return new HandoffNotes(null, null, true);
+        if (result.IsCanceled)
+        {
+            return new HandoffNotes(null, null, true);
+        }
+
         if (!result.IsSuccess)
         {
             // Text a failed response streamed was never committed, so it gets no assistant event.
@@ -349,7 +375,10 @@ public partial class Repl
             {
                 DisposeIfNotCurrent(newProvider);
                 store.Dispose();
-                if (deleteFile) TryDeleteSessionFile(store.FilePath);
+                if (deleteFile)
+                {
+                    TryDeleteSessionFile(store.FilePath);
+                }
             }
         }
 
@@ -397,7 +426,11 @@ public partial class Repl
         List<string> files;
         try
         {
-            if (!Directory.Exists(folder)) return;
+            if (!Directory.Exists(folder))
+            {
+                return;
+            }
+
             files = Directory.EnumerateFiles(folder, "*.md")
                 .Where(file => file.EndsWith(".md", StringComparison.Ordinal))
                 .OrderBy(Path.GetFileName, StringComparer.Ordinal)
@@ -422,7 +455,9 @@ public partial class Repl
             }
 
             if (Handoff.IsUnreviewed(text))
+            {
                 _terminal.WriteLine($"Unreviewed handoff: {DisplayText.Safe(RelativeToProject(file))} (/handoff review {DisplayText.Safe(Path.GetFileName(file))})");
+            }
         }
     }
 
@@ -449,11 +484,18 @@ public partial class Repl
             return;
         }
 
-        if (RunEditor(editor, path) != EditorOutcome.Saved) return;
+        if (RunEditor(editor, path) != EditorOutcome.Saved)
+        {
+            return;
+        }
 
         var relative = RelativeToProject(path);
 
-        if (ReadHandoffFile(path, relative) is not { } text) return;
+        if (ReadHandoffFile(path, relative) is not { } text)
+        {
+            return;
+        }
+
         if (Handoff.MarkReviewed(text) is not { } marked)
         {
             _terminal.WriteLine($"{DisplayText.Safe(relative)} has no front matter; not marked reviewed.");
@@ -463,7 +505,10 @@ public partial class Repl
 
         try
         {
-            if (!string.Equals(marked, text, StringComparison.Ordinal)) File.WriteAllText(path, marked, new UTF8Encoding(false));
+            if (!string.Equals(marked, text, StringComparison.Ordinal))
+            {
+                File.WriteAllText(path, marked, new UTF8Encoding(false));
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
                                        or SecurityException)

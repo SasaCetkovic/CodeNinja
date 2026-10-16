@@ -31,12 +31,18 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
         List<(string Kind, object Fields)> toDrain;
         lock (_lock)
         {
-            if (_entries.Count == 0) return;
+            if (_entries.Count == 0)
+            {
+                return;
+            }
 
             toDrain = new List<(string Kind, object Fields)>(_entries);
             _entries.Clear();
         }
 
-        foreach (var (kind, fields) in toDrain) target.Write(kind, fields);
+        foreach (var (kind, fields) in toDrain)
+        {
+            target.Write(kind, fields);
+        }
     }
 }

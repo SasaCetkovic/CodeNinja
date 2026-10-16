@@ -93,9 +93,14 @@ public sealed class ChatGptSignIn
             // checked again, so a sign-in made meanwhile with codeninja login chatgpt takes over.
             if (_own is null && _codex is { State: CodexAuthState.Usable, ExpiresAt: { } codexExpiry, AccessToken: { } codexToken }
                              && codexExpiry - _time.GetUtcNow() > _refreshWindow)
+            {
                 return new ChatGptAccess(codexToken, _codex.AccountId, ChatGptSource.Codex);
+            }
 
-            if (await GetOwnCoreAsync(cancellationToken) is { } own) return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
+            if (await GetOwnCoreAsync(cancellationToken) is { } own)
+            {
+                return new ChatGptAccess(own.AccessToken, own.AccountId, ChatGptSource.CodeNinja);
+            }
 
             return GetCodexCore();
         }
@@ -133,12 +138,16 @@ public sealed class ChatGptSignIn
         var codex = CodexAuthReader.Read(CodexHome);
 
         if (LoadOwn() is { } own)
+        {
             return new ChatGptSignInStatus(ChatGptSource.CodeNinja, Store.FilePath, own.Identity.Email, own.ExpiresAt,
                 own.ExpiresAt is { } ownExpiry && ownExpiry <= now, codex);
+        }
 
         if (codex.State == CodexAuthState.Usable)
+        {
             return new ChatGptSignInStatus(ChatGptSource.Codex, codex.AuthPath, codex.Email, codex.ExpiresAt,
                 codex.ExpiresAt <= now, codex);
+        }
 
         return new ChatGptSignInStatus(null, null, null, null, false, codex);
     }
@@ -152,7 +161,10 @@ public sealed class ChatGptSignIn
     /// </summary>
     public ChatGptSignInException? FindProblem()
     {
-        if (LoadOwn() is not null) return null;
+        if (LoadOwn() is not null)
+        {
+            return null;
+        }
 
         return CodexProblem(CodexAuthReader.Read(CodexHome), _time.GetUtcNow());
     }
@@ -162,7 +174,10 @@ public sealed class ChatGptSignIn
     {
         ArgumentNullException.ThrowIfNull(credentials);
 
-        if (credentials.ExpiresAt is { } expiresAt) return expiresAt - now <= _refreshWindow;
+        if (credentials.ExpiresAt is { } expiresAt)
+        {
+            return expiresAt - now <= _refreshWindow;
+        }
 
         return credentials.LastRefresh is not { } lastRefresh || now - lastRefresh > _unknownExpiryRefreshAge;
     }
@@ -171,9 +186,16 @@ public sealed class ChatGptSignIn
     {
         _own ??= LoadOwn();
 
-        if (_own is null) return null;
+        if (_own is null)
+        {
+            return null;
+        }
 
-        if (!NeedsRefresh(_own, _time.GetUtcNow())) return _own;
+        if (!NeedsRefresh(_own, _time.GetUtcNow()))
+        {
+            return _own;
+        }
+
         _own = await RefreshAsync(_own, cancellationToken);
 
         return _own;
@@ -199,10 +221,17 @@ public sealed class ChatGptSignIn
         {
             var current = LoadOwn();
 
-            if (current is null) return null;
+            if (current is null)
+            {
+                return null;
+            }
+
             var now = _time.GetUtcNow();
 
-            if (!NeedsRefresh(current, now)) return current;
+            if (!NeedsRefresh(current, now))
+            {
+                return current;
+            }
 
             ChatGptTokenResponse tokens;
             try
@@ -246,7 +275,10 @@ public sealed class ChatGptSignIn
     /// <summary>A transient refresh failure keeps the old token while it is unexpired, and otherwise fails.</summary>
     private ChatGptCredentials KeepOrThrow(ChatGptCredentials held, string reason, Exception inner)
     {
-        if (held.ExpiresAt is not { } expiresAt || expiresAt > _time.GetUtcNow()) return held;
+        if (held.ExpiresAt is not { } expiresAt || expiresAt > _time.GetUtcNow())
+        {
+            return held;
+        }
 
         throw new ChatGptSignInException(
             $"the ChatGPT sign-in in {Store.FilePath} has expired and could not be refreshed ({reason})", LoginHint, inner);
@@ -265,7 +297,10 @@ public sealed class ChatGptSignIn
 
         _codex = codex;
 
-        if (CodexProblem(codex, now) is { } problem) throw problem;
+        if (CodexProblem(codex, now) is { } problem)
+        {
+            throw problem;
+        }
 
         return new ChatGptAccess(codex.AccessToken!, codex.AccountId, ChatGptSource.Codex);
     }
@@ -293,7 +328,10 @@ public sealed class ChatGptSignIn
     private ChatGptCredentials? LoadOwn()
     {
         var load = Store.Load();
-        if (load.Warning is { } warning) Warn(warning);
+        if (load.Warning is { } warning)
+        {
+            Warn(warning);
+        }
 
         return load.Credentials;
     }
@@ -301,10 +339,17 @@ public sealed class ChatGptSignIn
     /// <summary>Safe without <see cref="_gate" />: <see cref="Describe" /> and <see cref="FindProblem" /> call it ungated.</summary>
     private void Warn(string message)
     {
-        if (_warn is null) return;
+        if (_warn is null)
+        {
+            return;
+        }
+
         lock (_warned)
         {
-            if (!_warned.Add(message)) return;
+            if (!_warned.Add(message))
+            {
+                return;
+            }
         }
 
         _warn(message);

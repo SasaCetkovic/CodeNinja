@@ -143,7 +143,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
             if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
             {
-                streams.Error.WriteLine("Prompt cannot be empty.");
+                await streams.Error.WriteLineAsync("Prompt cannot be empty.");
 
                 return 2;
             }
@@ -154,7 +154,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
                 var modeText = parseResult.GetValue(modeOption);
                 if (!AgentModes.TryParse(modeText, out var parsedMode))
                 {
-                    streams.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
+                    await streams.Error.WriteLineAsync($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
 
                     return 2;
                 }
@@ -175,7 +175,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
 
                         break;
                     default:
-                        streams.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
+                        await streams.Error.WriteLineAsync($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
 
                         return 2;
                 }
@@ -184,18 +184,21 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             var worktreeName = parseResult.GetResult(worktreeOption) != null ? parseResult.GetValue(worktreeOption) ?? string.Empty : null;
             if (worktreeName != null && !WorktreeSession.IsValidName(worktreeName))
             {
-                streams.Error.WriteLine(WorktreeSession.InvalidNameLine(worktreeName));
+                await streams.Error.WriteLineAsync(WorktreeSession.InvalidNameLine(worktreeName));
 
                 return 2;
             }
 
             var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
-            if (worktreeName == null) return await StartSessionAsync(projectRoot);
+            if (worktreeName == null)
+            {
+                return await StartSessionAsync(projectRoot);
+            }
 
             var (worktree, error) = await WorktreeSession.EnterAsync(projectRoot, worktreeName, projectRoots, streams.Error, cancellationToken);
             if (worktree == null)
             {
-                streams.Error.WriteLine(DisplayText.Safe(error!));
+                await streams.Error.WriteLineAsync(DisplayText.Safe(error!));
 
                 return 2;
             }
@@ -216,7 +219,10 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             {
                 var profileName = parseResult.GetValue(profileOption);
                 Settings? cliOverrides = null;
-                if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
+                if (!string.IsNullOrEmpty(profileName))
+                {
+                    cliOverrides = new Settings(profileName);
+                }
 
                 var diagnosticsBuffer = new BufferedHookDiagnostics();
                 UserSettingsFile.Seed(streams.Error);
@@ -252,7 +258,6 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         return CommandFailures.RunAsync(async () =>
         {
             await ExecuteListProfilesAsync(cancellationToken);
-
             return 0;
         }, ex => SettingsFailure(ex, false), streams.Error.WriteLine);
     }
@@ -299,7 +304,10 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         var parseResult = rootCommand.Parse(args);
         if (parseResult.Errors.Count > 0)
         {
-            foreach (var error in parseResult.Errors) streams.Error.WriteLine(error.Message);
+            foreach (var error in parseResult.Errors)
+            {
+                streams.Error.WriteLine(error.Message);
+            }
 
             return Task.FromResult(2);
         }
@@ -323,8 +331,12 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     private static bool UsesTerminationHandler(ParseResult parseResult)
     {
         for (var result = parseResult.CommandResult; result.Parent is CommandResult parent; result = parent)
+        {
             if (parent.Command is RootCommand)
+            {
                 return result.Command.Name is LoginCommand.LoginName or LoginCommand.LogoutName;
+            }
+        }
 
         return false;
     }
@@ -335,7 +347,6 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         if (settings.Profiles == null || settings.Profiles.Count == 0)
         {
             stdout.WriteLine("  (No profiles configured)");
-
             return;
         }
 
@@ -345,41 +356,96 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         {
             var key = profile.ModelId ?? name;
 
-            if (!seenModelIds.Add(key)) continue;
+            if (!seenModelIds.Add(key))
+            {
+                continue;
+            }
 
             WriteLabelled($"  - {name}:");
 
             // A value the profile does not set (null) gets no line rather than a label with nothing after it.
-            if (profile.ModelId is { } modelId) WriteLabelled($"      Model ID: {modelId}");
-            if (profile.Provider?.Endpoint is { } endpoint) WriteLabelled($"      Provider Endpoint: {endpoint}");
+            if (profile.ModelId is { } modelId)
+            {
+                WriteLabelled($"      Model ID: {modelId}");
+            }
+
+            if (profile.Provider?.Endpoint is { } endpoint)
+            {
+                WriteLabelled($"      Provider Endpoint: {endpoint}");
+            }
 
             // The same holds for a profile with no key, such as every chatgpt-auth profile.
-            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey) WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
+            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
+            {
+                WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
+            }
+
             if (profile.Provider?.Auth is { } auth)
             {
                 WriteLabelled($"      Provider Auth: {auth}");
 
                 // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-                if (auth == ProviderSettings.ChatGptAuth) stdout.WriteLine("      Needs: codeninja login chatgpt");
+                if (auth == ProviderSettings.ChatGptAuth)
+                {
+                    stdout.WriteLine("      Needs: codeninja login chatgpt");
+                }
             }
 
-            if (profile.Protocol is { } protocol) WriteLabelled($"      Protocol: {protocol}");
+            if (profile.Protocol is { } protocol)
+            {
+                WriteLabelled($"      Protocol: {protocol}");
+            }
 
             // The Sampling line names only the members the profile sets, and is left out when it sets none.
             if (profile.Sampling is { } sampling)
             {
                 var samplingMembers = new List<string>();
-                if (sampling.Temperature is double temperature) samplingMembers.Add($"Temperature={temperature}");
-                if (sampling.TopP is double topP) samplingMembers.Add($"TopP={topP}");
-                if (sampling.TopK is int topK) samplingMembers.Add($"TopK={topK}");
-                if (samplingMembers.Count > 0) stdout.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
+                if (sampling.Temperature is double temperature)
+                {
+                    samplingMembers.Add($"Temperature={temperature}");
+                }
+
+                if (sampling.TopP is double topP)
+                {
+                    samplingMembers.Add($"TopP={topP}");
+                }
+
+                if (sampling.TopK is int topK)
+                {
+                    samplingMembers.Add($"TopK={topK}");
+                }
+
+                if (samplingMembers.Count > 0)
+                {
+                    stdout.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
+                }
             }
 
-            if (profile.ReasoningEffort is { } reasoningEffort) WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
-            if (profile.PromptVariant is { } promptVariant) WriteLabelled($"      Prompt Variant: {promptVariant}");
-            if (profile.EditFormat is { } editFormat) WriteLabelled($"      Edit Format: {editFormat}");
-            if (profile.ContextWindow is int contextWindow) stdout.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
-            if (profile.LoopLimit is int loopLimit) stdout.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
+            if (profile.ReasoningEffort is { } reasoningEffort)
+            {
+                WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
+            }
+
+            if (profile.PromptVariant is { } promptVariant)
+            {
+                WriteLabelled($"      Prompt Variant: {promptVariant}");
+            }
+
+            if (profile.EditFormat is { } editFormat)
+            {
+                WriteLabelled($"      Edit Format: {editFormat}");
+            }
+
+            if (profile.ContextWindow is int contextWindow)
+            {
+                stdout.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
+            }
+
+            if (profile.LoopLimit is int loopLimit)
+            {
+                stdout.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
+            }
+
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
                 var extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
@@ -417,7 +483,10 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     /// </summary>
     private static string RedactSecret(string? value)
     {
-        if (value == null) return string.Empty;
+        if (value == null)
+        {
+            return string.Empty;
+        }
 
         return PureEnvReference().IsMatch(value) ? value : _RedactedPlaceholder;
     }
@@ -432,6 +501,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     private static string FormatProfileValue(string key, object? value)
     {
         if (IsSecretKey(key))
+        {
             return value switch
             {
                 null => string.Empty,
@@ -440,6 +510,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
                 JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => string.Empty,
                 _ => _RedactedPlaceholder
             };
+        }
 
         return FormatValue(value);
     }
@@ -468,7 +539,10 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             case IEnumerable sequence:
             {
                 var parts = new List<string>();
-                foreach (var item in sequence) parts.Add(FormatValue(item));
+                foreach (var item in sequence)
+                {
+                    parts.Add(FormatValue(item));
+                }
 
                 return "[" + string.Join(", ", parts) + "]";
             }

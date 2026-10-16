@@ -42,7 +42,10 @@ public static class SessionPaths
     private static string StateHome(string? xdgStateHome, string? home)
     {
         var stateHome = xdgStateHome ?? Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        if (!string.IsNullOrWhiteSpace(stateHome) && Path.IsPathFullyQualified(stateHome)) return stateHome;
+        if (!string.IsNullOrWhiteSpace(stateHome) && Path.IsPathFullyQualified(stateHome))
+        {
+            return stateHome;
+        }
 
         var userHome = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
@@ -64,8 +67,12 @@ public static class SessionPaths
 
         var chars = canonical.ToCharArray();
         for (var i = 0; i < chars.Length; i++)
+        {
             if (!char.IsAsciiLetterOrDigit(chars[i]))
+            {
                 chars[i] = '-';
+            }
+        }
 
         return new string(chars) + "-" + hash12;
     }

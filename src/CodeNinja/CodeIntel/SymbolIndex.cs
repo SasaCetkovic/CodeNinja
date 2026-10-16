@@ -41,7 +41,10 @@ public sealed class SymbolIndex
     {
         var language = _registry.FindByPath(filePath);
 
-        if (language is null) return [];
+        if (language is null)
+        {
+            return [];
+        }
 
         return ProjectDefinitions(filePath, _parser.Parse(language, source).Captures);
     }
@@ -80,7 +83,11 @@ public sealed class SymbolIndex
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!SupportsPath(filePath)) return [];
+        if (!SupportsPath(filePath))
+        {
+            return [];
+        }
+
         var key = Path.GetFullPath(filePath);
         try
         {
@@ -89,16 +96,22 @@ public sealed class SymbolIndex
             var statTime = DateTime.UtcNow;
 
             if (stamp is not null && _cache.TryGetValue(key, out var cached) && cached.Stamp == stamp)
+            {
                 return cached.Definitions;
+            }
 
             var source = await File.ReadAllTextAsync(filePath, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             var definitions = Extract(filePath, source);
             cancellationToken.ThrowIfCancellationRequested();
             if (stamp is not null && statTime - stamp.LastWriteTimeUtc > _racyWindow)
+            {
                 _cache[key] = new CacheEntry(stamp, definitions);
+            }
             else
+            {
                 _cache.TryRemove(key, out _);
+            }
 
             return definitions;
         }
@@ -118,7 +131,10 @@ public sealed class SymbolIndex
     {
         var paths = files.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
-        if (paths.Length == 0) return new List<SymbolDefinition>();
+        if (paths.Length == 0)
+        {
+            return new List<SymbolDefinition>();
+        }
 
         var perFile = new IReadOnlyList<SymbolDefinition>?[paths.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, paths.Length), cancellationToken, async (index, token) =>
@@ -135,8 +151,12 @@ public sealed class SymbolIndex
 
         var definitions = new List<SymbolDefinition>();
         foreach (var fileDefinitions in perFile)
+        {
             if (fileDefinitions is not null)
+            {
                 definitions.AddRange(fileDefinitions);
+            }
+        }
 
         return definitions;
     }

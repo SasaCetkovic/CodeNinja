@@ -27,7 +27,11 @@ internal sealed class SessionCommand(
         ChatGptSignIn? used = null;
         var problem = Repl.SignInProblem(profile, () => used = sessionSignIn.Get());
         signIn = used;
-        if (problem is null) return true;
+        if (problem is null)
+        {
+            return true;
+        }
+
         streams.Error.WriteLine($"Cannot use profile '{DisplayText.Safe(profileName)}': {DisplayText.Safe(problem.Message)}");
         return false;
     }
@@ -56,7 +60,11 @@ internal sealed class SessionCommand(
             return false;
         }
 
-        if (choice.Note is { } message) request.DiagnosticsBuffer?.Write("startup-note", new { message });
+        if (choice.Note is { } message)
+        {
+            request.DiagnosticsBuffer?.Write("startup-note", new { message });
+        }
+
         profileName = choice.Name;
         profile = choice.Profile;
         return true;
@@ -146,7 +154,10 @@ internal sealed class SessionCommand(
                     {
                         using (terminal.RegisterTurnCancellation(startupCts))
                         {
-                            if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token)) return 2;
+                            if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
+                            {
+                                return 2;
+                            }
                         }
 
                         return await repl.RunOneShotAsync(prompt, cancellationToken);
@@ -154,10 +165,18 @@ internal sealed class SessionCommand(
                 }
                 else
                 {
-                    if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile)) return 2;
+                    if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile))
+                    {
+                        return 2;
+                    }
+
                     // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                     prompts.Resolve(effectiveProfile.PromptVariant);
-                    if (!TryGetSignIn(effectiveProfile, profileName, out var signIn)) return 2;
+                    if (!TryGetSignIn(effectiveProfile, profileName, out var signIn))
+                    {
+                        return 2;
+                    }
+
                     var jsonLines = jsonl ? new JsonLinesOutput(streams.Out) : null;
                     using var terminal = terminals.CreateOneShot(jsonLines);
                     sessionSignIn.Write = terminal.WriteError;
@@ -184,10 +203,18 @@ internal sealed class SessionCommand(
                     return 0;
                 }
 
-                if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile)) return 2;
+                if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile))
+                {
+                    return 2;
+                }
+
                 // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
                 prompts.Resolve(effectiveProfile.PromptVariant);
-                if (!TryGetSignIn(effectiveProfile, profileName, out var signIn)) return 2;
+                if (!TryGetSignIn(effectiveProfile, profileName, out var signIn))
+                {
+                    return 2;
+                }
+
                 var terminal = terminals.CreateInteractive();
                 using var terminalScope = terminal as IDisposable;
                 sessionSignIn.Write = terminal.WriteError;
@@ -224,7 +251,10 @@ internal sealed class SessionCommand(
                 using (resumeTerminal.RegisterTurnCancellation(resumeCts))
                 {
                     // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                    if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token)) return 2;
+                    if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
+                    {
+                        return 2;
+                    }
                 }
 
                 if (!terminals.CanRunInteractive)

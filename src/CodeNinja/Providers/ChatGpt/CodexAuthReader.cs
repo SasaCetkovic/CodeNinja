@@ -58,9 +58,14 @@ public static partial class CodexAuthReader
 
         if (string.Equals(store, "keyring", StringComparison.Ordinal)
             || (string.Equals(store, "auto", StringComparison.Ordinal) && !authExists))
+        {
             return new CodexAuthStatus(CodexAuthState.Keyring, authPath);
+        }
 
-        if (!authExists) return new CodexAuthStatus(CodexAuthState.Missing, authPath);
+        if (!authExists)
+        {
+            return new CodexAuthStatus(CodexAuthState.Missing, authPath);
+        }
 
         byte[] bytes;
         try
@@ -94,26 +99,45 @@ public static partial class CodexAuthReader
 
     private static CodexAuthStatus Classify(string authPath, JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object) return Unusable(authPath, "it is not a JSON object");
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return Unusable(authPath, "it is not a JSON object");
+        }
 
         bool chatGptMode;
         if (root.TryGetProperty("auth_mode", out var mode) && mode.ValueKind != JsonValueKind.Null)
+        {
             chatGptMode = mode.ValueKind == JsonValueKind.String && string.Equals(mode.GetString(), "chatgpt", StringComparison.Ordinal);
+        }
         else
 
             // Without auth_mode, a file that holds an API key is an API-key sign-in.
+        {
             chatGptMode = !root.TryGetProperty("OPENAI_API_KEY", out var apiKey) || apiKey.ValueKind == JsonValueKind.Null;
+        }
 
-        if (!chatGptMode) return Unusable(authPath, "it is not a ChatGPT sign-in");
+        if (!chatGptMode)
+        {
+            return Unusable(authPath, "it is not a ChatGPT sign-in");
+        }
 
-        if (!root.TryGetProperty("tokens", out var tokens) || tokens.ValueKind != JsonValueKind.Object) return Unusable(authPath, "it has no ChatGPT tokens");
+        if (!root.TryGetProperty("tokens", out var tokens) || tokens.ValueKind != JsonValueKind.Object)
+        {
+            return Unusable(authPath, "it has no ChatGPT tokens");
+        }
 
         var accessToken = ChatGptJwt.NonBlankString(tokens, "access_token");
         var refreshToken = ChatGptJwt.NonBlankString(tokens, "refresh_token");
 
-        if (accessToken is null || refreshToken is null) return Unusable(authPath, "it has no ChatGPT access or refresh token");
+        if (accessToken is null || refreshToken is null)
+        {
+            return Unusable(authPath, "it has no ChatGPT access or refresh token");
+        }
 
-        if (ChatGptJwt.ReadExpiry(accessToken) is not { } expiresAt) return Unusable(authPath, "its access token has no readable expiry");
+        if (ChatGptJwt.ReadExpiry(accessToken) is not { } expiresAt)
+        {
+            return Unusable(authPath, "its access token has no readable expiry");
+        }
 
         var identity = ChatGptJwt.ReadIdentity(ChatGptJwt.NonBlankString(tokens, "id_token"));
         var accountId = ChatGptJwt.NonBlankString(tokens, "account_id") ?? identity.AccountId;
@@ -131,7 +155,11 @@ public static partial class CodexAuthReader
         string[] lines;
         try
         {
-            if (!File.Exists(configPath)) return null;
+            if (!File.Exists(configPath))
+            {
+                return null;
+            }
+
             using var stream = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
             lines = reader.ReadToEnd().Split('\n');
@@ -145,10 +173,17 @@ public static partial class CodexAuthReader
         {
             var line = raw.TrimEnd('\r').Trim();
 
-            if (line.StartsWith('[')) break;
+            if (line.StartsWith('['))
+            {
+                break;
+            }
+
             var match = StoreLine().Match(line);
 
-            if (match.Success) return match.Groups["v"].Value.Trim().ToLowerInvariant();
+            if (match.Success)
+            {
+                return match.Groups["v"].Value.Trim().ToLowerInvariant();
+            }
         }
 
         return null;

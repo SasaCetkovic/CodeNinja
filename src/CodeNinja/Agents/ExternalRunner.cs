@@ -63,33 +63,65 @@ public static class ExternalRunner
             : request.Prompt;
 
         // A leading space keeps a prompt that starts with '-' from being read as an option.
-        if (prompt.StartsWith('-')) prompt = " " + prompt;
+        if (prompt.StartsWith('-'))
+        {
+            prompt = " " + prompt;
+        }
 
         var args = new List<string> { "-p", prompt, "--output-format", "stream-json" };
         switch (request.Runner)
         {
             case Claude:
                 args.Add("--verbose");
-                if (request.FullAutonomy) args.Add("--dangerously-skip-permissions");
-                else args.AddRange(["--permission-mode", "plan"]);
+                if (request.FullAutonomy)
+                {
+                    args.Add("--dangerously-skip-permissions");
+                }
+                else
+                {
+                    args.AddRange(["--permission-mode", "plan"]);
+                }
 
-                if (!string.IsNullOrWhiteSpace(request.SystemPrompt)) args.AddRange(["--append-system-prompt", request.SystemPrompt]);
-                if (request.ResumeId is not null) args.AddRange(["--resume", request.ResumeId]);
+                if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
+                {
+                    args.AddRange(["--append-system-prompt", request.SystemPrompt]);
+                }
+
+                if (request.ResumeId is not null)
+                {
+                    args.AddRange(["--resume", request.ResumeId]);
+                }
 
                 break;
             case Agy:
-                if (request.FullAutonomy) args.Add("--dangerously-skip-permissions");
-                else args.AddRange(["--mode", "plan"]);
+                if (request.FullAutonomy)
+                {
+                    args.Add("--dangerously-skip-permissions");
+                }
+                else
+                {
+                    args.AddRange(["--mode", "plan"]);
+                }
 
-                if (request.ResumeId is not null) args.AddRange(["--conversation", request.ResumeId]);
+                if (request.ResumeId is not null)
+                {
+                    args.AddRange(["--conversation", request.ResumeId]);
+                }
 
                 break;
             default:
                 throw new ArgumentException($"Unknown runner '{request.Runner}'", nameof(request));
         }
 
-        if (request.Model is not null) args.AddRange(["--model", request.Model]);
-        if (request.Effort is not null) args.AddRange(["--effort", request.Effort]);
+        if (request.Model is not null)
+        {
+            args.AddRange(["--model", request.Model]);
+        }
+
+        if (request.Effort is not null)
+        {
+            args.AddRange(["--effort", request.Effort]);
+        }
 
         return args;
     }
@@ -112,7 +144,10 @@ public static class ExternalRunner
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (var arg in Arguments(request)) startInfo.ArgumentList.Add(arg);
+        foreach (var arg in Arguments(request))
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
 
         // The prompt is an argument; an empty stdin keeps the CLI from waiting for more input. Stdout is parsed line by
         // line as it arrives; only the last stderr lines are kept, for a failure without a result.
@@ -129,7 +164,10 @@ public static class ExternalRunner
                     try
                     {
                         var calls = parser.Read(line);
-                        for (var i = 0; i < calls; i++) toolCall();
+                        for (var i = 0; i < calls; i++)
+                        {
+                            toolCall();
+                        }
                     }
                     catch
                     {
@@ -143,11 +181,18 @@ public static class ExternalRunner
                 },
                 OnStderrLine: line =>
                 {
-                    if (string.IsNullOrWhiteSpace(line)) return ValueTask.CompletedTask;
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        return ValueTask.CompletedTask;
+                    }
+
                     lock (stderr)
                     {
                         stderr.Enqueue(line);
-                        if (stderr.Count > _StderrTailLines) stderr.Dequeue();
+                        if (stderr.Count > _StderrTailLines)
+                        {
+                            stderr.Dequeue();
+                        }
                     }
 
                     return ValueTask.CompletedTask;
@@ -159,7 +204,11 @@ public static class ExternalRunner
             return new ExternalRunResult(false, $"{request.Runner} could not start: {ex.Message}", null);
         }
 
-        if (parser.Result is { } result) return result;
+        if (parser.Result is { } result)
+        {
+            return result;
+        }
+
         string? lastError;
         lock (stderr)
         {
@@ -195,14 +244,21 @@ public static class ExternalRunner
                 return 0;
             }
 
-            if (root.ValueKind != JsonValueKind.Object) return 0;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return 0;
+            }
 
             return runner == Claude ? ReadClaude(root) : ReadAgy(root);
         }
 
         private int ReadClaude(JsonElement root)
         {
-            if (String(root, "session_id") is { } session) SessionId = session;
+            if (String(root, "session_id") is { } session)
+            {
+                SessionId = session;
+            }
+
             switch (String(root, "type"))
             {
                 case "assistant":
@@ -226,20 +282,39 @@ public static class ExternalRunner
 
         private int ReadAgy(JsonElement root)
         {
-            if (String(root, "conversation_id") is { } conversation) SessionId = conversation;
+            if (String(root, "conversation_id") is { } conversation)
+            {
+                SessionId = conversation;
+            }
+
             switch (String(root, "event"))
             {
                 case "step_update":
-                    if (!root.TryGetProperty("step_update", out var step) || step.ValueKind != JsonValueKind.Object) return 0;
-                    if (String(step, "conversation_id") is { } stepConversation) SessionId = stepConversation;
+                    if (!root.TryGetProperty("step_update", out var step) || step.ValueKind != JsonValueKind.Object)
+                    {
+                        return 0;
+                    }
+
+                    if (String(step, "conversation_id") is { } stepConversation)
+                    {
+                        SessionId = stepConversation;
+                    }
 
                     return String(step, "state") == "DONE" &&
                            String(step, "step_type") is { } type && type is not ("user_input" or "agent_response")
                         ? 1
                         : 0;
                 case "result":
-                    if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return 0;
-                    if (String(result, "conversation_id") is { } resultConversation) SessionId = resultConversation;
+                    if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+                    {
+                        return 0;
+                    }
+
+                    if (String(result, "conversation_id") is { } resultConversation)
+                    {
+                        SessionId = resultConversation;
+                    }
+
                     var text = String(result, "response") ?? string.Empty;
                     var status = String(result, "status");
                     Result = status == "SUCCESS" ? new ExternalRunResult(true, text, SessionId) : Failed(text, status);

@@ -37,7 +37,11 @@ public static partial class AtomicFile
     public static void WriteNew(string path, ReadOnlySpan<byte> bytes, bool ownerOnly = false)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (ownerOnly && !OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (ownerOnly && !OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         using var stream = new FileStream(path, options);
         stream.Write(bytes);
         stream.Flush(true);
@@ -46,7 +50,11 @@ public static partial class AtomicFile
     /// <summary>Renames <paramref name="temp" /> over <paramref name="target" />, giving it the target's Unix file mode first.</summary>
     public static void Replace(string temp, string target)
     {
-        if (!OperatingSystem.IsWindows() && File.Exists(target)) File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
+        if (!OperatingSystem.IsWindows() && File.Exists(target))
+        {
+            File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
+        }
+
         File.Move(temp, target, true);
     }
 
@@ -60,14 +68,23 @@ public static partial class AtomicFile
     public static bool PublishNew(string temp, string target)
     {
         if (!OperatingSystem.IsWindows())
+        {
             try
             {
-                if (Link(temp, target) == 0) return true;
-                if (Marshal.GetLastPInvokeError() == _Eexist) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                if (Link(temp, target) == 0)
+                {
+                    return true;
+                }
+
+                if (Marshal.GetLastPInvokeError() == _Eexist)
+                {
+                    return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                }
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
             }
+        }
 
         try
         {

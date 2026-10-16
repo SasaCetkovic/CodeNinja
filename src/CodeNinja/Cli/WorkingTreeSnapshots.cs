@@ -102,18 +102,25 @@ public static class WorkingTreeSnapshots
     ///     <paramref name="sessionFolder" />: <see cref="SnapshotStatus.Ok" /> with the tree id (40 or 64 lowercase hex
     ///     characters), <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
     /// </summary>
-    public static async Task<SnapshotResult> CaptureAsync(string projectRoot, string sessionFolder,
-        CancellationToken cancellationToken = default)
+    public static async Task<SnapshotResult> CaptureAsync(string projectRoot, string sessionFolder, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var store = ObjectStorePath(sessionFolder);
         var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
-        if (repository == null) return status;
+        if (repository == null)
+        {
+            return status;
+        }
 
-        return await WithSnapshotAsync(projectRoot, store, repository, (_, tree) => Task.FromResult(SnapshotResult.Ok(tree)),
-            timeout, cancellationToken);
+        return await WithSnapshotAsync(
+            projectRoot,
+            store,
+            repository,
+            (_, tree) => Task.FromResult(SnapshotResult.Ok(tree)),
+            timeout,
+            cancellationToken);
     }
 
     /// <summary>
@@ -130,8 +137,7 @@ public static class WorkingTreeSnapshots
     ///     <c>diff.&lt;driver&gt;.binary</c>). A submodule is always shown as <c>Subproject commit</c> lines, and no diff runs
     ///     inside it.
     /// </summary>
-    public static async Task<SnapshotResult> DiffAsync(string projectRoot, string sessionFolder, string baselineTree,
-        CancellationToken cancellationToken = default)
+    public static async Task<SnapshotResult> DiffAsync(string projectRoot, string sessionFolder, string baselineTree, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
@@ -139,7 +145,10 @@ public static class WorkingTreeSnapshots
         var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
-        if (repository == null) return status;
+        if (repository == null)
+        {
+            return status;
+        }
 
         return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
         {
@@ -166,8 +175,7 @@ public static class WorkingTreeSnapshots
     ///     repository root and C-quoted as git quotes paths when it holds a control character, <c>"</c> or <c>\</c>;
     ///     <see cref="SnapshotStatus.NotGit" />, or a failure with the first line of its reason.
     /// </summary>
-    public static async Task<SnapshotResult> ChangedFilesAsync(string projectRoot, string sessionFolder, string baselineTree,
-        CancellationToken cancellationToken = default)
+    public static async Task<SnapshotResult> ChangedFilesAsync(string projectRoot, string sessionFolder, string baselineTree, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineTree);
@@ -175,7 +183,10 @@ public static class WorkingTreeSnapshots
         var timeout = _gitTimeout;
         var (status, repository) = await LocateAsync(projectRoot, timeout, cancellationToken);
 
-        if (repository == null) return status;
+        if (repository == null)
+        {
+            return status;
+        }
 
         return await WithSnapshotAsync(projectRoot, store, repository, async (environment, current) =>
         {
@@ -183,14 +194,21 @@ public static class WorkingTreeSnapshots
                 ["--no-pager", "diff", "--name-status", "--no-renames", "-z", baselineTree, current],
                 environment, timeout, cancellationToken);
 
-            if (run.ExitCode != 0) return FailureOf(run, "diff");
+            if (run.ExitCode != 0)
+            {
+                return FailureOf(run, "diff");
+            }
 
             // -z: a status field, then its path, each ended by NUL.
             var fields = run.Stdout.Split('\0');
             var lines = new List<string>();
             for (var i = 0; i + 1 < fields.Length; i += 2)
             {
-                if (fields[i].Length == 0) break;
+                if (fields[i].Length == 0)
+                {
+                    break;
+                }
+
                 lines.Add(fields[i] + " " + DisplayPath(fields[i + 1]));
             }
 
@@ -220,10 +238,18 @@ public static class WorkingTreeSnapshots
             var line = newline < 0 ? diffText.AsSpan(start) : diffText.AsSpan(start, newline - start);
 
             // As with its '\n' back: a trailing '\r' is part of the line break the line rule leaves out.
-            if (line.EndsWith('\r')) line = line[..^1];
+            if (line.EndsWith('\r'))
+            {
+                line = line[..^1];
+            }
+
             lines.Add(UnifiedDiff.Shown(string.Empty, line));
 
-            if (newline < 0) break;
+            if (newline < 0)
+            {
+                break;
+            }
+
             start = newline + 1;
         }
 
@@ -235,20 +261,33 @@ public static class WorkingTreeSnapshots
     ///     repository's index and object paths (resolved against the project root) inside a work tree, otherwise the status.
     ///     A git that exits with an error, or answers <c>false</c>, means the project is not in a git work tree.
     /// </summary>
-    private static async Task<(SnapshotResult Status, Repository? Repository)> LocateAsync(string projectRoot,
-        TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<(SnapshotResult Status, Repository? Repository)> LocateAsync(string projectRoot, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var run = await RunGitAsync(projectRoot, "rev-parse",
             ["rev-parse", "--is-inside-work-tree", "--git-path", "index", "--git-path", "objects"],
             null, timeout, cancellationToken);
 
-        if (run.Failure != null) return (SnapshotResult.Failed(run.Failure), null);
-        if (run.ExitCode != 0) return (SnapshotResult.NotGit, null);
+        if (run.Failure != null)
+        {
+            return (SnapshotResult.Failed(run.Failure), null);
+        }
+
+        if (run.ExitCode != 0)
+        {
+            return (SnapshotResult.NotGit, null);
+        }
 
         var lines = run.Stdout.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
 
-        if (lines.Length < 3 || lines[0] != "true") return (SnapshotResult.NotGit, null);
-        if (lines[1].Length == 0 || lines[2].Length == 0) return (SnapshotResult.Failed("unexpected git rev-parse output"), null);
+        if (lines.Length < 3 || lines[0] != "true")
+        {
+            return (SnapshotResult.NotGit, null);
+        }
+
+        if (lines[1].Length == 0 || lines[2].Length == 0)
+        {
+            return (SnapshotResult.Failed("unexpected git rev-parse output"), null);
+        }
 
         return (SnapshotResult.Ok(string.Empty),
             new Repository(Path.GetFullPath(lines[1], projectRoot), Path.GetFullPath(lines[2], projectRoot)));
@@ -258,8 +297,12 @@ public static class WorkingTreeSnapshots
     ///     Writes a snapshot tree with a temporary index, then hands the snapshot environment and the tree id to
     ///     <paramref name="then" />; the temporary index (and any lock git left beside it) is deleted afterwards.
     /// </summary>
-    private static async Task<SnapshotResult> WithSnapshotAsync(string projectRoot, string store, Repository repository,
-        Func<IReadOnlyDictionary<string, string>, string, Task<SnapshotResult>> then, TimeSpan timeout,
+    private static async Task<SnapshotResult> WithSnapshotAsync(
+        string projectRoot,
+        string store,
+        Repository repository,
+        Func<IReadOnlyDictionary<string, string>, string, Task<SnapshotResult>> then,
+        TimeSpan timeout,
         CancellationToken cancellationToken)
     {
         var index = Path.Combine(Path.GetTempPath(), "codeninja-index-" + Guid.NewGuid().ToString("N"));
@@ -268,7 +311,10 @@ public static class WorkingTreeSnapshots
             try
             {
                 Directory.CreateDirectory(store);
-                if (File.Exists(repository.IndexPath)) File.Copy(repository.IndexPath, index);
+                if (File.Exists(repository.IndexPath))
+                {
+                    File.Copy(repository.IndexPath, index);
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -284,21 +330,28 @@ public static class WorkingTreeSnapshots
 
             // Exit 1: some paths could not be indexed and are left out; any other failure (128 is fatal and can leave
             // a stale index) fails the snapshot.
-            var add = await RunGitAsync(projectRoot, "add", [.. _snapshotConfig, "add", "-A", "--ignore-errors"], environment,
-                    timeout, cancellationToken)
-                ;
+            var add = await RunGitAsync(projectRoot, "add", [.. _snapshotConfig, "add", "-A", "--ignore-errors"], environment, timeout, cancellationToken);
 
-            if (add.Failure != null || add.ExitCode is not (0 or 1)) return FailureOf(add, "add");
+            if (add.Failure != null || add.ExitCode is not (0 or 1))
+            {
+                return FailureOf(add, "add");
+            }
 
             var write = await RunGitAsync(projectRoot, "write-tree", [.. _snapshotConfig, "write-tree"], environment,
                     timeout, cancellationToken)
                 ;
 
-            if (write.ExitCode != 0) return FailureOf(write, "write-tree");
+            if (write.ExitCode != 0)
+            {
+                return FailureOf(write, "write-tree");
+            }
 
             var tree = write.Stdout.Trim();
 
-            if (!SessionStore.IsTreeId(tree)) return SnapshotResult.Failed("unexpected git write-tree output");
+            if (!SessionStore.IsTreeId(tree))
+            {
+                return SnapshotResult.Failed("unexpected git write-tree output");
+            }
 
             return await then(environment, tree);
         }
@@ -317,6 +370,7 @@ public static class WorkingTreeSnapshots
     {
         var builder = new StringBuilder(path.Length + 2).Append('"');
         foreach (var c in path)
+        {
             switch (c)
             {
                 case '"': builder.Append("\\\""); break;
@@ -330,12 +384,17 @@ public static class WorkingTreeSnapshots
                 case '\v': builder.Append("\\v"); break;
                 default:
                     if (c < ' ' || c == '\u007f')
+                    {
                         builder.Append('\\').Append(Convert.ToString(c, 8).PadLeft(3, '0'));
+                    }
                     else
+                    {
                         builder.Append(c);
+                    }
 
                     break;
             }
+        }
 
         return builder.Append('"').ToString();
     }
@@ -356,8 +415,13 @@ public static class WorkingTreeSnapshots
     }
 
     /// <param name="command">The git command the arguments run, named in a timeout reason.</param>
-    private static async Task<GitRun> RunGitAsync(string projectRoot, string command, IReadOnlyList<string> arguments,
-        IReadOnlyDictionary<string, string>? environment, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<GitRun> RunGitAsync(
+        string projectRoot,
+        string command,
+        IReadOnlyList<string> arguments,
+        IReadOnlyDictionary<string, string>? environment,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -366,10 +430,18 @@ public static class WorkingTreeSnapshots
             StandardErrorEncoding = _utf8
         };
 
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
         if (environment != null)
+        {
             foreach (var (name, value) in environment)
+            {
                 start.Environment[name] = value;
+            }
+        }
 
         try
         {

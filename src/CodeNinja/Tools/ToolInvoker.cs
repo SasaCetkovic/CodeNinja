@@ -156,7 +156,11 @@ public sealed class ToolInvoker
         try
         {
             result = await InvokeCoreAsync(context, report, cancellationToken);
-            if (context.Function is ToolFunction { InvocationCompleted: { } completed }) completed(context, result);
+            if (context.Function is ToolFunction { InvocationCompleted: { } completed })
+            {
+                completed(context, result);
+            }
+
             finished = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -172,7 +176,10 @@ public sealed class ToolInvoker
             result = $"error: {DisplayText.OneLine(ex.Message)}";
         }
 
-        if (report != null) ReportCompleted(context, report, result, finished);
+        if (report != null)
+        {
+            ReportCompleted(context, report, result, finished);
+        }
 
         return result;
     }
@@ -181,7 +188,10 @@ public sealed class ToolInvoker
     {
         var observers = CallCompleted;
 
-        if (observers == null) return;
+        if (observers == null)
+        {
+            return;
+        }
 
         try
         {
@@ -209,9 +219,13 @@ public sealed class ToolInvoker
 
     private static void Raise<T>(Action<T>? observers, T call)
     {
-        if (observers == null) return;
+        if (observers == null)
+        {
+            return;
+        }
 
         foreach (var observer in observers.GetInvocationList())
+        {
             try
             {
                 ((Action<T>)observer)(call);
@@ -220,6 +234,7 @@ public sealed class ToolInvoker
             {
                 // Display never changes a call, and one failing observer does not silence the others.
             }
+        }
     }
 
     /// <summary>
@@ -253,11 +268,18 @@ public sealed class ToolInvoker
     private static string? EditTarget(AIFunction function, AIFunctionArguments arguments)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name or DeleteTool.Name) ||
-            ToolFunction.ToolAccess(function) != "write") return null;
+            ToolFunction.ToolAccess(function) != "write")
+        {
+            return null;
+        }
 
         var filePath = ToolArgs.GetString(arguments, "file_path");
 
-        if (filePath == null || !Path.IsPathFullyQualified(filePath)) return null;
+        if (filePath == null || !Path.IsPathFullyQualified(filePath))
+        {
+            return null;
+        }
+
         try
         {
             return Path.GetFullPath(filePath);
@@ -309,7 +331,10 @@ public sealed class ToolInvoker
 
             var function = context.Function;
             var arguments = context.Arguments ?? new AIFunctionArguments();
-            if (report != null) report.Arguments = arguments;
+            if (report != null)
+            {
+                report.Arguments = arguments;
+            }
 
             // 0a. A call the model already made loopLimit times in a row runs nothing below (FR29).
             if (_repeats.Decide(context) is { Stopped: true } repeat)
@@ -325,7 +350,10 @@ public sealed class ToolInvoker
             // 1. Validate arguments against the tool's JSON Schema.
             var schemaError = Validate(function, arguments);
 
-            if (schemaError != null) return $"error: invalid arguments for {function.Name}: {schemaError}";
+            if (schemaError != null)
+            {
+                return $"error: invalid arguments for {function.Name}: {schemaError}";
+            }
 
             // 2. Mode gate (AD-7): a block returns "tool call blocked:", never a turn failure.
             var blocked = Gate?.Check(function, arguments);
@@ -352,19 +380,32 @@ public sealed class ToolInvoker
                     return $"tool call blocked: {reason}";
                 }
 
-                if (preResult.HasInputConflict) return "error: conflicting updatedInput from hooks";
+                if (preResult.HasInputConflict)
+                {
+                    return "error: conflicting updatedInput from hooks";
+                }
 
                 if (preResult.UpdatedInput.HasValue)
                 {
                     var updatedArgs = new AIFunctionArguments();
-                    foreach (var prop in preResult.UpdatedInput.Value.EnumerateObject()) updatedArgs[prop.Name] = ConvertJsonElement(prop.Value);
+                    foreach (var prop in preResult.UpdatedInput.Value.EnumerateObject())
+                    {
+                        updatedArgs[prop.Name] = ConvertJsonElement(prop.Value);
+                    }
+
                     arguments = updatedArgs;
                     context.Arguments = arguments;
-                    if (report != null) report.Arguments = arguments;
+                    if (report != null)
+                    {
+                        report.Arguments = arguments;
+                    }
 
                     var revalError = Validate(function, arguments);
 
-                    if (revalError != null) return $"error: invalid arguments for {function.Name}: {revalError}";
+                    if (revalError != null)
+                    {
+                        return $"error: invalid arguments for {function.Name}: {revalError}";
+                    }
 
                     var regateBlocked = Gate?.Check(function, arguments);
                     if (regateBlocked != null)
@@ -404,7 +445,10 @@ public sealed class ToolInvoker
                 var deleted = function.Name == DeleteTool.Name;
                 var (read, after) = await _displayReads.TryReadTextAsync(changed, deleted, cancellationToken);
 
-                if (read && (after != null || (deleted && report.Before != null))) report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
+                if (read && (after != null || (deleted && report.Before != null)))
+                {
+                    report.Change = new ToolFileChange(changed, report.Before, after ?? string.Empty);
+                }
             }
 
             var syntaxFeedback = succeeded
@@ -413,12 +457,20 @@ public sealed class ToolInvoker
 
             // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
             var preserve = succeeded && function is ToolFunction { PreserveSuccessfulResult: true };
-            if (!preserve) output = Truncate(output, context.CallContent?.CallId);
-            if (syntaxFeedback.Length > 0) output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
+            if (!preserve)
+            {
+                output = Truncate(output, context.CallContent?.CallId);
+            }
+
+            if (syntaxFeedback.Length > 0)
+            {
+                output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
+            }
 
             // 6. PostToolUse hook execution (AD-6).
             MergedHookResult? postResult = null;
             if (HookRunner != null)
+            {
                 try
                 {
                     var postContext = ToolHookContext(function.Name, arguments) with { ToolResponse = output };
@@ -432,33 +484,53 @@ public sealed class ToolInvoker
                 {
                     // Unexpected PostToolUse execution failure does not discard tool output.
                 }
+            }
 
             // 6a. Report a completed plan write to the turn loop (FR17) only if PostToolUse did not block.
             if (Gate != null && postResult?.IsBlocked != true &&
                 succeeded &&
                 Gate.PlanWritePath(function, arguments) is { } plan)
+            {
                 PlanWritten?.Invoke(Path.GetFullPath(plan, Gate.ProjectRoot));
+            }
 
             if (postResult?.IsBlocked == true)
+            {
                 MarkBlocked(report, ToolCallOutcome.BlockedByHook,
                     !string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
+            }
 
             // 7. Result composition.
             var hasAdditions = postResult?.IsBlocked == true ||
                                !string.IsNullOrWhiteSpace(preResult?.AdditionalContext) ||
                                !string.IsNullOrWhiteSpace(postResult?.AdditionalContext);
 
-            if (!hasAdditions) return output;
+            if (!hasAdditions)
+            {
+                return output;
+            }
 
             var parts = new List<string>();
             var trimmed = preserve ? output : output.TrimEnd('\r', '\n');
-            if (!string.IsNullOrEmpty(trimmed)) parts.Add(trimmed);
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                parts.Add(trimmed);
+            }
 
-            if (postResult?.IsBlocked == true) parts.Add(!string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
+            if (postResult?.IsBlocked == true)
+            {
+                parts.Add(!string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
+            }
 
-            if (!string.IsNullOrWhiteSpace(preResult?.AdditionalContext)) parts.Add(preResult.AdditionalContext);
+            if (!string.IsNullOrWhiteSpace(preResult?.AdditionalContext))
+            {
+                parts.Add(preResult.AdditionalContext);
+            }
 
-            if (!string.IsNullOrWhiteSpace(postResult?.AdditionalContext)) parts.Add(postResult.AdditionalContext);
+            if (!string.IsNullOrWhiteSpace(postResult?.AdditionalContext))
+            {
+                parts.Add(postResult.AdditionalContext);
+            }
 
             var composed = string.Join('\n', parts);
 
@@ -498,19 +570,32 @@ public sealed class ToolInvoker
     private async Task<string> CheckSyntaxAsync(AIFunction function, AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
         if (function is not ToolFunction || function.Name is not (WriteTool.Name or EditTool.Name) ||
-            ToolFunction.ToolAccess(function) != "write") return string.Empty;
+            ToolFunction.ToolAccess(function) != "write")
+        {
+            return string.Empty;
+        }
 
         var filePath = ToolArgs.GetString(arguments, "file_path");
 
-        if (filePath == null || !Path.IsPathFullyQualified(filePath)) return string.Empty;
+        if (filePath == null || !Path.IsPathFullyQualified(filePath))
+        {
+            return string.Empty;
+        }
 
         try
         {
-            if (!_syntaxChecker.SupportsPath(filePath)) return string.Empty;
+            if (!_syntaxChecker.SupportsPath(filePath))
+            {
+                return string.Empty;
+            }
+
             filePath = Path.GetFullPath(filePath);
             var diagnostics = await _syntaxChecker.CheckAsync(filePath, cancellationToken);
 
-            if (diagnostics.Count == 0) return string.Empty;
+            if (diagnostics.Count == 0)
+            {
+                return string.Empty;
+            }
 
             var lines = new List<string> { "Syntax check (one-based line/column; columns count UTF-16 code units):" };
             foreach (var diagnostic in diagnostics)
@@ -537,7 +622,9 @@ public sealed class ToolInvoker
     {
         // Managed tools own their cancellation cleanup; wait for it before releasing session resources.
         if (function is ToolFunction { ManagesOwnTimeout: true })
+        {
             return ResultToString(await function.InvokeAsync(arguments, cancellationToken));
+        }
 
         using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         callCts.CancelAfter(TimeSpan.FromSeconds(TimeoutSeconds));
@@ -581,7 +668,10 @@ public sealed class ToolInvoker
     {
         var schemaElement = function.JsonSchema;
 
-        if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return null;
+        if (schemaElement.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return null;
+        }
 
         var schema = _schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
 
@@ -591,7 +681,10 @@ public sealed class ToolInvoker
 
         var results = schema.Evaluate(instance, _listOutput);
 
-        if (results.IsValid) return null;
+        if (results.IsValid)
+        {
+            return null;
+        }
 
         return DisplayText.OneLine(FirstError(results) ?? "arguments do not match the schema");
     }
@@ -614,7 +707,10 @@ public sealed class ToolInvoker
             .OrderByDescending(e => e.Location.Count(c => c == '/'))
             .FirstOrDefault();
 
-        if (best.Node == null) return null;
+        if (best.Node == null)
+        {
+            return null;
+        }
 
         var message = EnumError(best.Node, all) ?? best.Node.Errors!.Values.First();
 
@@ -637,17 +733,24 @@ public sealed class ToolInvoker
         {
             if (!path.StartsWith(ancestor.Path + "/", StringComparison.Ordinal) ||
                 !(location == ancestor.Location || location.StartsWith(ancestor.Location + "/", StringComparison.Ordinal)))
+            {
                 continue;
+            }
 
             // Node paths end at a schema position, so the first segment after an ancestor's path is a keyword.
             var keyword = path[(ancestor.Path.Length + 1)..].Split('/')[0];
 
-            if (keyword is "not" or "if" or "then" or "else" or "contains") return false;
+            if (keyword is "not" or "if" or "then" or "else" or "contains")
+            {
+                return false;
+            }
 
             if (keyword is "anyOf" or "oneOf" &&
                 all.Any(sibling => sibling.Node.IsValid && sibling.Location == ancestor.Location &&
                                    ChildEdge(ancestor.Path, sibling.Path) == keyword))
+            {
                 return false;
+            }
         }
 
         return true;
@@ -663,7 +766,10 @@ public sealed class ToolInvoker
         // applicator summary ("anyOf"). The list output also keeps errors of subschemas that did not decide the result
         // (a failing branch of a passing anyOf, a not/if subschema), so only edges where a failing child always fails
         // the parent are followed: $ref, allOf/<i>, and anyOf/<i> or oneOf/<i> when every branch failed.
-        if (node.Errors != null && node.Errors.TryGetValue("enum", out var own)) return own;
+        if (node.Errors != null && node.Errors.TryGetValue("enum", out var own))
+        {
+            return own;
+        }
 
         var parentPath = node.EvaluationPath.ToString();
         var location = node.InstanceLocation.ToString();
@@ -677,9 +783,14 @@ public sealed class ToolInvoker
         {
             if (child.IsValid ||
                 (keyword is "anyOf" or "oneOf" && children.Any(sibling => sibling.Keyword == keyword && sibling.Node.IsValid)))
+            {
                 continue;
+            }
 
-            if (EnumError(child, all) is { } found) return found;
+            if (EnumError(child, all) is { } found)
+            {
+                return found;
+            }
         }
 
         return null;
@@ -695,11 +806,16 @@ public sealed class ToolInvoker
         if (childPath.Length <= parentPath.Length + 1 ||
             !childPath.StartsWith(parentPath, StringComparison.Ordinal) ||
             childPath[parentPath.Length] != '/')
+        {
             return null;
+        }
 
         var rest = childPath[(parentPath.Length + 1)..].Split('/');
 
-        if (rest is ["$ref"]) return "$ref";
+        if (rest is ["$ref"])
+        {
+            return "$ref";
+        }
 
         return rest is [var keyword, var index] && keyword is "allOf" or "anyOf" or "oneOf" && index.Length > 0 && index.All(char.IsAsciiDigit)
             ? keyword
@@ -710,11 +826,18 @@ public sealed class ToolInvoker
     {
         yield return results;
 
-        if (results.Details == null) yield break;
+        if (results.Details == null)
+        {
+            yield break;
+        }
 
         foreach (var child in results.Details)
-        foreach (var nested in Flatten(child))
-            yield return nested;
+        {
+            foreach (var nested in Flatten(child))
+            {
+                yield return nested;
+            }
+        }
     }
 
     /// <summary>
@@ -724,7 +847,10 @@ public sealed class ToolInvoker
     {
         var max = _settings.EffectiveMaxResultChars;
 
-        if (max <= 0 || output.Length <= max) return output;
+        if (max <= 0 || output.Length <= max)
+        {
+            return output;
+        }
 
         var kept = output[..max];
         var total = output.Length.ToString(CultureInfo.InvariantCulture);
@@ -771,11 +897,17 @@ public sealed class ToolInvoker
     {
         var name = string.IsNullOrWhiteSpace(callId) ? Guid.CreateVersion7().ToString() : callId;
 
-        if (!name.AsSpan().ContainsAny(_invalidFileNameChars)) return name;
+        if (!name.AsSpan().ContainsAny(_invalidFileNameChars))
+        {
+            return name;
+        }
 
         return string.Create(name.Length, name, static (chars, source) =>
         {
-            for (var i = 0; i < source.Length; i++) chars[i] = _invalidFileNameChars.Contains(source[i]) ? '_' : source[i];
+            for (var i = 0; i < source.Length; i++)
+            {
+                chars[i] = _invalidFileNameChars.Contains(source[i]) ? '_' : source[i];
+            }
         });
     }
 

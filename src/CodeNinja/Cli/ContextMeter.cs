@@ -52,7 +52,10 @@ public static class ContextMeter
     /// </summary>
     private static string FormatCompact(long tokens)
     {
-        if (tokens < 1000) return tokens.ToString(CultureInfo.InvariantCulture);
+        if (tokens < 1000)
+        {
+            return tokens.ToString(CultureInfo.InvariantCulture);
+        }
 
         var thousands = RoundUnit(tokens / 1_000m);
 
@@ -97,8 +100,7 @@ public static class ContextMeter
     /// </summary>
     public static string WarningLine(long percent, int threshold, string settingKey = _WarnPercentKey)
     {
-        return string.Create(CultureInfo.InvariantCulture,
-            $"warning: the context is {percent}% full ({settingKey} is {threshold}){_HandoffOfferSuffix}");
+        return string.Create(CultureInfo.InvariantCulture, $"warning: the context is {percent}% full ({settingKey} is {threshold}){_HandoffOfferSuffix}");
     }
 }
 
@@ -126,7 +128,10 @@ public sealed class ContextWarningLatch
             return false;
         }
 
-        if (!IsArmed) return false;
+        if (!IsArmed)
+        {
+            return false;
+        }
 
         IsArmed = false;
 
@@ -189,11 +194,13 @@ public sealed class PromptTokenTracker
     {
         ArgumentNullException.ThrowIfNull(record);
         if (record.InputTokens is long tokens)
+        {
             lock (_lock)
             {
                 _last = tokens;
                 _first ??= tokens;
             }
+        }
     }
 
     /// <summary>Forgets the last and the first value, as for a resumed or a fresh session.</summary>

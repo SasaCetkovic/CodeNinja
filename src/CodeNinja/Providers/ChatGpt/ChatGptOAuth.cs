@@ -241,7 +241,10 @@ public sealed class ChatGptOAuth
         var deviceAuthId = ChatGptJwt.NonBlankString(root, "device_auth_id");
         var userCode = ChatGptJwt.NonBlankString(root, "user_code") ?? ChatGptJwt.NonBlankString(root, "usercode");
 
-        if (deviceAuthId is null || userCode is null) throw new ChatGptOAuthException("the device code response has no device_auth_id or user_code");
+        if (deviceAuthId is null || userCode is null)
+        {
+            throw new ChatGptOAuthException("the device code response has no device_auth_id or user_code");
+        }
 
         return new ChatGptDeviceCode(deviceAuthId, userCode, ReadInterval(root));
     }
@@ -264,7 +267,10 @@ public sealed class ChatGptOAuth
         using var request = new HttpRequestMessage(HttpMethod.Post, _issuer + "/api/accounts/deviceauth/token") { Content = content };
         using var response = await SendAsync("the device code poll", request, cancellationToken);
 
-        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound) return null;
+        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+        {
+            return null;
+        }
 
         using var document = await ReadAsync("the device code poll", response, false, cancellationToken)
             ;
@@ -272,7 +278,10 @@ public sealed class ChatGptOAuth
         var authorizationCode = ChatGptJwt.NonBlankString(document.Root, "authorization_code");
         var codeVerifier = ChatGptJwt.NonBlankString(document.Root, "code_verifier");
 
-        if (authorizationCode is null || codeVerifier is null) throw new ChatGptOAuthException("the device code poll response has no authorization_code or code_verifier");
+        if (authorizationCode is null || codeVerifier is null)
+        {
+            throw new ChatGptOAuthException("the device code poll response has no authorization_code or code_verifier");
+        }
 
         return new ChatGptDeviceAuthorization(authorizationCode, codeVerifier);
     }
@@ -294,11 +303,17 @@ public sealed class ChatGptOAuth
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (await PollDeviceCodeAsync(deviceCode, cancellationToken) is { } authorization) return authorization;
+            if (await PollDeviceCodeAsync(deviceCode, cancellationToken) is { } authorization)
+            {
+                return authorization;
+            }
 
             var remaining = deadline - time.GetUtcNow();
 
-            if (remaining <= TimeSpan.Zero) throw new ChatGptDeviceCodeTimeoutException(timeout);
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new ChatGptDeviceCodeTimeoutException(timeout);
+            }
 
             await delay(deviceCode.Interval < remaining ? deviceCode.Interval : remaining, cancellationToken);
         }
@@ -324,7 +339,10 @@ public sealed class ChatGptOAuth
 
         var tokens = ReadTokens(document.Root);
 
-        if (tokens.AccessToken is null) throw new ChatGptOAuthException("the token refresh response has no access_token");
+        if (tokens.AccessToken is null)
+        {
+            throw new ChatGptOAuthException("the token refresh response has no access_token");
+        }
 
         return tokens;
     }
@@ -346,7 +364,11 @@ public sealed class ChatGptOAuth
 
     private static TimeSpan ReadInterval(JsonElement root)
     {
-        if (!root.TryGetProperty("interval", out var interval)) return _defaultPollInterval;
+        if (!root.TryGetProperty("interval", out var interval))
+        {
+            return _defaultPollInterval;
+        }
+
         double? seconds = interval.ValueKind switch
         {
             JsonValueKind.Number when interval.TryGetDouble(out var n) => n,
@@ -355,10 +377,16 @@ public sealed class ChatGptOAuth
             _ => null
         };
 
-        if (seconds is not { } value || double.IsNaN(value) || double.IsInfinity(value)) return _defaultPollInterval;
+        if (seconds is not { } value || double.IsNaN(value) || double.IsInfinity(value))
+        {
+            return _defaultPollInterval;
+        }
 
         // Clamp before converting: TimeSpan.FromSeconds overflows for values such as -1e300.
-        if (value < _minimumPollInterval.TotalSeconds) return _minimumPollInterval;
+        if (value < _minimumPollInterval.TotalSeconds)
+        {
+            return _minimumPollInterval;
+        }
 
         return TimeSpan.FromSeconds(Math.Min(value, 3600));
     }
@@ -445,10 +473,12 @@ public sealed class ChatGptOAuth
         }
 
         if (!response.IsSuccessStatusCode)
+        {
             using (document)
             {
                 throw Failure(what, status, root, refresh);
             }
+        }
 
         return new ResponseDocument(document, root);
     }
@@ -469,10 +499,16 @@ public sealed class ChatGptOAuth
                     _ => null
                 };
 
-                if (!string.IsNullOrWhiteSpace(error)) codes.Add(error);
+                if (!string.IsNullOrWhiteSpace(error))
+                {
+                    codes.Add(error);
+                }
             }
 
-            if (ChatGptJwt.NonBlankString(r, "code") is { } topLevel && !codes.Contains(topLevel, StringComparer.Ordinal)) codes.Add(topLevel);
+            if (ChatGptJwt.NonBlankString(r, "code") is { } topLevel && !codes.Contains(topLevel, StringComparer.Ordinal))
+            {
+                codes.Add(topLevel);
+            }
 
             description = ChatGptJwt.NonBlankString(r, "error_description");
         }
@@ -483,10 +519,18 @@ public sealed class ChatGptOAuth
                                     || codes.Any(c => _permanentRefreshCodes.Contains(c, StringComparer.Ordinal)));
 
         var detail = new StringBuilder();
-        if (!string.IsNullOrWhiteSpace(code)) detail.Append(Clip(code));
+        if (!string.IsNullOrWhiteSpace(code))
+        {
+            detail.Append(Clip(code));
+        }
+
         if (!string.IsNullOrWhiteSpace(description))
         {
-            if (detail.Length > 0) detail.Append(": ");
+            if (detail.Length > 0)
+            {
+                detail.Append(": ");
+            }
+
             detail.Append(Clip(description));
         }
 

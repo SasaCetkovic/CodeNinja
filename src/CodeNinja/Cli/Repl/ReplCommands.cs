@@ -147,7 +147,10 @@ public partial class Repl
         var words = CommandWords(input);
         var command = new CommandInput(input, words, words[0].ToLowerInvariant());
 
-        if (FindSlashCommand(command.Command) is { } builtIn) return await builtIn.RunAsync(this, command, cancellationToken);
+        if (FindSlashCommand(command.Command) is { } builtIn)
+        {
+            return await builtIn.RunAsync(this, command, cancellationToken);
+        }
 
         // Unknown command prints /help's list without sending anything to the model (AC)
         _terminal.WriteLine($"Unknown command: {DisplayText.Safe(words[0])}");
@@ -161,8 +164,15 @@ public partial class Repl
         _terminal.WriteLine("Available commands:");
         foreach (var command in SlashCommands)
         {
-            if (command.Name == "/help") _terminal.WriteLine(_SkillCommandHelp);
-            foreach (var line in command.Help) _terminal.WriteLine(line);
+            if (command.Name == "/help")
+            {
+                _terminal.WriteLine(_SkillCommandHelp);
+            }
+
+            foreach (var line in command.Help)
+            {
+                _terminal.WriteLine(line);
+            }
         }
 
         _terminal.WriteLine("Keys at the prompt:");
@@ -238,9 +248,13 @@ public partial class Repl
     private Task<bool> ContextCommand(CommandInput input)
     {
         if (input.Words.Length > 1)
+        {
             _terminal.WriteLine("Usage: /context");
+        }
         else
+        {
             ShowContext();
+        }
 
         return _continue;
     }
@@ -270,7 +284,10 @@ public partial class Repl
     private async Task<bool> ResumeCommandAsync(CommandInput input, CancellationToken cancellationToken)
     {
         var resumeArg = input.Argument;
-        if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken)) ShowUnreviewedHandoffs();
+        if (await ResumeAsync(string.IsNullOrEmpty(resumeArg) ? null : resumeArg, null, cancellationToken: cancellationToken))
+        {
+            ShowUnreviewedHandoffs();
+        }
 
         return false;
     }

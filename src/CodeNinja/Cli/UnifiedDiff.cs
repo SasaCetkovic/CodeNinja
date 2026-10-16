@@ -61,7 +61,9 @@ public static class UnifiedDiff
         if (string.Equals(before, after, StringComparison.Ordinal) ||
             (long)before.Length + after.Length > _MaxInputChars ||
             LineCount(before) + LineCount(after) > _MaxInputLines)
+        {
             return [];
+        }
 
         var oldLines = SplitLines(before);
         var newLines = SplitLines(after);
@@ -108,9 +110,16 @@ public static class UnifiedDiff
         // seen before becomes a string, as its key.
         var ids = new Dictionary<string, int>(StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
         var a = new int[oldLines.Count];
-        for (var i = 0; i < a.Length; i++) a[i] = Id(ids, before.AsSpan()[oldLines[i]]);
+        for (var i = 0; i < a.Length; i++)
+        {
+            a[i] = Id(ids, before.AsSpan()[oldLines[i]]);
+        }
+
         var b = new int[newLines.Count];
-        for (var j = 0; j < b.Length; j++) b[j] = Id(ids, after.AsSpan()[newLines[j]]);
+        for (var j = 0; j < b.Length; j++)
+        {
+            b[j] = Id(ids, after.AsSpan()[newLines[j]]);
+        }
 
         var prefix = 0;
         while (prefix < a.Length && prefix < b.Length && a[prefix] == b[prefix]) prefix++;
@@ -119,21 +128,34 @@ public static class UnifiedDiff
                a[a.Length - 1 - suffix] == b[b.Length - 1 - suffix]) suffix++;
 
         var ops = new List<Op>(a.Length + b.Length);
-        for (var i = 0; i < prefix; i++) ops.Add(new Op(Kind.Equal, i, i));
+        for (var i = 0; i < prefix; i++)
+        {
+            ops.Add(new Op(Kind.Equal, i, i));
+        }
 
         int aEnd = a.Length - suffix, bEnd = b.Length - suffix;
         var middle = Myers(a, prefix, aEnd, b, prefix, bEnd, _MaxEditDistance);
         if (middle == null)
         {
-            for (var i = prefix; i < aEnd; i++) ops.Add(new Op(Kind.Delete, i, -1));
-            for (var j = prefix; j < bEnd; j++) ops.Add(new Op(Kind.Insert, -1, j));
+            for (var i = prefix; i < aEnd; i++)
+            {
+                ops.Add(new Op(Kind.Delete, i, -1));
+            }
+
+            for (var j = prefix; j < bEnd; j++)
+            {
+                ops.Add(new Op(Kind.Insert, -1, j));
+            }
         }
         else
         {
             ops.AddRange(middle);
         }
 
-        for (var i = 0; i < suffix; i++) ops.Add(new Op(Kind.Equal, aEnd + i, bEnd + i));
+        for (var i = 0; i < suffix; i++)
+        {
+            ops.Add(new Op(Kind.Equal, aEnd + i, bEnd + i));
+        }
 
         return GroupChanges(ops);
     }
@@ -222,9 +244,13 @@ public static class UnifiedDiff
             }
 
             if (x == prevX)
+            {
                 reversed.Add(new Op(Kind.Insert, -1, bStart + prevY));
+            }
             else
+            {
                 reversed.Add(new Op(Kind.Delete, aStart + prevX, -1));
+            }
 
             x = prevX;
             y = prevY;
@@ -250,6 +276,7 @@ public static class UnifiedDiff
         var grouped = new List<Op>(ops.Count);
         var inserts = new List<Op>();
         foreach (var op in ops)
+        {
             switch (op.Kind)
             {
                 case Kind.Equal:
@@ -267,6 +294,7 @@ public static class UnifiedDiff
 
                     break;
             }
+        }
 
         grouped.AddRange(inserts);
 
@@ -290,7 +318,10 @@ public static class UnifiedDiff
         {
             while (index < ops.Count && ops[index].Kind == Kind.Equal) index++;
 
-            if (index == ops.Count) break;
+            if (index == ops.Count)
+            {
+                break;
+            }
 
             var start = Math.Max(0, index - _ContextLines);
             var end = index;
@@ -321,7 +352,10 @@ public static class UnifiedDiff
                 var line = op.Kind == Kind.Insert ? after.AsSpan()[newLines[op.New]] : before.AsSpan()[oldLines[op.Old]];
                 var prefix = op.Kind switch { Kind.Delete => "-", Kind.Insert => "+", _ => " " };
                 lines.Add(Shown(prefix, WithoutBreak(line)));
-                if (!line.EndsWith('\n')) lines.Add(_NoNewlineMarker);
+                if (!line.EndsWith('\n'))
+                {
+                    lines.Add(_NoNewlineMarker);
+                }
             }
 
             index = end;
@@ -364,7 +398,10 @@ public static class UnifiedDiff
         // Tab and printable ASCII stay as they are: a line made only of them is copied once.
         var first = content.IndexOfAnyExcept(_plain);
 
-        if (first < 0) return string.Concat(prefix, content);
+        if (first < 0)
+        {
+            return string.Concat(prefix, content);
+        }
 
         var builder = new StringBuilder(prefix.Length + content.Length).Append(prefix).Append(content[..first]);
         for (var i = first; i < content.Length;)
@@ -376,9 +413,13 @@ public static class UnifiedDiff
             var width = pair ? 2 : 1;
             if (content[i] != '\t' && category is UnicodeCategory.Control or UnicodeCategory.Format
                     or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+            {
                 builder.Append('_');
+            }
             else
+            {
                 builder.Append(content.Slice(i, width));
+            }
 
             i += width;
         }

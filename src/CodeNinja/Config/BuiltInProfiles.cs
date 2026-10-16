@@ -198,7 +198,9 @@ public static class BuiltInProfiles
 
         // Each Claude profile is also reachable by its model id.
         foreach (var name in new[] { _ClaudeOpus55, _ClaudeFable51, _ClaudeSonnet55, _ClaudeHaiku55 })
+        {
             profiles[profiles[name].ModelId!] = profiles[name];
+        }
 
         return profiles;
     }
@@ -211,8 +213,12 @@ public static class BuiltInProfiles
     {
         var extras = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in vendor.Extras ?? [])
+        {
             if (!string.Equals(key, "preserve_thinking", StringComparison.OrdinalIgnoreCase))
+            {
                 extras[key] = value;
+            }
+        }
 
         return vendor with
         {

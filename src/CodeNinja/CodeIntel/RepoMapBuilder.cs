@@ -38,7 +38,10 @@ public sealed class RepoMapBuilder
         ArgumentNullException.ThrowIfNull(files);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (tokenBudget <= 0) return RepoMapSnapshot.Empty;
+        if (tokenBudget <= 0)
+        {
+            return RepoMapSnapshot.Empty;
+        }
 
         var root = Path.GetFullPath(projectRoot);
         var candidates = files.Select(path => Path.GetFullPath(path, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
@@ -70,8 +73,12 @@ public sealed class RepoMapBuilder
 
         var parsed = new List<(string Path, ParseResult Result)>(candidates.Length);
         for (var i = 0; i < candidates.Length; i++)
+        {
             if (results[i] is { } result)
+            {
                 parsed.Add((candidates[i].Path, result));
+            }
+        }
 
         // Each file's relative path, once (A6).
         var relativePaths = new string[parsed.Count];
@@ -89,7 +96,10 @@ public sealed class RepoMapBuilder
             .ThenBy(d => d.Definition.DeclarationRange.Start.Offset).ThenBy(d => d.Definition.NameRange.Start.Offset)
             .ThenBy(d => d.Definition.Kind, StringComparer.Ordinal).ThenBy(d => d.Definition.Name, StringComparer.Ordinal).ToArray();
 
-        if (located.Length == 0) return RepoMapSnapshot.Empty;
+        if (located.Length == 0)
+        {
+            return RepoMapSnapshot.Empty;
+        }
 
         var definitions = new SymbolDefinition[located.Length];
         var fileOf = new int[located.Length];
@@ -102,28 +112,45 @@ public sealed class RepoMapBuilder
             definitions[i] = definition;
             fileOf[i] = file;
             (byFile[file] ??= []).Add((definition, i));
-            if (!byNameList.TryGetValue(definition.Name, out var indexes)) byNameList[definition.Name] = indexes = [];
+            if (!byNameList.TryGetValue(definition.Name, out var indexes))
+            {
+                byNameList[definition.Name] = indexes = [];
+            }
+
             indexes.Add(i);
-            if (!filesByName.TryGetValue(definition.Name, out var nameFiles)) filesByName[definition.Name] = nameFiles = [];
+            if (!filesByName.TryGetValue(definition.Name, out var nameFiles))
+            {
+                filesByName[definition.Name] = nameFiles = [];
+            }
+
             nameFiles.Add(file);
         }
 
         var byName = byNameList.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.Ordinal);
 
         var defIsTest = new bool[definitions.Length];
-        for (var i = 0; i < definitions.Length; i++) defIsTest[i] = fileIsTest[fileOf[i]];
+        for (var i = 0; i < definitions.Length; i++)
+        {
+            defIsTest[i] = fileIsTest[fileOf[i]];
+        }
 
         var totalNodes = definitions.Length + parsed.Count;
         var v = new double[totalNodes];
         for (var i = 0; i < definitions.Length; i++)
+        {
             v[i] = defIsTest[i] ? 0.1 : 1.0;
+        }
 
         for (var i = 0; i < parsed.Count; i++)
+        {
             v[definitions.Length + i] = fileIsTest[i] ? 0.1 : 1.0;
+        }
 
         var sumV = v.Sum();
         for (var i = 0; i < totalNodes; i++)
+        {
             v[i] /= sumV;
+        }
 
         // Outgoing edges per node, created on a node's first edge.
         var edges = new Dictionary<int, double>?[totalNodes];
@@ -148,7 +175,11 @@ public sealed class RepoMapBuilder
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (!byName.TryGetValue(reference.Name, out var targets)) continue;
+                if (!byName.TryGetValue(reference.Name, out var targets))
+                {
+                    continue;
+                }
+
                 var distinctFileCount = filesByName[reference.Name].Count;
                 var source = Owner(local, reference.NameRange) ?? definitions.Length + fileIndex;
                 resolvedReferences[source] += 1.0;
@@ -187,7 +218,11 @@ public sealed class RepoMapBuilder
 
             var lineBytes = Encoding.UTF8.GetByteCount(line);
 
-            if (TokenEstimator.FromUtf8ByteCount(bytes + lineBytes) > tokenBudget) continue;
+            if (TokenEstimator.FromUtf8ByteCount(bytes + lineBytes) > tokenBudget)
+            {
+                continue;
+            }
+
             text.Append(line);
             bytes += lineBytes;
             included.Add(entry);
@@ -200,15 +235,26 @@ public sealed class RepoMapBuilder
 
     private static bool IsTestPath(string relativePath)
     {
-        if (string.IsNullOrWhiteSpace(relativePath)) return false;
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            return false;
+        }
+
         var normalized = relativePath.Replace('\\', '/');
         var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
-        if (segments.Length == 0) return false;
+        if (segments.Length == 0)
+        {
+            return false;
+        }
 
         for (var i = 0; i < segments.Length - 1; i++)
+        {
             if (_testDirectoryNames.Contains(segments[i]))
+            {
                 return true;
+            }
+        }
 
         var fileName = segments[^1];
 
@@ -241,11 +287,22 @@ public sealed class RepoMapBuilder
         foreach (var (definition, index) in local)
         {
             // Declaration starts only grow from here on, so no later definition can enclose the name.
-            if (definition.DeclarationRange.Start.Offset > name.Start.Offset) break;
+            if (definition.DeclarationRange.Start.Offset > name.Start.Offset)
+            {
+                break;
+            }
 
-            if (definition.DeclarationRange.End.Offset < name.End.Offset) continue;
+            if (definition.DeclarationRange.End.Offset < name.End.Offset)
+            {
+                continue;
+            }
+
             var span = definition.DeclarationRange.End.Offset - definition.DeclarationRange.Start.Offset;
-            if (span >= shortest) continue;
+            if (span >= shortest)
+            {
+                continue;
+            }
+
             shortest = span;
             owner = index;
         }
@@ -278,7 +335,11 @@ public sealed class RepoMapBuilder
             weights[source] = outgoing.Values.ToArray();
             Array.Sort(targets[source], weights[source]);
             var total = 0.0;
-            foreach (var weight in weights[source]) total += weight;
+            foreach (var weight in weights[source])
+            {
+                total += weight;
+            }
+
             totals[source] = total;
         }
 
@@ -288,37 +349,58 @@ public sealed class RepoMapBuilder
             var dangling = 0.0;
             var leaked = 0.0;
             for (var i = 0; i < count; i++)
+            {
                 if (totals[i] == 0)
+                {
                     dangling += ranks[i];
+                }
+            }
 
             // Down-weighted edges carry less than a full reference; the remainder teleports like dangling mass.
             for (var i = 0; i < count; i++)
+            {
                 if (totals[i] > 0)
+                {
                     leaked += ranks[i] * Math.Max(0, 1 - totals[i] / resolvedReferences[i]);
+                }
+            }
 
             var next = new double[count];
             var teleportDangling = 1 - damping + damping * (dangling + leaked);
             for (var i = 0; i < count; i++)
+            {
                 next[i] = teleportDangling * v[i];
+            }
 
             for (var source = 0; source < count; source++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (totals[source] == 0) continue;
+                if (totals[source] == 0)
+                {
+                    continue;
+                }
+
                 var sourceTargets = targets[source];
                 var sourceWeights = weights[source];
                 for (var e = 0; e < sourceTargets.Length; e++)
+                {
                     next[sourceTargets[e]] += damping * ranks[source] * sourceWeights[e] / resolvedReferences[source];
+                }
             }
 
             var difference = 0.0;
             for (var i = 0; i < count; i++)
+            {
                 difference += Math.Abs(next[i] - ranks[i]);
+            }
 
             ranks = next;
 
-            if (difference < 1e-12) break;
+            if (difference < 1e-12)
+            {
+                break;
+            }
         }
 
         return ranks;

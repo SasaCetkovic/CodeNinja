@@ -100,7 +100,11 @@ public partial class Repl
     {
         var rows = ConfigEditor.List();
         var width = rows.Max(row => row.Key.Name.Length);
-        foreach (var row in rows) _terminal.WriteLine(DisplayText.Safe($"{row.Key.Name.PadRight(width)}  {row.Value}  ({LayerName(row.Source)})"));
+        foreach (var row in rows)
+        {
+            _terminal.WriteLine(DisplayText.Safe($"{row.Key.Name.PadRight(width)}  {row.Value}  ({LayerName(row.Source)})"));
+        }
+
         _terminal.WriteLine(_ConfigHint);
     }
 
@@ -120,7 +124,10 @@ public partial class Repl
     {
         var applied = change.Key.Live && change.Effective is { } effective && ApplyLiveSetting(change.Key, effective);
         _terminal.WriteLine(DisplayText.Safe(line + (applied ? " Applied now." : " Applies from the next start.")));
-        if (change.OverriddenBy is { } path) _terminal.WriteError(DisplayText.Safe($"note: {path} also sets {change.Key.Name}, and its value applies."));
+        if (change.OverriddenBy is { } path)
+        {
+            _terminal.WriteError(DisplayText.Safe($"note: {path} also sets {change.Key.Name}, and its value applies."));
+        }
     }
 
     /// <summary>
@@ -149,7 +156,9 @@ public partial class Repl
 
         if (key.Name == "context.warnPercent" && !_contextWarning.IsArmed && CurrentContextFill().Percent is long percent &&
             percent < WarnPercent)
+        {
             _contextWarning.Rearm();
+        }
 
         return true;
     }

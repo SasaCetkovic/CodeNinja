@@ -156,7 +156,10 @@ public partial class Repl : IAsyncDisposable
         var repoMap = options.RepoMap;
         var repoMapFailure = startup.RepoMapFailure;
 
-        if (clientFactory != null && sessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
+        if (clientFactory != null && sessionClientFactory != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
+        }
 
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
@@ -188,7 +191,11 @@ public partial class Repl : IAsyncDisposable
         _resolveExecutable = options.ResolveExecutable ?? services.ExecutableResolver.Resolve;
 
         // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
-        if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines)) throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
+        if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines))
+        {
+            throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
+        }
+
         JsonLines = jsonLines;
 
         // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
@@ -243,7 +250,11 @@ public partial class Repl : IAsyncDisposable
             // DW-96/DW-187: startup skill warnings stay off the terminal; they are buffered with the startup agent
             // warnings, so they drain into the new session log when _mcpDiagnostics binds.
             _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyDiagnostics));
-            if (!placeholders) WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
+            if (!placeholders)
+            {
+                WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
+            }
+
             _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
                 prompts: _prompts, shellTool: _shellTool);
 
@@ -281,11 +292,17 @@ public partial class Repl : IAsyncDisposable
             ToolInvoker = bound.ToolInvoker;
             Client = bound.Client;
             _provider = bound.Provider;
-            if (repoMapFailure is not null) WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            if (repoMapFailure is not null)
+            {
+                WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            }
 
             // A background start is a normal new session: its MCP diagnostics bind now, and the startup warnings
             // discovered later go straight to this log. Only a resume placeholder waits for the adopted session.
-            if (!deferRepoMap) _mcpDiagnostics.Bind(_diagnostics);
+            if (!deferRepoMap)
+            {
+                _mcpDiagnostics.Bind(_diagnostics);
+            }
 
             if (backgroundLoad)
             {
@@ -375,8 +392,13 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (!BeginDispose()) return;
+        if (!BeginDispose())
+        {
+            return;
+        }
+
         if (_loadTask is not null)
+        {
             try
             {
                 await _loadTask;
@@ -384,15 +406,20 @@ public partial class Repl : IAsyncDisposable
             catch (OperationCanceledException)
             {
             }
+        }
 
         _lifetime.Dispose();
 
         try
         {
             if (_provider is IAsyncDisposable asyncProvider)
+            {
                 await asyncProvider.DisposeAsync();
+            }
             else
+            {
                 _provider.Dispose();
+            }
         }
         finally
         {
@@ -402,7 +429,11 @@ public partial class Repl : IAsyncDisposable
             }
             finally
             {
-                if (_ownsMcpConnections) await _mcpConnections.DisposeAsync();
+                if (_ownsMcpConnections)
+                {
+                    await _mcpConnections.DisposeAsync();
+                }
+
                 await _lspManager.DisposeAsync();
                 _diagnostics?.Dispose();
             }
@@ -450,7 +481,11 @@ public partial class Repl : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(sessionCallIds);
-        if (ProtocolClientSupport.UsesChatGptSignIn(profile)) ArgumentNullException.ThrowIfNull(chatGptSignIn);
+        if (ProtocolClientSupport.UsesChatGptSignIn(profile))
+        {
+            ArgumentNullException.ThrowIfNull(chatGptSignIn);
+        }
+
         var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, true);
         try
         {
@@ -464,7 +499,9 @@ public partial class Repl : IAsyncDisposable
             }
 
             if (ProtocolClientSupport.IsAnthropic(profile))
+            {
                 return new AnthropicMessagesClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
+            }
 
             return new ChatCompletionsClient(httpClient, profile, sessionCallIds: sessionCallIds, disposeHttpClient: true);
         }
@@ -499,7 +536,10 @@ public partial class Repl : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(terminal);
         options ??= ReplOptions.Default;
 
-        if (options.ClientFactory != null && options.SessionClientFactory != null) throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
+        if (options.ClientFactory != null && options.SessionClientFactory != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
+        }
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -551,6 +591,7 @@ public partial class Repl : IAsyncDisposable
         catch (Exception ex)
         {
             if (ownsConnections)
+            {
                 try
                 {
                     await (ex is OperationCanceledException || cancellationToken.IsCancellationRequested
@@ -561,12 +602,17 @@ public partial class Repl : IAsyncDisposable
                 {
                     // Suppress secondary cleanup errors to avoid masking initialization exceptions
                 }
+            }
 
             throw;
         }
 
         // Canceled while the REPL was being composed: its lifetime is over before it began, so it is no session to run.
-        if (!cancellationToken.IsCancellationRequested) return repl;
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return repl;
+        }
+
         await repl.DisposeAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -617,11 +663,17 @@ public partial class Repl : IAsyncDisposable
 
             var trimmed = line.Trim();
 
-            if (string.IsNullOrEmpty(trimmed)) continue;
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                continue;
+            }
 
             // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
             // every command that reads them wait for the load here, not before ReadLine.
-            if (directive != null || !trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed)) await EnsureLoadedAsync(cancellationToken);
+            if (directive != null || !trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
+            {
+                await EnsureLoadedAsync(cancellationToken);
+            }
 
             var prompt = trimmed;
             string? skillName = null;
@@ -631,7 +683,10 @@ public partial class Repl : IAsyncDisposable
                 {
                     var shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken);
 
-                    if (shouldExit) break;
+                    if (shouldExit)
+                    {
+                        break;
+                    }
 
                     continue;
                 }
@@ -642,7 +697,10 @@ public partial class Repl : IAsyncDisposable
             // UserPromptSubmit hook
             var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
 
-            if (promptHookResult.IsBlocked) continue;
+            if (promptHookResult.IsBlocked)
+            {
+                continue;
+            }
 
             // A skill command activates its skill only once the prompt may go ahead.
             AssistantExchangeUnit? skillUnit = null;
@@ -650,14 +708,21 @@ public partial class Repl : IAsyncDisposable
             {
                 skillUnit = await ActivateSkillAsync(skillName, cancellationToken);
 
-                if (skillUnit == null) continue;
+                if (skillUnit == null)
+                {
+                    continue;
+                }
             }
 
             // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
             var skillHint = await SkillHintAsync(prompt, cancellationToken);
             var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(directive), skillHint);
 
-            if (skillUnit != null) ShowSkillCall(skillUnit);
+            if (skillUnit != null)
+            {
+                ShowSkillCall(skillUnit);
+            }
+
             var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
             var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
 
@@ -667,7 +732,10 @@ public partial class Repl : IAsyncDisposable
                 result = await HandleStopHooksAsync(result, cancellationToken);
                 result = await PursueGoalAsync(result, cancellationToken);
 
-                if (!result.IsSuccess || result.PlanPath is not { } plan) break;
+                if (!result.IsSuccess || result.PlanPath is not { } plan)
+                {
+                    break;
+                }
 
                 var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken);
                 if (command != null && TryParseSkillCommand(command, out _, out _))
@@ -676,18 +744,29 @@ public partial class Repl : IAsyncDisposable
                     break;
                 }
 
-                if (command != null && await HandleSlashCommandAsync(command, cancellationToken)) return 0;
+                if (command != null && await HandleSlashCommandAsync(command, cancellationToken))
+                {
+                    return 0;
+                }
 
-                if (editResult == null) break;
+                if (editResult == null)
+                {
+                    break;
+                }
+
                 result = editResult;
             }
 
             if (result.IsSuccess && !result.IsCanceled)
+            {
                 ShowContextMeter();
+            }
             else if (!result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error))
 
                 // FR28: TurnLoop has printed the error; only offer the handoff, never start one here.
+            {
                 _terminal.WriteError(_ContextTooLongOffer);
+            }
         }
 
         return 0;
@@ -716,7 +795,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task EnsureLoadedAsync(CancellationToken cancellationToken)
     {
-        if (_loadTask is null || _loadTask.IsCompleted) return;
+        if (_loadTask is null || _loadTask.IsCompleted)
+        {
+            return;
+        }
 
         _terminal.WriteError("loading repository map…");
         await _loadTask.WaitAsync(cancellationToken);
@@ -740,7 +822,10 @@ public partial class Repl : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             lock (_loadLock)
             {
-                if (_disposed) return;
+                if (_disposed)
+                {
+                    return;
+                }
 
                 // The baseline reaches the store before anything can create the file: every writer waits for this task.
                 _store.SetBaselineTree(baseline.Status == SnapshotStatus.Ok ? baseline.Text : null);
@@ -751,7 +836,10 @@ public partial class Repl : IAsyncDisposable
                 _prefixParts = parts.Parts;
                 _currentPrefix = parts.Prefix;
                 LogDeferredWarnings(parts);
-                if (baseline.Status == SnapshotStatus.Failed) _diagnostics.Write("baseline-warning", new { message = $"/diff baseline not recorded: {baseline.Text}" });
+                if (baseline.Status == SnapshotStatus.Failed)
+                {
+                    _diagnostics.Write("baseline-warning", new { message = $"/diff baseline not recorded: {baseline.Text}" });
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -761,7 +849,10 @@ public partial class Repl : IAsyncDisposable
         {
             lock (_loadLock)
             {
-                if (!_disposed) _diagnostics.Write("startupLoadFailed", new { exception = ex.GetType().FullName, message = ex.Message });
+                if (!_disposed)
+                {
+                    _diagnostics.Write("startupLoadFailed", new { exception = ex.GetType().FullName, message = ex.Message });
+                }
             }
         }
     }
@@ -778,11 +869,17 @@ public partial class Repl : IAsyncDisposable
         var word = CommandWord(input);
         var command = word.ToLowerInvariant();
 
-        if (command.Length < 2 || IsBuiltInSlashCommand(command)) return false;
+        if (command.Length < 2 || IsBuiltInSlashCommand(command))
+        {
+            return false;
+        }
 
         var skill = command[1..];
 
-        if (!_skillCatalog.Entries.Any(entry => entry.Name == skill)) return false;
+        if (!_skillCatalog.Entries.Any(entry => entry.Name == skill))
+        {
+            return false;
+        }
 
         var text = input[word.Length..].Trim();
         name = skill;
@@ -835,8 +932,10 @@ public partial class Repl : IAsyncDisposable
     {
         var call = unit.AssistantMessage.Contents.OfType<FunctionCallContent>().Single();
         if (Tools.OfType<AIFunction>().FirstOrDefault(tool => tool.Name == SkillActivation.Name) is { } function)
+        {
             _toolActivity.Started(new ToolCallStarted(new FunctionInvocationContext(), function,
                 new AIFunctionArguments(call.Arguments)));
+        }
     }
 
     /// <summary>
@@ -864,7 +963,9 @@ public partial class Repl : IAsyncDisposable
         _terminal.WriteError(ContextMeter.MeterLine(fill));
         var warnPercent = WarnPercent;
         if (fill.Percent is long percent && _contextWarning.ShouldWarn(percent, warnPercent))
+        {
             _terminal.WriteError(ContextMeter.WarningLine(percent, warnPercent));
+        }
     }
 
     /// <summary>
@@ -875,7 +976,10 @@ public partial class Repl : IAsyncDisposable
     {
         var parts = MeasureContextParts();
         var fill = ContextFill.Of(_promptTokens.Last, CurrentProfile.ContextWindow, () => ContextUsage.Total(parts));
-        foreach (var line in ContextUsage.FormatLines(CurrentProfileName, parts, fill)) _terminal.WriteLine(line);
+        foreach (var line in ContextUsage.FormatLines(CurrentProfileName, parts, fill))
+        {
+            _terminal.WriteLine(line);
+        }
     }
 
     /// <summary>
@@ -890,7 +994,10 @@ public partial class Repl : IAsyncDisposable
 
     private async Task EnsureSessionStartAsync(string source, CancellationToken cancellationToken)
     {
-        if (_sessionStartExecuted) return;
+        if (_sessionStartExecuted)
+        {
+            return;
+        }
 
         _sessionStartExecuted = true;
         _pendingSessionStartContext = null;
@@ -905,7 +1012,10 @@ public partial class Repl : IAsyncDisposable
             );
 
             var result = await HookRunner.RunHooksAsync("SessionStart", context, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(result.AdditionalContext)) _pendingSessionStartContext = HookModels.FormatHookContextBlock(result.AdditionalContext);
+            if (!string.IsNullOrWhiteSpace(result.AdditionalContext))
+            {
+                _pendingSessionStartContext = HookModels.FormatHookContextBlock(result.AdditionalContext);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -928,7 +1038,10 @@ public partial class Repl : IAsyncDisposable
         );
 
         var promptHookResult = await HookRunner.RunHooksAsync("UserPromptSubmit", promptContext, cancellationToken);
-        if (promptHookResult.IsBlocked) _terminal.WriteError(PromptBlockReason(promptHookResult));
+        if (promptHookResult.IsBlocked)
+        {
+            _terminal.WriteError(PromptBlockReason(promptHookResult));
+        }
 
         return promptHookResult;
     }
@@ -957,7 +1070,10 @@ public partial class Repl : IAsyncDisposable
         {
             contextBlocks.Add(_pendingHandoffContext);
             _pendingHandoffContext = null;
-            if (CarriedGoalBlock(extraBlock) is { } goalBlock) contextBlocks.Add(goalBlock);
+            if (CarriedGoalBlock(extraBlock) is { } goalBlock)
+            {
+                contextBlocks.Add(goalBlock);
+            }
         }
 
         if (!string.IsNullOrEmpty(_pendingSessionStartContext))
@@ -966,9 +1082,20 @@ public partial class Repl : IAsyncDisposable
             _pendingSessionStartContext = null;
         }
 
-        if (!string.IsNullOrWhiteSpace(extraBlock)) contextBlocks.Add(extraBlock);
-        if (!string.IsNullOrWhiteSpace(promptHookResult?.AdditionalContext)) contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
-        if (!string.IsNullOrWhiteSpace(skillHint)) contextBlocks.Add(skillHint);
+        if (!string.IsNullOrWhiteSpace(extraBlock))
+        {
+            contextBlocks.Add(extraBlock);
+        }
+
+        if (!string.IsNullOrWhiteSpace(promptHookResult?.AdditionalContext))
+        {
+            contextBlocks.Add(HookModels.FormatHookContextBlock(promptHookResult.AdditionalContext));
+        }
+
+        if (!string.IsNullOrWhiteSpace(skillHint))
+        {
+            contextBlocks.Add(skillHint);
+        }
 
         return contextBlocks;
     }
@@ -980,7 +1107,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task<TurnResult> HandleStopHooksAsync(TurnResult initialResult, CancellationToken cancellationToken)
     {
-        if (!initialResult.IsSuccess || initialResult.IsCanceled) return initialResult;
+        if (!initialResult.IsSuccess || initialResult.IsCanceled)
+        {
+            return initialResult;
+        }
 
         var planPath = initialResult.PlanPath;
         var toolCalls = initialResult.ToolCalls;
@@ -1005,10 +1135,18 @@ public partial class Repl : IAsyncDisposable
                 // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
                 // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
                 var contextBlocks = BeginTurn().ToList();
-                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext)) contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                {
+                    contextBlocks.Add(HookModels.FormatHookContextBlock(stopResult.AdditionalContext));
+                }
+
                 var continued = await turnLoop.RunTurnAsync(continuationPrompt, _currentPrefix, cancellationToken, contextBlocks);
 
-                if (continued.PlanPath != null) planPath = continued.PlanPath;
+                if (continued.PlanPath != null)
+                {
+                    planPath = continued.PlanPath;
+                }
+
                 toolCalls += continued.ToolCalls;
 
                 return continued;
@@ -1030,11 +1168,17 @@ public partial class Repl : IAsyncDisposable
         _terminal.Write(_PlanOffer + " ");
         var answer = _terminal.ReadLine();
 
-        if (answer?.Trim() is { } command && command.StartsWith('/')) return (null, command);
+        if (answer?.Trim() is { } command && command.StartsWith('/'))
+        {
+            return (null, command);
+        }
 
         var prompt = ParsePlanAnswer(answer);
 
-        if (prompt == null) return (null, null);
+        if (prompt == null)
+        {
+            return (null, null);
+        }
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
         string content;
@@ -1108,7 +1252,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private static string? ParsePlanAnswer(string? answer)
     {
-        if (answer == null) return null;
+        if (answer == null)
+        {
+            return null;
+        }
 
         var trimmed = answer.Trim();
 
@@ -1138,7 +1285,10 @@ public partial class Repl : IAsyncDisposable
         var mode = Mode;
         Gate.Mode = mode;
 
-        if (_announcedMode == mode) return [];
+        if (_announcedMode == mode)
+        {
+            return [];
+        }
 
         try
         {
@@ -1198,7 +1348,10 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private void DisposeIfNotCurrent(IChatClient? provider)
     {
-        if (provider != null && !ReferenceEquals(provider, _provider)) provider.Dispose();
+        if (provider != null && !ReferenceEquals(provider, _provider))
+        {
+            provider.Dispose();
+        }
     }
 
     /// <summary>
@@ -1221,7 +1374,11 @@ public partial class Repl : IAsyncDisposable
         {
             resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
 
-            if (SignInProblem(resolved) is { } signInProblem) throw signInProblem;
+            if (SignInProblem(resolved) is { } signInProblem)
+            {
+                throw signInProblem;
+            }
+
             parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
 
             prefix = PromptAssembler.BuildStablePrefix(parts);
@@ -1233,8 +1390,12 @@ public partial class Repl : IAsyncDisposable
             _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {DisplayText.Safe(ex.Message)}");
             _terminal.WriteLine("Available profiles:");
             if (_settings.Profiles != null)
+            {
                 foreach (var name in _settings.Profiles.Keys)
+                {
                     _terminal.WriteLine($"  - {DisplayText.Safe(name)}");
+                }
+            }
 
             return;
         }
@@ -1269,13 +1430,19 @@ public partial class Repl : IAsyncDisposable
         _recordedPrefix = recordedPrefix;
         Client = pipeline;
         _provider = newProvider;
-        if (!ReferenceEquals(previousProvider, newProvider)) previousProvider.Dispose();
+        if (!ReferenceEquals(previousProvider, newProvider))
+        {
+            previousProvider.Dispose();
+        }
 
         // DW-170: a switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
         // estimated fill, the new prompt), so evaluate the committed profile's fill as the meter does and re-arm then. A
         // switch only re-arms: it never disarms and prints nothing, and a window-less profile (no percent) leaves the
         // latch as it is. Only a disarmed latch needs the measurement.
-        if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent) _contextWarning.Rearm();
+        if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent)
+        {
+            _contextWarning.Rearm();
+        }
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }
@@ -1288,7 +1455,10 @@ public partial class Repl : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var result = await WorkingTreeSnapshots.CaptureAsync(projectRoot, sessionFolder, cancellationToken);
-        if (result.Status == SnapshotStatus.Failed) terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
+        if (result.Status == SnapshotStatus.Failed)
+        {
+            terminal.WriteError($"warning: /diff baseline not recorded: {DisplayText.Safe(result.Text)}");
+        }
 
         return result.Status == SnapshotStatus.Ok ? result.Text : null;
     }
@@ -1333,7 +1503,10 @@ public partial class Repl : IAsyncDisposable
 
                 break;
             default:
-                foreach (var line in WorkingTreeSnapshots.DisplayLines(result.Text)) _terminal.WriteLine(line);
+                foreach (var line in WorkingTreeSnapshots.DisplayLines(result.Text))
+                {
+                    _terminal.WriteLine(line);
+                }
 
                 break;
         }
@@ -1551,7 +1724,11 @@ public partial class Repl : IAsyncDisposable
     {
         lock (_loadLock)
         {
-            if (_disposed) return false;
+            if (_disposed)
+            {
+                return false;
+            }
+
             _disposed = true;
             _lifetime.Cancel();
         }
@@ -1566,16 +1743,21 @@ public partial class Repl : IAsyncDisposable
     {
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var message in units.SelectMany(u => u.Messages))
-        foreach (var content in message.Contents)
         {
-            var id = content switch
+            foreach (var content in message.Contents)
             {
-                FunctionCallContent call => call.CallId,
-                FunctionResultContent result => result.CallId,
-                _ => null
-            };
+                var id = content switch
+                {
+                    FunctionCallContent call => call.CallId,
+                    FunctionResultContent result => result.CallId,
+                    _ => null
+                };
 
-            if (!string.IsNullOrEmpty(id)) ids.Add(id);
+                if (!string.IsNullOrEmpty(id))
+                {
+                    ids.Add(id);
+                }
+            }
         }
 
         return ids;
@@ -1629,10 +1811,16 @@ public partial class Repl : IAsyncDisposable
 
         _mcpDiagnostics.Bind(_diagnostics);
         previousStore.Dispose();
-        if (!ReferenceEquals(previousProvider, _provider)) previousProvider.Dispose();
+        if (!ReferenceEquals(previousProvider, _provider))
+        {
+            previousProvider.Dispose();
+        }
 
         // A late write to the old log (a straggling hook or MCP stderr line) still reaches its file.
-        if (!ReferenceEquals(previousDiagnostics, _diagnostics)) previousDiagnostics?.Dispose();
+        if (!ReferenceEquals(previousDiagnostics, _diagnostics))
+        {
+            previousDiagnostics?.Dispose();
+        }
     }
 
     private PrefixHashes CurrentPrefixHashes()
@@ -1718,11 +1906,22 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private void LogDeferredWarnings(DeferredParts parts)
     {
-        if (parts.RepoMapFailure is not null) WriteRepoMapFailure(_diagnostics, parts.RepoMapFailure);
+        if (parts.RepoMapFailure is not null)
+        {
+            WriteRepoMapFailure(_diagnostics, parts.RepoMapFailure);
+        }
+
         var skillWarning = SkillWarningLog(_diagnostics);
         var agentWarning = AgentWarningLog(_diagnostics);
-        foreach (var warning in parts.SkillWarnings) skillWarning(warning);
-        foreach (var warning in parts.AgentWarnings) agentWarning(warning);
+        foreach (var warning in parts.SkillWarnings)
+        {
+            skillWarning(warning);
+        }
+
+        foreach (var warning in parts.AgentWarnings)
+        {
+            agentWarning(warning);
+        }
     }
 
     private string CanonicalProfileName(string name)
@@ -1733,9 +1932,15 @@ public partial class Repl : IAsyncDisposable
     private string FindProfileName(Profile profile)
     {
         if (_settings.Profiles != null)
+        {
             foreach (var (name, candidate) in _settings.Profiles)
+            {
                 if (ReferenceEquals(candidate, profile) || candidate.Equals(profile))
+                {
                     return name;
+                }
+            }
+        }
 
         return _settings.DefaultProfile ?? profile.ModelId ?? "default";
     }
@@ -1774,7 +1979,11 @@ public partial class Repl : IAsyncDisposable
         {
             lock (_lock)
             {
-                if (fields is McpStderrDiagnostic stderr && !_stderrServers.Add(stderr.Server)) return;
+                if (fields is McpStderrDiagnostic stderr && !_stderrServers.Add(stderr.Server))
+                {
+                    return;
+                }
+
                 (_target ?? buffer).Write(kind, fields);
             }
         }
@@ -1786,12 +1995,20 @@ public partial class Repl : IAsyncDisposable
                 object key = target is DiagnosticsLog log ? log.FilePath : target;
                 if (_stderrServersByLog.TryGetValue(key, out var existing))
                 {
-                    if (_target is null) existing.UnionWith(_stderrServers);
+                    if (_target is null)
+                    {
+                        existing.UnionWith(_stderrServers);
+                    }
+
                     _stderrServers = existing;
                 }
                 else
                 {
-                    if (_target is not null) _stderrServers = new HashSet<string>(StringComparer.Ordinal);
+                    if (_target is not null)
+                    {
+                        _stderrServers = new HashSet<string>(StringComparer.Ordinal);
+                    }
+
                     _stderrServersByLog[key] = _stderrServers;
                 }
 

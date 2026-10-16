@@ -57,7 +57,10 @@ internal abstract class ProtocolStreamState(string? secret)
     /// <summary>Server-provided text for an exception message: no credential, and at most 1000 characters.</summary>
     protected string? Clean(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
 
         text = ProtocolClientSupport.Redact(text.Trim(), secret);
 

@@ -54,13 +54,40 @@ public sealed record PrefixHashes(
     {
         ArgumentNullException.ThrowIfNull(other);
         var changed = new List<string>();
-        if (Tools != other.Tools) changed.Add("tools");
-        if (Variant != other.Variant) changed.Add("variant");
-        if (ProjectRoot != other.ProjectRoot) changed.Add("projectRoot");
-        if (TypePrompt != other.TypePrompt) changed.Add("typePrompt");
-        if (Instructions != other.Instructions) changed.Add("instructions");
-        if (Catalog != other.Catalog) changed.Add("catalog");
-        if (RepoMap != other.RepoMap) changed.Add("repoMap");
+        if (Tools != other.Tools)
+        {
+            changed.Add("tools");
+        }
+
+        if (Variant != other.Variant)
+        {
+            changed.Add("variant");
+        }
+
+        if (ProjectRoot != other.ProjectRoot)
+        {
+            changed.Add("projectRoot");
+        }
+
+        if (TypePrompt != other.TypePrompt)
+        {
+            changed.Add("typePrompt");
+        }
+
+        if (Instructions != other.Instructions)
+        {
+            changed.Add("instructions");
+        }
+
+        if (Catalog != other.Catalog)
+        {
+            changed.Add("catalog");
+        }
+
+        if (RepoMap != other.RepoMap)
+        {
+            changed.Add("repoMap");
+        }
 
         return changed;
     }

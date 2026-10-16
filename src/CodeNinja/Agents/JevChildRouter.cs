@@ -46,17 +46,29 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         ArgumentNullException.ThrowIfNull(settings);
         var candidates = new List<SubagentRouteCandidate>();
 
-        if (settings.Profiles == null) return candidates;
+        if (settings.Profiles == null)
+        {
+            return candidates;
+        }
 
         var earlier = new List<Profile>();
         foreach (var (name, profile) in settings.Profiles)
         {
-            if (candidates.Count >= JevLimits.MaxChoiceOptions) break;
+            if (candidates.Count >= JevLimits.MaxChoiceOptions)
+            {
+                break;
+            }
 
             var alias = profile == null || earlier.Any(e => ReferenceEquals(e, profile) || e.Equals(profile));
-            if (profile != null) earlier.Add(profile);
+            if (profile != null)
+            {
+                earlier.Add(profile);
+            }
 
-            if (alias || string.IsNullOrEmpty(name)) continue;
+            if (alias || string.IsNullOrEmpty(name))
+            {
+                continue;
+            }
 
             Profile resolved;
             try
@@ -68,7 +80,10 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
                 continue;
             }
 
-            if (isUsable != null && !isUsable(resolved)) continue;
+            if (isUsable != null && !isUsable(resolved))
+            {
+                continue;
+            }
 
             candidates.Add(new SubagentRouteCandidate(name, resolved.ModelId, resolved.ReasoningEffort));
         }
@@ -81,8 +96,10 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         ArgumentNullException.ThrowIfNull(input);
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var candidate in input.Candidates)
+        {
             options[candidate.Name] = "model " + (candidate.ModelId ?? "unspecified") +
                                       ", default reasoning effort " + (candidate.DefaultEffort ?? "none");
+        }
 
         JevQuestion[] questions =
         [
@@ -113,7 +130,9 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
             || effort.Score is not { } score || double.IsNaN(score)
             || profile.Choice is not { } choice
             || !input.Candidates.Any(c => string.Equals(c.Name, choice, StringComparison.Ordinal)))
+        {
             return null;
+        }
 
         // A profile with no default effort (e.g. a non-reasoning model) gets no effort opinion, so no reasoning_effort is sent.
         var chosen = input.Candidates.First(c => string.Equals(c.Name, choice, StringComparison.Ordinal));
@@ -149,7 +168,10 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
         var full = Serialize(task);
 
-        if (Fits(full)) return full;
+        if (Fits(full))
+        {
+            return full;
+        }
 
         // Rune boundaries, so a cut never splits a surrogate pair. Binary search the longest prefix that fits.
         var boundaries = new List<int>();

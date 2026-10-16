@@ -34,7 +34,11 @@ public sealed partial class SkillCatalog
     /// <summary>Restrict metadata and activation paths together; null keeps all, empty keeps none.</summary>
     public SkillCatalog Filter(IEnumerable<string>? names)
     {
-        if (names is null) return this;
+        if (names is null)
+        {
+            return this;
+        }
+
         var allowed = new HashSet<string>(names, StringComparer.Ordinal);
         var entries = Entries.Where(e => allowed.Contains(e.Name)).ToArray();
 
@@ -49,12 +53,20 @@ public sealed partial class SkillCatalog
         var configDirectory = Path.GetDirectoryName(SettingsLoader.ResolveUserConfigPath(xdgConfigHomeOverride, userHomeOverride))!;
         var claudeEnabled = settings?.Claude?.Skills ?? true;
         var roots = new List<string> { Path.Combine(projectRoot, ".agents", "skills") };
-        if (claudeEnabled) roots.Add(Path.Combine(projectRoot, ".claude", "skills"));
+        if (claudeEnabled)
+        {
+            roots.Add(Path.Combine(projectRoot, ".claude", "skills"));
+        }
+
         roots.Add(Path.Combine(configDirectory, "skills"));
-        if (claudeEnabled) roots.Add(Path.Combine(home, ".claude", "skills"));
+        if (claudeEnabled)
+        {
+            roots.Add(Path.Combine(home, ".claude", "skills"));
+        }
 
         var entries = new Dictionary<string, SkillMetadata>(StringComparer.Ordinal);
         foreach (var root in roots)
+        {
             DefinitionFiles.Walk(root, "skill root is not a directory", path => Path.GetFileName(path) == "SKILL.md",
                 path =>
                 {
@@ -62,13 +74,17 @@ public sealed partial class SkillCatalog
                     entries.TryAdd(skill.Name, skill);
                 },
                 (path, reason) => Warn(warning, path, reason));
+        }
 
         return entries.Count == 0 ? Empty : new SkillCatalog(entries.Values);
     }
 
     private static SkillMetadata ReadMetadata(string path)
     {
-        if (new FileInfo(path).Length == 0) throw new FormatException("empty skill metadata file");
+        if (new FileInfo(path).Length == 0)
+        {
+            throw new FormatException("empty skill metadata file");
+        }
 
         // Reads exactly through the closing delimiter, without decoding any skill body.
         var split = Frontmatter.ReadHeader(path, _utf8);
@@ -81,7 +97,9 @@ public sealed partial class SkillCatalog
                 scalar.Tag == "tag:yaml.org,2002:null" ||
                 (scalar.Tag != "tag:yaml.org,2002:str" && scalar.Style == ScalarStyle.Plain &&
                  scalar.Value is "" or "~" or "null" or "Null" or "NULL"))
+            {
                 throw new FormatException($"'{key}' must be a nonblank scalar");
+            }
 
             return scalar.Value;
         }
@@ -90,13 +108,19 @@ public sealed partial class SkillCatalog
         var description = RequiredScalar("description");
 
         if (name.Length is < 1 or > 64 || !NamePattern().IsMatch(name))
+        {
             throw new FormatException("invalid skill name");
+        }
 
         if (name != Path.GetFileName(Path.GetDirectoryName(path)))
+        {
             throw new FormatException("skill name must match its folder name");
+        }
 
         if (string.IsNullOrWhiteSpace(description) || description.Length > 1024)
+        {
             throw new FormatException("description must be nonblank and at most 1024 characters");
+        }
 
         return new SkillMetadata(name, description, Path.GetFullPath(path));
     }

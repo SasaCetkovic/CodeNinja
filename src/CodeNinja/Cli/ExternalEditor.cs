@@ -57,7 +57,11 @@ public static class ExternalEditor
             return EditorOutcome.Failed;
         }
 
-        if (canceled.IsCancellationRequested) return EditorOutcome.Canceled;
+        if (canceled.IsCancellationRequested)
+        {
+            return EditorOutcome.Canceled;
+        }
+
         if (exitCode != 0)
         {
             error(DisplayText.Safe($"editor '{editor}' exited with code {exitCode}"));

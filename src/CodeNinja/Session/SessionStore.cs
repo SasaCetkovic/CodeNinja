@@ -146,7 +146,10 @@ public sealed class SessionStore : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
         ArgumentNullException.ThrowIfNull(headerFactory);
 
-        if (baselineTree != null && !IsTreeId(baselineTree)) throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        if (baselineTree != null && !IsTreeId(baselineTree))
+        {
+            throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        }
 
         return new SessionStore(PathFor(folder, sessionId), sessionId, headerFactory, null, baselineTree);
     }
@@ -159,12 +162,20 @@ public sealed class SessionStore : IDisposable
     /// <exception cref="InvalidOperationException">The file was already created, or the store was opened from a file.</exception>
     public void SetBaselineTree(string? baselineTree)
     {
-        if (baselineTree != null && !IsTreeId(baselineTree)) throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        if (baselineTree != null && !IsTreeId(baselineTree))
+        {
+            throw new ArgumentException("The baseline tree id must be 40 or 64 lowercase hex characters.", nameof(baselineTree));
+        }
+
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (_stream != null || _headerFactory == null) throw new InvalidOperationException("The baseline can only be set before the session file is created.");
+            if (_stream != null || _headerFactory == null)
+            {
+                throw new InvalidOperationException("The baseline can only be set before the session file is created.");
+            }
+
             BaselineTree = baselineTree;
         }
     }
@@ -221,7 +232,10 @@ public sealed class SessionStore : IDisposable
     /// </summary>
     public static IReadOnlyList<SessionFileInfo> ListRecent(string folder, string? excludeId, int max)
     {
-        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || max <= 0) return [];
+        if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder) || max <= 0)
+        {
+            return [];
+        }
 
         return Directory.EnumerateFiles(folder, "*.jsonl")
             .Select(path => (Path: path, Id: Path.GetFileNameWithoutExtension(path)))
@@ -246,11 +260,13 @@ public sealed class SessionStore : IDisposable
         EnsureCreated();
         var buffer = new MemoryStream();
         foreach (var message in unit.Messages)
+        {
             WriteLine(buffer, "msg", w =>
             {
                 w.WritePropertyName("msg");
                 JsonSerializer.Serialize(w, message, _messageOptions);
             });
+        }
 
         Append(buffer);
     }
@@ -303,9 +319,13 @@ public sealed class SessionStore : IDisposable
     public void AppendGoalEvent(string? condition, string? outcome)
     {
         if (condition != null)
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(condition);
+        }
         else
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(outcome);
+        }
 
         EnsureCreated();
         var buffer = new MemoryStream();
@@ -372,25 +392,36 @@ public sealed class SessionStore : IDisposable
     /// </summary>
     public void AppendTransitionEvents(string? profileName, PrefixHashes? prefix)
     {
-        if (profileName == null && prefix == null) return;
-        if (profileName != null) ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
+        if (profileName == null && prefix == null)
+        {
+            return;
+        }
+
+        if (profileName != null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(profileName);
+        }
 
         EnsureCreated();
         var buffer = new MemoryStream();
         if (profileName != null)
+        {
             WriteLine(buffer, "event", w =>
             {
                 w.WriteString("kind", "profile");
                 w.WriteString("name", profileName);
             });
+        }
 
         if (prefix != null)
+        {
             WriteLine(buffer, "event", w =>
             {
                 w.WriteString("kind", "prefix");
                 w.WritePropertyName("prefix");
                 prefix.ToJson().WriteTo(w);
             });
+        }
 
         Append(buffer);
     }
@@ -413,7 +444,10 @@ public sealed class SessionStore : IDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_stream == null) _stream = CreateFile();
+            if (_stream == null)
+            {
+                _stream = CreateFile();
+            }
 
             WriteAll(_stream, lines);
         }
@@ -443,18 +477,28 @@ public sealed class SessionStore : IDisposable
                 w.WriteString("sessionId", header.SessionId);
                 w.WriteString("cwd", header.Cwd);
                 w.WriteString("profile", header.Profile);
-                if (header.ParentId is not null) w.WriteString("parentId", header.ParentId);
-                if (header.SpawnCallId is not null) w.WriteString("spawnCallId", header.SpawnCallId);
+                if (header.ParentId is not null)
+                {
+                    w.WriteString("parentId", header.ParentId);
+                }
+
+                if (header.SpawnCallId is not null)
+                {
+                    w.WriteString("spawnCallId", header.SpawnCallId);
+                }
+
                 w.WritePropertyName("prefix");
                 header.Prefix.ToJson().WriteTo(w);
             });
 
             if (BaselineTree is { } tree)
+            {
                 WriteLine(buffer, "event", w =>
                 {
                     w.WriteString("kind", "baseline");
                     w.WriteString("tree", tree);
                 });
+            }
 
             WriteAll(stream, buffer);
 
@@ -556,7 +600,10 @@ public sealed class SessionStore : IDisposable
             var lineNumber = i + 1;
             if (IsBlank(bytes, line.Start, line.Length))
             {
-                if (pendingAssistant == null) goodEnd = line.End;
+                if (pendingAssistant == null)
+                {
+                    goodEnd = line.End;
+                }
 
                 continue;
             }
@@ -569,13 +616,18 @@ public sealed class SessionStore : IDisposable
                 if (!line.Terminated && isTail)
 
                     // A line without its '\n' was never completely written.
+                {
                     break;
+                }
 
                 shape = Scan(lineBytes);
             }
             catch (JsonException)
             {
-                if (isTail) break; // torn tail
+                if (isTail)
+                {
+                    break; // torn tail
+                }
 
                 throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
             }
@@ -584,7 +636,11 @@ public sealed class SessionStore : IDisposable
 
             if (header == null)
             {
-                if (type != "header") throw new SessionCorruptException(path, lineNumber, "missing header");
+                if (type != "header")
+                {
+                    throw new SessionCorruptException(path, lineNumber, "missing header");
+                }
+
                 using var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
                 header = ReadHeader(path, lineNumber, doc.RootElement);
                 profileName = header.Profile;
@@ -597,7 +653,11 @@ public sealed class SessionStore : IDisposable
             switch (type)
             {
                 case "event":
-                    if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+                    if (pendingAssistant != null)
+                    {
+                        throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+                    }
+
                     using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
                         ReadEvent(path, lineNumber, doc.RootElement, ref profileName, ref prefix, ref mode, ref baselineTree, ref goal);
 
@@ -610,7 +670,11 @@ public sealed class SessionStore : IDisposable
                     try
                     {
                         // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
-                        if (shape.MessageLength < 0) throw new KeyNotFoundException();
+                        if (shape.MessageLength < 0)
+                        {
+                            throw new KeyNotFoundException();
+                        }
+
                         message = JsonSerializer.Deserialize<ChatMessage>(lineBytes.Slice(shape.MessageStart, shape.MessageLength), _messageOptions)
                                   ?? throw new JsonException("null message");
                     }
@@ -621,13 +685,21 @@ public sealed class SessionStore : IDisposable
 
                     if (message.Role == ChatRole.User)
                     {
-                        if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
+                        if (pendingAssistant != null)
+                        {
+                            throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
+                        }
+
                         units.Add(new UserExchangeUnit(message));
                         goodEnd = line.End;
                     }
                     else if (message.Role == ChatRole.Assistant)
                     {
-                        if (pendingAssistant != null) throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
+                        if (pendingAssistant != null)
+                        {
+                            throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
+                        }
+
                         var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
                         if (calls.Count == 0)
                         {
@@ -644,9 +716,17 @@ public sealed class SessionStore : IDisposable
                     }
                     else if (message.Role == ChatRole.Tool)
                     {
-                        if (pendingAssistant == null) throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
+                        if (pendingAssistant == null)
+                        {
+                            throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
+                        }
+
                         pendingResults!.Add(message);
-                        foreach (var result in message.Contents.OfType<FunctionResultContent>()) pendingCalls!.Remove(result.CallId);
+                        foreach (var result in message.Contents.OfType<FunctionResultContent>())
+                        {
+                            pendingCalls!.Remove(result.CallId);
+                        }
+
                         if (pendingCalls!.Count == 0)
                         {
                             units.Add(new AssistantExchangeUnit(pendingAssistant, pendingResults));
@@ -668,7 +748,10 @@ public sealed class SessionStore : IDisposable
             }
         }
 
-        if (header == null) throw new SessionCorruptException(path, 1, "missing header");
+        if (header == null)
+        {
+            throw new SessionCorruptException(path, 1, "missing header");
+        }
 
         // An incomplete trailing unit (or a torn last line) is dropped: truncate to the last complete unit.
         if (goodEnd < bytes.Length)
@@ -689,7 +772,10 @@ public sealed class SessionStore : IDisposable
             var schema = root.GetProperty("schema").GetString() ?? string.Empty;
             var version = root.GetProperty("version").GetInt32();
 
-            if (schema != Schema || version != Version) throw new SessionCorruptException(path, lineNumber, $"unsupported schema '{DisplayText.Safe(schema)}' version {version}");
+            if (schema != Schema || version != Version)
+            {
+                throw new SessionCorruptException(path, lineNumber, $"unsupported schema '{DisplayText.Safe(schema)}' version {version}");
+            }
 
             return new SessionHeader(
                 root.GetProperty("sessionId").GetString() ?? throw new FormatException("sessionId is null"),
@@ -730,13 +816,19 @@ public sealed class SessionStore : IDisposable
                 case "mode":
                     // An unknown mode name keeps the earlier recorded mode.
                     var recorded = root.GetProperty("mode").GetString();
-                    if (AgentModes.TryParse(recorded, out var parsed)) mode = parsed.ToWire();
+                    if (AgentModes.TryParse(recorded, out var parsed))
+                    {
+                        mode = parsed.ToWire();
+                    }
 
                     break;
                 case "baseline":
                     // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
                     var tree = root.GetProperty("tree");
-                    if (baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString())) baselineTree = tree.GetString();
+                    if (baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
+                    {
+                        baselineTree = tree.GetString();
+                    }
 
                     break;
                 case "goal":
@@ -776,7 +868,10 @@ public sealed class SessionStore : IDisposable
     {
         var reader = new Utf8JsonReader(line);
 
-        if (!reader.Read()) throw new JsonException("empty line");
+        if (!reader.Read())
+        {
+            throw new JsonException("empty line");
+        }
 
         string? type = null;
         int messageStart = 0, messageLength = -1;
@@ -810,7 +905,10 @@ public sealed class SessionStore : IDisposable
         }
 
         // Only whitespace may follow the value; the reader throws on anything else.
-        if (reader.Read()) throw new JsonException("more than one JSON value");
+        if (reader.Read())
+        {
+            throw new JsonException("more than one JSON value");
+        }
 
         return new LineShape(type, messageStart, messageLength);
     }
@@ -823,7 +921,10 @@ public sealed class SessionStore : IDisposable
         {
             var b = bytes[i];
 
-            if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r') return false;
+            if (b != (byte)' ' && b != (byte)'\t' && b != (byte)'\r')
+            {
+                return false;
+            }
         }
 
         return true;

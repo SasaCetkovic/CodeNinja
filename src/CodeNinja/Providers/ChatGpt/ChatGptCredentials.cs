@@ -82,9 +82,14 @@ public static class ChatGptJwt
 
         if (payload?.RootElement is not { ValueKind: JsonValueKind.Object } root
             || !root.TryGetProperty("exp", out var exp) || exp.ValueKind != JsonValueKind.Number)
+        {
             return null;
+        }
 
-        if (!exp.TryGetDouble(out var seconds) || double.IsNaN(seconds) || double.IsInfinity(seconds)) return null;
+        if (!exp.TryGetDouble(out var seconds) || double.IsNaN(seconds) || double.IsInfinity(seconds))
+        {
+            return null;
+        }
 
         try
         {
@@ -104,7 +109,10 @@ public static class ChatGptJwt
     {
         using var payload = ReadPayload(idToken);
 
-        if (payload?.RootElement is not { ValueKind: JsonValueKind.Object } root) return new ChatGptIdentity(null, null, null);
+        if (payload?.RootElement is not { ValueKind: JsonValueKind.Object } root)
+        {
+            return new ChatGptIdentity(null, null, null);
+        }
 
         string? accountId = null;
         string? plan = null;
@@ -115,7 +123,10 @@ public static class ChatGptJwt
         }
 
         var email = NonBlankString(root, "email");
-        if (email is null && root.TryGetProperty(_ProfileClaim, out var profile) && profile.ValueKind == JsonValueKind.Object) email = NonBlankString(profile, "email");
+        if (email is null && root.TryGetProperty(_ProfileClaim, out var profile) && profile.ValueKind == JsonValueKind.Object)
+        {
+            email = NonBlankString(profile, "email");
+        }
 
         return new ChatGptIdentity(accountId, email, plan);
     }
@@ -123,10 +134,17 @@ public static class ChatGptJwt
     /// <summary>The decoded payload (the second base64url segment) as JSON, or null when it is not one.</summary>
     private static JsonDocument? ReadPayload(string? jwt)
     {
-        if (string.IsNullOrEmpty(jwt)) return null;
+        if (string.IsNullOrEmpty(jwt))
+        {
+            return null;
+        }
+
         var parts = jwt.Split('.');
 
-        if (parts.Length < 2 || parts[1].Length == 0) return null;
+        if (parts.Length < 2 || parts[1].Length == 0)
+        {
+            return null;
+        }
 
         byte[] bytes;
         try

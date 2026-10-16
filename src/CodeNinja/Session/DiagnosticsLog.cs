@@ -45,7 +45,11 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
     {
         lock (_lock)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             try
             {
@@ -115,9 +119,15 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
 
             using var extra = JsonSerializer.SerializeToDocument(fields, fields?.GetType() ?? typeof(object), _jsonOptions);
             if (extra.RootElement.ValueKind == JsonValueKind.Object)
+            {
                 foreach (var property in extra.RootElement.EnumerateObject())
+                {
                     if (!property.NameEquals("ts") && !property.NameEquals("session") && !property.NameEquals("kind"))
+                    {
                         property.WriteTo(writer);
+                    }
+                }
+            }
 
             writer.WriteEndObject();
         }

@@ -64,7 +64,10 @@ public class HookRunner
     /// </summary>
     private IReadOnlyList<HookMatcherEntry>? GetMatchersForEvent(string? eventName)
     {
-        if (string.IsNullOrWhiteSpace(eventName)) return null;
+        if (string.IsNullOrWhiteSpace(eventName))
+        {
+            return null;
+        }
 
         return eventName.ToLowerInvariant() switch
         {
@@ -86,18 +89,31 @@ public class HookRunner
     {
         var matchers = GetMatchersForEvent(eventName);
 
-        if (matchers == null || matchers.Count == 0) return Array.Empty<HookCommandEntry>();
+        if (matchers == null || matchers.Count == 0)
+        {
+            return Array.Empty<HookCommandEntry>();
+        }
 
         var ignoreMatcher = string.Equals(eventName, "userpromptsubmit", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(eventName, "stop", StringComparison.OrdinalIgnoreCase);
 
         var matchingCommands = new List<HookCommandEntry>();
         foreach (var entry in matchers)
+        {
             if (ignoreMatcher || IsMatcherMatch(entry, target))
+            {
                 if (entry.Hooks != null)
+                {
                     foreach (var hook in entry.Hooks)
+                    {
                         if (!string.IsNullOrWhiteSpace(hook.Command))
+                        {
                             matchingCommands.Add(hook);
+                        }
+                    }
+                }
+            }
+        }
 
         return matchingCommands;
     }
@@ -110,14 +126,23 @@ public class HookRunner
     private static bool IsMatcherMatch(HookMatcherEntry entry, string? target)
     {
         var matcher = entry.Matcher;
-        if (string.IsNullOrWhiteSpace(matcher) || matcher == "*") return true;
+        if (string.IsNullOrWhiteSpace(matcher) || matcher == "*")
+        {
+            return true;
+        }
 
-        if (target is null) return false;
+        if (target is null)
+        {
+            return false;
+        }
 
         var pattern = _matchers.GetValue(entry, static e => new CompiledMatcher(e.Matcher!)).Pattern;
         try
         {
-            if (pattern is not null) return pattern.IsMatch(target);
+            if (pattern is not null)
+            {
+                return pattern.IsMatch(target);
+            }
         }
         catch
         {
@@ -153,9 +178,15 @@ public class HookRunner
         {
             var node = JsonSerializer.SerializeToNode(payload, _stdinOptions) as JsonObject ?? new JsonObject();
             if (context.ExtraFields != null)
+            {
                 foreach (var (k, v) in context.ExtraFields)
+                {
                     if (!node.ContainsKey(k))
+                    {
                         node[k] = SafeConvertNode(v);
+                    }
+                }
+            }
 
             return node.ToJsonString();
         }
@@ -183,7 +214,11 @@ public class HookRunner
 
     private static JsonNode? SafeConvertNode(object? obj)
     {
-        if (obj == null) return null;
+        if (obj == null)
+        {
+            return null;
+        }
+
         try
         {
             return JsonSerializer.SerializeToNode(obj);
@@ -196,13 +231,17 @@ public class HookRunner
 
     private static object? SafeConvertObject(object? obj)
     {
-        if (obj == null) return null;
+        if (obj == null)
+        {
+            return null;
+        }
 
         if (obj is string s)
         {
             var trimmed = s.Trim();
             if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
                 (trimmed.StartsWith("[") && trimmed.EndsWith("]")))
+            {
                 try
                 {
                     return JsonSerializer.Deserialize<JsonElement>(trimmed);
@@ -211,11 +250,15 @@ public class HookRunner
                 {
                     return s;
                 }
+            }
 
             return s;
         }
 
-        if (obj is JsonElement or JsonNode) return obj;
+        if (obj is JsonElement or JsonNode)
+        {
+            return obj;
+        }
 
         try
         {
@@ -248,7 +291,10 @@ public class HookRunner
 
         var matchingHooks = ResolveMatchingHooks(eventName, target);
 
-        if (matchingHooks.Count == 0) return MergedHookResult.Empty;
+        if (matchingHooks.Count == 0)
+        {
+            return MergedHookResult.Empty;
+        }
 
         var stdinJson = FormatStdin(eventName, context);
 
@@ -276,7 +322,9 @@ public class HookRunner
             || !string.Equals(eventName, "PreToolUse", StringComparison.OrdinalIgnoreCase)
             || merged.RawDecision != HookDecision.Ask
             || merged.EffectiveDecision != HookDecision.Allow)
+        {
             return merged;
+        }
 
         string? denyReason;
         try
@@ -349,7 +397,10 @@ public class HookRunner
         var command = hook.Command ?? string.Empty;
 
         // 1. Timeout -> non-blocking error, tree killed
-        if (output.TimedOut) return HookResult.Failed(command, output, output.Stderr);
+        if (output.TimedOut)
+        {
+            return HookResult.Failed(command, output, output.Stderr);
+        }
 
         // 2. Exit Code 2 -> Block decision (deny) with stderr as reason
         if (output.ExitCode == 2)
@@ -367,7 +418,10 @@ public class HookRunner
             JsonDocument? doc = null;
             try
             {
-                if (!string.IsNullOrWhiteSpace(output.Stdout)) doc = JsonDocument.Parse(output.Stdout);
+                if (!string.IsNullOrWhiteSpace(output.Stdout))
+                {
+                    doc = JsonDocument.Parse(output.Stdout);
+                }
             }
             catch
             {
@@ -386,7 +440,9 @@ public class HookRunner
 
                     if (TryGetPropertyCaseInsensitive(root, "decision", out var decProp) &&
                         decProp.ValueKind == JsonValueKind.String)
+                    {
                         decision = ParseDecisionString(decProp.GetString());
+                    }
 
                     if ((TryGetPropertyCaseInsensitive(root, "permissionDecision", out var topPermDec) ||
                          TryGetPropertyCaseInsensitive(root, "permission_decision", out topPermDec)) &&
@@ -400,28 +456,39 @@ public class HookRunner
                         else
                         {
                             var parsed = ParseDecisionString(permStr);
-                            if (parsed != null) decision = parsed;
+                            if (parsed != null)
+                            {
+                                decision = parsed;
+                            }
                         }
                     }
 
                     if (TryGetPropertyCaseInsensitive(root, "reason", out var reasonProp) &&
                         reasonProp.ValueKind == JsonValueKind.String)
+                    {
                         reason = reasonProp.GetString();
+                    }
 
                     if ((TryGetPropertyCaseInsensitive(root, "permissionDecisionReason", out var topPermReason) ||
                          TryGetPropertyCaseInsensitive(root, "permission_decision_reason", out topPermReason)) &&
                         topPermReason.ValueKind == JsonValueKind.String)
+                    {
                         reason = topPermReason.GetString();
+                    }
 
                     if ((TryGetPropertyCaseInsensitive(root, "additionalContext", out var ctxProp) ||
                          TryGetPropertyCaseInsensitive(root, "additional_context", out ctxProp)) &&
                         ctxProp.ValueKind == JsonValueKind.String)
+                    {
                         additionalContext = ctxProp.GetString();
+                    }
 
                     if ((TryGetPropertyCaseInsensitive(root, "updatedInput", out var inputProp) ||
                          TryGetPropertyCaseInsensitive(root, "updated_input", out inputProp)) &&
                         inputProp.ValueKind == JsonValueKind.Object)
+                    {
                         updatedInput = inputProp.Clone();
+                    }
 
                     if ((TryGetPropertyCaseInsensitive(root, "hookSpecificOutput", out var hsoProp) ||
                          TryGetPropertyCaseInsensitive(root, "hook_specific_output", out hsoProp)) &&
@@ -440,7 +507,10 @@ public class HookRunner
                             else
                             {
                                 var parsed = ParseDecisionString(decStr);
-                                if (parsed != null) decision = parsed;
+                                if (parsed != null)
+                                {
+                                    decision = parsed;
+                                }
                             }
                         }
 
@@ -448,26 +518,34 @@ public class HookRunner
                              TryGetPropertyCaseInsensitive(hsoProp, "permission_decision_reason", out hsoReason) ||
                              TryGetPropertyCaseInsensitive(hsoProp, "reason", out hsoReason)) &&
                             hsoReason.ValueKind == JsonValueKind.String)
+                        {
                             reason = hsoReason.GetString();
+                        }
 
                         // DW-40: a hookSpecificOutput addressed to a different event must not leak its
                         // additionalContext into this one; its decision/reason/updatedInput still apply.
                         var hsoEventMatches = true;
                         if (TryGetPropertyCaseInsensitive(hsoProp, "hookEventName", out var hsoEvent) ||
                             TryGetPropertyCaseInsensitive(hsoProp, "hook_event_name", out hsoEvent))
+                        {
                             hsoEventMatches = hsoEvent.ValueKind == JsonValueKind.String &&
                                               string.Equals(hsoEvent.GetString()?.Trim(), eventName, StringComparison.OrdinalIgnoreCase);
+                        }
 
                         if (hsoEventMatches &&
                             (TryGetPropertyCaseInsensitive(hsoProp, "additionalContext", out var hsoCtx) ||
                              TryGetPropertyCaseInsensitive(hsoProp, "additional_context", out hsoCtx)) &&
                             hsoCtx.ValueKind == JsonValueKind.String)
+                        {
                             additionalContext = hsoCtx.GetString();
+                        }
 
                         if ((TryGetPropertyCaseInsensitive(hsoProp, "updatedInput", out var hsoInput) ||
                              TryGetPropertyCaseInsensitive(hsoProp, "updated_input", out hsoInput)) &&
                             hsoInput.ValueKind == JsonValueKind.Object)
+                        {
                             updatedInput = hsoInput.Clone();
+                        }
                     }
 
                     var outcome = decision switch
@@ -486,8 +564,12 @@ public class HookRunner
                     string? additionalContext = null;
                     if (string.Equals(eventName, "SessionStart", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(eventName, "UserPromptSubmit", StringComparison.OrdinalIgnoreCase))
+                    {
                         if (!string.IsNullOrWhiteSpace(output.Stdout))
+                        {
                             additionalContext = output.Stdout.Trim();
+                        }
+                    }
 
                     // For other events (tools, stop), plain text stdout is ignored
 
@@ -520,7 +602,10 @@ public class HookRunner
 
     private MergedHookResult MergeResults(IReadOnlyList<HookResult> results)
     {
-        if (results.Count == 0) return MergedHookResult.Empty;
+        if (results.Count == 0)
+        {
+            return MergedHookResult.Empty;
+        }
 
         // 1. Decisions: deny beats ask, and ask beats allow
         HookDecision? rawDecision = null;
@@ -528,20 +613,35 @@ public class HookRunner
         string? askReason = null;
 
         foreach (var r in results)
+        {
             if (r.Decision == HookDecision.Deny)
             {
                 rawDecision = HookDecision.Deny;
-                if (string.IsNullOrWhiteSpace(denyReason) && !string.IsNullOrWhiteSpace(r.Reason)) denyReason = r.Reason;
+                if (string.IsNullOrWhiteSpace(denyReason) && !string.IsNullOrWhiteSpace(r.Reason))
+                {
+                    denyReason = r.Reason;
+                }
             }
             else if (r.Decision == HookDecision.Ask)
             {
-                if (rawDecision != HookDecision.Deny) rawDecision = HookDecision.Ask;
-                if (string.IsNullOrWhiteSpace(askReason) && !string.IsNullOrWhiteSpace(r.Reason)) askReason = r.Reason;
+                if (rawDecision != HookDecision.Deny)
+                {
+                    rawDecision = HookDecision.Ask;
+                }
+
+                if (string.IsNullOrWhiteSpace(askReason) && !string.IsNullOrWhiteSpace(r.Reason))
+                {
+                    askReason = r.Reason;
+                }
             }
             else if (r.Decision == HookDecision.Allow)
             {
-                if (rawDecision == null) rawDecision = HookDecision.Allow;
+                if (rawDecision == null)
+                {
+                    rawDecision = HookDecision.Allow;
+                }
             }
+        }
 
         var blockReason = rawDecision == HookDecision.Deny ? denyReason : askReason;
 
@@ -586,6 +686,7 @@ public class HookRunner
         var hasConflict = false;
 
         foreach (var r in results)
+        {
             if (r.UpdatedInput.HasValue)
             {
                 if (!updatedInput.HasValue)
@@ -594,11 +695,18 @@ public class HookRunner
                 }
                 else
                 {
-                    if (!JsonElement.DeepEquals(updatedInput.Value, r.UpdatedInput.Value)) hasConflict = true;
+                    if (!JsonElement.DeepEquals(updatedInput.Value, r.UpdatedInput.Value))
+                    {
+                        hasConflict = true;
+                    }
                 }
             }
+        }
 
-        if (hasConflict) updatedInput = null;
+        if (hasConflict)
+        {
+            updatedInput = null;
+        }
 
         return new MergedHookResult(
             rawDecision,
@@ -613,7 +721,11 @@ public class HookRunner
 
     private static HookDecision? ParseDecisionString(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
         var decStr = value.Trim().ToLowerInvariant();
 
         return decStr switch
@@ -628,13 +740,17 @@ public class HookRunner
     private static bool TryGetPropertyCaseInsensitive(JsonElement element, string propertyName, out JsonElement value)
     {
         if (element.ValueKind == JsonValueKind.Object)
+        {
             foreach (var prop in element.EnumerateObject())
+            {
                 if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
                 {
                     value = prop.Value;
 
                     return true;
                 }
+            }
+        }
 
         value = default;
 

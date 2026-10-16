@@ -20,7 +20,10 @@ public class ProjectRootResolver(IProcessRunner processRunner)
         {
             var gitRoot = result.StandardOutput.Trim();
 
-            if (Directory.Exists(gitRoot)) return Path.GetFullPath(gitRoot);
+            if (Directory.Exists(gitRoot))
+            {
+                return Path.GetFullPath(gitRoot);
+            }
         }
 
         return Path.GetFullPath(cwd);

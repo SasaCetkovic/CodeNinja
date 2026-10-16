@@ -51,7 +51,10 @@ public class OneShotTerminal : ITerminal, IDisposable
         _width = width;
         CanReplaceErrorLine = rewritableError ?? (_isRealConsole && ErrorLineRewritable.Value);
 
-        if (_isRealConsole) _cancellation.SubscribeToConsole();
+        if (_isRealConsole)
+        {
+            _cancellation.SubscribeToConsole();
+        }
     }
 
     /// <summary>The run's stdout event stream with <c>--output-format jsonl</c>; null in text mode.</summary>
@@ -59,7 +62,10 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public void Dispose()
     {
-        if (_isRealConsole) _cancellation.UnsubscribeFromConsole();
+        if (_isRealConsole)
+        {
+            _cancellation.UnsubscribeFromConsole();
+        }
     }
 
     public bool ReasoningVisible { get; set; } = false;
@@ -86,7 +92,10 @@ public class OneShotTerminal : ITerminal, IDisposable
     {
         JsonLines?.ResponseReasoning(delta);
 
-        if (!ReasoningVisible || string.IsNullOrEmpty(delta)) return;
+        if (!ReasoningVisible || string.IsNullOrEmpty(delta))
+        {
+            return;
+        }
 
         _reasoningRendered = true;
         _stderr.Write(TerminalText.Dimmed(delta));
@@ -95,7 +104,10 @@ public class OneShotTerminal : ITerminal, IDisposable
 
     public void CollapseReasoning(TimeSpan duration)
     {
-        if (!ReasoningVisible || !_reasoningRendered) return;
+        if (!ReasoningVisible || !_reasoningRendered)
+        {
+            return;
+        }
 
         _reasoningRendered = false;
         _stderr.WriteLine();
@@ -160,7 +172,10 @@ public class OneShotTerminal : ITerminal, IDisposable
     /// </summary>
     public void WriteToolActivity(string lines)
     {
-        if (string.IsNullOrEmpty(lines)) return;
+        if (string.IsNullOrEmpty(lines))
+        {
+            return;
+        }
 
         _stderr.Write(lines);
         _stderr.Flush();
@@ -216,7 +231,11 @@ public class OneShotTerminal : ITerminal, IDisposable
         if (!string.IsNullOrEmpty(answer))
         {
             _stdout.Write(answer);
-            if (!answer.EndsWith('\n')) _stdout.WriteLine();
+            if (!answer.EndsWith('\n'))
+            {
+                _stdout.WriteLine();
+            }
+
             _stdout.Flush();
         }
 

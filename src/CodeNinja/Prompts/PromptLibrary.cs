@@ -152,14 +152,24 @@ public sealed partial class PromptLibrary
         {
             foreach (var (directory, source) in new[] { (ProjectDirectory, PromptSource.Project), (UserDirectory, PromptSource.User) })
             {
-                if (directory is null) continue;
+                if (directory is null)
+                {
+                    continue;
+                }
+
                 var path = Path.Combine(directory, normalized + _Extension);
                 var bytes = ReadIfExists(path);
 
-                if (bytes is not null) return new ResolvedPrompt(normalized, Decode(bytes), bytes, source, path);
+                if (bytes is not null)
+                {
+                    return new ResolvedPrompt(normalized, Decode(bytes), bytes, source, path);
+                }
             }
 
-            if (PromptVariants.TryGetShipped(normalized, out var shipped)) return new ResolvedPrompt(normalized, shipped, _utf8NoBom.GetBytes(shipped), PromptSource.BuiltIn, null);
+            if (PromptVariants.TryGetShipped(normalized, out var shipped))
+            {
+                return new ResolvedPrompt(normalized, shipped, _utf8NoBom.GetBytes(shipped), PromptSource.BuiltIn, null);
+            }
         }
 
         throw new UnknownPromptException(normalized, ProjectDirectory, UserDirectory);
@@ -185,7 +195,10 @@ public sealed partial class PromptLibrary
     {
         var warnings = new List<string>();
 
-        if (UserDirectory is null) return warnings;
+        if (UserDirectory is null)
+        {
+            return warnings;
+        }
 
         try
         {
@@ -207,7 +220,10 @@ public sealed partial class PromptLibrary
 
         var planned = ReadManifest();
 
-        if (shipped.All(prompt => Plan(prompt.Name, prompt.Path, prompt.Bytes, planned, out _) == SeedStep.Keep)) return warnings;
+        if (shipped.All(prompt => Plan(prompt.Name, prompt.Path, prompt.Bytes, planned, out _) == SeedStep.Keep))
+        {
+            return warnings;
+        }
 
         FileStream folderLock;
         try
@@ -229,7 +245,10 @@ public sealed partial class PromptLibrary
             {
                 var step = Plan(name, path, bytes, manifest, out var current);
 
-                if (step == SeedStep.Keep) continue;
+                if (step == SeedStep.Keep)
+                {
+                    continue;
+                }
 
                 if (step != SeedStep.Record)
                 {
@@ -248,7 +267,10 @@ public sealed partial class PromptLibrary
                     }
 
                     // A copy that appeared or was edited meanwhile is kept; it is recorded only when it equals the shipped text.
-                    if (!published && !Holds(path, bytes)) continue;
+                    if (!published && !Holds(path, bytes))
+                    {
+                        continue;
+                    }
                 }
 
                 var shippedHash = Hash(bytes);
@@ -260,6 +282,7 @@ public sealed partial class PromptLibrary
             }
 
             if (changed)
+            {
                 try
                 {
                     WriteManifest(manifest);
@@ -269,6 +292,7 @@ public sealed partial class PromptLibrary
                     warnings.Add($"warning: cannot write prompt manifest '{ManifestPath}': {ex.Message}; " +
                                  "the prompt files were written and are recorded at the next start");
                 }
+            }
         }
 
         return warnings;
@@ -287,12 +311,18 @@ public sealed partial class PromptLibrary
             return SeedStep.Keep; // It cannot be compared, so it counts as edited.
         }
 
-        if (current is null) return SeedStep.Create;
+        if (current is null)
+        {
+            return SeedStep.Create;
+        }
 
         var shippedHash = Hash(shipped);
         manifest.TryGetValue(name, out var recorded);
 
-        if (current.AsSpan().SequenceEqual(shipped)) return recorded == shippedHash ? SeedStep.Keep : SeedStep.Record;
+        if (current.AsSpan().SequenceEqual(shipped))
+        {
+            return recorded == shippedHash ? SeedStep.Keep : SeedStep.Record;
+        }
 
         // Unedited since CodeNinja wrote an older shipped text; anything else is edited.
         return recorded is not null && recorded != shippedHash && recorded == Hash(current) ? SeedStep.Upgrade : SeedStep.Keep;
@@ -342,7 +372,10 @@ public sealed partial class PromptLibrary
     {
         var normalized = ValidName(name);
 
-        if (!PromptVariants.TryGetShipped(normalized, out var text)) throw new ArgumentException($"'{normalized}' is not a shipped prompt.", nameof(name));
+        if (!PromptVariants.TryGetShipped(normalized, out var text))
+        {
+            throw new ArgumentException($"'{normalized}' is not a shipped prompt.", nameof(name));
+        }
 
         var path = RequireUserPath(normalized);
         var bytes = _utf8NoBom.GetBytes(text);
@@ -372,7 +405,10 @@ public sealed partial class PromptLibrary
         var normalized = ValidName(name);
         var path = RequireUserPath(normalized);
 
-        if (IsFile(path)) return path;
+        if (IsFile(path))
+        {
+            return path;
+        }
 
         CreateFolder(UserDirectory!);
         using (AcquireLock())
@@ -384,7 +420,10 @@ public sealed partial class PromptLibrary
             else
             {
                 var bytes = _utf8NoBom.GetBytes(text);
-                if (WritePrompt(path, bytes, Publication.CreateOnly) || Holds(path, bytes)) Record(path, normalized, bytes);
+                if (WritePrompt(path, bytes, Publication.CreateOnly) || Holds(path, bytes))
+                {
+                    Record(path, normalized, bytes);
+                }
             }
         }
 
@@ -406,7 +445,10 @@ public sealed partial class PromptLibrary
         var normalized = ValidName(name);
         var path = ProjectPath(normalized) ?? throw new PromptException("cannot create a project prompt: the project folder is unknown");
 
-        if (IsFile(path)) return path;
+        if (IsFile(path))
+        {
+            return path;
+        }
 
         byte[] bytes;
         try
@@ -453,7 +495,10 @@ public sealed partial class PromptLibrary
         var manifest = ReadManifest();
         var hash = Hash(bytes);
 
-        if (manifest.TryGetValue(name, out var recorded) && recorded == hash) return;
+        if (manifest.TryGetValue(name, out var recorded) && recorded == hash)
+        {
+            return;
+        }
 
         manifest[name] = hash;
         try
@@ -488,8 +533,10 @@ public sealed partial class PromptLibrary
             {
                 // Another process (or another library in this one) holds the lock.
                 if (Stopwatch.GetElapsedTime(started) >= LockTimeout)
+                {
                     throw new PromptException(
                         $"cannot lock prompt folder '{UserDirectory}': another CodeNinja process holds '{path}'", ex);
+                }
             }
             catch (Exception ex) when (IsFileSystemFailure(ex))
             {
@@ -527,8 +574,15 @@ public sealed partial class PromptLibrary
 
     private UserCopyState UserCopy(string name, string? userPath, Dictionary<string, string> manifest, List<string> warnings)
     {
-        if (userPath is null) return UserCopyState.Missing;
-        if (!PromptVariants.TryGetShipped(name, out var text)) return UserCopyState.Added;
+        if (userPath is null)
+        {
+            return UserCopyState.Missing;
+        }
+
+        if (!PromptVariants.TryGetShipped(name, out var text))
+        {
+            return UserCopyState.Added;
+        }
 
         var shipped = _utf8NoBom.GetBytes(text);
         byte[]? current;
@@ -542,7 +596,10 @@ public sealed partial class PromptLibrary
             current = null;
         }
 
-        if (current is not null && current.AsSpan().SequenceEqual(shipped)) return UserCopyState.Unedited;
+        if (current is not null && current.AsSpan().SequenceEqual(shipped))
+        {
+            return UserCopyState.Unedited;
+        }
 
         return manifest.TryGetValue(name, out var recorded) && recorded != Hash(shipped)
             ? UserCopyState.EditedDefaultChanged
@@ -552,7 +609,11 @@ public sealed partial class PromptLibrary
     /// <summary>Valid prompt names of the existing <c>*.md</c> files in a folder; a missing folder has none.</summary>
     private static IEnumerable<string> FileNames(string? directory, List<string> warnings)
     {
-        if (directory is null || !Directory.Exists(directory)) return [];
+        if (directory is null || !Directory.Exists(directory))
+        {
+            return [];
+        }
+
         try
         {
             return Directory.EnumerateFiles(directory, "*" + _Extension)
@@ -584,7 +645,10 @@ public sealed partial class PromptLibrary
         catch (PromptException ex)
         {
             var warning = "warning: " + ex.Message;
-            if (!warnings.Contains(warning)) warnings.Add(warning);
+            if (!warnings.Contains(warning))
+            {
+                warnings.Add(warning);
+            }
 
             return false;
         }
@@ -599,13 +663,21 @@ public sealed partial class PromptLibrary
         var entries = new Dictionary<string, string>(StringComparer.Ordinal);
         var path = ManifestPath;
 
-        if (path is null || !File.Exists(path)) return entries;
+        if (path is null || !File.Exists(path))
+        {
+            return entries;
+        }
+
         try
         {
             var parsed = JsonSerializer.Deserialize<Dictionary<string, string?>>(File.ReadAllBytes(path));
             foreach (var (name, hash) in parsed ?? [])
+            {
                 if (hash is not null)
+                {
                     entries[name] = hash;
+                }
+            }
 
             return entries;
         }
@@ -625,7 +697,11 @@ public sealed partial class PromptLibrary
     /// <exception cref="PromptException">The file exists but cannot be read, or the path may not be inspected.</exception>
     private static byte[]? ReadIfExists(string path)
     {
-        if (!IsFile(path)) return null;
+        if (!IsFile(path))
+        {
+            return null;
+        }
+
         try
         {
             return File.ReadAllBytes(path);
@@ -657,7 +733,10 @@ public sealed partial class PromptLibrary
     {
         ReadOnlySpan<byte> span = bytes;
         ReadOnlySpan<byte> bom = [0xEF, 0xBB, 0xBF];
-        if (span.StartsWith(bom)) span = span[bom.Length..];
+        if (span.StartsWith(bom))
+        {
+            span = span[bom.Length..];
+        }
 
         return _utf8NoBom.GetString(span);
     }
@@ -710,9 +789,13 @@ public sealed partial class PromptLibrary
                 stream.Flush(true);
             }
 
-            if (publication == Publication.CreateOnly) return PublishNew(temp, target);
+            if (publication == Publication.CreateOnly)
+            {
+                return PublishNew(temp, target);
+            }
 
             if (!OperatingSystem.IsWindows() && File.Exists(target))
+            {
                 try
                 {
                     File.SetUnixFileMode(temp, File.GetUnixFileMode(target));
@@ -720,9 +803,14 @@ public sealed partial class PromptLibrary
                 catch (Exception ex) when (IsFileSystemFailure(ex))
                 {
                 }
+            }
 
             // Editors do not take the lock, and no rename compares and swaps: the check directly precedes the rename.
-            if (publication == Publication.ReplaceIfUnchanged && !StillHolds(target, expected!)) return false;
+            if (publication == Publication.ReplaceIfUnchanged && !StillHolds(target, expected!))
+            {
+                return false;
+            }
+
             File.Move(temp, target, true);
 
             return true;
@@ -750,14 +838,23 @@ public sealed partial class PromptLibrary
     private static bool PublishNew(string temp, string target)
     {
         if (!OperatingSystem.IsWindows())
+        {
             try
             {
-                if (Link(temp, target) == 0) return true;
-                if (Marshal.GetLastPInvokeError() == _Eexist) return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                if (Link(temp, target) == 0)
+                {
+                    return true;
+                }
+
+                if (Marshal.GetLastPInvokeError() == _Eexist)
+                {
+                    return Directory.Exists(target) ? throw new IOException("a folder is at that path") : false;
+                }
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
             }
+        }
 
         try
         {
@@ -791,7 +888,10 @@ public sealed partial class PromptLibrary
     {
         var info = new FileInfo(path);
 
-        if (info.LinkTarget is null) return path;
+        if (info.LinkTarget is null)
+        {
+            return path;
+        }
 
         return info.ResolveLinkTarget(true)?.FullName ?? path;
     }

@@ -64,7 +64,10 @@ public static class DisplayWidth
     /// </summary>
     public static int Of(int scalar)
     {
-        if (scalar is >= 0x20 and < 0x7F) return 1;
+        if (scalar is >= 0x20 and < 0x7F)
+        {
+            return 1;
+        }
 
         // Zero width first: some wide ranges hold nonspacing marks (U+302A–U+302D, U+3099–U+309A).
         switch (CharUnicodeInfo.GetUnicodeCategory(scalar))
@@ -79,7 +82,10 @@ public static class DisplayWidth
                 return scalar == 0x00AD ? 1 : 0;
         }
 
-        if (scalar is >= 0x1160 and <= 0x11FF or >= 0xD7B0 and <= 0xD7FF) return 0;
+        if (scalar is >= 0x1160 and <= 0x11FF or >= 0xD7B0 and <= 0xD7FF)
+        {
+            return 0;
+        }
 
         return IsWide(scalar) ? 2 : 1;
     }
@@ -92,7 +98,10 @@ public static class DisplayWidth
         {
             // A run of printable ASCII takes one column per character.
             var run = text[i..].IndexOfAnyExceptInRange(' ', '~');
-            if (run < 0) return columns + text.Length - i;
+            if (run < 0)
+            {
+                return columns + text.Length - i;
+            }
 
             columns += run;
             i += run;
@@ -141,14 +150,22 @@ public static class DisplayWidth
                 length += fit;
                 used += fit;
 
-                if (fit < single) break;
+                if (fit < single)
+                {
+                    break;
+                }
+
                 continue;
             }
 
             var cluster = ClusterLength(text[length..]);
             used += Of(text.Slice(length, cluster));
 
-            if (used > columns) break;
+            if (used > columns)
+            {
+                break;
+            }
+
             length += cluster;
         }
 
@@ -159,7 +176,10 @@ public static class DisplayWidth
     {
         var wide = Wide;
 
-        if (scalar < wide[0]) return false;
+        if (scalar < wide[0])
+        {
+            return false;
+        }
 
         var low = 0;
         var high = wide.Length / 2 - 1;
@@ -168,11 +188,17 @@ public static class DisplayWidth
             var middle = (low + high) / 2;
 
             if (scalar < wide[2 * middle])
+            {
                 high = middle - 1;
+            }
             else if (scalar > wide[2 * middle + 1])
+            {
                 low = middle + 1;
+            }
             else
+            {
                 return true;
+            }
         }
 
         return false;

@@ -25,7 +25,11 @@ public sealed record UserExchangeUnit : ExchangeUnit
     {
         ArgumentNullException.ThrowIfNull(userMessage);
 
-        if (userMessage.Role != ChatRole.User) throw new ArgumentException($"UserExchangeUnit requires a user message, received '{userMessage.Role}'.", nameof(userMessage));
+        if (userMessage.Role != ChatRole.User)
+        {
+            throw new ArgumentException($"UserExchangeUnit requires a user message, received '{userMessage.Role}'.", nameof(userMessage));
+        }
+
         UserMessage = userMessage;
         _messages = [userMessage];
     }
@@ -56,7 +60,10 @@ public sealed record AssistantExchangeUnit : ExchangeUnit
     {
         ArgumentNullException.ThrowIfNull(assistantMessage);
 
-        if (assistantMessage.Role != ChatRole.Assistant) throw new ArgumentException($"AssistantExchangeUnit requires an assistant message, received '{assistantMessage.Role}'.", nameof(assistantMessage));
+        if (assistantMessage.Role != ChatRole.Assistant)
+        {
+            throw new ArgumentException($"AssistantExchangeUnit requires an assistant message, received '{assistantMessage.Role}'.", nameof(assistantMessage));
+        }
 
         AssistantMessage = assistantMessage;
         FunctionResults = functionResults ?? Array.Empty<ChatMessage>();

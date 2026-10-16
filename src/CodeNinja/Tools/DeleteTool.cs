@@ -34,7 +34,10 @@ public static class DeleteTool
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if (error is not null) return Task.FromResult(error);
+        if (error is not null)
+        {
+            return Task.FromResult(error);
+        }
 
         // Not FileSystemInfo.Exists: that follows a symbolic link, and a dangling link must still be removable.
         var info = new FileInfo(filePath);

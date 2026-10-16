@@ -45,7 +45,9 @@ public sealed partial class McpConnections : IAsyncDisposable
                     ct.ThrowIfCancellationRequested();
 
                     if (Volatile.Read(ref c.Unavailable) != 0 || c.Client.Completion.IsCompleted)
+                    {
                         return "error: server unavailable";
+                    }
 
                     try
                     {
@@ -115,7 +117,10 @@ public sealed partial class McpConnections : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         var seconds = settings?.ConnectTimeout ?? McpSettings.DefaultConnectTimeout;
 
-        if (seconds <= 0) throw new ArgumentOutOfRangeException(nameof(settings), "MCP connect timeout must be positive");
+        if (seconds <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(settings), "MCP connect timeout must be positive");
+        }
 
         // CancellationTokenSource timers accept at most UInt32.MaxValue - 1 milliseconds.
         var timeout = TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
@@ -131,8 +136,12 @@ public sealed partial class McpConnections : IAsyncDisposable
         catch
         {
             foreach (var task in tasks.Where(t => t.IsCompletedSuccessfully))
+            {
                 if (task.Result is { } owned)
+                {
                     await ReleaseAsync(owned, true);
+                }
+            }
 
             throw;
         }
@@ -145,7 +154,10 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
         catch
         {
-            foreach (var owned in connected.OfType<Connected>()) await ReleaseAsync(owned, true);
+            foreach (var owned in connected.OfType<Connected>())
+            {
+                await ReleaseAsync(owned, true);
+            }
 
             throw;
         }
@@ -167,7 +179,9 @@ public sealed partial class McpConnections : IAsyncDisposable
             if (type == "stdio")
             {
                 if (string.IsNullOrWhiteSpace(settings.Command) || settings.Url is not null)
+                {
                     throw new InvalidOperationException("Invalid stdio definition");
+                }
 
                 transport = new StdioClientTransport(new StdioClientTransportOptions
                 {
@@ -185,11 +199,17 @@ public sealed partial class McpConnections : IAsyncDisposable
             else if (type == "http")
             {
                 if (settings.Command is not null || string.IsNullOrWhiteSpace(settings.Url))
+                {
                     throw new InvalidOperationException("Invalid HTTP definition");
+                }
 
                 var endpoint = new Uri(Expand(settings.Url), UriKind.Absolute);
 
-                if (endpoint.Scheme is not ("http" or "https")) throw new InvalidOperationException("Invalid HTTP URL");
+                if (endpoint.Scheme is not ("http" or "https"))
+                {
+                    throw new InvalidOperationException("Invalid HTTP URL");
+                }
+
                 transport = new HttpClientTransport(new HttpClientTransportOptions
                 {
                     Name = server, Endpoint = endpoint, TransportMode = HttpTransportMode.StreamableHttp,
@@ -202,7 +222,9 @@ public sealed partial class McpConnections : IAsyncDisposable
                 // The callback can run on the CancelAfter timer thread: it starts the disposal without blocking that
                 // thread, and disposal failures never escape.
                 if (transport is IAsyncDisposable httpTransport)
+                {
                     abortHttp = budget.Token.UnsafeRegister(static state => _ = DisposeSafelyAsync((IAsyncDisposable)state!), httpTransport);
+                }
             }
             else
             {
@@ -225,9 +247,15 @@ public sealed partial class McpConnections : IAsyncDisposable
                 !(settings.Tools?.Deny?.Contains(t.Name, StringComparer.Ordinal) ?? false)).ToArray();
 
             if (filtered.Select(t => t.Name).Distinct(StringComparer.Ordinal).Count() != filtered.Length)
+            {
                 throw new InvalidOperationException("Duplicate server tool names");
+            }
 
-            foreach (var tool in filtered) ValidateSchemaKeys(tool.ProtocolTool.InputSchema);
+            foreach (var tool in filtered)
+            {
+                ValidateSchemaKeys(tool.ProtocolTool.InputSchema);
+            }
+
             budget.CancelAfter(Timeout.InfiniteTimeSpan);
             budget.Token.ThrowIfCancellationRequested();
 
@@ -235,8 +263,14 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            if (client is not null) await ReleaseClientAsync(client, ownedTransport, budget.IsCancellationRequested);
-            else if (ownedTransport is not null) await DisposeSafelyAsync(ownedTransport);
+            if (client is not null)
+            {
+                await ReleaseClientAsync(client, ownedTransport, budget.IsCancellationRequested);
+            }
+            else if (ownedTransport is not null)
+            {
+                await DisposeSafelyAsync(ownedTransport);
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             var reason = ex is MissingVariableException variable ? $"missing environment variable '{variable.Variable}'"
@@ -249,7 +283,7 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
         finally
         {
-            abortHttp.Dispose();
+            await abortHttp.DisposeAsync();
         }
     }
 
@@ -271,13 +305,20 @@ public sealed partial class McpConnections : IAsyncDisposable
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in schema.EnumerateObject())
             {
-                if (!names.Add(property.Name)) throw new InvalidOperationException("Duplicate schema keys");
+                if (!names.Add(property.Name))
+                {
+                    throw new InvalidOperationException("Duplicate schema keys");
+                }
+
                 ValidateSchemaKeys(property.Value);
             }
         }
         else if (schema.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in schema.EnumerateArray()) ValidateSchemaKeys(item);
+            foreach (var item in schema.EnumerateArray())
+            {
+                ValidateSchemaKeys(item);
+            }
         }
     }
 
@@ -289,7 +330,11 @@ public sealed partial class McpConnections : IAsyncDisposable
 
     private async ValueTask ReleaseOwnedAsync(bool abort)
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         await Task.WhenAll(_connections.Select(c => ReleaseAsync(c, abort)));
     }
 
@@ -300,13 +345,22 @@ public sealed partial class McpConnections : IAsyncDisposable
 
     private static async Task ReleaseClientAsync(McpClient client, IAsyncDisposable? transport, bool abort)
     {
-        if (abort && transport is not null) await DisposeSafelyAsync(transport);
+        if (abort && transport is not null)
+        {
+            await DisposeSafelyAsync(transport);
+        }
+
         var cleanup = DisposeSafelyAsync(client);
         if (transport is not null && await Task.WhenAny(cleanup, Task.Delay(_shutdownGrace)) != cleanup)
+        {
             await DisposeSafelyAsync(transport);
+        }
 
         await cleanup;
-        if (transport is not null) await DisposeSafelyAsync(transport);
+        if (transport is not null)
+        {
+            await DisposeSafelyAsync(transport);
+        }
     }
 
     private static async Task DisposeSafelyAsync(IAsyncDisposable owned)

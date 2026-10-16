@@ -110,7 +110,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
         _width = width;
         _readKey = readKey;
         _useLineEditor = readKey != null || (_isRealConsole && IsInteractiveTerminal());
-        if (_useLineEditor) _keyAvailable = keyAvailable ?? (_isRealConsole ? () => Console.KeyAvailable : null);
+        if (_useLineEditor)
+        {
+            _keyAvailable = keyAvailable ?? (_isRealConsole ? () => Console.KeyAvailable : null);
+        }
 
         if (_isRealConsole)
         {
@@ -166,7 +169,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
         {
             _out.Write(text);
             _out.Flush();
-            if (!string.IsNullOrEmpty(text)) _atLineStart = text[^1] == '\n';
+            if (!string.IsNullOrEmpty(text))
+            {
+                _atLineStart = text[^1] == '\n';
+            }
+
             if (_useLineEditor)
             {
                 var lineBreak = text.LastIndexOf('\n');
@@ -181,9 +188,13 @@ public class ConsoleTerminal : ITerminal, IDisposable
         lock (_writeLock)
         {
             if (line != null)
+            {
                 _out.WriteLine(line);
+            }
             else
+            {
                 _out.WriteLine();
+            }
 
             _out.Flush();
             _atLineStart = true;
@@ -193,7 +204,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public void WriteReasoningDelta(string delta)
     {
-        if (!ReasoningVisible || string.IsNullOrEmpty(delta)) return;
+        if (!ReasoningVisible || string.IsNullOrEmpty(delta))
+        {
+            return;
+        }
 
         _reasoningRendered = true;
         lock (_writeLock)
@@ -208,7 +222,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public void CollapseReasoning(TimeSpan duration)
     {
-        if (!ReasoningVisible || !_reasoningRendered) return;
+        if (!ReasoningVisible || !_reasoningRendered)
+        {
+            return;
+        }
 
         _reasoningRendered = false;
         lock (_writeLock)
@@ -284,11 +301,18 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// </summary>
     public void WriteToolActivity(string lines)
     {
-        if (string.IsNullOrEmpty(lines)) return;
+        if (string.IsNullOrEmpty(lines))
+        {
+            return;
+        }
 
         lock (_writeLock)
         {
-            if (!_atLineStart) _out.WriteLine();
+            if (!_atLineStart)
+            {
+                _out.WriteLine();
+            }
+
             _out.Write(lines);
             _out.Flush();
             _atLineStart = lines[^1] == '\n';
@@ -359,6 +383,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
         var treatControlCAsInput = false;
         if (_isRealConsole)
+        {
             try
             {
                 treatControlCAsInput = Console.TreatControlCAsInput;
@@ -367,6 +392,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             catch
             {
             }
+        }
 
         // The external editor runs with the terminal as it is outside a read: bracketed paste off and Ctrl+C a signal.
         var editorHook = Editor;
@@ -382,6 +408,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 }
 
                 if (_isRealConsole)
+                {
                     try
                     {
                         Console.TreatControlCAsInput = treatControlCAsInput;
@@ -389,6 +416,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                     catch
                     {
                     }
+                }
 
                 try
                 {
@@ -397,6 +425,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 finally
                 {
                     if (_isRealConsole)
+                    {
                         try
                         {
                             Console.TreatControlCAsInput = true;
@@ -404,6 +433,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
                         catch
                         {
                         }
+                    }
 
                     if (_keyAvailable != null)
                     {
@@ -414,8 +444,15 @@ public class ConsoleTerminal : ITerminal, IDisposable
             };
         }
 
-        var editor = new LineEditor(_readKey ?? (() => Console.ReadKey(true)), WriteEditorOutput, () => Width,
-            Suggestions, _keyAvailable, _history, Rotate, editorHook);
+        var editor = new LineEditor(
+            _readKey ?? (() => Console.ReadKey(true)),
+            WriteEditorOutput,
+            () => Width,
+            Suggestions,
+            _keyAvailable,
+            _history,
+            Rotate,
+            editorHook);
 
         (LineEditorOutcome Outcome, string? Line) result;
         try
@@ -449,6 +486,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
             }
 
             if (_isRealConsole)
+            {
                 try
                 {
                     Console.TreatControlCAsInput = treatControlCAsInput;
@@ -456,12 +494,19 @@ public class ConsoleTerminal : ITerminal, IDisposable
                 catch
                 {
                 }
+            }
         }
 
-        if (result.Outcome == LineEditorOutcome.Interrupted) throw new SessionInterruptedException();
+        if (result.Outcome == LineEditorOutcome.Interrupted)
+        {
+            throw new SessionInterruptedException();
+        }
+
         if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line)
                                                               && (_history.Count == 0 || _history[^1] != line))
+        {
             _history.Add(line);
+        }
 
         return result.Line;
     }
@@ -495,7 +540,11 @@ public class ConsoleTerminal : ITerminal, IDisposable
     /// </summary>
     private void SwitchPasteOffAtEnd()
     {
-        if (!_pasteModeOn) return;
+        if (!_pasteModeOn)
+        {
+            return;
+        }
+
         var locked = _writeLock.TryEnter(TimeSpan.FromMilliseconds(200));
         try
         {
@@ -509,7 +558,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
         }
         finally
         {
-            if (locked) _writeLock.Exit();
+            if (locked)
+            {
+                _writeLock.Exit();
+            }
         }
     }
 

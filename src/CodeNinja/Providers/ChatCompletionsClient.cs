@@ -37,7 +37,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         _profile = profile;
 
         Uri? endpointUri = null;
-        if (!string.IsNullOrWhiteSpace(profile.Provider?.Endpoint)) Uri.TryCreate(profile.Provider.Endpoint, UriKind.Absolute, out endpointUri);
+        if (!string.IsNullOrWhiteSpace(profile.Provider?.Endpoint))
+        {
+            Uri.TryCreate(profile.Provider.Endpoint, UriKind.Absolute, out endpointUri);
+        }
 
         Metadata = new ChatClientMetadata(Provider, endpointUri, ModelId);
     }
@@ -57,7 +60,10 @@ public class ChatCompletionsClient : ProtocolChatClient
 
         // Authorization header
         var apiKey = _profile.ApiKey ?? _profile.Provider?.ApiKey;
-        if (!string.IsNullOrWhiteSpace(apiKey)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
 
         // Header extras (session-affinity, x-*, header:*)
         ProtocolClientSupport.ApplyHeaderExtras(request, _profile);
@@ -90,60 +96,100 @@ public class ChatCompletionsClient : ProtocolChatClient
             payload["stream"] = true;
 
             // Ask for the final usage chunk (token and cached-token counts) unless the profile opts out.
-            if (!IsStreamUsageDisabled()) payload["stream_options"] = new Dictionary<string, object?> { ["include_usage"] = true };
+            if (!IsStreamUsageDisabled())
+            {
+                payload["stream_options"] = new Dictionary<string, object?> { ["include_usage"] = true };
+            }
         }
 
         // Sampling settings
         var temp = options?.Temperature ?? _profile.Sampling?.Temperature;
-        if (temp.HasValue) payload["temperature"] = temp.Value;
+        if (temp.HasValue)
+        {
+            payload["temperature"] = temp.Value;
+        }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
-        if (topP.HasValue) payload["top_p"] = topP.Value;
+        if (topP.HasValue)
+        {
+            payload["top_p"] = topP.Value;
+        }
 
         var topK = _profile.Sampling?.TopK;
-        if (topK.HasValue) payload["top_k"] = topK.Value;
+        if (topK.HasValue)
+        {
+            payload["top_k"] = topK.Value;
+        }
 
         // Forward MaxOutputTokens and StopSequences
-        if (options?.MaxOutputTokens.HasValue == true) payload["max_tokens"] = options.MaxOutputTokens.Value;
+        if (options?.MaxOutputTokens.HasValue == true)
+        {
+            payload["max_tokens"] = options.MaxOutputTokens.Value;
+        }
 
-        if (options?.StopSequences != null && options.StopSequences.Count > 0) payload["stop"] = options.StopSequences;
+        if (options?.StopSequences != null && options.StopSequences.Count > 0)
+        {
+            payload["stop"] = options.StopSequences;
+        }
 
         // Reasoning effort
-        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort)) payload["reasoning_effort"] = _profile.ReasoningEffort;
+        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
+        {
+            payload["reasoning_effort"] = _profile.ReasoningEffort;
+        }
 
         // Extras into request JSON body (skipping header extras and unsupported types)
         if (_profile.Extras != null)
+        {
             foreach (var (key, value) in _profile.Extras)
             {
-                if (value == null) continue;
+                if (value == null)
+                {
+                    continue;
+                }
 
-                if (ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key)) continue;
+                if (ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key))
+                {
+                    continue;
+                }
 
                 if (string.Equals(key, "top_k", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(key, "topK", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (TryConvertNumber(value, out var num)) payload["top_k"] = num;
+                    if (TryConvertNumber(value, out var num))
+                    {
+                        payload["top_k"] = num;
+                    }
                 }
                 else if (string.Equals(key, "preserve_thinking", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (ProtocolClientSupport.TryConvertBool(value, out var b)) payload["preserve_thinking"] = b;
+                    if (ProtocolClientSupport.TryConvertBool(value, out var b))
+                    {
+                        payload["preserve_thinking"] = b;
+                    }
                 }
                 else if (string.Equals(key, "parallel_tool_calls", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (ProtocolClientSupport.TryConvertBool(value, out var b)) payload["parallel_tool_calls"] = b;
+                    if (ProtocolClientSupport.TryConvertBool(value, out var b))
+                    {
+                        payload["parallel_tool_calls"] = b;
+                    }
                 }
                 else if (ProtocolClientSupport.IsSupportedJsonType(value))
                 {
                     payload[key] = value;
                 }
             }
+        }
 
         // Tools and tool choice
         if (options?.Tools != null && options.Tools.Count > 0)
         {
             var toolsList = new List<object>();
             foreach (var tool in options.Tools)
+            {
                 if (tool is AIFunction aiFunction)
+                {
                     toolsList.Add(new
                     {
                         type = "function",
@@ -154,6 +200,8 @@ public class ChatCompletionsClient : ProtocolChatClient
                             parameters = aiFunction.JsonSchema
                         }
                     });
+                }
+            }
 
             if (toolsList.Count > 0)
             {
@@ -170,13 +218,17 @@ public class ChatCompletionsClient : ProtocolChatClient
                 else if (options.ToolMode is RequiredChatToolMode required)
                 {
                     if (!string.IsNullOrEmpty(required.RequiredFunctionName))
+                    {
                         payload["tool_choice"] = new
                         {
                             type = "function",
                             function = new { name = required.RequiredFunctionName }
                         };
+                    }
                     else
+                    {
                         payload["tool_choice"] = "required";
+                    }
                 }
             }
         }
@@ -191,6 +243,7 @@ public class ChatCompletionsClient : ProtocolChatClient
         var wireMessages = new List<Dictionary<string, object?>>();
 
         foreach (var msg in chatMessages)
+        {
             if (msg.Role == ChatRole.System)
             {
                 var text = ProtocolClientSupport.ExtractText(msg);
@@ -286,11 +339,17 @@ public class ChatCompletionsClient : ProtocolChatClient
                 // Text content
                 var text = ProtocolClientSupport.ExtractText(msg);
                 if (!string.IsNullOrEmpty(text))
+                {
                     assistantEntry["content"] = text;
+                }
                 else if (toolCalls.Count > 0)
+                {
                     assistantEntry["content"] = null;
+                }
                 else
+                {
                     assistantEntry["content"] = string.Empty;
+                }
 
                 wireMessages.Add(assistantEntry);
             }
@@ -303,17 +362,24 @@ public class ChatCompletionsClient : ProtocolChatClient
                     ["content"] = text
                 });
             }
+        }
 
         return wireMessages;
     }
 
     private bool ShouldStripReasoning(ChatMessage msg, string targetModelId)
     {
-        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue("cn.origin", out var originObj)) return false;
+        if (msg.AdditionalProperties == null || !msg.AdditionalProperties.TryGetValue("cn.origin", out var originObj))
+        {
+            return false;
+        }
 
         var originStr = originObj is JsonElement je ? je.GetString() : originObj?.ToString();
 
-        if (string.IsNullOrWhiteSpace(originStr)) return false;
+        if (string.IsNullOrWhiteSpace(originStr))
+        {
+            return false;
+        }
 
         var parts = originStr.Split('|');
         if (parts.Length >= 3)
@@ -324,7 +390,9 @@ public class ChatCompletionsClient : ProtocolChatClient
             // Stripped only if targeting different model/protocol origin (AD-3)
             if (!string.Equals(originModel, targetModelId, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(originProtocol, Protocol, StringComparison.OrdinalIgnoreCase))
+            {
                 return true;
+            }
 
             return false;
         }
@@ -341,7 +409,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         {
             var trimmed = endpoint.Trim().TrimEnd('/');
 
-            if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return new Uri(trimmed, UriKind.RelativeOrAbsolute);
+            if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                return new Uri(trimmed, UriKind.RelativeOrAbsolute);
+            }
 
             return new Uri(trimmed + "/chat/completions", UriKind.RelativeOrAbsolute);
         }
@@ -350,7 +421,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         {
             var baseUriStr = HttpClient.BaseAddress.AbsoluteUri.TrimEnd('/');
 
-            if (baseUriStr.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return new Uri(baseUriStr, UriKind.Absolute);
+            if (baseUriStr.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                return new Uri(baseUriStr, UriKind.Absolute);
+            }
 
             return new Uri(baseUriStr + "/chat/completions", UriKind.Absolute);
         }
@@ -360,7 +434,10 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private static ChatFinishReason? ParseFinishReason(string? reason)
     {
-        if (string.IsNullOrWhiteSpace(reason)) return null;
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return null;
+        }
 
         return reason.ToLowerInvariant() switch
         {
@@ -374,12 +451,19 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private bool IsStreamUsageDisabled()
     {
-        if (_profile.Extras == null) return false;
+        if (_profile.Extras == null)
+        {
+            return false;
+        }
 
         foreach (var (key, value) in _profile.Extras)
+        {
             if (string.Equals(key, StreamUsageExtra, StringComparison.OrdinalIgnoreCase) &&
                 value != null && ProtocolClientSupport.TryConvertBool(value, out var enabled) && !enabled)
+            {
                 return true;
+            }
+        }
 
         return false;
     }
@@ -473,9 +557,14 @@ public class ChatCompletionsClient : ProtocolChatClient
         public override StreamStep Handle(SseEvent item)
         {
             if (string.Equals(item.EventType, "error", StringComparison.OrdinalIgnoreCase))
+            {
                 throw new TurnFailureException($"SSE stream error event received: {item.Text}");
+            }
 
-            if (item.IsBlank) return StreamStep.None;
+            if (item.IsBlank)
+            {
+                return StreamStep.None;
+            }
 
             if (item.IsDone)
             {
@@ -491,48 +580,81 @@ public class ChatCompletionsClient : ProtocolChatClient
             }
             catch (JsonException ex)
             {
-                if (Terminal) return StreamStep.None;
+                if (Terminal)
+                {
+                    return StreamStep.None;
+                }
 
                 throw new TurnFailureException($"SSE stream carried a malformed JSON chunk: {ex.Message}", ex);
             }
 
             var root = doc.RootElement;
 
-            if (root.TryGetProperty("error", out var errorProp)) throw new TurnFailureException($"SSE server returned error: {errorProp}");
+            if (root.TryGetProperty("error", out var errorProp))
+            {
+                throw new TurnFailureException($"SSE server returned error: {errorProp}");
+            }
 
             // Token usage arrives on a chunk of its own (empty choices) with stream_options.include_usage.
-            if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object) Usage = ParseUsage(usageProp);
+            if (root.TryGetProperty("usage", out var usageProp) && usageProp.ValueKind == JsonValueKind.Object)
+            {
+                Usage = ParseUsage(usageProp);
+            }
 
             if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            {
                 return StreamStep.None;
+            }
 
             var choice = choices[0];
             ChatFinishReason? chunkFinishReason = null;
-            if (choice.TryGetProperty("finish_reason", out var frProp) && frProp.ValueKind == JsonValueKind.String) chunkFinishReason = ParseFinishReason(frProp.GetString());
+            if (choice.TryGetProperty("finish_reason", out var frProp) && frProp.ValueKind == JsonValueKind.String)
+            {
+                chunkFinishReason = ParseFinishReason(frProp.GetString());
+            }
 
-            if (chunkFinishReason != null) Terminal = true;
+            if (chunkFinishReason != null)
+            {
+                Terminal = true;
+            }
 
-            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object) return new StreamStep(null, chunkFinishReason);
+            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
+            {
+                return new StreamStep(null, chunkFinishReason);
+            }
 
             if (chunkFinishReason == null && delta.TryGetProperty("finish_reason", out var dfrProp) && dfrProp.ValueKind == JsonValueKind.String)
             {
                 chunkFinishReason = ParseFinishReason(dfrProp.GetString());
-                if (chunkFinishReason != null) Terminal = true;
+                if (chunkFinishReason != null)
+                {
+                    Terminal = true;
+                }
             }
 
             // Check for reasoning_content (or reasoning)
             string? reasoningDelta = null;
             if (delta.TryGetProperty("reasoning_content", out var rcProp) && rcProp.ValueKind == JsonValueKind.String)
+            {
                 reasoningDelta = rcProp.GetString();
-            else if (delta.TryGetProperty("reasoning", out var rProp) && rProp.ValueKind == JsonValueKind.String) reasoningDelta = rProp.GetString();
+            }
+            else if (delta.TryGetProperty("reasoning", out var rProp) && rProp.ValueKind == JsonValueKind.String)
+            {
+                reasoningDelta = rProp.GetString();
+            }
 
             // Check for content
             string? contentDelta = null;
-            if (delta.TryGetProperty("content", out var cProp) && cProp.ValueKind == JsonValueKind.String) contentDelta = cProp.GetString();
+            if (delta.TryGetProperty("content", out var cProp) && cProp.ValueKind == JsonValueKind.String)
+            {
+                contentDelta = cProp.GetString();
+            }
 
             // Accumulate tool calls in memory (never emit partial tool calls during active streaming)
             if (delta.TryGetProperty("tool_calls", out var tcProp) && tcProp.ValueKind == JsonValueKind.Array)
+            {
                 foreach (var tcElem in tcProp.EnumerateArray())
+                {
                     try
                     {
                         Calls.AddDelta(tcElem);
@@ -541,10 +663,19 @@ public class ChatCompletionsClient : ProtocolChatClient
                     {
                         throw new TurnFailureException($"SSE stream carried an invalid tool call delta: {ex.Message}", ex);
                     }
+                }
+            }
 
             var updateContents = new List<AIContent>();
-            if (!string.IsNullOrEmpty(reasoningDelta)) updateContents.Add(new TextReasoningContent(reasoningDelta));
-            if (!string.IsNullOrEmpty(contentDelta)) updateContents.Add(new TextContent(contentDelta));
+            if (!string.IsNullOrEmpty(reasoningDelta))
+            {
+                updateContents.Add(new TextReasoningContent(reasoningDelta));
+            }
+
+            if (!string.IsNullOrEmpty(contentDelta))
+            {
+                updateContents.Add(new TextContent(contentDelta));
+            }
 
             return new StreamStep(updateContents, chunkFinishReason);
         }

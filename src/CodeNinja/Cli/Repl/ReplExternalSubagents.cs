@@ -20,19 +20,35 @@ public partial class Repl
     {
         var runner = type.Runner!;
 
-        if (context == "fork") return $"error: the {runner} runner does not support fork context";
+        if (context == "fork")
+        {
+            return $"error: the {runner} runner does not support fork context";
+        }
+
         var typeMode = AgentModes.TryParse(type.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
         var mode = (AgentMode)Math.Min((int)Gate.Mode, (int)typeMode);
         var hasScope = type.WriteScope is not null || arguments.ContainsKey("writeScope");
 
         // The CLI's own tools bypass the mode gate, so a scope could not be enforced.
-        if (hasScope && mode == AgentMode.Edit) return $"error: the {runner} runner does not support writeScope";
+        if (hasScope && mode == AgentMode.Edit)
+        {
+            return $"error: the {runner} runner does not support writeScope";
+        }
+
         var executable = _resolveExecutable(runner);
 
-        if (executable is null) return $"error: {runner} is not installed or not on PATH";
+        if (executable is null)
+        {
+            return $"error: {runner} is not installed or not on PATH";
+        }
+
         var model = ToolArgs.GetString(arguments, "model") ?? type.Model;
 
-        if (model is not null && string.IsNullOrWhiteSpace(model)) return "error: Agent model must be nonempty";
+        if (model is not null && string.IsNullOrWhiteSpace(model))
+        {
+            return "error: Agent model must be nonempty";
+        }
+
         var effort = callEffort ?? type.Effort;
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -56,7 +72,10 @@ public partial class Repl
             {
                 var run = await ExternalRunner.RunAsync(Request(text, resumeId), () => CountChildCall(childScope), cancellationToken)
                     ;
-                if (run.Succeeded) child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
+                if (run.Succeeded)
+                {
+                    child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
+                }
 
                 return run;
             }
@@ -78,7 +97,9 @@ public partial class Repl
 
                     // The CLI does not read CodeNinja's context blocks, so hook context is plain text after the reason.
                     if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+                    {
                         reason += "\n\nAdditional context from a hook:\n" + stopResult.AdditionalContext.Trim();
+                    }
 
                     child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
 
@@ -86,7 +107,10 @@ public partial class Repl
                 },
                 cancellationToken);
 
-            if (!result.Succeeded) return "error: child failed: " + DisplayText.OneLine(result.Text);
+            if (!result.Succeeded)
+            {
+                return "error: child failed: " + DisplayText.OneLine(result.Text);
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             childScope.Outcome = "completed";

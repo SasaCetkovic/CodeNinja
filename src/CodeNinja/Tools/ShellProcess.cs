@@ -77,7 +77,10 @@ internal static class ShellProcess
         var requestedMs = GetDouble(args, "timeout") ?? defaultCallTimeoutMs;
         var effectiveMs = Math.Min(Math.Min(requestedMs, capSeconds * 1000.0), _MaxTimeoutMs);
 
-        if (effectiveMs <= 0) return "error: timeout must be greater than 0";
+        if (effectiveMs <= 0)
+        {
+            return "error: timeout must be greater than 0";
+        }
 
         // Stdout and stderr together, capped at ProcessRunner.DefaultMaxCapturedChars; the rest is drained and discarded.
         var run = await ProcessRunner.RunAsync(startInfo,
@@ -100,14 +103,20 @@ internal static class ShellProcess
 
         var exit = $"exit code: {run.ExitCode!.Value.ToString(CultureInfo.InvariantCulture)}";
 
-        if (text.Length == 0) return exit;
+        if (text.Length == 0)
+        {
+            return exit;
+        }
 
         return text.EndsWith('\n') ? text + exit : text + "\n" + exit;
     }
 
     private static double? GetDouble(AIFunctionArguments args, string name)
     {
-        if (!args.TryGetValue(name, out var value) || value is null) return null;
+        if (!args.TryGetValue(name, out var value) || value is null)
+        {
+            return null;
+        }
 
         return value switch
         {

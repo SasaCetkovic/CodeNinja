@@ -93,10 +93,17 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         var sent = false;
         try
         {
-            if (_closedReason is { } reason) throw new JsonRpcClosedException(reason);
+            if (_closedReason is { } reason)
+            {
+                throw new JsonRpcClosedException(reason);
+            }
 
             var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
-            if (parameters is not null) message["params"] = parameters;
+            if (parameters is not null)
+            {
+                message["params"] = parameters;
+            }
+
             await WriteAsync(message, cancellationToken);
             sent = true;
 
@@ -121,7 +128,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(method);
         var message = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
-        if (parameters is not null) message["params"] = parameters;
+        if (parameters is not null)
+        {
+            message["params"] = parameters;
+        }
 
         return WriteAsync(message, cancellationToken);
     }
@@ -129,7 +139,11 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     /// <summary>Stops the read loop (waiting for it briefly) and fails every pending request. The streams are not closed.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         await _stop.CancelAsync();
         try
         {
@@ -166,7 +180,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         await _writeLock.WaitAsync(cancellationToken);
         try
         {
-            if (_closedReason is { } reason) throw new JsonRpcClosedException(reason);
+            if (_closedReason is { } reason)
+            {
+                throw new JsonRpcClosedException(reason);
+            }
 
             await _output.WriteAsync(header, _stop.Token);
             await _output.WriteAsync(body, _stop.Token);
@@ -209,8 +226,12 @@ public sealed class JsonRpcConnection : IAsyncDisposable
     {
         _closedReason ??= reason;
         foreach (var id in _pending.Keys)
+        {
             if (_pending.TryRemove(id, out var answer))
+            {
                 answer.TrySetException(new JsonRpcClosedException(_closedReason));
+            }
+        }
     }
 
     private void Dispatch(byte[] body)
@@ -229,7 +250,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         using var _ = document;
         var root = document.RootElement;
 
-        if (root.ValueKind != JsonValueKind.Object) return;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
 
         var hasId = root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.Number or JsonValueKind.String;
         if (root.TryGetProperty("method", out var methodElement) && methodElement.ValueKind == JsonValueKind.String)
@@ -237,8 +261,11 @@ public sealed class JsonRpcConnection : IAsyncDisposable
             var method = methodElement.GetString()!;
             var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default;
             if (hasId)
+            {
                 Answer(id.Clone(), method, parameters);
+            }
             else
+            {
                 try
                 {
                     _onNotification(method, parameters);
@@ -247,11 +274,15 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 {
                     // A notification handler failing must not stop the connection.
                 }
+            }
 
             return;
         }
 
-        if (!hasId || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || !_pending.TryRemove(number, out var answer)) return;
+        if (!hasId || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || !_pending.TryRemove(number, out var answer))
+        {
+            return;
+        }
 
         if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
         {
@@ -280,9 +311,13 @@ public sealed class JsonRpcConnection : IAsyncDisposable
 
         var message = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = JsonNode.Parse(id.GetRawText()) };
         if (reply.ErrorCode is { } code)
+        {
             message["error"] = new JsonObject { ["code"] = code, ["message"] = reply.ErrorMessage ?? "" };
+        }
         else
+        {
             message["result"] = reply.Result;
+        }
 
         _ = AnswerAsync(message);
     }
@@ -316,7 +351,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 var line = await ReadHeaderLineAsync(cancellationToken);
                 if (line is null)
                 {
-                    if (first) return null;
+                    if (first)
+                    {
+                        return null;
+                    }
 
                     throw new EndOfStreamException("the stream ended inside a frame header");
                 }
@@ -324,7 +362,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 first = false;
                 if (line.Length == 0)
                 {
-                    if (length is null) continue;
+                    if (length is null)
+                    {
+                        continue;
+                    }
 
                     break;
                 }
@@ -333,7 +374,9 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                 if (colon > 0 && line[..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!int.TryParse(line[(colon + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                    {
                         throw new FormatException($"invalid Content-Length header: {line}");
+                    }
 
                     length = parsed;
                 }
@@ -343,7 +386,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
             var filled = Math.Min(_count - _offset, body.Length);
             Buffer.BlockCopy(_buffer, _offset, body, 0, filled);
             _offset += filled;
-            if (filled < body.Length) await stream.ReadExactlyAsync(body.AsMemory(filled), cancellationToken);
+            if (filled < body.Length)
+            {
+                await stream.ReadExactlyAsync(body.AsMemory(filled), cancellationToken);
+            }
 
             return body;
         }
@@ -360,17 +406,26 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                     _count = await stream.ReadAsync(_buffer, cancellationToken);
                     if (_count == 0)
                     {
-                        if (line.Count == 0) return null;
+                        if (line.Count == 0)
+                        {
+                            return null;
+                        }
 
                         throw new EndOfStreamException("the stream ended inside a frame header");
                     }
                 }
 
                 var b = _buffer[_offset++];
-                if (b == (byte)'\n') return Encoding.ASCII.GetString(line.ToArray()).TrimEnd('\r');
+                if (b == (byte)'\n')
+                {
+                    return Encoding.ASCII.GetString(line.ToArray()).TrimEnd('\r');
+                }
 
                 line.Add(b);
-                if (line.Count > 8192) throw new FormatException("frame header line too long");
+                if (line.Count > 8192)
+                {
+                    throw new FormatException("frame header line too long");
+                }
             }
         }
     }

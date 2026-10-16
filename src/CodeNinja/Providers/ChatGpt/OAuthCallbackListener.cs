@@ -66,8 +66,12 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_stop.IsCancellationRequested) return;
-        _stop.Cancel();
+        if (_stop.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await _stop.CancelAsync();
         _listener.Stop();
         try
         {
@@ -91,7 +95,10 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(ports);
         ArgumentException.ThrowIfNullOrEmpty(state);
 
-        if (ports.Count == 0) throw new ArgumentException("at least one port is needed", nameof(ports));
+        if (ports.Count == 0)
+        {
+            throw new ArgumentException("at least one port is needed", nameof(ports));
+        }
 
         SocketException? last = null;
         foreach (var port in ports)
@@ -227,19 +234,33 @@ public sealed class OAuthCallbackListener : IAsyncDisposable
         {
             var read = await stream.ReadAsync(buffer.AsMemory(length), cancellationToken);
 
-            if (read == 0) break;
+            if (read == 0)
+            {
+                break;
+            }
+
             length += read;
 
-            if (buffer.AsSpan(0, length).IndexOf("\r\n\r\n"u8) >= 0) break;
+            if (buffer.AsSpan(0, length).IndexOf("\r\n\r\n"u8) >= 0)
+            {
+                break;
+            }
         }
 
         var head = Encoding.ASCII.GetString(buffer, 0, length);
         var lineEnd = head.IndexOf("\r\n", StringComparison.Ordinal);
 
-        if (lineEnd <= 0) return null;
+        if (lineEnd <= 0)
+        {
+            return null;
+        }
+
         var parts = head[..lineEnd].Split(' ');
 
-        if (parts.Length != 3 || parts[0] != "GET" || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal)) return null;
+        if (parts.Length != 3 || parts[0] != "GET" || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal))
+        {
+            return null;
+        }
 
         return parts[1].StartsWith('/') ? parts[1] : null;
     }

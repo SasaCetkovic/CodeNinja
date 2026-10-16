@@ -31,7 +31,9 @@ public static class ChildProfileResolver
         string? callModel, string? callEffort, AgentTypeDefinition? type, ChildRouteOpinion route)
     {
         if (callEffort is not null && string.IsNullOrWhiteSpace(callEffort))
+        {
             throw new ArgumentException("Agent effort must be a nonempty string", nameof(callEffort));
+        }
 
         var model = callModel ?? type?.Model ?? route.Model;
         var profileSource = callModel is not null ? "call"

@@ -13,22 +13,37 @@ public static class BashReadOnlyCheck
     {
         ArgumentNullException.ThrowIfNull(prefixes);
 
-        if (string.IsNullOrWhiteSpace(command) || command.Contains("$(", StringComparison.Ordinal) || command.Contains('`')) return false;
+        if (string.IsNullOrWhiteSpace(command) || command.Contains("$(", StringComparison.Ordinal) || command.Contains('`'))
+        {
+            return false;
+        }
 
         var tokens = Tokenize(command);
 
-        if (tokens == null || tokens.Count == 0) return false;
+        if (tokens == null || tokens.Count == 0)
+        {
+            return false;
+        }
 
         foreach (var prefix in prefixes)
         {
             var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
 
-            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count) continue;
+            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
+            {
+                continue;
+            }
 
             var match = true;
-            for (var i = 0; i < prefixTokens.Length && match; i++) match = string.Equals(prefixTokens[i], tokens[i], StringComparison.Ordinal);
+            for (var i = 0; i < prefixTokens.Length && match; i++)
+            {
+                match = string.Equals(prefixTokens[i], tokens[i], StringComparison.Ordinal);
+            }
 
-            if (match) return true;
+            if (match)
+            {
+                return true;
+            }
         }
 
         return false;
@@ -94,7 +109,11 @@ public static class BashReadOnlyCheck
                     inToken = true;
                     var end = command.IndexOf('\'', i + 1);
 
-                    if (end < 0) return null;
+                    if (end < 0)
+                    {
+                        return null;
+                    }
+
                     current.Append(command, i + 1, end - i - 1);
                     i = end + 1;
 
@@ -129,7 +148,10 @@ public static class BashReadOnlyCheck
                         i++;
                     }
 
-                    if (!closed) return null;
+                    if (!closed)
+                    {
+                        return null;
+                    }
 
                     break;
                 }
@@ -143,7 +165,10 @@ public static class BashReadOnlyCheck
             }
         }
 
-        if (inToken) tokens.Add(current.ToString());
+        if (inToken)
+        {
+            tokens.Add(current.ToString());
+        }
 
         return tokens;
     }

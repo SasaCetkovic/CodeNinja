@@ -17,7 +17,10 @@ public static class AuthPaths
     public static string CodeNinjaAuthFile(string? xdgStateHome = null, string? home = null)
     {
         var stateHome = xdgStateHome ?? Environment.GetEnvironmentVariable("XDG_STATE_HOME");
-        if (string.IsNullOrWhiteSpace(stateHome) || !Path.IsPathFullyQualified(stateHome)) stateHome = Path.Combine(UserHome(home), ".local", "state");
+        if (string.IsNullOrWhiteSpace(stateHome) || !Path.IsPathFullyQualified(stateHome))
+        {
+            stateHome = Path.Combine(UserHome(home), ".local", "state");
+        }
 
         return Path.Combine(stateHome, "codeninja", "auth.json");
     }

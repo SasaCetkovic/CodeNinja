@@ -76,8 +76,9 @@ public sealed partial class SettingsEditor
             var servers = ChildObject(ChildObject(root, "mcp", subject), "servers", subject);
 
             if (Matches(servers, name).Any())
-                throw new SettingsEditException(
-                    $"cannot add {subject}: already defined in {DisplayText.Safe(path)}; remove it first");
+            {
+                throw new SettingsEditException($"cannot add {subject}: already defined in {DisplayText.Safe(path)}; remove it first");
+            }
 
             servers[name] = ServerNode(definition);
         });
@@ -101,11 +102,17 @@ public sealed partial class SettingsEditor
         var subject = DisplayText.Safe(name);
         var path = TargetPath("remove", subject, target);
 
-        if (!File.Exists(path)) throw NotDefined(target, name, path);
+        if (!File.Exists(path))
+        {
+            throw NotDefined(target, name, path);
+        }
 
         var text = Edit("remove", subject, path, root =>
         {
-            if (!RemoveValue(root, ["mcp", "servers", name])) throw NotDefined(target, name, path);
+            if (!RemoveValue(root, ["mcp", "servers", name]))
+            {
+                throw NotDefined(target, name, path);
+            }
         });
 
         Write("remove", subject, path, text, null);
@@ -131,11 +138,30 @@ public sealed partial class SettingsEditor
     private static JsonObject ServerNode(McpServerSettings definition)
     {
         var node = new JsonObject { ["type"] = definition.Type ?? (definition.Url is null ? "stdio" : "http") };
-        if (definition.Command is { } command) node["command"] = command;
-        if (definition.Args is { Count: > 0 } args) node["args"] = new JsonArray(args.Select(arg => (JsonNode?)arg).ToArray());
-        if (definition.Env is { Count: > 0 } env) node["env"] = StringMap(env);
-        if (definition.Url is { } url) node["url"] = url;
-        if (definition.Headers is { Count: > 0 } headers) node["headers"] = StringMap(headers);
+        if (definition.Command is { } command)
+        {
+            node["command"] = command;
+        }
+
+        if (definition.Args is { Count: > 0 } args)
+        {
+            node["args"] = new JsonArray(args.Select(arg => (JsonNode?)arg).ToArray());
+        }
+
+        if (definition.Env is { Count: > 0 } env)
+        {
+            node["env"] = StringMap(env);
+        }
+
+        if (definition.Url is { } url)
+        {
+            node["url"] = url;
+        }
+
+        if (definition.Headers is { Count: > 0 } headers)
+        {
+            node["headers"] = StringMap(headers);
+        }
 
         return node;
     }
@@ -143,7 +169,10 @@ public sealed partial class SettingsEditor
     private static JsonObject StringMap(Dictionary<string, string> values)
     {
         var map = new JsonObject();
-        foreach (var (key, value) in values) map[key] = value;
+        foreach (var (key, value) in values)
+        {
+            map[key] = value;
+        }
 
         return map;
     }
@@ -169,7 +198,10 @@ public sealed partial class SettingsEditor
                 .ToList();
 
             var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
-            if (native.Contains(name) || skipped.Contains(name)) paths.Add(ProjectMcpPath);
+            if (native.Contains(name) || skipped.Contains(name))
+            {
+                paths.Add(ProjectMcpPath);
+            }
 
             return paths;
         }
@@ -191,8 +223,16 @@ public sealed partial class SettingsEditor
         {
             var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
 
-            if (native.Contains(name)) return new McpServerChange(name, path, ProjectMcpPath);
-            if (skipped.Contains(name)) return new McpServerChange(name, path, null, ProjectMcpPath);
+            if (native.Contains(name))
+            {
+                return new McpServerChange(name, path, ProjectMcpPath);
+            }
+
+            if (skipped.Contains(name))
+            {
+                return new McpServerChange(name, path, null, ProjectMcpPath);
+            }
+
             var overriddenBy = ReadLayers()
                 .Where(layer => (removed ? layer.Kind != target : layer.Kind > target) && Defines(layer.Settings.Mcp, name))
                 .Select(layer => layer.Path)
@@ -224,8 +264,7 @@ public sealed partial class SettingsEditor
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
-            throw new SettingsEditException(
-                $"cannot read '{DisplayText.Safe(ProjectMcpPath)}': {DisplayText.Safe(ex.Message)}");
+            throw new SettingsEditException($"cannot read '{DisplayText.Safe(ProjectMcpPath)}': {DisplayText.Safe(ex.Message)}");
         }
     }
 

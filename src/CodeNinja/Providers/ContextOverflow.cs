@@ -30,11 +30,16 @@ public static class ContextOverflow
     {
         for (var current = error; current != null; current = current.InnerException)
         {
-            if (current is HttpRequestException { StatusCode: { } status } && ProtocolClientSupport.IsTransientStatusCode(status)) continue;
+            if (current is HttpRequestException { StatusCode: { } status } && ProtocolClientSupport.IsTransientStatusCode(status))
+            {
+                continue;
+            }
 
             if (current is HttpRequestException or TurnFailureException &&
                 _phrases.Any(phrase => current.Message.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+            {
                 return true;
+            }
         }
 
         return false;

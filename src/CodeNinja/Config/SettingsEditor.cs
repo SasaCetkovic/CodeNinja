@@ -135,8 +135,12 @@ public sealed partial class SettingsEditor
         var layers = ReadLayers();
         var values = new List<SettingsLayerValue>();
         foreach (var layer in layers)
+        {
             if (RawValue(layer, key) is { } value)
+            {
                 values.Add(new SettingsLayerValue(layer.Kind, layer.Path, Text(value), IsIgnored(layer.Kind, key, value)));
+            }
+        }
 
         var effective = new SettingsValue(key, EffectiveText(Merged(Merge(layers)), key), Source(layers, key));
 
@@ -159,8 +163,10 @@ public sealed partial class SettingsEditor
         var value = ParseValue(valueText);
 
         if (target != SettingsLayer.User && IsJevSwitch(key) && value?.GetValueKind() == JsonValueKind.True)
+        {
             throw new SettingsEditException(
                 $"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can turn Jev or a decision point on");
+        }
 
         var text = Edit("set", key.Name, path, root => SetValue(root, key, value));
         Action<Settings>? check = key.Name == "defaultProfile" ? written => CheckKnownProfile(target, key, written) : null;
@@ -182,11 +188,17 @@ public sealed partial class SettingsEditor
         var key = Require(name);
         var path = TargetPath("unset", key.Name, target);
 
-        if (!File.Exists(path)) throw NotSet(key, path);
+        if (!File.Exists(path))
+        {
+            throw NotSet(key, path);
+        }
 
         var text = Edit("unset", key.Name, path, root =>
         {
-            if (!RemoveValue(root, key.Path)) throw NotSet(key, path);
+            if (!RemoveValue(root, key.Path))
+            {
+                throw NotSet(key, path);
+            }
         });
 
         Write("unset", key.Name, path, text, null);
@@ -217,8 +229,7 @@ public sealed partial class SettingsEditor
     /// <exception cref="SettingsEditException">There is no such key.</exception>
     public static SettingsKey Require(string name)
     {
-        return Find(name) ?? throw new SettingsEditException(
-            $"unknown setting '{DisplayText.Safe(name)}'; type /config to list the settings");
+        return Find(name) ?? throw new SettingsEditException($"unknown setting '{DisplayText.Safe(name)}'; type /config to list the settings");
     }
 
     private static JsonNode? ParseValue(string text)
@@ -241,6 +252,7 @@ public sealed partial class SettingsEditor
     {
         string? current = null;
         if (File.Exists(path))
+        {
             try
             {
                 // One read: the change applies to exactly the text that was validated (A13).
@@ -252,9 +264,9 @@ public sealed partial class SettingsEditor
             }
             catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
             {
-                throw new SettingsEditException(
-                    $"cannot {verb} {subject}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
+                throw new SettingsEditException($"cannot {verb} {subject}: cannot read '{DisplayText.Safe(path)}': {DisplayText.Safe(ex.Message)}");
             }
+        }
 
         try
         {
@@ -275,6 +287,7 @@ public sealed partial class SettingsEditor
     {
         var current = root;
         foreach (var segment in key.Path[..^1])
+        {
             if (LastMatch(current, segment) is not { } existing)
             {
                 var created = new JsonObject();
@@ -286,6 +299,7 @@ public sealed partial class SettingsEditor
                 current = current[existing] as JsonObject
                           ?? throw new SettingsEditException($"cannot set {key.Name}: '{DisplayText.Safe(existing)}' is not an object");
             }
+        }
 
         var leaf = key.Path[^1];
         if (LastMatch(current, leaf) is not { } last)
@@ -295,7 +309,11 @@ public sealed partial class SettingsEditor
             return;
         }
 
-        foreach (var other in Matches(current, leaf).Where(n => n != last).ToArray()) current.Remove(other);
+        foreach (var other in Matches(current, leaf).Where(n => n != last).ToArray())
+        {
+            current.Remove(other);
+        }
+
         current.SetAt(current.IndexOf(last), leaf, value);
     }
 
@@ -306,22 +324,39 @@ public sealed partial class SettingsEditor
         var current = root;
         foreach (var segment in path[..^1])
         {
-            if (LastMatch(current, segment) is not { } name || current[name] is not JsonObject child) return false;
+            if (LastMatch(current, segment) is not { } name || current[name] is not JsonObject child)
+            {
+                return false;
+            }
+
             chain.Add((current, name));
             current = child;
         }
 
         var matches = Matches(current, path[^1]).ToArray();
 
-        if (matches.Length == 0) return false;
-        foreach (var name in matches) current.Remove(name);
+        if (matches.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var name in matches)
+        {
+            current.Remove(name);
+        }
 
         for (var i = chain.Count - 1; i >= 0; i--)
         {
             var (parent, name) = chain[i];
 
-            if (parent[name] is JsonObject { Count: 0 }) parent.Remove(name);
-            else break;
+            if (parent[name] is JsonObject { Count: 0 })
+            {
+                parent.Remove(name);
+            }
+            else
+            {
+                break;
+            }
         }
 
         return true;
@@ -385,6 +420,7 @@ public sealed partial class SettingsEditor
                 AtomicFile.TryDelete(temp);
 
                 if (createdDirectory)
+                {
                     try
                     {
                         Directory.Delete(directory);
@@ -392,6 +428,7 @@ public sealed partial class SettingsEditor
                     catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
                     {
                     }
+                }
             }
         }
     }
@@ -418,9 +455,11 @@ public sealed partial class SettingsEditor
         var known = Merge(ReadLayers().Where(layer => layer.Kind <= target)).Profiles?.Keys.ToArray() ?? [];
 
         if (!known.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)))
+        {
             throw new SettingsEditException(
                 $"cannot set {key.Name}: unknown profile '{DisplayText.Safe(name)}'; known profiles: " +
                 string.Join(", ", known.Select(DisplayText.Safe)));
+        }
     }
 
     /// <summary>
@@ -455,7 +494,11 @@ public sealed partial class SettingsEditor
         {
             var path = PathOf(kind);
 
-            if (!File.Exists(path)) continue;
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
             try
             {
                 var file = SettingsLoader.LoadSettingsFile(path);
@@ -530,13 +573,25 @@ public sealed partial class SettingsEditor
         var current = element;
         foreach (var segment in path)
         {
-            if (current.ValueKind != JsonValueKind.Object) return null;
+            if (current.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
             JsonElement? next = null;
             foreach (var property in current.EnumerateObject())
+            {
                 if (string.Equals(property.Name, segment, StringComparison.OrdinalIgnoreCase))
+                {
                     next = property.Value;
+                }
+            }
 
-            if (next is not { } found) return null;
+            if (next is not { } found)
+            {
+                return null;
+            }
+
             current = found;
         }
 

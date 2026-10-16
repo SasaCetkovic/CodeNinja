@@ -56,7 +56,11 @@ public sealed class SearchTool
         cancellationToken.ThrowIfCancellationRequested();
         var query = ToolArgs.GetString(args, "query");
 
-        if (string.IsNullOrWhiteSpace(query)) return "error: query must not be blank";
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return "error: query must not be blank";
+        }
+
         try
         {
             var ranking = await _engine.SearchAsync(query, ToolArgs.GetString(args, "path"),
@@ -65,7 +69,11 @@ public sealed class SearchTool
             // The withheld line comes first, before "no relevant hits" and before "No matches found" (Story 9.2).
             var notice = ranking?.Withheld is > 0 ? SensitiveFiles.WithheldNotice(ranking.Withheld) + "\n" : string.Empty;
 
-            if (ranking?.Hits is not { Count: > 0 } hits) return notice + "No matches found";
+            if (ranking?.Hits is not { Count: > 0 } hits)
+            {
+                return notice + "No matches found";
+            }
+
             var limit = ToolArgs.GetInt(args, "head_limit");
             var selected = limit is > 0 ? hits.Take(limit.Value) : hits;
             var output = string.Join('\n', selected);

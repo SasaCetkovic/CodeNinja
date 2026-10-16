@@ -47,7 +47,11 @@ public static class Program
         }
         catch (Exception ex) when (ExitFor(ex) is { } exit)
         {
-            if (exit.Message is not null) await streams.Error.WriteLineAsync(exit.Message);
+            if (exit.Message is not null)
+            {
+                await streams.Error.WriteLineAsync(exit.Message);
+            }
+
             return exit.Code;
         }
         finally

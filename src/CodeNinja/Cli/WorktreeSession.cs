@@ -81,21 +81,34 @@ internal sealed partial class WorktreeSession
     /// <param name="projectRoots">Gives the worktree's project root: its top level.</param>
     /// <returns>The entered worktree, which holds its lock until <see cref="LeaveAsync" />; or the exit code 2 line.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    public static async Task<(WorktreeSession? Worktree, string? Error)> EnterAsync(string repositoryRoot, string name, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
+    public static async Task<(WorktreeSession? Worktree, string? Error)> EnterAsync(
+        string repositoryRoot,
+        string name,
+        ProjectRootResolver projectRoots,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(projectRoots);
         var common = await RunGitAsync(repositoryRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"], cancellationToken);
         if (common.Failure != null || FirstLine(common.Stdout) is not { Length: > 0 } commonDir)
+        {
             return (null, "--worktree needs a git repository");
+        }
 
         // git before 2.31 echoes the unknown --path-format option instead of failing.
-        if (!Path.IsPathFullyQualified(commonDir)) return (null, "--worktree needs git 2.31 or later");
+        if (!Path.IsPathFullyQualified(commonDir))
+        {
+            return (null, "--worktree needs git 2.31 or later");
+        }
 
         var path = SessionPaths.GetWorktreeFolder(commonDir, name);
         if (Path.Exists(path))
         {
             var existing = new WorktreeSession(repositoryRoot, name, path, false, false);
-            if ((await existing.OpenAsync(commonDir, projectRoots, cancellationToken) ?? existing.Lock()) is { } error) return (null, error);
+            if ((await existing.OpenAsync(commonDir, projectRoots, cancellationToken) ?? existing.Lock()) is { } error)
+            {
+                return (null, error);
+            }
 
             Write(stderr, $"worktree: using {path}");
 
@@ -106,7 +119,10 @@ internal sealed partial class WorktreeSession
         var add = await RunGitAsync(repositoryRoot, branchExists
             ? ["worktree", "add", "--quiet", path, name]
             : ["worktree", "add", "--quiet", "-b", name, path, "HEAD"], cancellationToken);
-        if (add.Failure != null) return (null, $"cannot create worktree '{name}': {add.Failure}");
+        if (add.Failure != null)
+        {
+            return (null, $"cannot create worktree '{name}': {add.Failure}");
+        }
 
         Write(stderr, branchExists ? $"worktree: created {path} on branch {name}" : $"worktree: created {path} on new branch {name}");
 
@@ -182,16 +198,26 @@ internal sealed partial class WorktreeSession
     private async Task<string?> OpenAsync(string commonDir, ProjectRootResolver projectRoots, CancellationToken cancellationToken)
     {
         var notWorktree = $"cannot use worktree '{_name}': {_path} is not a worktree of this repository";
-        if (!File.Exists(Path.Combine(_path, ".git"))) return notWorktree;
+        if (!File.Exists(Path.Combine(_path, ".git")))
+        {
+            return notWorktree;
+        }
 
         var dirs = await RunGitAsync(_path, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir"], cancellationToken);
         var lines = dirs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (dirs.Failure != null || lines.Length != 2 || !SamePath(lines[0], commonDir)) return notWorktree;
+        if (dirs.Failure != null || lines.Length != 2 || !SamePath(lines[0], commonDir))
+        {
+            return notWorktree;
+        }
 
         if (_created)
         {
             var head = await RunGitAsync(_path, ["rev-parse", "--verify", "HEAD"], cancellationToken);
-            if (head.Failure != null) return $"cannot use worktree '{_name}': {head.Failure}";
+            if (head.Failure != null)
+            {
+                return $"cannot use worktree '{_name}': {head.Failure}";
+            }
+
             _startCommit = FirstLine(head.Stdout);
         }
 
@@ -233,20 +259,44 @@ internal sealed partial class WorktreeSession
     /// <summary>The cleanup rule of <see cref="LeaveAsync" /> for a worktree this run created.</summary>
     private async Task<Removal> RemoveIfUnchangedAsync(CancellationToken cancellationToken)
     {
-        if (_startCommit == null) return Removal.Kept("its start commit is unknown");
+        if (_startCommit == null)
+        {
+            return Removal.Kept("its start commit is unknown");
+        }
 
         var status = await RunGitAsync(_path, ["status", "--porcelain", "--untracked-files=all"], cancellationToken);
-        if (status.Failure != null) return Removal.Kept(status.Failure);
-        if (status.Stdout.Length > 0) return Removal.Kept(null);
+        if (status.Failure != null)
+        {
+            return Removal.Kept(status.Failure);
+        }
+
+        if (status.Stdout.Length > 0)
+        {
+            return Removal.Kept(null);
+        }
 
         var head = await RunGitAsync(_path, ["rev-parse", "--verify", "HEAD"], cancellationToken);
-        if (head.Failure != null) return Removal.Kept(head.Failure);
-        if (FirstLine(head.Stdout) != _startCommit) return Removal.Kept(null);
+        if (head.Failure != null)
+        {
+            return Removal.Kept(head.Failure);
+        }
+
+        if (FirstLine(head.Stdout) != _startCommit)
+        {
+            return Removal.Kept(null);
+        }
 
         ReleaseLock();
         var remove = await RunGitAsync(_repositoryRoot, ["worktree", "remove", _path], cancellationToken);
-        if (remove.Failure != null) return Removal.Kept(remove.Failure);
-        if (!_createdBranch) return new Removal(true, null);
+        if (remove.Failure != null)
+        {
+            return Removal.Kept(remove.Failure);
+        }
+
+        if (!_createdBranch)
+        {
+            return new Removal(true, null);
+        }
 
         // Deletes the branch only while it still points at the start commit, atomically.
         var delete = await RunGitAsync(_repositoryRoot, ["update-ref", "-d", "refs/heads/" + _name, _startCommit], cancellationToken);
@@ -279,13 +329,19 @@ internal sealed partial class WorktreeSession
     private static async Task<GitRun> RunGitAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo("git") { WorkingDirectory = directory };
-        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
 
         try
         {
             var run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(), cancellationToken);
             var exitCode = run.ExitCode!.Value;
-            if (exitCode == 0) return new GitRun(run.StandardOutput, null);
+            if (exitCode == 0)
+            {
+                return new GitRun(run.StandardOutput, null);
+            }
 
             return new GitRun(run.StandardOutput, FirstLine(run.StandardError) is { Length: > 0 } line
                 ? line

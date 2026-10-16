@@ -42,14 +42,20 @@ public static class WriteTool
     {
         var filePath = ToolArgs.AbsoluteFilePath(args, out var error);
 
-        if ((error ?? ToolArgs.DirectoryError(filePath)) is { } failure) return failure;
+        if ((error ?? ToolArgs.DirectoryError(filePath)) is { } failure)
+        {
+            return failure;
+        }
 
         var content = ToolArgs.GetString(args, "content") ?? string.Empty;
         var existed = File.Exists(filePath);
 
         cancellationToken.ThrowIfCancellationRequested();
         var parent = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+        if (!string.IsNullOrEmpty(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
 
         // The token only decides whether the write starts: a cancel mid-write could leave the file truncated, so a
         // started write is never cut short by cancellation. It runs off the caller's thread, so the invoker's timeout and

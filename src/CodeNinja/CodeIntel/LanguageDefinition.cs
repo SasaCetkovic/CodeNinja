@@ -19,13 +19,17 @@ public sealed class LanguageDefinition
         Extensions = Array.AsReadOnly(extensions.Select(e =>
         {
             if (string.IsNullOrWhiteSpace(e) || !e.StartsWith('.') || e.Length == 1)
+            {
                 throw new ArgumentException("Extensions must start with a dot and contain a suffix.", nameof(extensions));
+            }
 
             return e;
         }).ToArray());
 
         if (Extensions.Count == 0)
+        {
             throw new ArgumentException("At least one extension is required.", nameof(extensions));
+        }
 
         QueryResourceName = queryResourceName;
         QueryAssembly = queryAssembly ?? typeof(LanguageDefinition).Assembly;
@@ -55,7 +59,9 @@ public sealed class LanguageDefinition
         var query = reader.ReadToEnd();
 
         if (string.IsNullOrWhiteSpace(query))
+        {
             throw new InvalidOperationException($"Embedded tags query '{QueryResourceName}' for '{Name}' is empty.");
+        }
 
         return query;
     }

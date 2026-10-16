@@ -24,7 +24,11 @@ public sealed class SyntaxChecker : ISyntaxChecker
     {
         var language = _registry.FindByPath(filePath);
 
-        if (language == null) return [];
+        if (language == null)
+        {
+            return [];
+        }
+
         var source = await File.ReadAllTextAsync(filePath, cancellationToken);
 
         return _parser.ParseSyntax(language, source);

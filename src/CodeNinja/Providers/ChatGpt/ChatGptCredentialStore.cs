@@ -70,7 +70,11 @@ public sealed class ChatGptCredentialStore
         byte[] bytes;
         try
         {
-            if (!File.Exists(FilePath)) return new ChatGptStoreLoad(null, null);
+            if (!File.Exists(FilePath))
+            {
+                return new ChatGptStoreLoad(null, null);
+            }
+
             bytes = File.ReadAllBytes(FilePath);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -86,9 +90,15 @@ public sealed class ChatGptCredentialStore
         {
             using var document = JsonDocument.Parse(bytes);
 
-            if (document.RootElement.ValueKind != JsonValueKind.Object) return new ChatGptStoreLoad(null, Warning("it is not a JSON object"));
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new ChatGptStoreLoad(null, Warning("it is not a JSON object"));
+            }
 
-            if (!document.RootElement.TryGetProperty("chatgpt", out var entry) || entry.ValueKind == JsonValueKind.Null) return new ChatGptStoreLoad(null, null);
+            if (!document.RootElement.TryGetProperty("chatgpt", out var entry) || entry.ValueKind == JsonValueKind.Null)
+            {
+                return new ChatGptStoreLoad(null, null);
+            }
 
             return Parse(entry) is { } credentials
                 ? new ChatGptStoreLoad(credentials, null)
@@ -118,7 +128,11 @@ public sealed class ChatGptCredentialStore
                 Share = FileShare.None
             };
 
-            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = _FileMode0600;
+            if (!OperatingSystem.IsWindows())
+            {
+                options.UnixCreateMode = _FileMode0600;
+            }
+
             using (var stream = new FileStream(temp, options))
             {
                 stream.Write(bytes);
@@ -143,7 +157,10 @@ public sealed class ChatGptCredentialStore
         try
         {
             existed = File.Exists(FilePath);
-            if (existed) File.Delete(FilePath);
+            if (existed)
+            {
+                File.Delete(FilePath);
+            }
         }
         catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
         {
@@ -176,7 +193,10 @@ public sealed class ChatGptCredentialStore
                     Share = FileShare.None
                 };
 
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = _FileMode0600;
+                if (!OperatingSystem.IsWindows())
+                {
+                    options.UnixCreateMode = _FileMode0600;
+                }
 
                 return new FileStream(LockPath, options);
             }
@@ -185,8 +205,10 @@ public sealed class ChatGptCredentialStore
             {
                 // Another process (or another sign-in in this one) holds the lock.
                 if (_time.GetUtcNow() >= deadline)
+                {
                     throw new ChatGptStoreException($"cannot lock {LockPath}: another CodeNinja process holds it", ex,
                         true);
+                }
             }
             catch (Exception ex) when (AtomicFile.IsFileSystemFailure(ex))
             {
@@ -204,16 +226,26 @@ public sealed class ChatGptCredentialStore
 
     private static ChatGptCredentials? Parse(JsonElement entry)
     {
-        if (entry.ValueKind != JsonValueKind.Object) return null;
+        if (entry.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
         var accessToken = ChatGptJwt.NonBlankString(entry, "accessToken");
         var refreshToken = ChatGptJwt.NonBlankString(entry, "refreshToken");
 
-        if (accessToken is null || refreshToken is null) return null;
+        if (accessToken is null || refreshToken is null)
+        {
+            return null;
+        }
+
         if (!TryReadOptionalString(entry, "idToken", out var idToken)
             || !TryReadOptionalString(entry, "accountId", out var accountId)
             || !TryReadTime(entry, "expiresAt", out var expiresAt)
             || !TryReadTime(entry, "lastRefresh", out var lastRefresh))
+        {
             return null;
+        }
 
         return new ChatGptCredentials(idToken ?? string.Empty, accessToken, refreshToken,
             string.IsNullOrWhiteSpace(accountId) ? null : accountId, expiresAt, lastRefresh);
@@ -223,8 +255,16 @@ public sealed class ChatGptCredentialStore
     {
         value = null;
 
-        if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null) return true;
-        if (element.ValueKind != JsonValueKind.String) return false;
+        if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
         value = element.GetString();
 
         return true;
@@ -234,11 +274,21 @@ public sealed class ChatGptCredentialStore
     {
         value = null;
 
-        if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null) return true;
-        if (element.ValueKind != JsonValueKind.String) return false;
+        if (!entry.TryGetProperty(name, out var element) || element.ValueKind == JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
         if (!DateTimeOffset.TryParse(element.GetString(), CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+        {
             return false;
+        }
 
         value = parsed.ToUniversalTime();
 
@@ -269,8 +319,14 @@ public sealed class ChatGptCredentialStore
 
     private static void WriteNullable(Utf8JsonWriter writer, string name, string? value)
     {
-        if (value is null) writer.WriteNull(name);
-        else writer.WriteString(name, value);
+        if (value is null)
+        {
+            writer.WriteNull(name);
+        }
+        else
+        {
+            writer.WriteString(name, value);
+        }
     }
 
     /// <summary>
@@ -279,7 +335,11 @@ public sealed class ChatGptCredentialStore
     /// </summary>
     private static void EnsureDirectory(string directory)
     {
-        if (Directory.Exists(directory)) return;
+        if (Directory.Exists(directory))
+        {
+            return;
+        }
+
         if (OperatingSystem.IsWindows())
         {
             Directory.CreateDirectory(directory);
@@ -291,7 +351,9 @@ public sealed class ChatGptCredentialStore
         for (var current = Path.GetFullPath(directory);
              current is not null && !Directory.Exists(current);
              current = Path.GetDirectoryName(current))
+        {
             missing.Push(current);
+        }
 
         while (missing.TryPop(out var folder))
 

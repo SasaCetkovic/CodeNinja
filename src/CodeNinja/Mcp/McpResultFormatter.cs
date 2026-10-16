@@ -9,9 +9,14 @@ internal static class McpResultFormatter
 {
     public static string Format(CallToolResult result)
     {
-        if (result.Content is null && result.StructuredContent is null) return "error: invalid MCP result";
+        if (result.Content is null && result.StructuredContent is null)
+        {
+            return "error: invalid MCP result";
+        }
+
         var parts = new List<string>();
         foreach (var block in result.Content ?? [])
+        {
             parts.Add(block switch
             {
                 TextContentBlock text => text.Text,
@@ -23,8 +28,13 @@ internal static class McpResultFormatter
                     .Where(value => !string.IsNullOrEmpty(value))),
                 _ => "[unsupported content omitted]"
             });
+        }
 
-        if (result.StructuredContent is { } structured) parts.Add(JsonSerializer.Serialize(structured, JsonText.Relaxed));
+        if (result.StructuredContent is { } structured)
+        {
+            parts.Add(JsonSerializer.Serialize(structured, JsonText.Relaxed));
+        }
+
         var output = string.Join('\n', parts);
 
         return result.IsError == true ? output.Length == 0 ? "error:" : "error: " + output : output;

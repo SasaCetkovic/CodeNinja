@@ -96,7 +96,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         var request = new HttpRequestMessage(HttpMethod.Post, RequestUri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-        if (!string.IsNullOrWhiteSpace(secret)) request.Headers.TryAddWithoutValidation(_ApiKeyHeader, secret);
+        if (!string.IsNullOrWhiteSpace(secret))
+        {
+            request.Headers.TryAddWithoutValidation(_ApiKeyHeader, secret);
+        }
 
         request.Headers.TryAddWithoutValidation(_VersionHeader, _ApiVersion);
 
@@ -122,7 +125,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             ["cache_control"] = new JsonObject { ["type"] = "ephemeral" }
         };
 
-        if (system.Length > 0) body["system"] = system;
+        if (system.Length > 0)
+        {
+            body["system"] = system;
+        }
 
         body["messages"] = messages;
 
@@ -130,32 +136,55 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         if (tools.Count > 0)
         {
             body["tools"] = tools;
-            if (BuildToolChoice(options) is { } toolChoice) body["tool_choice"] = toolChoice;
+            if (BuildToolChoice(options) is { } toolChoice)
+            {
+                body["tool_choice"] = toolChoice;
+            }
         }
 
         // Summarized thinking, so the reasoning stays visible; the models default to omitting it.
         body["thinking"] = new JsonObject { ["type"] = "adaptive", ["display"] = "summarized" };
 
-        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort)) body["output_config"] = new JsonObject { ["effort"] = _profile.ReasoningEffort };
+        if (!string.IsNullOrWhiteSpace(_profile.ReasoningEffort))
+        {
+            body["output_config"] = new JsonObject { ["effort"] = _profile.ReasoningEffort };
+        }
 
         var temperature = options?.Temperature ?? _profile.Sampling?.Temperature;
-        if (temperature.HasValue) body["temperature"] = temperature.Value;
+        if (temperature.HasValue)
+        {
+            body["temperature"] = temperature.Value;
+        }
 
         var topP = options?.TopP ?? _profile.Sampling?.TopP;
-        if (topP.HasValue) body["top_p"] = topP.Value;
+        if (topP.HasValue)
+        {
+            body["top_p"] = topP.Value;
+        }
 
         var topK = options?.TopK ?? _profile.Sampling?.TopK;
-        if (topK.HasValue) body["top_k"] = topK.Value;
+        if (topK.HasValue)
+        {
+            body["top_k"] = topK.Value;
+        }
 
         // Body extras last: one with the name of a field above replaces it (extras.max_tokens, extras.thinking, …).
         // Header extras and client flags stay out.
         if (_profile.Extras != null)
+        {
             foreach (var (key, value) in _profile.Extras)
             {
-                if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key)) continue;
+                if (value == null || ProtocolClientSupport.IsHeaderExtra(key) || ProtocolClientSupport.IsClientFlagExtra(key))
+                {
+                    continue;
+                }
 
-                if (ProtocolClientSupport.IsSupportedJsonType(value)) body[key] = JsonSerializer.SerializeToNode(value);
+                if (ProtocolClientSupport.IsSupportedJsonType(value))
+                {
+                    body[key] = JsonSerializer.SerializeToNode(value);
+                }
             }
+        }
 
         return JsonSerializer.SerializeToUtf8Bytes(body);
     }
@@ -175,8 +204,12 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         // Thinking goes back for the current turn only: the assistant messages after the last user message.
         var lastUser = -1;
         for (var i = 0; i < transcript.Count; i++)
+        {
             if (transcript[i].Role == ChatRole.User)
+            {
                 lastUser = i;
+            }
+        }
 
         for (var i = 0; i < transcript.Count; i++)
         {
@@ -185,11 +218,15 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             {
                 var text = ProtocolClientSupport.ExtractText(msg);
                 if (leadingSystem)
+                {
                     system.Add(text);
+                }
                 else
 
                     // A system message later in the transcript cannot change the system prompt; it is user text.
+                {
                     turns.Add(("user", [TextBlock(text)]));
+                }
 
                 continue;
             }
@@ -203,12 +240,17 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
                 // The raw thinking blocks first, exactly as received, and only back to the origin that produced them
                 // (AD-3). Readable reasoning text is never sent on its own.
                 if (i > lastUser && ProtocolClientSupport.HasOrigin(msg, origin))
+                {
                     foreach (var reasoning in msg.Contents.OfType<TextReasoningContent>())
+                    {
                         AddThinkingBlocks(blocks, reasoning.ProtectedData);
+                    }
+                }
 
                 blocks.Add(TextBlock(ProtocolClientSupport.ExtractText(msg)));
 
                 foreach (var call in msg.Contents.OfType<FunctionCallContent>())
+                {
                     blocks.Add(new JsonObject
                     {
                         ["type"] = "tool_use",
@@ -216,6 +258,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
                         ["name"] = call.Name,
                         ["input"] = InputObject(call)
                     });
+                }
 
                 turns.Add(("assistant", blocks));
             }
@@ -231,7 +274,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
                     .ToList();
 
                 // A tool message without results has no call to answer; its text still reaches the model.
-                if (blocks.Count == 0) blocks.Add(TextBlock(ProtocolClientSupport.ExtractText(msg)));
+                if (blocks.Count == 0)
+                {
+                    blocks.Add(TextBlock(ProtocolClientSupport.ExtractText(msg)));
+                }
 
                 turns.Add(("user", blocks));
             }
@@ -247,11 +293,17 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
         void Flush()
         {
-            if (role == null || merged.Count == 0) return;
+            if (role == null || merged.Count == 0)
+            {
+                return;
+            }
 
             // Tool results lead their user message, as the API requires.
             var content = new JsonArray();
-            foreach (var block in merged.Where(IsToolResult).Concat(merged.Where(b => !IsToolResult(b)))) content.Add(block);
+            foreach (var block in merged.Where(IsToolResult).Concat(merged.Where(b => !IsToolResult(b))))
+            {
+                content.Add(block);
+            }
 
             messages.Add(new JsonObject { ["role"] = role, ["content"] = content });
             merged = [];
@@ -260,7 +312,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         foreach (var (turnRole, blocks) in turns)
         {
             var kept = blocks.Where(b => !IsEmptyText(b)).ToList();
-            if (kept.Count == 0) continue;
+            if (kept.Count == 0)
+            {
+                continue;
+            }
 
             if (turnRole != role)
             {
@@ -283,7 +338,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     /// </summary>
     private static string WireId(string callId)
     {
-        if (ProtocolClientSupport.IsValidId(callId)) return callId;
+        if (ProtocolClientSupport.IsValidId(callId))
+        {
+            return callId;
+        }
 
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(callId)))[..8];
 
@@ -311,7 +369,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     {
         try
         {
-            if (JsonNode.Parse(ProtocolClientSupport.ArgumentsJson(call)) is JsonObject input) return input;
+            if (JsonNode.Parse(ProtocolClientSupport.ArgumentsJson(call)) is JsonObject input)
+            {
+                return input;
+            }
         }
         catch (JsonException)
         {
@@ -328,7 +389,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     /// </summary>
     private static void AddThinkingBlocks(List<JsonObject> blocks, string? protectedData)
     {
-        if (string.IsNullOrWhiteSpace(protectedData)) return;
+        if (string.IsNullOrWhiteSpace(protectedData))
+        {
+            return;
+        }
 
         JsonNode? parsed;
         try
@@ -340,28 +404,42 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             return;
         }
 
-        if (parsed is not JsonArray items) return;
+        if (parsed is not JsonArray items)
+        {
+            return;
+        }
 
         foreach (var item in items)
+        {
             if (item is JsonObject block && block["type"] is JsonValue type && type.TryGetValue<string>(out var name) &&
                 name is "thinking" or "redacted_thinking")
+            {
                 blocks.Add((JsonObject)block.DeepClone());
+            }
+        }
     }
 
     private static JsonArray BuildTools(ChatOptions? options)
     {
         var tools = new JsonArray();
 
-        if (options?.Tools == null) return tools;
+        if (options?.Tools == null)
+        {
+            return tools;
+        }
 
         foreach (var tool in options.Tools)
+        {
             if (tool is AIFunction function)
+            {
                 tools.Add(new JsonObject
                 {
                     ["name"] = function.Name,
                     ["description"] = function.Description,
                     ["input_schema"] = InputSchema(function.JsonSchema)
                 });
+            }
+        }
 
         return tools;
     }
@@ -375,8 +453,12 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     {
         var node = JsonSerializer.SerializeToNode(schema);
         if (node is JsonObject root)
+        {
             foreach (var combinator in _topLevelCombinators)
+            {
                 root.Remove(combinator);
+            }
+        }
 
         return node;
     }
@@ -423,7 +505,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
         private static void Append(JsonObject block, string name, StringBuilder streamed)
         {
-            if (streamed.Length == 0) return;
+            if (streamed.Length == 0)
+            {
+                return;
+            }
 
             var initial = block[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
             block[name] = initial + streamed;
@@ -466,7 +551,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         {
             get
             {
-                if (!_sawUsage) return null;
+                if (!_sawUsage)
+                {
+                    return null;
+                }
 
                 long? input = _inputTokens is null && _cacheCreationTokens is null && _cacheReadTokens is null
                     ? null
@@ -494,16 +582,25 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         /// <exception cref="TurnFailureException">The event is an error, ends the message for an unknown reason, or is not JSON.</exception>
         private AIContent? Read(SseEvent item)
         {
-            if (item.IsBlank) return null;
+            if (item.IsBlank)
+            {
+                return null;
+            }
 
             var root = JsonOf(item).RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
 
             switch (Text(root, "type") ?? item.EventType)
             {
                 case "message_start":
-                    if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object) ReadUsage(message);
+                    if (root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
+                    {
+                        ReadUsage(message);
+                    }
 
                     return null;
 
@@ -521,7 +618,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
                 case "message_delta":
                     if (root.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object &&
                         Text(delta, "stop_reason") is { } stopReason)
+                    {
                         _stopReason = stopReason;
+                    }
 
                     ReadUsage(root);
 
@@ -556,7 +655,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         private AIContent? StartBlock(JsonElement root)
         {
             var index = Index(root);
-            if (!root.TryGetProperty("content_block", out var block) || block.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("content_block", out var block) || block.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
 
             switch (Text(block, "type"))
             {
@@ -582,7 +684,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
                     // The input normally streams as input_json_delta; a start that already holds it is the fallback.
                     if (block.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.Object && input.EnumerateObject().Any())
+                    {
                         _toolInputAtStart[index] = input.GetRawText();
+                    }
 
                     return null;
 
@@ -594,7 +698,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         private AIContent? Delta(JsonElement root)
         {
             var index = Index(root);
-            if (!root.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
 
             switch (Text(delta, "type"))
             {
@@ -603,18 +710,27 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
 
                 case "thinking_delta":
                     var thinking = Text(delta, "thinking");
-                    if (_thinkingByIndex.TryGetValue(index, out var block)) block.Thinking.Append(thinking);
+                    if (_thinkingByIndex.TryGetValue(index, out var block))
+                    {
+                        block.Thinking.Append(thinking);
+                    }
 
                     return string.IsNullOrEmpty(thinking) ? null : new TextReasoningContent(thinking);
 
                 case "signature_delta":
-                    if (_thinkingByIndex.TryGetValue(index, out block)) block.Signature.Append(Text(delta, "signature"));
+                    if (_thinkingByIndex.TryGetValue(index, out block))
+                    {
+                        block.Signature.Append(Text(delta, "signature"));
+                    }
 
                     return null;
 
                 case "input_json_delta":
                     var fragment = Text(delta, "partial_json");
-                    if (!string.IsNullOrEmpty(fragment)) _toolInputStreamed.Add(index);
+                    if (!string.IsNullOrEmpty(fragment))
+                    {
+                        _toolInputStreamed.Add(index);
+                    }
 
                     Calls.AddDelta(index, null, null, fragment);
 
@@ -628,13 +744,19 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         private void StopBlock(JsonElement root)
         {
             var index = Index(root);
-            if (_toolInputAtStart.TryGetValue(index, out var input) && !_toolInputStreamed.Contains(index)) Calls.AddDelta(index, null, null, input);
+            if (_toolInputAtStart.TryGetValue(index, out var input) && !_toolInputStreamed.Contains(index))
+            {
+                Calls.AddDelta(index, null, null, input);
+            }
         }
 
         /// <summary>Reads the <c>usage</c> of <paramref name="parent" />; each count it has replaces the one read before.</summary>
         private void ReadUsage(JsonElement parent)
         {
-            if (!parent.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
+            if (!parent.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
 
             _sawUsage = true;
             _inputTokens = Number(usage, "input_tokens") ?? _inputTokens;
@@ -642,7 +764,9 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
             _cacheReadTokens = Number(usage, "cache_read_input_tokens") ?? _cacheReadTokens;
             _outputTokens = Number(usage, "output_tokens") ?? _outputTokens;
             if (usage.TryGetProperty("output_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
+            {
                 _thinkingTokens = Number(details, "thinking_tokens") ?? _thinkingTokens;
+            }
         }
 
         /// <summary><c>&lt;type&gt;: &lt;message&gt;</c>, with whichever of the two the error names.</summary>

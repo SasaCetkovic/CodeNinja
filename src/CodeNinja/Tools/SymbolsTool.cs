@@ -49,7 +49,9 @@ public sealed class SymbolsTool
     private async Task<string> ExecuteAsync(AIFunctionArguments args, CancellationToken cancellationToken)
     {
         if (args.ContainsKey("file_path") == args.ContainsKey("name"))
+        {
             return "error: provide exactly one of file_path or name";
+        }
 
         try
         {
@@ -58,11 +60,22 @@ public sealed class SymbolsTool
             {
                 var path = ToolArgs.AbsoluteFilePath(args, out var error);
 
-                if (error is not null) return error;
+                if (error is not null)
+                {
+                    return error;
+                }
+
                 path = Path.GetFullPath(path);
 
-                if (ToolArgs.ExistingFileError(path) is { } missing) return missing;
-                if (!_index.SupportsPath(path)) return $"Unsupported source file: {path}";
+                if (ToolArgs.ExistingFileError(path) is { } missing)
+                {
+                    return missing;
+                }
+
+                if (!_index.SupportsPath(path))
+                {
+                    return $"Unsupported source file: {path}";
+                }
 
                 var outline = await _index.ReadFileAsync(path, cancellationToken);
 
@@ -73,7 +86,10 @@ public sealed class SymbolsTool
 
             var name = ToolArgs.GetString(args, "name");
 
-            if (string.IsNullOrWhiteSpace(name)) return "error: name must not be blank";
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return "error: name must not be blank";
+            }
 
             List<string> files;
             try

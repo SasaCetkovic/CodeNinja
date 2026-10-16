@@ -27,7 +27,10 @@ public static class StartProfileChooser
         string? reason = null;
         foreach (var candidate in BuiltInProfiles.StartCandidates)
         {
-            if (settings.Profiles == null || !settings.Profiles.ContainsKey(candidate)) continue;
+            if (settings.Profiles == null || !settings.Profiles.ContainsKey(candidate))
+            {
+                continue;
+            }
 
             var name = ProfileResolver.CanonicalProfileName(settings, candidate);
             string need;

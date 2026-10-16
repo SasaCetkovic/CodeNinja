@@ -52,6 +52,7 @@ internal sealed class SseEvent : IDisposable
         var start = data.IndexOfAnyExcept(" \t\r\n"u8);
         if (start >= 0 && data[start] == (byte)'{' && Utf8.IsValid(data) &&
             !string.Equals(eventType, "error", StringComparison.OrdinalIgnoreCase))
+        {
             try
             {
                 return new SseEvent(eventType, JsonDocument.Parse(data.ToArray()), null);
@@ -60,6 +61,7 @@ internal sealed class SseEvent : IDisposable
             {
                 // Malformed: the string path reports it with the same message as before.
             }
+        }
 
         return new SseEvent(eventType, null, Encoding.UTF8.GetString(data));
     }

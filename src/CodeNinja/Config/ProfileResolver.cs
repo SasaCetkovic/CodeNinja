@@ -13,7 +13,10 @@ public static partial class ProfileResolver
     /// </summary>
     public static Profile ResolveProfile(Settings settings, string profileName)
     {
-        if (settings.Profiles == null || !settings.Profiles.TryGetValue(profileName, out var profile)) throw new KeyNotFoundException($"Profile '{DisplayText.Safe(profileName)}' not found in settings.");
+        if (settings.Profiles == null || !settings.Profiles.TryGetValue(profileName, out var profile))
+        {
+            throw new KeyNotFoundException($"Profile '{DisplayText.Safe(profileName)}' not found in settings.");
+        }
 
         return ResolveProfile(profile, profileName);
     }
@@ -36,22 +39,31 @@ public static partial class ProfileResolver
 
         ProviderSettings? resolvedProvider = null;
         if (profile.Provider != null)
+        {
             resolvedProvider = profile.Provider with
             {
                 Endpoint = ExpandEnv(profile.Provider.Endpoint, profileName),
                 ApiKey = ExpandEnv(profile.Provider.ApiKey, profileName)
             };
+        }
 
         // Also if profile.ApiKey was set, sync with provider if provider.ApiKey was null
-        if (resolvedApiKey != null && resolvedProvider != null && resolvedProvider.ApiKey == null) resolvedProvider = resolvedProvider with { ApiKey = resolvedApiKey };
+        if (resolvedApiKey != null && resolvedProvider != null && resolvedProvider.ApiKey == null)
+        {
+            resolvedProvider = resolvedProvider with { ApiKey = resolvedApiKey };
+        }
 
         Dictionary<string, object?>? resolvedExtras = null;
         if (profile.Extras != null)
         {
             resolvedExtras = new Dictionary<string, object?>(profile.Extras);
             foreach (var kvp in profile.Extras)
+            {
                 if (kvp.Value is string strVal)
+                {
                     resolvedExtras[kvp.Key] = ExpandEnv(strVal, profileName);
+                }
+            }
         }
 
         return profile with
@@ -68,14 +80,20 @@ public static partial class ProfileResolver
     /// </summary>
     public static string? ExpandEnv(string? input, string? profileName = null)
     {
-        if (string.IsNullOrEmpty(input)) return input;
+        if (string.IsNullOrEmpty(input))
+        {
+            return input;
+        }
 
         return EnvVarRegex().Replace(input, match =>
         {
             var varName = match.Groups[1].Value;
             var value = Environment.GetEnvironmentVariable(varName);
 
-            if (string.IsNullOrEmpty(value)) throw new UnsetEnvironmentVariableException(varName, profileName);
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new UnsetEnvironmentVariableException(varName, profileName);
+            }
 
             return value;
         });

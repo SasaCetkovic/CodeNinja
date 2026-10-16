@@ -71,7 +71,10 @@ public abstract class JevDecisionPoint<TInput, TResult>
 {
     protected JevDecisionPoint(JevPoint point)
     {
-        if (!Enum.IsDefined(point)) throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.");
+        if (!Enum.IsDefined(point))
+        {
+            throw new ArgumentOutOfRangeException(nameof(point), point, "Unknown Jev decision point.");
+        }
 
         Point = point;
     }
@@ -133,23 +136,40 @@ public static partial class JevLimits
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (request.Questions == null || request.Questions.Count == 0) throw new JevInvalidRequestException("A Jev request needs at least one question.");
+        if (request.Questions == null || request.Questions.Count == 0)
+        {
+            throw new JevInvalidRequestException("A Jev request needs at least one question.");
+        }
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var longestQuestionBytes = 0;
         foreach (var question in request.Questions)
         {
-            if (question == null) throw new JevInvalidRequestException("A Jev question is null.");
+            if (question == null)
+            {
+                throw new JevInvalidRequestException("A Jev question is null.");
+            }
 
-            if (string.IsNullOrEmpty(question.Id)) throw new JevInvalidRequestException("A Jev question id is empty.");
+            if (string.IsNullOrEmpty(question.Id))
+            {
+                throw new JevInvalidRequestException("A Jev question id is empty.");
+            }
 
-            if (!ids.Add(question.Id)) throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
+            if (!ids.Add(question.Id))
+            {
+                throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
+            }
 
-            if (question.Instructions == null) throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
+            if (question.Instructions == null)
+            {
+                throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
+            }
 
             if (CountOrComputeGuard().IsMatch(question.Instructions))
+            {
                 throw new JevInvalidRequestException(
                     $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
+            }
 
             switch (question)
             {
@@ -157,16 +177,20 @@ public static partial class JevLimits
                     var options = choice.Options?.Count ?? 0;
 
                     if (options < 1 || options > MaxChoiceOptions)
+                    {
                         throw new JevInvalidRequestException(
                             $"Jev choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
+                    }
 
                     break;
                 case ScoreQuestion score:
                     var levels = score.Levels?.Count ?? 0;
 
                     if (levels < _MinScoreLevels || levels > _MaxScoreLevels)
+                    {
                         throw new JevInvalidRequestException(
                             $"Jev score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
+                    }
 
                     break;
             }
@@ -177,7 +201,10 @@ public static partial class JevLimits
         var stateBudget = MaxStateAndQuestionBytes - longestQuestionBytes;
         var markerBytes = Encoding.UTF8.GetByteCount(_TruncationMarker);
 
-        if (stateBudget < markerBytes) throw new JevInvalidRequestException("A Jev question alone exceeds the request byte budget.");
+        if (stateBudget < markerBytes)
+        {
+            throw new JevInvalidRequestException("A Jev question alone exceeds the request byte budget.");
+        }
 
         var state = request.State ?? string.Empty;
         var truncated = Truncate(state, stateBudget, markerBytes);
@@ -193,7 +220,10 @@ public static partial class JevLimits
 
     private static string Truncate(string state, int budget, int markerBytes)
     {
-        if (Encoding.UTF8.GetByteCount(state) <= budget) return state;
+        if (Encoding.UTF8.GetByteCount(state) <= budget)
+        {
+            return state;
+        }
 
         return string.Concat(JevText.CutUtf8(state, budget - markerBytes), _TruncationMarker);
     }

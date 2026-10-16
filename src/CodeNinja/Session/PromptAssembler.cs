@@ -39,12 +39,35 @@ public static class PromptAssembler
     {
         ArgumentNullException.ThrowIfNull(parts);
         var sections = new List<string>(6);
-        if (parts.Variant.Length > 0) sections.Add(parts.Variant);
-        if (parts.ProjectRoot.Length > 0) sections.Add(parts.ProjectRoot);
-        if (parts.TypePrompt.Length > 0) sections.Add(parts.TypePrompt);
-        if (parts.Instructions.Length > 0) sections.Add(parts.Instructions);
-        if (parts.Catalog.Length > 0) sections.Add(parts.Catalog);
-        if (parts.RepoMap.Length > 0) sections.Add(parts.RepoMap);
+        if (parts.Variant.Length > 0)
+        {
+            sections.Add(parts.Variant);
+        }
+
+        if (parts.ProjectRoot.Length > 0)
+        {
+            sections.Add(parts.ProjectRoot);
+        }
+
+        if (parts.TypePrompt.Length > 0)
+        {
+            sections.Add(parts.TypePrompt);
+        }
+
+        if (parts.Instructions.Length > 0)
+        {
+            sections.Add(parts.Instructions);
+        }
+
+        if (parts.Catalog.Length > 0)
+        {
+            sections.Add(parts.Catalog);
+        }
+
+        if (parts.RepoMap.Length > 0)
+        {
+            sections.Add(parts.RepoMap);
+        }
 
         return new ChatMessage(ChatRole.System, string.Join("\n\n", sections));
     }
@@ -84,7 +107,10 @@ public static class PromptAssembler
         AddFile(sections, File.Exists(agents) ? agents : Path.Combine(projectRoot, "CLAUDE.md"));
 
         // 4. User-level ~/.claude/CLAUDE.md
-        if (!string.IsNullOrWhiteSpace(home)) AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
+        if (!string.IsNullOrWhiteSpace(home))
+        {
+            AddFile(sections, Path.Combine(home, ".claude", "CLAUDE.md"));
+        }
 
         return new PrefixParts(variant, string.Join("\n\n", sections), repoMap?.Text ?? string.Empty, catalogText, typePrompt, ProjectRootLine(projectRoot));
     }
@@ -122,7 +148,10 @@ public static class PromptAssembler
         if (File.Exists(path))
         {
             var content = File.ReadAllText(path);
-            if (!string.IsNullOrWhiteSpace(content)) sections.Add(content.Trim());
+            if (!string.IsNullOrWhiteSpace(content))
+            {
+                sections.Add(content.Trim());
+            }
         }
     }
 }

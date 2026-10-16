@@ -33,15 +33,24 @@ public partial class EnvironmentChecker
     {
         var gitCheck = await CheckGitAsync(cancellationToken);
 
-        if (!gitCheck.Success) return gitCheck;
+        if (!gitCheck.Success)
+        {
+            return gitCheck;
+        }
 
         var bashCheck = await CheckBashAsync(cancellationToken);
 
-        if (!bashCheck.Success) return bashCheck;
+        if (!bashCheck.Success)
+        {
+            return bashCheck;
+        }
 
         var rgCheck = await CheckRipgrepAsync(cancellationToken);
 
-        if (!rgCheck.Success) return rgCheck;
+        if (!rgCheck.Success)
+        {
+            return rgCheck;
+        }
 
         return new CheckResult(true, null, 0);
     }
@@ -51,10 +60,12 @@ public partial class EnvironmentChecker
         var result = await _processRunner.RunAsync("git", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
+        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: git.\n{GetInstallHint("git")}",
                 2);
+        }
 
         return new CheckResult(true, null, 0);
     }
@@ -64,10 +75,12 @@ public partial class EnvironmentChecker
         var result = await _processRunner.RunAsync("bash", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
+        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: bash.\n{GetInstallHint("bash")}",
                 2);
+        }
 
         return new CheckResult(true, null, 0);
     }
@@ -77,18 +90,22 @@ public partial class EnvironmentChecker
         var result = await _processRunner.RunAsync("rg", "--version", null, cancellationToken);
 
         if (result.ExitCode != 0)
+        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: rg (ripgrep >= 15 is required).\n{GetInstallHint("rg")}",
                 2);
+        }
 
         var match = RipgrepVersion().Match(result.StandardOutput);
 
         if (!match.Success || !int.TryParse(match.Groups["major"].Value, out var majorVersion))
+        {
             return new CheckResult(
                 false,
                 $"Missing prerequisite: rg version could not be parsed from '{result.StandardOutput.Trim()}'.\n{GetInstallHint("rg")}",
                 2);
+        }
 
         if (majorVersion < 15)
         {
@@ -106,6 +123,7 @@ public partial class EnvironmentChecker
     private string GetInstallHint(string tool)
     {
         if (_isWindows())
+        {
             return tool switch
             {
                 "rg" => "Install hint: winget install BurntSushi.ripgrep.MSVC",
@@ -113,8 +131,10 @@ public partial class EnvironmentChecker
                 "bash" => "Install hint: bash comes with Git for Windows (winget install Git.Git); add its bin folder (for example C:\\Program Files\\Git\\bin) to PATH",
                 _ => $"Install hint: winget install {tool}"
             };
+        }
 
         if (_isMacOs())
+        {
             return tool switch
             {
                 "rg" => "Install hint: brew install ripgrep",
@@ -122,6 +142,7 @@ public partial class EnvironmentChecker
                 "bash" => "Install hint: brew install bash",
                 _ => $"Install hint: brew install {tool}"
             };
+        }
 
         return tool switch
         {
@@ -135,18 +156,22 @@ public partial class EnvironmentChecker
     private string GetUpgradeHint(string tool)
     {
         if (_isWindows())
+        {
             return tool switch
             {
                 "rg" => "Install hint: winget upgrade BurntSushi.ripgrep.MSVC",
                 _ => $"Install hint: winget upgrade {tool}"
             };
+        }
 
         if (_isMacOs())
+        {
             return tool switch
             {
                 "rg" => "Install hint: brew upgrade ripgrep",
                 _ => $"Install hint: brew upgrade {tool}"
             };
+        }
 
         return tool switch
         {

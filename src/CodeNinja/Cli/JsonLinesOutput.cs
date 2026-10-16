@@ -74,7 +74,10 @@ public sealed class JsonLinesOutput
     {
         lock (_lock)
         {
-            if (_started || _closed) return;
+            if (_started || _closed)
+            {
+                return;
+            }
 
             _started = true;
             WriteLine(new JsonObject
@@ -112,9 +115,13 @@ public sealed class JsonLinesOutput
 
         AddAgentId(result, agentId);
         if (call.Started)
+        {
             Write(agentId == null, result);
+        }
         else
+        {
             Write(agentId == null, ToolCallEvent(call.Context, call.Function, call.Arguments, agentId), result);
+        }
     }
 
     /// <summary>
@@ -182,7 +189,10 @@ public sealed class JsonLinesOutput
     {
         lock (_lock)
         {
-            if (!_responseWritten) WriteOpen(AssistantEvent(text, reasoning));
+            if (!_responseWritten)
+            {
+                WriteOpen(AssistantEvent(text, reasoning));
+            }
 
             _responseWritten = false;
             _responseText.Clear();
@@ -320,7 +330,10 @@ public sealed class JsonLinesOutput
 
     private static void AddAgentId(JsonObject node, string? agentId)
     {
-        if (agentId != null) node["agentId"] = agentId;
+        if (agentId != null)
+        {
+            node["agentId"] = agentId;
+        }
     }
 
     private static string OutcomeName(ToolCallOutcome outcome)
@@ -358,21 +371,30 @@ public sealed class JsonLinesOutput
                     _responseReasoning.Length > 0 ? _responseReasoning.ToString() : null));
             }
 
-            foreach (var item in events) WriteOpen(item);
+            foreach (var item in events)
+            {
+                WriteOpen(item);
+            }
         }
     }
 
     // Callers hold _lock. Drops the line before Start and after the stream is closed.
     private void WriteOpen(JsonObject item)
     {
-        if (_started && !_closed) WriteLine(item);
+        if (_started && !_closed)
+        {
+            WriteLine(item);
+        }
     }
 
     private void Close(JsonObject last, bool isResult)
     {
         lock (_lock)
         {
-            if (!_started || _closed) return;
+            if (!_started || _closed)
+            {
+                return;
+            }
 
             WriteLine(last);
             _closed = true;

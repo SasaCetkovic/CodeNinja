@@ -23,9 +23,16 @@ public partial class Repl
     /// </summary>
     private void ShowLogo()
     {
-        if (!_terminal.IsInteractive || _terminal.Width < _logoWidth) return;
+        if (!_terminal.IsInteractive || _terminal.Width < _logoWidth)
+        {
+            return;
+        }
 
-        foreach (var line in _logoLines) _terminal.WriteLine(line);
+        foreach (var line in _logoLines)
+        {
+            _terminal.WriteLine(line);
+        }
+
         _terminal.WriteLine();
     }
 }

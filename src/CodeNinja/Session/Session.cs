@@ -61,7 +61,11 @@ public class Session
         ArgumentNullException.ThrowIfNull(repoMap);
         lock (_lock)
         {
-            if (_repoMapAdopted) throw new InvalidOperationException("The session's repository map was already adopted.");
+            if (_repoMapAdopted)
+            {
+                throw new InvalidOperationException("The session's repository map was already adopted.");
+            }
+
             _repoMapAdopted = true;
             RepoMap = repoMap;
         }
@@ -133,7 +137,10 @@ public class Session
             if (msg.AdditionalProperties != null)
             {
                 clone.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                foreach (var prop in msg.AdditionalProperties) clone.AdditionalProperties[prop.Key] = prop.Value;
+                foreach (var prop in msg.AdditionalProperties)
+                {
+                    clone.AdditionalProperties[prop.Key] = prop.Value;
+                }
             }
 
             snapshot.Add(clone);
@@ -161,7 +168,11 @@ internal sealed class AppendOnlyList<T>
     /// <summary>Appends <paramref name="items" />; the caller serializes appends.</summary>
     public void Append(IReadOnlyList<T> items)
     {
-        if (items.Count == 0) return;
+        if (items.Count == 0)
+        {
+            return;
+        }
+
         if (_count + items.Count > _items.Length)
         {
             var larger = new T[Math.Max(_count + items.Count, Math.Max(16, _items.Length * 2))];
@@ -169,7 +180,11 @@ internal sealed class AppendOnlyList<T>
             _items = larger;
         }
 
-        for (var i = 0; i < items.Count; i++) _items[_count + i] = items[i];
+        for (var i = 0; i < items.Count; i++)
+        {
+            _items[_count + i] = items[i];
+        }
+
         _count += items.Count;
         Volatile.Write(ref _snapshot, new ReadOnlyCollection<T>(new ArraySegment<T>(_items, 0, _count)));
     }

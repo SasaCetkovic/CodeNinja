@@ -26,7 +26,10 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     {
         ArgumentNullException.ThrowIfNull(stderr);
         var library = new PromptLibrary(PromptPaths.UserDirectory(), PromptPaths.ProjectDirectory(projectRoot));
-        foreach (var warning in library.Seed()) stderr.WriteLine(DisplayText.Safe(warning));
+        foreach (var warning in library.Seed())
+        {
+            stderr.WriteLine(DisplayText.Safe(warning));
+        }
 
         return library;
     }
@@ -114,7 +117,10 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     private static int List(PromptLibrary library, TextWriter stdout, TextWriter stderr)
     {
         var listing = library.List();
-        foreach (var warning in listing.Warnings) stderr.WriteLine(DisplayText.Safe(warning));
+        foreach (var warning in listing.Warnings)
+        {
+            stderr.WriteLine(DisplayText.Safe(warning));
+        }
 
         var rows = listing.Entries.Select(e => (e.Name, Source: SourceLabel(e.Source), UserCopy: UserCopyLabel(e.UserCopy))).ToList();
         var nameWidth = rows.Select(r => r.Name.Length).Append("NAME".Length).Max();
@@ -163,7 +169,10 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             ? library.Resolve(name)
             : throw new UnknownPromptException(name, library.ProjectDirectory, library.UserDirectory), stderr, 2);
 
-        if (failed != 0) return failed;
+        if (failed != 0)
+        {
+            return failed;
+        }
 
         text.Flush();
         using var stdout = openStandardOutput();
@@ -195,10 +204,20 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         var path = string.Empty;
         var failed = Attempt(() => path = project ? library.EnsureProjectCopy(name) : library.EnsureUserCopy(name), stderr);
 
-        if (failed != 0) return failed;
-        if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved) return 1;
+        if (failed != 0)
+        {
+            return failed;
+        }
 
-        if (!project) WriteOverrideNote(library, name, stderr);
+        if (ExternalEditor.Edit(editor, path, stderr.WriteLine) != EditorOutcome.Saved)
+        {
+            return 1;
+        }
+
+        if (!project)
+        {
+            WriteOverrideNote(library, name, stderr);
+        }
 
         return 0;
     }
@@ -216,7 +235,11 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         var path = string.Empty;
         var failed = Attempt(() => path = library.Reset(name), stderr);
 
-        if (failed != 0) return failed;
+        if (failed != 0)
+        {
+            return failed;
+        }
+
         stderr.WriteLine(DisplayText.Safe($"reset '{path}' to the shipped {name} prompt"));
         WriteOverrideNote(library, name, stderr);
 
@@ -231,8 +254,15 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     {
         var overridden = false;
 
-        if (Attempt(() => overridden = library.HasProjectCopy(name), stderr, warning: true) != 0) return;
-        if (overridden) stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
+        if (Attempt(() => overridden = library.HasProjectCopy(name), stderr, warning: true) != 0)
+        {
+            return;
+        }
+
+        if (overridden)
+        {
+            stderr.WriteLine(DisplayText.Safe($"note: {library.ProjectPath(name)} overrides this prompt in this project"));
+        }
     }
 
     /// <summary>

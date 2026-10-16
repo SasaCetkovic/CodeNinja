@@ -21,7 +21,11 @@ public static class McpToolNames
             {
                 var name = bases[identity];
                 var length = lengths[identity];
-                if (name.Length > 64 && length == 0) lengths[identity] = length = 16;
+                if (name.Length > 64 && length == 0)
+                {
+                    lengths[identity] = length = 16;
+                }
+
                 if (length > 0)
                 {
                     var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -35,14 +39,24 @@ public static class McpToolNames
 
             var collisions = result.GroupBy(x => x.Value, StringComparer.Ordinal).Where(g => g.Count() > 1).ToArray();
 
-            if (collisions.Length == 0) return result;
-            foreach (var collision in collisions)
-            foreach (var entry in collision)
+            if (collisions.Length == 0)
             {
-                var length = lengths[entry.Key];
+                return result;
+            }
 
-                if (length >= 60) throw new InvalidOperationException("MCP tool identity hash collision");
-                lengths[entry.Key] = length == 0 ? 16 : length + 4;
+            foreach (var collision in collisions)
+            {
+                foreach (var entry in collision)
+                {
+                    var length = lengths[entry.Key];
+
+                    if (length >= 60)
+                    {
+                        throw new InvalidOperationException("MCP tool identity hash collision");
+                    }
+
+                    lengths[entry.Key] = length == 0 ? 16 : length + 4;
+                }
             }
         }
     }

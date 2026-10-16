@@ -232,7 +232,10 @@ public sealed class LineEditor
 
             if (_pasting)
             {
-                if (ReadPasteKey(key, escape, control)) continue;
+                if (ReadPasteKey(key, escape, control))
+                {
+                    continue;
+                }
             }
             else if (escape && ReadMarker(_PasteStart, false))
             {
@@ -246,7 +249,11 @@ public sealed class LineEditor
                      || (key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0))
             {
                 // Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.
-                if (_rotate?.Invoke() is not { } rotated) continue;
+                if (_rotate?.Invoke() is not { } rotated)
+                {
+                    continue;
+                }
+
                 _prompt = rotated;
                 Render();
 
@@ -254,7 +261,10 @@ public sealed class LineEditor
             }
             else if (c == '\a' || (control && key.Key == ConsoleKey.G))
             {
-                if (_editor is null) continue;
+                if (_editor is null)
+                {
+                    continue;
+                }
 
                 // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
                 _write("\r" + _ClearScreenEnd);
@@ -309,12 +319,20 @@ public sealed class LineEditor
             }
             else if (key.Key == ConsoleKey.Tab || c == '\t')
             {
-                if (List is not { } list) continue;
+                if (List is not { } list)
+                {
+                    continue;
+                }
+
                 Accept(list);
             }
             else if (escape)
             {
-                if (List is null) continue;
+                if (List is null)
+                {
+                    continue;
+                }
+
                 _dismissedToken = _listToken;
             }
             else if (key.Key == ConsoleKey.UpArrow || key.Key == ConsoleKey.DownArrow)
@@ -329,7 +347,11 @@ public sealed class LineEditor
                     continue;
                 }
 
-                if (!Recall(step)) continue;
+                if (!Recall(step))
+                {
+                    continue;
+                }
+
                 UpdateList();
 
                 // A recalled entry opens no list, so the next ↑/↓ goes on through history; the first edit brings it back.
@@ -361,14 +383,22 @@ public sealed class LineEditor
             }
             else if (key.Key == ConsoleKey.Backspace || c is '\b' or '\u007f')
             {
-                if (Cursor == 0) continue;
+                if (Cursor == 0)
+                {
+                    continue;
+                }
+
                 var length = ClusterLengthBefore(Cursor);
                 Text = Text.Remove(Cursor - length, length);
                 Cursor -= length;
             }
             else if (key.Key == ConsoleKey.Delete)
             {
-                if (Cursor == Text.Length) continue;
+                if (Cursor == Text.Length)
+                {
+                    continue;
+                }
+
                 Text = Text.Remove(Cursor, ClusterLengthAt(Cursor));
             }
             else if (c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0)
@@ -389,7 +419,11 @@ public sealed class LineEditor
     /// <summary>The next key: one read ahead and not used first, then one from the key source.</summary>
     private ConsoleKeyInfo Next()
     {
-        if (_replay.Count == 0) return _readKey();
+        if (_replay.Count == 0)
+        {
+            return _readKey();
+        }
+
         var key = _replay[0];
         _replay.RemoveAt(0);
 
@@ -403,17 +437,31 @@ public sealed class LineEditor
     /// </summary>
     private bool ReadMarker(string marker, bool wait)
     {
-        if (_keyAvailable is null) return false;
+        if (_keyAvailable is null)
+        {
+            return false;
+        }
+
         var read = new List<ConsoleKeyInfo>();
         foreach (var expected in marker)
         {
-            if (!wait && _replay.Count == 0 && !_keyAvailable()) break;
+            if (!wait && _replay.Count == 0 && !_keyAvailable())
+            {
+                break;
+            }
+
             var next = Next();
             read.Add(next);
 
-            if (next.KeyChar != expected) break;
+            if (next.KeyChar != expected)
+            {
+                break;
+            }
 
-            if (read.Count == marker.Length) return true;
+            if (read.Count == marker.Length)
+            {
+                return true;
+            }
         }
 
         _replay.InsertRange(0, read);
@@ -434,7 +482,11 @@ public sealed class LineEditor
         {
             // An Esc that does not start the end marker is a control character, and dropped. The rest of the marker may
             // arrive in a later chunk of a large paste, so it is waited for.
-            if (!ReadMarker(_PasteEnd, true)) return true;
+            if (!ReadMarker(_PasteEnd, true))
+            {
+                return true;
+            }
+
             var block = _paste.ToString();
             Text = Text.Insert(Cursor, block);
             Cursor += block.Length;
@@ -448,7 +500,10 @@ public sealed class LineEditor
         {
             if (c == '\n')
             {
-                if (!afterReturn) _paste.Append('\n');
+                if (!afterReturn)
+                {
+                    _paste.Append('\n');
+                }
             }
             else if (c == '\r' || key.Key == ConsoleKey.Enter)
             {
@@ -488,8 +543,16 @@ public sealed class LineEditor
     {
         var index = _historyIndex + step;
 
-        if (index < 0 || index > _history.Count) return false;
-        if (_historyIndex == _history.Count) _draft = Text;
+        if (index < 0 || index > _history.Count)
+        {
+            return false;
+        }
+
+        if (_historyIndex == _history.Count)
+        {
+            _draft = Text;
+        }
+
         _historyIndex = index;
         Text = index == _history.Count ? _draft : _history[index];
         Cursor = Text.Length;
@@ -507,7 +570,11 @@ public sealed class LineEditor
     /// </summary>
     private int ClusterLengthBefore(int index)
     {
-        if (index <= 0) return 0;
+        if (index <= 0)
+        {
+            return 0;
+        }
+
         var start = 0;
         for (int next; (next = start + DisplayWidth.ClusterLength(Text.AsSpan(start))) < index; start = next)
         {
@@ -522,7 +589,11 @@ public sealed class LineEditor
     /// </summary>
     private int ClusterLengthAt(int index)
     {
-        if (index >= Text.Length) return 0;
+        if (index >= Text.Length)
+        {
+            return 0;
+        }
+
         var end = 0;
         while (end <= index) end += DisplayWidth.ClusterLength(Text.AsSpan(end));
 
@@ -583,7 +654,11 @@ public sealed class LineEditor
 
         var token = list.Start.ToString(CultureInfo.InvariantCulture) + ":" + Text[list.Start..list.End];
 
-        if (token == _dismissedToken) return;
+        if (token == _dismissedToken)
+        {
+            return;
+        }
+
         _dismissedToken = null;
         if (token != _listToken)
         {
@@ -600,9 +675,21 @@ public sealed class LineEditor
     /// <summary>Moves the visible window of rows so that it holds the highlighted item.</summary>
     private void ScrollToHighlight()
     {
-        if (List is not { } list) return;
-        if (Highlight < Top) Top = Highlight;
-        if (Highlight >= Top + MaxRows) Top = Highlight - MaxRows + 1;
+        if (List is not { } list)
+        {
+            return;
+        }
+
+        if (Highlight < Top)
+        {
+            Top = Highlight;
+        }
+
+        if (Highlight >= Top + MaxRows)
+        {
+            Top = Highlight - MaxRows + 1;
+        }
+
         Top = Math.Clamp(Top, 0, Math.Max(0, list.Items.Count - MaxRows));
     }
 
@@ -611,7 +698,10 @@ public sealed class LineEditor
     {
         List = null;
         Render();
-        if (end.Length > 0) _write(end);
+        if (end.Length > 0)
+        {
+            _write(end);
+        }
     }
 
     /// <summary>
@@ -624,7 +714,11 @@ public sealed class LineEditor
         var width = Math.Max(2, _width());
         var prompt = _prompt;
         var maxPrompt = Math.Max(0, width - 1 - _MinInputColumns);
-        if (DisplayWidth.Of(prompt) > maxPrompt) prompt = prompt[..DisplayWidth.PrefixLength(prompt, maxPrompt)];
+        if (DisplayWidth.Of(prompt) > maxPrompt)
+        {
+            prompt = prompt[..DisplayWidth.PrefixLength(prompt, maxPrompt)];
+        }
+
         var promptColumns = DisplayWidth.Of(prompt);
         var columns = Math.Max(1, width - 1 - promptColumns);
 
@@ -649,12 +743,20 @@ public sealed class LineEditor
         }
 
         output.Append(_ClearScreenEnd);
-        if (rows > 0) output.Append("\u001b[").Append(rows).Append('A');
+        if (rows > 0)
+        {
+            output.Append("\u001b[").Append(rows).Append('A');
+        }
+
         output.Append('\r');
 
         // The input shown before the cursor; the cursor is past the shown part only when not even its own cluster fits.
         var column = promptColumns + DisplayWidth.Of(rest[..Math.Clamp(Cursor - _scroll, 0, shown)]);
-        if (column > 0) output.Append("\u001b[").Append(column).Append('C');
+        if (column > 0)
+        {
+            output.Append("\u001b[").Append(column).Append('C');
+        }
+
         _write(output.ToString());
     }
 
@@ -690,23 +792,39 @@ public sealed class LineEditor
                         && (sequence > 0 || (!Hidden(text, i) && (!mark || (invisible ? direct && !selected : based))));
 
             if (c == '\n')
+            {
                 builder.Append(lineBreak);
+            }
             else if (c == '\t')
+            {
                 builder.Append(' ');
+            }
             else if (shown)
+            {
                 builder.Append(text, i, length);
+            }
             else
+            {
                 builder.Append('_', length);
+            }
 
             // A tag sequence starts with U+1F3F4, a symbol, so it is a base.
             if (!shown)
+            {
                 based = direct = false;
+            }
             else if (category == UnicodeCategory.Format)
+            {
                 (based, direct) = (based && c is '\u200C' or '\u200D', false);
+            }
             else if (mark)
+            {
                 (direct, selected) = (!invisible, selected || invisible);
+            }
             else
+            {
                 (based, direct, selected) = (true, true, false);
+            }
 
             i += length;
         }
@@ -737,9 +855,21 @@ public sealed class LineEditor
     {
         var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
 
-        if (category is UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return true;
-        if (Blank(text, index)) return true;
-        if (category != UnicodeCategory.Format) return false;
+        if (category is UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+        {
+            return true;
+        }
+
+        if (Blank(text, index))
+        {
+            return true;
+        }
+
+        if (category != UnicodeCategory.Format)
+        {
+            return false;
+        }
+
         var after = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
         var before = index >= 2 && char.IsSurrogatePair(text[index - 2], text[index - 1]) ? index - 2 : index - 1;
 
@@ -782,7 +912,11 @@ public sealed class LineEditor
     /// </summary>
     private static int TagSequenceLength(string text, int index)
     {
-        if (ScalarAt(text, index) != 0x1F3F4) return 0;
+        if (ScalarAt(text, index) != 0x1F3F4)
+        {
+            return 0;
+        }
+
         var end = index + 2;
         while (ScalarAt(text, end) is >= 0xE0020 and <= 0xE007E) end += 2;
 
@@ -804,7 +938,11 @@ public sealed class LineEditor
     {
         // The start of every cluster, then the end of the text.
         var bounds = new List<int>();
-        for (var i = 0; i < text.Length; i += DisplayWidth.ClusterLength(text.AsSpan(i))) bounds.Add(i);
+        for (var i = 0; i < text.Length; i += DisplayWidth.ClusterLength(text.AsSpan(i)))
+        {
+            bounds.Add(i);
+        }
+
         bounds.Add(text.Length);
         var last = bounds.Count - 1;
 
@@ -833,7 +971,10 @@ public sealed class LineEditor
         start = Math.Min(start, fits);
 
         var cursor = ClusterOf(Cursor);
-        if (cursor < start) start = cursor;
+        if (cursor < start)
+        {
+            start = cursor;
+        }
 
         // Forward, a cluster at a time, until the text up to the cursor fits; a cluster holding the cursor counts whole.
         var end = Cursor > bounds[cursor] ? bounds[cursor + 1] : Cursor;
@@ -875,7 +1016,10 @@ public sealed class LineEditor
 
         line = ToolActivityRenderer.Fit(line, width);
 
-        if (highlighted) return _Inverse + line + _Reset;
+        if (highlighted)
+        {
+            return _Inverse + line + _Reset;
+        }
 
         var split = Math.Min(item.Length, line.Length);
 

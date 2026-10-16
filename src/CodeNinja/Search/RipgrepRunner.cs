@@ -93,7 +93,10 @@ public static class RipgrepRunner
             StandardErrorEncoding = Encoding.Default
         };
 
-        foreach (var arg in arguments) psi.ArgumentList.Add(arg);
+        foreach (var arg in arguments)
+        {
+            psi.ArgumentList.Add(arg);
+        }
 
         var options = new ProcessRunOptions(
             MaxCapturedChars: maxOutputChars ?? int.MaxValue,

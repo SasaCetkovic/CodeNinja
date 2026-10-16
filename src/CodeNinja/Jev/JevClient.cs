@@ -119,21 +119,31 @@ public sealed class JevClient : IJevClient
         {
             var root = doc.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object) throw new JevException("Jev response is not a JSON object.");
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new JevException("Jev response is not a JSON object.");
+            }
 
             if (!root.TryGetProperty("model", out var modelElement) ||
                 modelElement.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(modelElement.GetString()))
+            {
                 throw new JevException("Jev response has no model id.");
+            }
 
-            if (!root.TryGetProperty("answers", out var answersElement) || answersElement.ValueKind != JsonValueKind.Object) throw new JevException("Jev response has no answers object.");
+            if (!root.TryGetProperty("answers", out var answersElement) || answersElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new JevException("Jev response has no answers object.");
+            }
 
             var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
             foreach (var question in questions)
             {
                 if (!answersElement.TryGetProperty(question.Id, out var answerElement) ||
                     answerElement.ValueKind != JsonValueKind.Object)
+                {
                     throw new JevException($"Jev response has no answer for question '{question.Id}'.");
+                }
 
                 answers[question.Id] = ParseAnswer(question, answerElement);
             }
@@ -148,7 +158,10 @@ public sealed class JevClient : IJevClient
             ? typeElement.GetString()
             : null;
 
-        if (!string.Equals(type, question.Type, StringComparison.Ordinal)) throw new JevException($"Jev answer '{question.Id}' has type '{type}', expected '{question.Type}'.");
+        if (!string.Equals(type, question.Type, StringComparison.Ordinal))
+        {
+            throw new JevException($"Jev answer '{question.Id}' has type '{type}', expected '{question.Type}'.");
+        }
 
         var confidence = OptionalNumber(element, "confidence", question.Id);
         var probabilities = OptionalNumberMap(element, "probabilities", question.Id);
@@ -163,7 +176,9 @@ public sealed class JevClient : IJevClient
                 if (!element.TryGetProperty("choice", out var choiceElement) ||
                     choiceElement.ValueKind != JsonValueKind.String ||
                     !choiceQuestion.Options.ContainsKey(choiceElement.GetString()!))
+                {
                     throw new JevException($"Jev answer '{question.Id}' has no valid choice.");
+                }
 
                 return new JevAnswer(type!, Choice: choiceElement.GetString(), Confidence: confidence,
                     Probabilities: probabilities);
@@ -184,23 +199,38 @@ public sealed class JevClient : IJevClient
 
     private static double? OptionalNumber(JsonElement element, string name, string id)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
 
-        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number)) throw new JevException($"Jev answer '{id}' has a non-numeric '{name}'.");
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number))
+        {
+            throw new JevException($"Jev answer '{id}' has a non-numeric '{name}'.");
+        }
 
         return number;
     }
 
     private static IReadOnlyDictionary<string, double>? OptionalNumberMap(JsonElement element, string name, string id)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
 
-        if (value.ValueKind != JsonValueKind.Object) throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+        }
 
         var map = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetDouble(out var number)) throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetDouble(out var number))
+            {
+                throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            }
 
             map[property.Name] = number;
         }
@@ -210,14 +240,23 @@ public sealed class JevClient : IJevClient
 
     private static IReadOnlyDictionary<string, string>? OptionalStringMap(JsonElement element, string name, string id)
     {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
 
-        if (value.ValueKind != JsonValueKind.Object) throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+        }
 
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.String) throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            if (property.Value.ValueKind != JsonValueKind.String)
+            {
+                throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            }
 
             map[property.Name] = property.Value.GetString()!;
         }

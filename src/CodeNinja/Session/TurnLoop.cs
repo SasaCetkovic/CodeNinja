@@ -126,7 +126,10 @@ public class TurnLoop
         // The last plan written during this turn wins.
         string? planPath = null;
         Action<string> onPlanWritten = path => Volatile.Write(ref planPath, path);
-        if (_toolInvoker != null) _toolInvoker.PlanWritten += onPlanWritten;
+        if (_toolInvoker != null)
+        {
+            _toolInvoker.PlanWritten += onPlanWritten;
+        }
 
         try
         {
@@ -137,7 +140,10 @@ public class TurnLoop
 
             var userMessage = new ChatMessage(ChatRole.User, userText);
             _session.CommitUserMessage(userMessage);
-            if (leadingUnit != null) _session.CommitUnit(leadingUnit);
+            if (leadingUnit != null)
+            {
+                _session.CommitUnit(leadingUnit);
+            }
 
             // 2. Build request: stable prefix held outside transcript, followed by all transcript messages (AD-5)
             var transcript = _session.Transcript;
@@ -156,7 +162,11 @@ public class TurnLoop
                 if (TryGetDiscardReason(update, out var reason))
                 {
                     CollapseReasoning(round);
-                    if (round.Text.Length > 0) _terminal.WriteLine();
+                    if (round.Text.Length > 0)
+                    {
+                        _terminal.WriteLine();
+                    }
+
                     _terminal.WriteRetry(reason);
                     round = new Round();
 
@@ -167,9 +177,15 @@ public class TurnLoop
                 if (update.Role == ChatRole.Tool || HasFunctionResult(update))
                 {
                     if (update.Contents is { } contents)
+                    {
                         foreach (var content in contents)
+                        {
                             if (content is FunctionResultContent frc)
+                            {
                                 round.Results[frc.CallId] = frc;
+                            }
+                        }
+                    }
 
                     // Round boundary: every call of the current assistant message has its result.
                     if (round.AllCallsAnswered)
@@ -186,7 +202,9 @@ public class TurnLoop
                     if (handOff)
 
                         // Leaving the loop disposes the stream, so the function-invoking client sends no next request.
+                    {
                         break;
+                    }
 
                     continue;
                 }
@@ -194,10 +212,16 @@ public class TurnLoop
                 ProcessAssistantUpdate(round, update);
             }
 
-            if (handOff) return TurnResult.HandedOff(lastCommitted!) with { ToolCalls = toolCalls };
+            if (handOff)
+            {
+                return TurnResult.HandedOff(lastCommitted!) with { ToolCalls = toolCalls };
+            }
 
             // Stream end: commit any pending round (missing results → not executed) and the final message.
-            if (round.HasUpdates || lastCommitted == null) lastCommitted = CommitRound(round);
+            if (round.HasUpdates || lastCommitted == null)
+            {
+                lastCommitted = CommitRound(round);
+            }
 
             return TurnResult.Success(lastCommitted) with { PlanPath = Volatile.Read(ref planPath), ToolCalls = toolCalls };
         }
@@ -220,16 +244,27 @@ public class TurnLoop
         }
         finally
         {
-            if (_toolInvoker != null) _toolInvoker.PlanWritten -= onPlanWritten;
+            if (_toolInvoker != null)
+            {
+                _toolInvoker.PlanWritten -= onPlanWritten;
+            }
         }
     }
 
     private static bool HasFunctionResult(ChatResponseUpdate update)
     {
-        if (update.Contents is not { } contents) return false;
+        if (update.Contents is not { } contents)
+        {
+            return false;
+        }
+
         foreach (var content in contents)
+        {
             if (content is FunctionResultContent)
+            {
                 return true;
+            }
+        }
 
         return false;
     }
@@ -238,7 +273,10 @@ public class TurnLoop
     {
         reason = string.Empty;
 
-        if (update.AdditionalProperties == null || !update.AdditionalProperties.ContainsKey(RepairChatClient.DiscardKey)) return false;
+        if (update.AdditionalProperties == null || !update.AdditionalProperties.ContainsKey(RepairChatClient.DiscardKey))
+        {
+            return false;
+        }
 
         reason = update.AdditionalProperties.TryGetValue(RepairChatClient.RetryReasonKey, out var value) && value is string s ? s : "malformed tool call";
 
@@ -253,11 +291,14 @@ public class TurnLoop
         if (update.AdditionalProperties != null &&
             update.AdditionalProperties.TryGetValue("cn.origin", out var originObj) &&
             originObj is string originStr)
+        {
             round.Origin ??= originStr;
+        }
 
         if (update.Contents != null && update.Contents.Count > 0)
         {
             foreach (var content in update.Contents)
+            {
                 switch (content)
                 {
                     case TextReasoningContent trc:
@@ -273,7 +314,10 @@ public class TurnLoop
                             _terminal.WriteReasoningDelta(trc.Text);
                         }
 
-                        if (trc.ProtectedData != null) round.ProtectedReasoning ??= trc.ProtectedData;
+                        if (trc.ProtectedData != null)
+                        {
+                            round.ProtectedReasoning ??= trc.ProtectedData;
+                        }
 
                         break;
 
@@ -293,6 +337,7 @@ public class TurnLoop
 
                         break;
                 }
+            }
         }
         else if (!string.IsNullOrEmpty(update.Text))
         {
@@ -328,7 +373,10 @@ public class TurnLoop
 
     private void CommitIfAnyResult(Round round)
     {
-        if (round.Calls.Count > 0 && round.Calls.Any(c => round.Results.ContainsKey(c.CallId))) CommitRound(round);
+        if (round.Calls.Count > 0 && round.Calls.Any(c => round.Results.ContainsKey(c.CallId)))
+        {
+            CommitRound(round);
+        }
     }
 
     /// <summary>
@@ -342,12 +390,17 @@ public class TurnLoop
         var assistantContents = new List<AIContent>();
 
         if (round.Reasoning.Length > 0 || round.ProtectedReasoning != null)
+        {
             assistantContents.Add(new TextReasoningContent(round.Reasoning.ToString())
             {
                 ProtectedData = round.ProtectedReasoning
             });
+        }
 
-        if (round.Text.Length > 0) assistantContents.Add(new TextContent(round.Text.ToString()));
+        if (round.Text.Length > 0)
+        {
+            assistantContents.Add(new TextContent(round.Text.ToString()));
+        }
 
         assistantContents.AddRange(round.Calls);
 
@@ -379,7 +432,11 @@ public class TurnLoop
         _session.CommitAssistantExchange(assistantMessage, functionResults);
 
         // Before ResponseCompleted, so the round's response is still the open one when its not-executed calls report.
-        foreach (var call in notExecuted) _terminal.CallNotExecuted(call);
+        foreach (var call in notExecuted)
+        {
+            _terminal.CallNotExecuted(call);
+        }
+
         _terminal.ResponseCompleted(round.Text.ToString(), round.Reasoning.Length > 0 ? round.Reasoning.ToString() : null);
 
         return assistantMessage;

@@ -16,7 +16,10 @@ public sealed class WriteSequencer
 
     public WriteSequencer(TimeSpan? defaultTimeout = null)
     {
-        if (defaultTimeout.HasValue && defaultTimeout.Value < TimeSpan.Zero && defaultTimeout.Value != Timeout.InfiniteTimeSpan) throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
+        if (defaultTimeout.HasValue && defaultTimeout.Value < TimeSpan.Zero && defaultTimeout.Value != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
+        }
 
         DefaultTimeout = defaultTimeout ?? TimeSpan.FromSeconds(120);
     }
@@ -30,9 +33,15 @@ public sealed class WriteSequencer
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan) throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
+        if (timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
+        }
 
-        if (ToolFunction.ToolAccess(context.Function) == "read") return NoOp.Instance;
+        if (ToolFunction.ToolAccess(context.Function) == "read")
+        {
+            return NoOp.Instance;
+        }
 
         var waitTimeout = timeout ?? DefaultTimeout;
         var batch = CurrentBatch(context.Messages);
@@ -42,8 +51,10 @@ public sealed class WriteSequencer
         {
             // The call is not in the trailing assistant message: one at a time, order not guaranteed.
             if (!await _fallback.WaitAsync(waitTimeout, cancellationToken))
+            {
                 throw new TimeoutException(
                     $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for fallback lock.");
+            }
 
             return new Releaser(() => _fallback.Release());
         }
@@ -55,7 +66,9 @@ public sealed class WriteSequencer
         {
             var tools = context.Options?.Tools;
             for (var j = 0; j < k; j++)
+            {
                 if (IsSequenced(batch[j].Name, tools))
+                {
                     try
                     {
                         await Done(batch[j]).Task.WaitAsync(waitTimeout, cancellationToken);
@@ -70,6 +83,8 @@ public sealed class WriteSequencer
                             $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.",
                             ex);
                     }
+                }
+            }
         }
         catch
         {
@@ -92,11 +107,18 @@ public sealed class WriteSequencer
     /// </summary>
     private static bool IsSequenced(string name, IList<AITool>? tools)
     {
-        if (tools == null) return false;
+        if (tools == null)
+        {
+            return false;
+        }
 
         foreach (var tool in tools)
+        {
             if (tool is AIFunction function && string.Equals(function.Name, name, StringComparison.Ordinal))
+            {
                 return ToolFunction.ToolAccess(function) != "read";
+            }
+        }
 
         return false;
     }
@@ -108,29 +130,48 @@ public sealed class WriteSequencer
     {
         var batch = new List<FunctionCallContent>();
 
-        if (messages == null) return batch;
+        if (messages == null)
+        {
+            return batch;
+        }
 
         var start = messages.Count;
         while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
 
         for (var i = start; i < messages.Count; i++)
+        {
             foreach (var content in messages[i].Contents)
+            {
                 if (content is FunctionCallContent call && !call.InformationalOnly)
+                {
                     batch.Add(call);
+                }
+            }
+        }
 
         return batch;
     }
 
     internal static int IndexOf(List<FunctionCallContent> batch, FunctionCallContent? current, int functionCallIndex)
     {
-        if (current == null) return -1;
+        if (current == null)
+        {
+            return -1;
+        }
 
-        if (functionCallIndex >= 0 && functionCallIndex < batch.Count && SameCall(batch[functionCallIndex], current)) return functionCallIndex;
+        if (functionCallIndex >= 0 && functionCallIndex < batch.Count && SameCall(batch[functionCallIndex], current))
+        {
+            return functionCallIndex;
+        }
 
         // R4 fallback: the call's position in the assistant message.
         for (var i = 0; i < batch.Count; i++)
+        {
             if (SameCall(batch[i], current))
+            {
                 return i;
+            }
+        }
 
         return -1;
     }

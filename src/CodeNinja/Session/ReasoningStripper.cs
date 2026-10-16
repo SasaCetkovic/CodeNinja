@@ -27,12 +27,18 @@ public static class ReasoningStripper
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(targetOrigin);
 
-        if (message.Role != ChatRole.Assistant || !TryGetOrigin(message, out var origin)) return message;
+        if (message.Role != ChatRole.Assistant || !TryGetOrigin(message, out var origin))
+        {
+            return message;
+        }
 
         var source = origin.Split('|');
         var target = targetOrigin.Split('|');
 
-        if (source.Length < 3 || target.Length < 3) return message;
+        if (source.Length < 3 || target.Length < 3)
+        {
+            return message;
+        }
 
         var sameProvider = string.Equals(source[0], target[0], StringComparison.OrdinalIgnoreCase);
         var sameModelProtocol =
@@ -42,7 +48,10 @@ public static class ReasoningStripper
         var stripText = !sameModelProtocol;
         var stripProtected = !(sameProvider && sameModelProtocol);
 
-        if ((!stripText && !stripProtected) || !message.Contents.OfType<TextReasoningContent>().Any()) return message;
+        if ((!stripText && !stripProtected) || !message.Contents.OfType<TextReasoningContent>().Any())
+        {
+            return message;
+        }
 
         var contents = new List<AIContent>(message.Contents.Count);
         foreach (var content in message.Contents)
@@ -57,7 +66,10 @@ public static class ReasoningStripper
             var text = stripText ? string.Empty : reasoning.Text;
             var protectedData = stripProtected ? null : reasoning.ProtectedData;
 
-            if (string.IsNullOrEmpty(text) && protectedData == null) continue;
+            if (string.IsNullOrEmpty(text) && protectedData == null)
+            {
+                continue;
+            }
 
             contents.Add(new TextReasoningContent(text)
             {
@@ -79,7 +91,10 @@ public static class ReasoningStripper
     {
         origin = string.Empty;
 
-        if (message.AdditionalProperties == null || !message.AdditionalProperties.TryGetValue(OriginKey, out var value)) return false;
+        if (message.AdditionalProperties == null || !message.AdditionalProperties.TryGetValue(OriginKey, out var value))
+        {
+            return false;
+        }
 
         var text = value switch
         {
@@ -88,7 +103,10 @@ public static class ReasoningStripper
             _ => null
         };
 
-        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
 
         origin = text;
 

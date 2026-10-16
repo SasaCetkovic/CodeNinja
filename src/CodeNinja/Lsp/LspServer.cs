@@ -82,7 +82,10 @@ public sealed class LspServer : IAsyncDisposable
     {
         get
         {
-            if (_connection.IsClosed || Volatile.Read(ref _disposed) != 0) return true;
+            if (_connection.IsClosed || Volatile.Read(ref _disposed) != 0)
+            {
+                return true;
+            }
 
             try
             {
@@ -113,7 +116,10 @@ public sealed class LspServer : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
 
         KillTree();
 
@@ -171,7 +177,10 @@ public sealed class LspServer : IAsyncDisposable
             StandardInputEncoding = ProcessRunner.Utf8NoBom,
             StandardErrorEncoding = ProcessRunner.Utf8NoBom
         };
-        foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
 
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         try
@@ -221,26 +230,48 @@ public sealed class LspServer : IAsyncDisposable
         {
             var current = await SnapshotAsync(Definition, _projectRoot, cancellationToken);
             var opened = _open.Keys.ToHashSet(ProjectPaths.Comparer);
-            foreach (var path in opened.Order(StringComparer.Ordinal)) await SyncOpenDocumentAsync(path, cancellationToken);
+            foreach (var path in opened.Order(StringComparer.Ordinal))
+            {
+                await SyncOpenDocumentAsync(path, cancellationToken);
+            }
 
             var changes = new JsonArray();
             foreach (var (path, stamp) in current.OrderBy(f => f.Key, StringComparer.Ordinal))
             {
-                if (opened.Contains(path)) continue;
+                if (opened.Contains(path))
+                {
+                    continue;
+                }
 
                 if (!_snapshot.TryGetValue(path, out var previous))
+                {
                     changes.Add(Change(path, _Created));
-                else if (previous != stamp) changes.Add(Change(path, _Changed));
+                }
+                else if (previous != stamp)
+                {
+                    changes.Add(Change(path, _Changed));
+                }
             }
 
             foreach (var path in _snapshot.Keys.Order(StringComparer.Ordinal))
+            {
                 if (!opened.Contains(path) && !current.ContainsKey(path))
+                {
                     changes.Add(Change(path, _Deleted));
+                }
+            }
 
-            if (changes.Count > 0) await NotifyAsync("workspace/didChangeWatchedFiles", new JsonObject { ["changes"] = changes }, cancellationToken);
+            if (changes.Count > 0)
+            {
+                await NotifyAsync("workspace/didChangeWatchedFiles", new JsonObject { ["changes"] = changes }, cancellationToken);
+            }
+
             _snapshot = current;
 
-            if (!_open.ContainsKey(targetPath)) await OpenAsync(targetPath, cancellationToken);
+            if (!_open.ContainsKey(targetPath))
+            {
+                await OpenAsync(targetPath, cancellationToken);
+            }
         }
         finally
         {
@@ -257,7 +288,10 @@ public sealed class LspServer : IAsyncDisposable
     {
         while (true)
         {
-            if (HasExited) throw new LspException(await ExitedMessageAsync());
+            if (HasExited)
+            {
+                throw new LspException(await ExitedMessageAsync());
+            }
 
             Task changed;
             TimeSpan? wait;
@@ -275,14 +309,21 @@ public sealed class LspServer : IAsyncDisposable
                     var first = _timings.FirstRequestDelay - Stopwatch.GetElapsedTime(_initializedAt, now);
                     wait = quiet > first ? quiet : first;
 
-                    if (wait <= TimeSpan.Zero) return;
+                    if (wait <= TimeSpan.Zero)
+                    {
+                        return;
+                    }
                 }
             }
 
             if (wait is { } delay)
+            {
                 await Task.WhenAny(changed, _connection.Completion, Task.Delay(delay, cancellationToken));
+            }
             else
+            {
                 await Task.WhenAny(changed, _connection.Completion).WaitAsync(cancellationToken);
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
         }
@@ -429,7 +470,9 @@ public sealed class LspServer : IAsyncDisposable
             !parameters.TryGetProperty("token", out var token) ||
             !parameters.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Object ||
             !value.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
+        {
             return;
+        }
 
         var key = token.GetRawText();
         lock (_progressLock)
@@ -480,7 +523,10 @@ public sealed class LspServer : IAsyncDisposable
             return;
         }
 
-        if (stamp == document.Stamp) return;
+        if (stamp == document.Stamp)
+        {
+            return;
+        }
 
         string text;
         try
@@ -560,8 +606,12 @@ public sealed class LspServer : IAsyncDisposable
     {
         var snapshot = new Dictionary<string, FileStamp>(ProjectPaths.Comparer);
         foreach (var file in await RepositoryFiles.DiscoverAsync(projectRoot, null, cancellationToken))
+        {
             if ((definition.Serves(file) || definition.IsProjectFile(file)) && FileStamp.Of(file) is { } stamp)
+            {
                 snapshot[file] = stamp;
+            }
+        }
 
         return snapshot;
     }
@@ -580,7 +630,9 @@ public sealed class LspServer : IAsyncDisposable
         {
             path = Path.GetFullPath(command, projectRoot);
             if (!File.Exists(path))
+            {
                 throw new LspException($"the {definition.Language} language server command '{path}' does not exist; fix lsp.servers.{definition.Id} in settings");
+            }
         }
         else
         {
@@ -589,7 +641,9 @@ public sealed class LspServer : IAsyncDisposable
         }
 
         if (OperatingSystem.IsWindows() && Path.GetExtension(path).ToLowerInvariant() is ".cmd" or ".bat")
+        {
             return (Environment.GetEnvironmentVariable("ComSpec") is { Length: > 0 } comSpec ? comSpec : "cmd.exe", ["/d", "/c", path, .. definition.Args]);
+        }
 
         return (path, definition.Args);
     }
@@ -602,7 +656,10 @@ public sealed class LspServer : IAsyncDisposable
                 lock (_stderrTail)
                 {
                     _stderrTail.Enqueue(line);
-                    if (_stderrTail.Count > _StderrTailLines) _stderrTail.Dequeue();
+                    if (_stderrTail.Count > _StderrTailLines)
+                    {
+                        _stderrTail.Dequeue();
+                    }
                 }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)

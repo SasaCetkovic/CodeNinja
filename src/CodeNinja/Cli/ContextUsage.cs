@@ -61,12 +61,14 @@ public static class ContextUsage
         var mcpList = mcpTools.ToList();
         var mcpNames = new HashSet<string>(mcpList.Select(d => d.Name), StringComparer.Ordinal);
         var toolsByName = new Dictionary<string, AITool>(StringComparer.Ordinal);
-        foreach (var tool in toolList) toolsByName.TryAdd(tool.Name, tool);
+        foreach (var tool in toolList)
+        {
+            toolsByName.TryAdd(tool.Name, tool);
+        }
 
         var parts = new List<ContextPart>
         {
-            new(_SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) +
-                                   TokenEstimator.Estimate(prefix.TypePrompt)),
+            new(_SystemPromptLabel, TokenEstimator.Estimate(prefix.Variant) + TokenEstimator.Estimate(prefix.ProjectRoot) + TokenEstimator.Estimate(prefix.TypePrompt)),
             new(_InstructionsLabel, TokenEstimator.Estimate(prefix.Instructions)),
             new(_CatalogLabel, TokenEstimator.Estimate(prefix.Catalog)),
             new(_RepoMapLabel, TokenEstimator.Estimate(prefix.RepoMap)),
@@ -74,8 +76,10 @@ public static class ContextUsage
         };
 
         foreach (var server in mcpList.GroupBy(d => d.Server, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
             parts.Add(new ContextPart(McpServerLabel(server.Key),
                 server.Sum(d => toolsByName.TryGetValue(d.Name, out var tool) ? EstimateTool(tool) : 0)));
+        }
 
         parts.Add(new ContextPart(_HistoryLabel, history.Sum(EstimateMessage)));
 
@@ -116,6 +120,7 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(message);
         long tokens = 0;
         foreach (var content in message.Contents)
+        {
             tokens += content switch
             {
                 TextContent text => TokenEstimator.Estimate(text.Text),
@@ -124,13 +129,17 @@ public static class ContextUsage
                 FunctionResultContent result => TokenEstimator.Estimate(ResultText(result.Result)),
                 _ => 0
             };
+        }
 
         return tokens;
     }
 
     private static string ArgumentsJson(FunctionCallContent call)
     {
-        if (call.Arguments != null) return SerializeOrText(call.Arguments);
+        if (call.Arguments != null)
+        {
+            return SerializeOrText(call.Arguments);
+        }
 
         return call.RawRepresentation is string raw && !string.IsNullOrWhiteSpace(raw) ? raw : "{}";
     }
@@ -191,13 +200,20 @@ public static class ContextUsage
         foreach (var row in rows)
         {
             var line = row.Label + Padding(row.Label, labelWidth) + "  " + Padding(row.Count, countWidth) + row.Count;
-            if (window is not null) line += "  " + Padding(row.Share, shareWidth) + row.Share;
-            if (row.Note.Length > 0) line += "  " + row.Note;
+            if (window is not null)
+            {
+                line += "  " + Padding(row.Share, shareWidth) + row.Share;
+            }
+
+            if (row.Note.Length > 0)
+            {
+                line += "  " + row.Note;
+            }
+
             lines.Add(line);
         }
 
         lines.Add(_Footer);
-
         return lines;
     }
 

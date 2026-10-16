@@ -25,16 +25,28 @@ public static class ExecutableSearch
     /// </summary>
     internal static string? FindOnPath(string name, string? path, IReadOnlyList<string> extensions)
     {
-        if (string.IsNullOrEmpty(path)) return null;
+        if (string.IsNullOrEmpty(path))
+        {
+            return null;
+        }
+
         foreach (var folder in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             // A relative entry such as '.' would find a binary in whatever folder the process later starts in.
-            if (!Path.IsPathFullyQualified(folder)) continue;
+            if (!Path.IsPathFullyQualified(folder))
+            {
+                continue;
+            }
+
             try
             {
                 foreach (var candidate in Candidates(folder, name, extensions))
+                {
                     if (IsExecutableFile(candidate))
+                    {
                         return candidate;
+                    }
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -48,8 +60,15 @@ public static class ExecutableSearch
     /// <summary>Whether <paramref name="path" /> is a file that may run: on Unix, one with an execute bit set.</summary>
     public static bool IsExecutableFile(string path)
     {
-        if (!File.Exists(path)) return false;
-        if (OperatingSystem.IsWindows()) return true;
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            return true;
+        }
 
         const UnixFileMode anyExecute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
 
@@ -58,8 +77,15 @@ public static class ExecutableSearch
 
     private static IEnumerable<string> Candidates(string folder, string name, IReadOnlyList<string> extensions)
     {
-        if (extensions.Count == 0 || Path.HasExtension(name)) yield return Path.Combine(folder, name);
-        foreach (var extension in extensions) yield return Path.Combine(folder, name + extension);
+        if (extensions.Count == 0 || Path.HasExtension(name))
+        {
+            yield return Path.Combine(folder, name);
+        }
+
+        foreach (var extension in extensions)
+        {
+            yield return Path.Combine(folder, name + extension);
+        }
     }
 
     private static string[] PathExtensions()

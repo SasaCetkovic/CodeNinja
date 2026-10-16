@@ -110,9 +110,15 @@ public abstract class ProtocolChatClient : IChatClient
                 step = state.Handle(item);
             }
 
-            if (step.Contents is { Count: > 0 } || step.FinishReason != null) yield return Update(step.Contents, step.FinishReason);
+            if (step.Contents is { Count: > 0 } || step.FinishReason != null)
+            {
+                yield return Update(step.Contents, step.FinishReason);
+            }
 
-            if (step.Stop) break;
+            if (step.Stop)
+            {
+                break;
+            }
 
             try
             {
@@ -121,28 +127,42 @@ public abstract class ProtocolChatClient : IChatClient
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // A break once the terminal signal arrived (a chat-completions finish_reason) ends a complete response.
-                if (state.Terminal) break;
+                if (state.Terminal)
+                {
+                    break;
+                }
 
                 throw new TurnFailureException("SSE stream interrupted after first event was received.", ex);
             }
         }
 
         // A clean end without the terminal signal is a truncated response; never commit it.
-        if (!state.Terminal) throw new TurnFailureException(state.UnterminatedMessage);
+        if (!state.Terminal)
+        {
+            throw new TurnFailureException(state.UnterminatedMessage);
+        }
 
         // The loop keeps one protected string per assistant message, so all of it goes in one update.
         if (state.ProtectedReasoning is { } protectedReasoning)
+        {
             yield return Update([new TextReasoningContent(string.Empty) { ProtectedData = protectedReasoning }]);
+        }
 
         // Tool calls only now, as complete FunctionCallContent items with ids unique in the session (R3).
         if (state.Calls.HasCalls)
         {
             var calls = state.Calls.GetFunctionCalls(SessionCallIds);
-            if (calls.Count > 0) yield return Update(calls.Cast<AIContent>().ToList());
+            if (calls.Count > 0)
+            {
+                yield return Update(calls.Cast<AIContent>().ToList());
+            }
         }
 
         // Token usage last, as MEAI UsageContent; nothing above the client sees the wire field names.
-        if (state.Usage is { } usage) yield return Update([new UsageContent(usage)]);
+        if (state.Usage is { } usage)
+        {
+            yield return Update([new UsageContent(usage)]);
+        }
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -161,18 +181,31 @@ public abstract class ProtocolChatClient : IChatClient
 
     public object? GetService(Type serviceType, object? serviceKey = null)
     {
-        if (serviceType == GetType() || serviceType == typeof(IChatClient)) return this;
+        if (serviceType == GetType() || serviceType == typeof(IChatClient))
+        {
+            return this;
+        }
 
-        if (serviceType == typeof(ChatClientMetadata)) return Metadata;
+        if (serviceType == typeof(ChatClientMetadata))
+        {
+            return Metadata;
+        }
 
-        if (serviceType == typeof(HttpClient)) return HttpClient;
+        if (serviceType == typeof(HttpClient))
+        {
+            return HttpClient;
+        }
 
         return null;
     }
 
     public void Dispose()
     {
-        if (_disposeHttpClient) HttpClient.Dispose();
+        if (_disposeHttpClient)
+        {
+            HttpClient.Dispose();
+        }
+
         GC.SuppressFinalize(this);
     }
 

@@ -36,7 +36,10 @@ public partial class Repl
 
         var jsonLines = JsonLines;
 
-        if (jsonLines == null) return await RunOneShotCoreAsync(trimmedPrompt, goal, null, null, cancellationToken);
+        if (jsonLines == null)
+        {
+            return await RunOneShotCoreAsync(trimmedPrompt, goal, null, null, cancellationToken);
+        }
 
         jsonLines.Start(Session.SessionId, CurrentProfileName, Mode);
         Action<ToolCallStarted> onStarted = call => jsonLines.ToolCallStarted(call);
@@ -127,7 +130,10 @@ public partial class Repl
 
                 if (!result.IsHandedOff && !tooLong)
                 {
-                    if (_goal is null) break;
+                    if (_goal is null)
+                    {
+                        break;
+                    }
 
                     if (!result.IsSuccess)
                     {
@@ -138,7 +144,10 @@ public partial class Repl
 
                     goalStep = await CheckGoalAsync(result.ToolCalls, cancellationToken);
 
-                    if (goalStep.Value.Kind != GoalStepKind.Continue) break;
+                    if (goalStep.Value.Kind != GoalStepKind.Continue)
+                    {
+                        break;
+                    }
 
                     // Like a Stop continuation: no UserPromptSubmit hook and no skill hint.
                     prompt = GoalCheck.ContinuationPrompt(goalStep.Value.Text);
@@ -154,7 +163,11 @@ public partial class Repl
                         $"the run reached context.maxHandoffs ({maxHandoffs}) and cannot hand off again");
 
                     _terminal.WriteError("Error: " + message);
-                    if (_goal != null) PauseGoal(TurnPause(result));
+                    if (_goal != null)
+                    {
+                        PauseGoal(TurnPause(result));
+                    }
+
                     jsonLines?.Error(message, false);
 
                     return 1;
@@ -165,7 +178,9 @@ public partial class Repl
                 if (tooLong)
 
                     // Text the rejected response streamed was never committed, so it gets no assistant event.
+                {
                     jsonLines?.ResponseDiscarded();
+                }
 
                 // The notes request carries the same transcript, so it is skipped when the context is already full.
                 var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), jsonLines, cancellationToken)
@@ -173,7 +188,11 @@ public partial class Repl
 
                 if (outcome.Canceled)
                 {
-                    if (_goal != null) PauseGoal("the turn was canceled");
+                    if (_goal != null)
+                    {
+                        PauseGoal("the turn was canceled");
+                    }
+
                     jsonLines?.Error("Handoff canceled.", true);
 
                     return 1;
@@ -181,7 +200,11 @@ public partial class Repl
 
                 if (!outcome.Continued)
                 {
-                    if (_goal != null) PauseGoal("the turn failed");
+                    if (_goal != null)
+                    {
+                        PauseGoal("the turn failed");
+                    }
+
                     jsonLines?.Error(outcome.Failure ?? "Handoff failed.", false);
 
                     return 1;
@@ -227,7 +250,10 @@ public partial class Repl
                 if (!string.IsNullOrEmpty(answer))
                 {
                     _terminal.Write(answer);
-                    if (!answer.EndsWith('\n')) _terminal.WriteLine();
+                    if (!answer.EndsWith('\n'))
+                    {
+                        _terminal.WriteLine();
+                    }
                 }
             }
 

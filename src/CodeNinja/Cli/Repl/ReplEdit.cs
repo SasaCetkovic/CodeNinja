@@ -32,7 +32,11 @@ public partial class Repl
             try
             {
                 var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                if (!OperatingSystem.IsWindows())
+                {
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                }
+
                 using var created = new FileStream(path, options);
                 using var writer = new StreamWriter(created, new UTF8Encoding(false));
                 writer.Write(initial);
@@ -44,7 +48,10 @@ public partial class Repl
                 return null;
             }
 
-            if (RunEditor(editor, path) != EditorOutcome.Saved) return null;
+            if (RunEditor(editor, path) != EditorOutcome.Saved)
+            {
+                return null;
+            }
 
             string text;
             try

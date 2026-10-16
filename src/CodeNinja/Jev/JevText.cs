@@ -24,7 +24,10 @@ public static partial class JevText
         var chars = 0;
         foreach (var rune in text.EnumerateRunes())
         {
-            if (usedBytes + rune.Utf8SequenceLength > maxBytes) break;
+            if (usedBytes + rune.Utf8SequenceLength > maxBytes)
+            {
+                break;
+            }
 
             usedBytes += rune.Utf8SequenceLength;
             chars += rune.Utf16SequenceLength;

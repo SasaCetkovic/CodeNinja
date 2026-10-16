@@ -80,7 +80,9 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         for (var cap = _MaxSnippetChars / 2;
              cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > JevLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
+        {
             state = BuildState(input, cap);
+        }
 
         return new JevRequest(state, questions);
     }
@@ -101,7 +103,9 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
             || rank.Confidence is not { } choiceConfidence || rank.Probabilities == null
             || relevant.Noul is not { } p
             || double.IsNaN(choiceConfidence) || double.IsNaN(p))
+        {
             return null;
+        }
 
         var ids = Enumerable.Range(0, input.Hits.Count).Select(HitId).ToList();
         var first = rank.Choice != null && ids.Contains(rank.Choice, StringComparer.Ordinal) ? rank.Choice : null;
@@ -146,10 +150,16 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     {
         var collapsed = JevText.Collapse(text);
 
-        if (collapsed.Length <= cap) return collapsed;
+        if (collapsed.Length <= cap)
+        {
+            return collapsed;
+        }
 
         var length = cap;
-        if (length > 0 && char.IsHighSurrogate(collapsed[length - 1])) length--;
+        if (length > 0 && char.IsHighSurrogate(collapsed[length - 1]))
+        {
+            length--;
+        }
 
         return string.Concat(collapsed.AsSpan(0, length), Ellipsis);
     }
@@ -217,7 +227,9 @@ public sealed class JevSearchRanker : ISearchRanker
                 if (id is not { Length: > 1 } || id[0] != 'h'
                                               || !int.TryParse(id.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
                                               || number < 1 || number > hits.Count || seen[number - 1])
+                {
                     return new SearchRankingResult(hits);
+                }
 
                 seen[number - 1] = true;
                 ranked.Add(hits[number - 1]);

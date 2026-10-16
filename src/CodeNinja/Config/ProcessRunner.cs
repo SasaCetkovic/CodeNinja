@@ -72,8 +72,7 @@ public static class ProcessRunner
     ///     <paramref name="cancellationToken" /> was canceled; the process tree was killed (synchronously, inside
     ///     <see cref="CancellationTokenSource.Cancel()" />) before this is thrown.
     /// </exception>
-    public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, ProcessRunOptions? options = null,
-        CancellationToken cancellationToken = default)
+    public static async Task<ProcessRunResult> RunAsync(ProcessStartInfo startInfo, ProcessRunOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(startInfo);
         options ??= new ProcessRunOptions();
@@ -91,7 +90,10 @@ public static class ProcessRunner
         // caller's token only after the kill registration below: callbacks run last-registered first, so a cancellation
         // ends the wait before the kill, and the wait reports it as a cancellation, not as an exit.
         using var timer = new CancellationTokenSource();
-        if (options.Timeout is { } timeout) timer.CancelAfter(timeout);
+        if (options.Timeout is { } timeout)
+        {
+            timer.CancelAfter(timeout);
+        }
 
         using var process = new Process { StartInfo = startInfo };
         process.Start();
@@ -124,7 +126,11 @@ public static class ProcessRunner
             timedOut = true;
         }
 
-        if (!timedOut) await DrainAsync(pending, abandon);
+        if (!timedOut)
+        {
+            await DrainAsync(pending, abandon);
+        }
+
         run.CallbackFailure?.Throw();
 
         return new ProcessRunResult(
@@ -191,7 +197,7 @@ public static class ProcessRunner
         }
         catch (TimeoutException)
         {
-            abandon.Cancel();
+            await abandon.CancelAsync();
             _ = pending.ContinueWith(static (t, state) =>
                 {
                     _ = t.Exception;
@@ -214,8 +220,7 @@ public static class ProcessRunner
         public ExceptionDispatchInfo? CallbackFailure { get; private set; }
 
         /// <param name="abandon">Canceled when the run stops waiting for this reader; it then ends quietly.</param>
-        public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped,
-            CancellationToken abandon)
+        public async Task PumpAsync(StreamReader reader, Capture capture, Func<string, ValueTask>? onLine, bool killWhenCapped, CancellationToken abandon)
         {
             try
             {
@@ -244,7 +249,11 @@ public static class ProcessRunner
             {
                 Keep(capture, line, true, killWhenCapped);
 
-                if (CallbackFailure is not null) continue;
+                if (CallbackFailure is not null)
+                {
+                    continue;
+                }
+
                 try
                 {
                     await onLine(line);
@@ -260,7 +269,10 @@ public static class ProcessRunner
 
         private void Keep(Capture capture, ReadOnlySpan<char> text, bool line, bool killWhenCapped)
         {
-            if (capture.Append(text, line) && killWhenCapped) KillTree(process);
+            if (capture.Append(text, line) && killWhenCapped)
+            {
+                KillTree(process);
+            }
         }
     }
 
@@ -282,7 +294,10 @@ public static class ProcessRunner
                 if (length <= room)
                 {
                     _text.Append(text);
-                    if (line) _text.Append('\n');
+                    if (line)
+                    {
+                        _text.Append('\n');
+                    }
                 }
                 else
                 {
