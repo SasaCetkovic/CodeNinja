@@ -24,7 +24,7 @@ public sealed class InvalidToolCallToolTests : IDisposable
             CallContent = new FunctionCallContent("c1", tool.Name, args)
         };
 
-        var invoker = new ToolInvoker(_sessionFolder, "sess", new ToolSettings());
+        var invoker = new ToolInvoker(_sessionFolder, "sess", new ToolSettings(), new DisplayReadBudget());
         return Assert.IsType<string>(await invoker.InvokeAsync(context, CancellationToken.None));
     }
 

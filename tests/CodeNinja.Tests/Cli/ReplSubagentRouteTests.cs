@@ -59,7 +59,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)

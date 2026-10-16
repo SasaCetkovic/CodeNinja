@@ -50,7 +50,7 @@ public sealed class ReplSubagentTests : IDisposable
         settings ??= Settings();
         var handlers = new Queue<Handler>(new[] { parent }.Concat(children));
         ITerminal terminal = terminalOverride ?? new OneShotTerminal(_stdout, _stderr) { ReasoningVisible = true };
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["parent"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"], terminal,
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers)

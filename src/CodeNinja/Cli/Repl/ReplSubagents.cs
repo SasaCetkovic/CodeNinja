@@ -189,7 +189,7 @@ public partial class Repl
             parent.SessionId, parentStore.FilePath,
             child.SessionId, childScope.Store.FilePath, type?.Name ?? "");
 
-        var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, childGate, hooks,
+        var invoker = new ToolInvoker(_sessionFolder, child.SessionId, _toolSettings, _displayReads, childGate, hooks,
             agentIdentity: hookIdentity, diagnostics: diagnostics);
 
         // The child counts repeats against its own profile's limit and logs them to its own log (FR29).

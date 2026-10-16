@@ -34,7 +34,7 @@ public sealed class ReplSkillCommandTests : IDisposable
         {
             ["test"] = new(ModelId: "test", Provider: new("https://example.com/v1", "key"))
         }, Hooks: hooks);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["test"],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["test"],
             new ConsoleTerminal(new StringReader(script), output, errors),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, HookExecutor = executor,

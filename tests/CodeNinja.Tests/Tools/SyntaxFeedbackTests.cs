@@ -39,7 +39,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
         select new object[] { tool, source[0], source[1] };
 
     private ToolInvoker Invoker(int budget = 10000, ModeGate? gate = null, HookRunner? hooks = null) =>
-        new(_folder, "session", new ToolSettings(MaxResultChars: budget), gate, hooks);
+        new(_folder, "session", new ToolSettings(MaxResultChars: budget), new DisplayReadBudget(), gate, hooks);
 
     private static ToolFunction Tool(string name) => name == "Write" ? WriteTool.Create() : EditTool.Create();
 

@@ -78,10 +78,12 @@ internal sealed partial class WorktreeSession
     ///     Enters the worktree <paramref name="name" /> of the repository at <paramref name="repositoryRoot" />, writing
     ///     <c>worktree: created …</c> or <c>worktree: using …</c> to <paramref name="stderr" />.
     /// </summary>
+    /// <param name="projectRoots">Gives the worktree's project root: its top level.</param>
     /// <returns>The entered worktree, which holds its lock until <see cref="LeaveAsync" />; or the exit code 2 line.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled.</exception>
-    public static async Task<(WorktreeSession? Worktree, string? Error)> EnterAsync(string repositoryRoot, string name, TextWriter stderr, CancellationToken cancellationToken)
+    public static async Task<(WorktreeSession? Worktree, string? Error)> EnterAsync(string repositoryRoot, string name, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(projectRoots);
         var common = await RunGitAsync(repositoryRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"], cancellationToken);
         if (common.Failure != null || FirstLine(common.Stdout) is not { Length: > 0 } commonDir)
             return (null, "--worktree needs a git repository");
@@ -93,7 +95,7 @@ internal sealed partial class WorktreeSession
         if (Path.Exists(path))
         {
             var existing = new WorktreeSession(repositoryRoot, name, path, false, false);
-            if ((await existing.OpenAsync(commonDir, cancellationToken) ?? existing.Lock()) is { } error) return (null, error);
+            if ((await existing.OpenAsync(commonDir, projectRoots, cancellationToken) ?? existing.Lock()) is { } error) return (null, error);
 
             Write(stderr, $"worktree: using {path}");
 
@@ -114,7 +116,7 @@ internal sealed partial class WorktreeSession
         string? openError;
         try
         {
-            openError = await created.OpenAsync(commonDir, cancellationToken);
+            openError = await created.OpenAsync(commonDir, projectRoots, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -177,7 +179,7 @@ internal sealed partial class WorktreeSession
     ///     reads its git dir, its start commit (for a worktree this run created) and its project root.
     /// </summary>
     /// <returns>Null, or the exit code 2 line.</returns>
-    private async Task<string?> OpenAsync(string commonDir, CancellationToken cancellationToken)
+    private async Task<string?> OpenAsync(string commonDir, ProjectRootResolver projectRoots, CancellationToken cancellationToken)
     {
         var notWorktree = $"cannot use worktree '{_name}': {_path} is not a worktree of this repository";
         if (!File.Exists(Path.Combine(_path, ".git"))) return notWorktree;
@@ -194,7 +196,7 @@ internal sealed partial class WorktreeSession
         }
 
         _lockPath = Path.Combine(lines[1], _LockFileName);
-        ProjectRoot = await new ProjectRootResolver().ResolveProjectRootAsync(_path, cancellationToken);
+        ProjectRoot = await projectRoots.ResolveProjectRootAsync(_path, cancellationToken);
 
         return null;
     }

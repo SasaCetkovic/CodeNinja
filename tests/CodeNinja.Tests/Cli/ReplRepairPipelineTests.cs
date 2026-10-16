@@ -87,7 +87,7 @@ public sealed class ReplRepairPipelineTests : IDisposable
         Jev: new JevSettings(ApiKey: ""));
 
     private Task<Repl> CreateReplAsync(ScriptedHandler handler, Settings settings, AgentMode mode = AgentMode.Ask) =>
-        Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
+        TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader("what is here?\n/exit\n"), new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, InitialMode = mode });
 

@@ -105,7 +105,7 @@ public sealed class ReplDiffTests : IDisposable
     {
         var settings = CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, _stderr, width: 200);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions { ClientFactory = clients, SessionFolder = Sessions,
             ProfileName = "p", InitialMode = AgentMode.Edit,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
     }

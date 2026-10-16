@@ -69,8 +69,8 @@ public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrows
 }
 
 /// <summary>
-///     Everything <c>codeninja login</c> and <c>logout</c> reach outside the process, so tests can replace it through
-///     <see cref="Program.ChatGptLoginOverride" />: the HTTP handler and issuer, the callback ports, the browser launcher and
+///     Everything <c>codeninja login</c> and <c>logout</c> reach outside the process, so tests can replace its registration
+///     (<see cref="CodeNinjaServices.AddCodeNinja" />): the HTTP handler and issuer, the callback ports, the browser launcher and
 ///     availability check, the clock, the device-code poll delay and the timeouts. The defaults are the real ones.
 /// </summary>
 public sealed record ChatGptLoginEnvironment
@@ -125,9 +125,10 @@ public sealed record ChatGptLoginEnvironment
 ///     stderr and <c>status</c> one line to stdout; every path, email, plan and server-provided error is labelled with
 ///     <see cref="DisplayText.Safe" />, and no token, authorization code or verifier is ever printed. Exit codes: 0 on
 ///     success, 1 for a denial, timeout, Ctrl+C, network or HTTP failure, or a file that cannot be written or deleted, and
-///     2 for usage errors (the parser's).
+///     2 for usage errors (the parser's). Each action runs on an instance resolved from its own scope
+///     (<see cref="CommandScopes" />), with the login environment and the standard streams.
 /// </summary>
-internal static class LoginCommand
+internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandardStreams streams)
 {
     private const string _UnofficialWarning =
         "warning: Signing in with ChatGPT isn't officially supported for third-party tools like CodeNinja, and OpenAI may remove it at any time.";
@@ -143,12 +144,12 @@ internal static class LoginCommand
     /// <summary>
     ///     Builds the <c>login</c> and <c>logout</c> commands. Their actions use the invocation's token only; a Ctrl+C
     ///     reaches it through System.CommandLine's process-termination handler, which
-    ///     <see cref="CommandLineBuilder.ParseAndInvokeAsync" /> keeps on for these two commands.
+    ///     <see cref="CommandLineBuilder.InvocationConfigurationFor" /> keeps on for these two commands.
     /// </summary>
-    /// <param name="environment">Returns the environment for one run.</param>
-    public static (Command Login, Command Logout) Create(Func<ChatGptLoginEnvironment> environment)
+    /// <param name="scopes">Runs each action on a <see cref="LoginCommand" /> of its own scope.</param>
+    public static (Command Login, Command Logout) Create(CommandScopes scopes)
     {
-        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(scopes);
 
         var login = new Command(LoginName, "Sign in to use a subscription instead of an API key");
 
@@ -158,23 +159,39 @@ internal static class LoginCommand
         };
 
         var chatgpt = new Command("chatgpt", "Sign in with ChatGPT, or reuse a Codex CLI sign-in") { deviceOption };
-        chatgpt.SetAction((parseResult, cancellationToken) =>
-            LoginChatGptAsync(parseResult.GetValue(deviceOption), environment(), Console.Error, cancellationToken));
+        chatgpt.SetAction((parseResult, cancellationToken) => scopes.RunAsync<LoginCommand>(command =>
+            command.LoginChatGptAsync(parseResult.GetValue(deviceOption), cancellationToken)));
 
         login.Add(chatgpt);
 
         var status = new Command("status", "Show which ChatGPT sign-in CodeNinja uses, without contacting the network");
-        status.SetAction((_, _) => Task.FromResult(Status(environment(), Console.Out, Console.Error)));
+        status.SetAction((_, _) => scopes.RunAsync<LoginCommand>(command => Task.FromResult(command.Status())));
 
         login.Add(status);
 
         var logout = new Command(LogoutName, "Remove a sign-in CodeNinja stored");
         var logoutChatgpt = new Command("chatgpt", "Remove CodeNinja's ChatGPT credentials; a Codex CLI sign-in is left as is");
-        logoutChatgpt.SetAction((_, cancellationToken) => LogoutChatGptAsync(environment(), Console.Error, cancellationToken));
+        logoutChatgpt.SetAction((_, cancellationToken) => scopes.RunAsync<LoginCommand>(command =>
+            command.LogoutChatGptAsync(cancellationToken)));
 
         logout.Add(logoutChatgpt);
 
         return (login, logout);
+    }
+
+    private Task<int> LoginChatGptAsync(bool device, CancellationToken cancellationToken)
+    {
+        return LoginChatGptAsync(device, environment, streams.Error, cancellationToken);
+    }
+
+    private int Status()
+    {
+        return Status(environment, streams.Out, streams.Error);
+    }
+
+    private Task<int> LogoutChatGptAsync(CancellationToken cancellationToken)
+    {
+        return LogoutChatGptAsync(environment, streams.Error, cancellationToken);
     }
 
     private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,

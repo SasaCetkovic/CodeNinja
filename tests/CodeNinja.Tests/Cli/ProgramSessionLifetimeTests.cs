@@ -5,6 +5,7 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Tests.Mcp;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -79,29 +80,20 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
     [Fact]
     public async Task ProductionEntry_TheSessionActionsTokens_AreCanceledByTheTimeMainReturns()
     {
-        // Given no token, the harness sets no CancellationTokenOverride: Main's shutdown token is its own, as in production.
+        // Given no token, the harness passes none: Main's shutdown token is its own, as in production.
         var probes = new RecordingProcessRunner();
-        var originalChecker = Program.EnvironmentCheckerFactoryOverride;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken loadToken = default;
-        ProgramHarness.Result result;
-        try
-        {
-            Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(probes);
-            result = await ProgramHarness.RunAsync([], clientFactory: _ => new AnsweringClient(), stateHome: StateHome,
-                repoMapFactory: (_, _, cancellationToken) =>
-                {
-                    loadToken = cancellationToken;
-                    started.TrySetResult();
-                    return Task.FromResult(RepoMapSnapshot.Empty);
-                },
-                // The session's token is the startup load's: end the session once the load has it.
-                terminalInput: _ => new EndOfInputOnceStarted(started.Task));
-        }
-        finally
-        {
-            Program.EnvironmentCheckerFactoryOverride = originalChecker;
-        }
+        var result = await ProgramHarness.RunAsync([], clientFactory: _ => new AnsweringClient(), stateHome: StateHome,
+            repoMapFactory: (_, _, cancellationToken) =>
+            {
+                loadToken = cancellationToken;
+                started.TrySetResult();
+                return Task.FromResult(RepoMapSnapshot.Empty);
+            },
+            // The session's token is the startup load's: end the session once the load has it.
+            terminalInput: _ => new EndOfInputOnceStarted(started.Task),
+            configureServices: services => services.AddTransient(_ => new EnvironmentChecker(probes)));
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         // The session action's own token, which its prerequisite probes ran under, is canceled before it returns.

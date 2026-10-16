@@ -16,9 +16,11 @@ namespace CodeNinja.Cli;
 ///     connects to a server or reaches a model; a change applies from the next start. The CLI form seeds the user settings
 ///     file first (<see cref="UserSettingsFile.Seed" />), after its arguments are checked. Exit codes: 0 on success, 2 for a
 ///     usage error, 1 when the change cannot be made or a file cannot be read, written or validated. Every line goes
-///     through <see cref="DisplayText.Safe" />; header and env values are never printed.
+///     through <see cref="DisplayText.Safe" />; header and env values are never printed. Each CLI action runs on an
+///     instance resolved from its own scope (<see cref="CommandScopes" />), with the standard streams and the project root
+///     resolver.
 /// </summary>
-public static partial class McpCommand
+internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootResolver projectRoots)
 {
     private const string _ReplUsage =
         "Usage: /mcp [list] | /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local] | " +
@@ -37,16 +39,25 @@ public static partial class McpCommand
     private static partial Regex NamePattern();
 
     /// <summary>
-    ///     The <c>codeninja mcp</c> subcommand, writing to the console, for the project of
+    ///     The <c>codeninja mcp</c> subcommand, writing to the standard streams, for the project of
     ///     <see cref="ProjectRootResolver" />.
     /// </summary>
-    public static Command Create()
+    /// <param name="scopes">Runs each action on a <see cref="McpCommand" /> of its own scope.</param>
+    public static Command Create(CommandScopes scopes)
     {
-        return Build(
-            async cancellationToken => new SettingsEditor(await new ProjectRootResolver().ResolveProjectRootAsync(null, cancellationToken)),
-            line => Console.Out.WriteLine(line),
-            line => Console.Error.WriteLine(line),
-            () => UserSettingsFile.Seed(Console.Error));
+        ArgumentNullException.ThrowIfNull(scopes);
+
+        return Build(run => scopes.RunAsync<McpCommand>(command => run(command.CliIo())));
+    }
+
+    /// <summary>The CLI's I/O: the standard streams, the resolved project's settings and the user settings seeding.</summary>
+    private Io CliIo()
+    {
+        return new Io(
+            async cancellationToken => new SettingsEditor(await projectRoots.ResolveProjectRootAsync(null, cancellationToken)),
+            line => streams.Out.WriteLine(line),
+            line => streams.Error.WriteLine(line),
+            () => UserSettingsFile.Seed(streams.Error));
     }
 
     /// <summary>
@@ -68,7 +79,7 @@ public static partial class McpCommand
             return _UsageError;
         }
 
-        var root = new Command("codeninja") { new HelpOption(), Build(editor, stdout, stderr, null) };
+        var root = new Command("codeninja") { new HelpOption(), Build(run => run(new Io(editor, stdout, stderr, null))) };
         var parseResult = root.Parse(["mcp", .. words]);
         if (parseResult.Errors.Count > 0)
         {
@@ -96,16 +107,16 @@ public static partial class McpCommand
         foreach (var line in text.TrimEnd('\n').Split('\n')) sink(DisplayText.Safe(line));
     }
 
-    /// <param name="prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
-    private static Command Build(Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout, Action<string> stderr, Action? prepare)
+    /// <param name="withIo">Runs one action with the <see cref="Io" /> of its run.</param>
+    private static Command Build(Func<Func<Io, Task<int>>, Task<int>> withIo)
     {
         var mcp = new Command("mcp", "List, add and remove the MCP servers in the CodeNinja settings files");
-        mcp.SetAction((_, cancellationToken) =>
-            RunAsync(prepare, stderr, async () => List(await editor(cancellationToken), stdout, stderr)));
+        mcp.SetAction((_, cancellationToken) => withIo(io =>
+            RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr))));
 
         var list = new Command("list", "List the MCP servers the next start configures, and the file of each");
-        list.SetAction((_, cancellationToken) =>
-            RunAsync(prepare, stderr, async () => List(await editor(cancellationToken), stdout, stderr)));
+        list.SetAction((_, cancellationToken) => withIo(io =>
+            RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr))));
         mcp.Add(list);
 
         var addName = new Argument<string>("name") { Description = "The server name: letters, digits, '_' and '-'" };
@@ -134,8 +145,9 @@ public static partial class McpCommand
             addName, command, url, header, env, addProject, addLocal
         };
 
-        add.SetAction((parseResult, cancellationToken) =>
+        add.SetAction((parseResult, cancellationToken) => withIo(io =>
         {
+            var (editor, stdout, stderr, prepare) = io;
             if (!TryReadAdd(parseResult, addName, command, url, header, env, addProject, addLocal, out var request,
                     out var problem))
             {
@@ -151,7 +163,7 @@ public static partial class McpCommand
 
                 return 0;
             });
-        });
+        }));
 
         mcp.Add(add);
 
@@ -162,8 +174,9 @@ public static partial class McpCommand
             removeName, removeProject, removeLocal
         };
 
-        remove.SetAction((parseResult, cancellationToken) =>
+        remove.SetAction((parseResult, cancellationToken) => withIo(io =>
         {
+            var (editor, stdout, stderr, prepare) = io;
             if (!TryReadTarget(parseResult, removeProject, removeLocal, out var target, out var problem))
             {
                 stderr(DisplayText.Safe(problem));
@@ -180,12 +193,21 @@ public static partial class McpCommand
 
                 return 0;
             });
-        });
+        }));
 
         mcp.Add(remove);
 
         return mcp;
     }
+
+    /// <summary>Where one run of the command reads and writes.</summary>
+    /// <param name="Editor">Returns the settings editor of the project.</param>
+    /// <param name="Prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
+    private sealed record Io(
+        Func<CancellationToken, Task<SettingsEditor>> Editor,
+        Action<string> Stdout,
+        Action<string> Stderr,
+        Action? Prepare);
 
     private static (Option<bool> Project, Option<bool> Local) TargetOptions()
     {

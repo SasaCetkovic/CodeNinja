@@ -12,8 +12,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The optional parts of a <see cref="Repl" />, for <see cref="Repl.CreateAsync" />.
-///     Every property defaults to what an omitted argument used to mean.
+///     The optional parts of a <see cref="Repl" />, for <see cref="ReplFactory.CreateAsync" />.
+///     Every property defaults to what an omitted argument used to mean; a member that stands for one of the process's
+///     services (<see cref="ReplFactory" />) uses that service when null.
 /// </summary>
 public sealed record ReplOptions
 {
@@ -36,14 +37,14 @@ public sealed record ReplOptions
     /// <summary>The mode the first prompt's turn runs in.</summary>
     public AgentMode InitialMode { get; init; } = AgentMode.Ask;
 
-    /// <summary>The hook process executor every hook runner the REPL builds uses; the default executor when null.</summary>
+    /// <summary>The hook process executor every hook runner the REPL builds uses; the injected executor when null.</summary>
     public IHookProcessExecutor? HookExecutor { get; init; }
 
     /// <summary>
     ///     Session-aware provider-client factory, called with the profile and the session's call-id set
     ///     (DW-2). The REPL owns and disposes the clients it returns, as for
-    ///     <see cref="ClientFactory" />. When neither factory is given, <see cref="Repl.CreateDefaultClient" /> is used, which
-    ///     also receives the session call-id set.
+    ///     <see cref="ClientFactory" />. When neither factory is given, the injected <see cref="IChatClientFactory" /> is used
+    ///     (<see cref="Repl.CreateDefaultClient" /> in production), which also receives the session call-id set.
     /// </summary>
     public Func<Profile, ISet<string>, IChatClient>? SessionClientFactory { get; init; }
 
@@ -62,7 +63,10 @@ public sealed record ReplOptions
     /// </summary>
     public bool BackgroundLoad { get; init; }
 
-    /// <summary>Optional map-builder seam; invoked once at root startup and once per resume.</summary>
+    /// <summary>
+    ///     Optional map-builder seam; invoked once at root startup and once per resume. The injected
+    ///     <see cref="IRepoMapSource" /> when null.
+    /// </summary>
     public Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactory { get; init; }
 
     /// <summary>Diagnostics recorded before the REPL exists (settings and hook warnings), drained into the first session log.</summary>
@@ -75,7 +79,7 @@ public sealed record ReplOptions
     public string? XdgConfigHomeOverride { get; init; }
 
     /// <summary>
-    ///     Optional pre-connected MCP connections (DW-65), which the caller keeps owning; <see cref="Repl.CreateAsync" />
+    ///     Optional pre-connected MCP connections (DW-65), which the caller keeps owning; <see cref="ReplFactory.CreateAsync" />
     ///     connects, and the REPL then owns, its own when null.
     /// </summary>
     public McpConnections? McpConnections { get; init; }
@@ -96,8 +100,8 @@ public sealed record ReplOptions
     /// <summary>
     ///     The one ChatGPT sign-in of this REPL: its default clients sign their requests with it, and resume,
     ///     <c>/profile</c>, child resolution and the sub-agent route candidates check it (<see cref="Repl.SignInProblem(Profile, Func{ChatGptSignIn})" />).
-    ///     Null means <see cref="Providers.ChatGpt.ChatGptSignIn.CreateDefault" />, made when the first profile that needs it is used, with its
-    ///     warnings on the terminal's error output.
+    ///     Null means one from the injected <see cref="ChatGptSignInFactory" />, made when the first profile that needs it is
+    ///     used, with its warnings on the terminal's error output.
     /// </summary>
     public ChatGptSignIn? ChatGptSignIn { get; init; }
 
@@ -107,6 +111,6 @@ public sealed record ReplOptions
     /// </summary>
     public JsonLinesOutput? JsonLines { get; init; }
 
-    /// <summary>Finds an external runner's binary by name; <see cref="ExternalRunner.DefaultResolver" /> when null.</summary>
+    /// <summary>Finds an external runner's binary by name; the injected <see cref="IExecutableResolver" /> when null.</summary>
     public Func<string, string?>? ResolveExecutable { get; init; }
 }

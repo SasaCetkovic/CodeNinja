@@ -12,8 +12,8 @@ namespace CodeNinja.Tools;
 ///     Each read runs on the thread pool, because opening a FIFO or a file on a hung mount blocks its thread. A wait that
 ///     times out or is canceled abandons the read, which keeps its slot until it finishes, so a target that never opens
 ///     holds at most one of the <see cref="MaxOutstanding" /> threads. When the slots are full, a read is refused at once
-///     rather than queued. Every invoker shares <see cref="Shared" /> unless it is given its own budget, because the threads it
-///     protects belong to the process-wide thread pool.
+///     rather than queued. The composition root makes one budget that every invoker of the process shares, because the
+///     threads it protects belong to the process-wide thread pool.
 /// </remarks>
 public sealed class DisplayReadBudget
 {
@@ -36,9 +36,6 @@ public sealed class DisplayReadBudget
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(wait, TimeSpan.Zero, nameof(timeout));
         Timeout = wait;
     }
-
-    /// <summary>The process-wide budget every <see cref="ToolInvoker" /> uses unless it is given its own.</summary>
-    public static DisplayReadBudget Shared { get; } = new();
 
     /// <summary>How long a caller waits for one read before it abandons it.</summary>
     public TimeSpan Timeout { get; }

@@ -1,11 +1,13 @@
 using System.Reflection;
+using CodeNinja.Cli;
 using CodeNinja.Tests.Cli;
 
 namespace CodeNinja.Tests.Architecture;
 
 /// <summary>
 /// Guards the <c>SequentialCli</c> rule of <see cref="SequentialCliCollection"/>: every test class that drives
-/// <see cref="Program"/> (its <c>Main</c> or a <c>*Override</c> static), or isolates the user environment through
+/// <see cref="Program"/> (its <c>Main</c> or <c>RunAsync</c>) or its command line (<see cref="CommandLineBuilder"/>,
+/// <see cref="SessionCommand"/>), or isolates the user environment through
 /// <see cref="ProgramHarness"/> or <see cref="HermeticUserConfig"/>, carries <c>[Collection("SequentialCli")]</c>.
 /// Outside the collection such a test runs beside the parallel tests and can read the developer's own
 /// <c>~/.claude</c> hooks and user settings, or leak its environment into other tests (DW-154, DW-161, DW-178).
@@ -15,7 +17,8 @@ public class SequentialCliMembershipTests
     private static readonly Assembly Tests = typeof(SequentialCliMembershipTests).Assembly;
 
     /// <summary>Referencing any of these from a test class requires the collection.</summary>
-    private static readonly Type[] Triggers = [typeof(Program), typeof(ProgramHarness), typeof(HermeticUserConfig)];
+    private static readonly Type[] Triggers =
+        [typeof(Program), typeof(CommandLineBuilder), typeof(SessionCommand), typeof(ProgramHarness), typeof(HermeticUserConfig)];
 
     /// <summary>
     /// Test classes that name <see cref="Program"/> without driving it, with the reason. A new entry needs the same
@@ -46,7 +49,7 @@ public class SequentialCliMembershipTests
             .ToList();
 
         Assert.True(offenders.Count == 0,
-            "Test classes that drive Program, ProgramHarness or HermeticUserConfig outside [Collection(\"SequentialCli\")]:"
+            "Test classes that drive Program, its command line, ProgramHarness or HermeticUserConfig outside [Collection(\"SequentialCli\")]:"
             + Environment.NewLine + string.Join(Environment.NewLine, offenders));
     }
 

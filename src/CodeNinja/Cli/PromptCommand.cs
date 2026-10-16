@@ -10,8 +10,10 @@ namespace CodeNinja.Cli;
 ///     the real library, which seeds the user copies. Output never enters a model context. Exit codes: 0 on success, 1 when
 ///     a file cannot be read or written or the editor fails, 2 for usage errors (a missing or unknown subcommand, a missing
 ///     argument, an invalid or unknown name, no editor). Every stderr line goes through <see cref="DisplayText.Safe" />.
+///     Each action runs on an instance resolved from its own scope (<see cref="CommandScopes" />), with the standard streams
+///     and the project root resolver.
 /// </summary>
-internal static class PromptCommand
+internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolver projectRoots)
 {
     private const string _NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
 
@@ -29,20 +31,22 @@ internal static class PromptCommand
         return library;
     }
 
-    /// <param name="openStandardOutput">Opens the raw standard output that <c>show</c> writes the prompt bytes to.</param>
-    public static Command Create(Func<Stream> openStandardOutput)
+    /// <param name="scopes">Runs each action on a <see cref="PromptCommand" /> of its own scope.</param>
+    public static Command Create(CommandScopes scopes)
     {
-        ArgumentNullException.ThrowIfNull(openStandardOutput);
+        ArgumentNullException.ThrowIfNull(scopes);
         var prompt = new Command("prompt", "List, show, edit and reset the system-prompt files");
 
         var list = new Command("list", "List the prompts, where each one comes from and the state of its user copy");
-        list.SetAction((_, cancellationToken) => RunAsync((library, stdout, stderr) => List(library, stdout, stderr), cancellationToken));
+        list.SetAction((_, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
+            command.RunAsync((library, stdout, stderr) => List(library, stdout, stderr), cancellationToken)));
         prompt.Add(list);
 
         var showName = NameArgument();
         var show = new Command("show", "Print the effective text of a prompt for this project") { showName };
-        show.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
-            Show(library, parseResult.GetValue(showName), openStandardOutput, stderr), cancellationToken));
+        show.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
+            command.RunAsync((library, stdout, stderr) =>
+                Show(library, parseResult.GetValue(showName), stdout, command.OpenStandardOutput, stderr), cancellationToken)));
         prompt.Add(show);
 
         var editName = NameArgument();
@@ -57,15 +61,16 @@ internal static class PromptCommand
             projectOption
         };
 
-        edit.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
-            Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr), cancellationToken));
+        edit.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
+            command.RunAsync((library, _, stderr) =>
+                Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr), cancellationToken)));
 
         prompt.Add(edit);
 
         var resetName = NameArgument();
         var reset = new Command("reset", "Restore the shipped text of a prompt in its user copy") { resetName };
-        reset.SetAction((parseResult, cancellationToken) => RunAsync((library, _, stderr) =>
-            Reset(library, parseResult.GetValue(resetName), stderr), cancellationToken));
+        reset.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command =>
+            command.RunAsync((library, _, stderr) => Reset(library, parseResult.GetValue(resetName), stderr), cancellationToken)));
         prompt.Add(reset);
 
         return prompt;
@@ -76,12 +81,17 @@ internal static class PromptCommand
         return new Argument<string>("name") { Description = "The prompt name, such as glm" };
     }
 
-    /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the console.</summary>
-    private static async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
+    private Stream OpenStandardOutput()
     {
-        var stdout = Console.Out;
-        var stderr = Console.Error;
-        var projectRoot = await new ProjectRootResolver().ResolveProjectRootAsync(null, cancellationToken);
+        return streams.OpenStandardOutput();
+    }
+
+    /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the standard streams.</summary>
+    private async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
+    {
+        var stdout = streams.Out;
+        var stderr = streams.Error;
+        var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
 
         return subcommand(Open(projectRoot, stderr), stdout, stderr);
     }
@@ -143,7 +153,7 @@ internal static class PromptCommand
     }
 
     /// <summary>Writes the effective text's bytes to standard output unchanged, like <c>cat</c>.</summary>
-    private static int Show(PromptLibrary library, string? argument, Func<Stream> openStandardOutput, TextWriter stderr)
+    private static int Show(PromptLibrary library, string? argument, TextWriter text, Func<Stream> openStandardOutput, TextWriter stderr)
     {
         var name = NormalizeArgument(argument);
         ResolvedPrompt resolved = null!;
@@ -155,7 +165,7 @@ internal static class PromptCommand
 
         if (failed != 0) return failed;
 
-        Console.Out.Flush();
+        text.Flush();
         using var stdout = openStandardOutput();
         stdout.Write(resolved.Bytes);
         stdout.Flush();

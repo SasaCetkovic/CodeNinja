@@ -64,7 +64,7 @@ public sealed class ReplMcpCommandTests : IDisposable
     {
         var handler = new Handler();
         var settings = CreateSettings();
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"],
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 400),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });

@@ -25,9 +25,9 @@ namespace CodeNinja.Cli;
 ///     help, and session exit. Each session is persisted to its JSONL file (AD-14).
 /// </summary>
 /// <remarks>
-///     A REPL is built only by <see cref="CreateAsync" />, which connects the MCP servers, builds the repository map and
-///     captures the <c>/diff</c> baseline without blocking. It owns a session-lifetime token, linked to the token
-///     <see cref="CreateAsync" /> was given: the background startup load and the line editor's file listing run under it.
+///     A REPL is built only by <see cref="CreateAsync" />, which <see cref="ReplFactory" /> calls: it connects the MCP
+///     servers, builds the repository map and captures the <c>/diff</c> baseline without blocking. It owns a
+///     session-lifetime token, linked to the token <see cref="CreateAsync" /> was given: the background startup load and the line editor's file listing run under it.
 ///     Ending the session (Ctrl+D or end of input, <c>/exit</c>, Ctrl+C on an empty line) unwinds the caller's
 ///     <c>await using</c>: <see cref="DisposeAsync" /> cancels that token, waits for the background load, and then releases
 ///     the provider client, the session file lock, owned MCP connections, the language servers and the diagnostics log.
@@ -49,7 +49,10 @@ public partial class Repl : IAsyncDisposable
     // new profile's window or, for an estimated fill, its prompt (DW-170).
     private readonly ContextWarningLatch _contextWarning = new();
 
-    private readonly IHookProcessExecutor? _hookExecutor;
+    // The display-only reads of Write/Edit targets of every invoker this REPL builds, the session's and each child's.
+    private readonly DisplayReadBudget _displayReads;
+
+    private readonly IHookProcessExecutor _hookExecutor;
     private readonly AITool _invalidToolCall;
     private readonly JevDecisions _jevDecisions;
 
@@ -130,6 +133,7 @@ public partial class Repl : IAsyncDisposable
     ///     Composes the REPL from what <see cref="CreateAsync" /> prepared; it never blocks. Only <see cref="CreateAsync" />
     ///     calls it.
     /// </summary>
+    /// <param name="services">The process's services; each set <see cref="ReplOptions" /> member wins over its service.</param>
     /// <param name="options">
     ///     The optional parts, with <see cref="ReplOptions.McpConnections" /> connected, and <see cref="ReplOptions.RepoMap" />
     ///     built unless the start defers the map or loads it in the background.
@@ -139,7 +143,7 @@ public partial class Repl : IAsyncDisposable
     ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure,
     ///     whether the REPL owns the connections and the <c>/diff</c> baseline.
     /// </param>
-    private Repl(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup startup)
+    private Repl(ReplServices services, string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup startup)
     {
         var clientFactory = options.ClientFactory;
         var sessionClientFactory = options.SessionClientFactory;
@@ -162,7 +166,8 @@ public partial class Repl : IAsyncDisposable
 
         // DW-153: a given name is stored as its settings key, like the switch line and resume.
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
-        _hookExecutor = options.HookExecutor;
+        _hookExecutor = options.HookExecutor ?? services.HookExecutor;
+        _displayReads = services.DisplayReads;
         var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = startup.McpDiagnostics;
 
@@ -170,7 +175,7 @@ public partial class Repl : IAsyncDisposable
         // router, which buffers until a session log binds.
         _jevDecisions = options.JevClient is { } jevClient
             ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
-            : JevDecisions.Create(_settings, _mcpDiagnostics);
+            : JevDecisions.Create(_settings, _mcpDiagnostics, services.JevHttpClient);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
         _childRouter = new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
@@ -180,7 +185,7 @@ public partial class Repl : IAsyncDisposable
         _userHomeOverride = options.UserHomeOverride;
         _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
         _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
-        _resolveExecutable = options.ResolveExecutable ?? ExternalRunner.DefaultResolver;
+        _resolveExecutable = options.ResolveExecutable ?? services.ExecutableResolver.Resolve;
 
         // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
         if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines)) throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
@@ -189,12 +194,12 @@ public partial class Repl : IAsyncDisposable
         // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
         // for every sign-in check. Unless the caller passed one, it is made when the first profile that needs it is
         // used, and its warnings go to the terminal's error output.
-        _chatGptSignIn = new Lazy<ChatGptSignIn>(() => chatGptSignIn ?? ChatGptSignIn.CreateDefault(line => _terminal.WriteError(DisplayText.Safe(line))));
+        _chatGptSignIn = new Lazy<ChatGptSignIn>(() => chatGptSignIn ?? services.SignInFactory.Create(line => _terminal.WriteError(DisplayText.Safe(line))));
         _clientFactory = sessionClientFactory
                          ?? (clientFactory != null
                              ? (p, _) => clientFactory(p)
-                             : (p, ids) => CreateDefaultClient(p, ids,
-                                 chatGptSignIn: ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
+                             : (p, ids) => services.ClientFactory.Create(p, ids,
+                                 ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
 
         _sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
         _ownsMcpConnections = startup.OwnsMcpConnections;
@@ -229,7 +234,7 @@ public partial class Repl : IAsyncDisposable
 
             Mode = initialMode;
 
-            _repoMapFactory = options.RepoMapFactory ?? RepoMapHelper.BuildAsync;
+            _repoMapFactory = options.RepoMapFactory ?? services.RepoMapSource.BuildAsync;
 
             // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
             // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.
@@ -436,21 +441,23 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     /// <param name="handler">The HTTP handler (disposed with the client); a default handler when null.</param>
     /// <param name="chatGptSignIn">
-    ///     The sign-in a <c>provider.auth: "chatgpt"</c> profile signs its requests with;
-    ///     <see cref="ChatGptSignIn.CreateDefault" /> when null. Other profiles never use it.
+    ///     The sign-in a <c>provider.auth: "chatgpt"</c> profile signs its requests with, required for such a profile.
+    ///     Other profiles never use it.
     /// </param>
+    /// <exception cref="ArgumentNullException">A <c>provider.auth: "chatgpt"</c> profile and no <paramref name="chatGptSignIn" />.</exception>
     public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null,
         ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(sessionCallIds);
+        if (ProtocolClientSupport.UsesChatGptSignIn(profile)) ArgumentNullException.ThrowIfNull(chatGptSignIn);
         var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, true);
         try
         {
             if (ProtocolClientSupport.IsResponses(profile))
             {
                 Func<CancellationToken, Task<ChatGptAccess>>? access = ProtocolClientSupport.UsesChatGptSignIn(profile)
-                    ? (chatGptSignIn ?? ChatGptSignIn.CreateDefault()).GetAccessAsync
+                    ? chatGptSignIn!.GetAccessAsync
                     : null;
 
                 return new ResponsesClient(httpClient, profile, access, sessionCallIds: sessionCallIds, disposeHttpClient: true);
@@ -474,15 +481,18 @@ public partial class Repl : IAsyncDisposable
     ///     <see cref="ReplOptions.McpConnections" /> are given), builds the repository map and captures the new session's
     ///     <c>/diff</c> baseline (unless the start defers the map or loads it in the background), all without blocking
     ///     (DW-65), then composes the tools and the session. For example, null <see cref="ReplOptions.Prompts" /> means the
-    ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>.
+    ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>. <see cref="ReplFactory" /> calls
+    ///     it with the process's <paramref name="services" />.
     /// </summary>
+    /// <param name="services">The process's services; each set <see cref="ReplOptions" /> member wins over its service.</param>
     /// <param name="options">The optional parts; <see cref="ReplOptions.Default" /> when null.</param>
     /// <param name="cancellationToken">
     ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
     ///     background load and the file listing.
     /// </param>
-    public static async Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null, CancellationToken cancellationToken = default)
+    internal static async Task<Repl> CreateAsync(ReplServices services, string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(projectRoot);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(initialProfile);
@@ -514,7 +524,7 @@ public partial class Repl : IAsyncDisposable
             Exception? repoMapFailure = null;
             if (snapshot is null && !options.DeferRepoMap && !options.BackgroundLoad)
             {
-                var mapFactory = options.RepoMapFactory ?? ((root, tokens, ct) => RepoMapHelper.BuildAsync(root, tokens, ct));
+                var mapFactory = options.RepoMapFactory ?? services.RepoMapSource.BuildAsync;
                 (snapshot, repoMapFailure) = await RepoMapHelper.BuildOrFallbackAsync(
                     mapFactory,
                     projectRoot,
@@ -534,7 +544,7 @@ public partial class Repl : IAsyncDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            repl = new Repl(projectRoot, settings, initialProfile, terminal,
+            repl = new Repl(services, projectRoot, settings, initialProfile, terminal,
                 options with { RepoMap = snapshot, DiagnosticsBuffer = earlyDiagnostics, McpConnections = connections },
                 cancellationToken, new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections, baselineTree));
         }
@@ -1580,7 +1590,7 @@ public partial class Repl : IAsyncDisposable
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
-        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, Gate, hookRunner,
+        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _displayReads, Gate, hookRunner,
             diagnostics: diagnostics);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);

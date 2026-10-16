@@ -103,7 +103,7 @@ public sealed class ReplLoopStopTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input)
     {
         var settings = CreateSettings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "p", InitialMode = AgentMode.Ask,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
@@ -193,7 +193,7 @@ public sealed class ReplLoopStopTests : IDisposable
             [Content("parent done")]);
         var child = new ScriptedHandler(ReadCall("k1"), ReadCall("k2"), ReadCall("k3"), [Content("child done")]);
         var handlers = new Queue<ScriptedHandler>([parent, child]);
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["none"], new OneShotTerminal(_stdout, _stderr),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (handlers) return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);

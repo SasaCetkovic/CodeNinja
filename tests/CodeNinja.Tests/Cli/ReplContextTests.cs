@@ -129,7 +129,7 @@ public sealed class ReplContextTests : IDisposable
     }
 
     private Task<Repl> CreateReplAsync(Func<Profile, IChatClient> clients, TextReader input, Settings settings) =>
-        Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200),
+        TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = clients,
             SessionFolder = Sessions, ProfileName = "p", InitialMode = AgentMode.Ask,
             UserHomeOverride = Home, XdgConfigHomeOverride = Config });
@@ -225,7 +225,7 @@ public sealed class ReplContextTests : IDisposable
         var stdout = new StringWriter();
         var stderr = new StringWriter();
         var handler = new Handler(Answer("answer", 140_000));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             UserHomeOverride = Home, XdgConfigHomeOverride = Config });
 

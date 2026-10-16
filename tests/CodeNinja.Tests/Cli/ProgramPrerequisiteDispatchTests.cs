@@ -1,4 +1,5 @@
 using CodeNinja.Cli;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -19,7 +20,6 @@ public class ProgramPrerequisiteDispatchTests
     // Runs Main in a fresh temp project (DW-161: never this checkout's project tier) with git, bash and rg missing.
     private static async Task<ProgramHarness.Result> RunWithoutToolsAsync(string[] args)
     {
-        var originalOverride = Program.EnvironmentCheckerFactoryOverride;
         string? originalProjectRoot = Environment.GetEnvironmentVariable("CODENINJA_PROJECT_ROOT");
         string? projectRoot = null;
         try
@@ -29,12 +29,11 @@ public class ProgramPrerequisiteDispatchTests
             File.WriteAllText(Path.Combine(projectRoot, ".codeninja", "settings.json"),
                 """{"profiles":{"prereq-project-only":{"modelId":"prereq-project-model"}}}""");
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", projectRoot);
-            Program.EnvironmentCheckerFactoryOverride = () => new EnvironmentChecker(new AllMissingProcessRunner());
-            return await ProgramHarness.RunAsync(args);
+            return await ProgramHarness.RunAsync(args, configureServices: services =>
+                services.AddTransient(_ => new EnvironmentChecker(new AllMissingProcessRunner())));
         }
         finally
         {
-            Program.EnvironmentCheckerFactoryOverride = originalOverride;
             Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", originalProjectRoot);
             CommandLineTests.DeleteBestEffort(projectRoot);
         }

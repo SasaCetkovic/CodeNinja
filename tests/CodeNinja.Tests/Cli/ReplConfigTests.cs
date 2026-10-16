@@ -76,7 +76,7 @@ public sealed class ReplConfigTests : IDisposable
             Tools: new ToolSettings(MaxIterations: 10),
             Jev: new JevSettings(ApiKey: ""));
         var handler = new Handler(promptTokens);
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"],
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), _stdout, _stderr, width: 200),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = AgentMode.Ask, UserHomeOverride = Home, XdgConfigHomeOverride = Xdg });

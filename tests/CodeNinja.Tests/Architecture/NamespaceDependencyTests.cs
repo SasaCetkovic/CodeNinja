@@ -207,6 +207,23 @@ public class NamespaceDependencyTests
         Assert.Empty(BindingViolations(bindingReferences));
     }
 
+    // Only the composition root composes with the container; every other component takes plain constructor parameters.
+    [Fact]
+    public void ProductAssembly_ConfinesDependencyInjectionToTheCompositionRoot()
+    {
+        var failures = new List<string>();
+        var references = DependencyScanner.Scan(Product, failures, includeExternal: true).ToList();
+        Assert.Empty(failures);
+        var containerReferences = references.Where(IsContainerReference).ToList();
+        Assert.NotEmpty(containerReferences);
+        Assert.Empty(containerReferences
+            .Where(r => ComponentOf(r.Source) is not (Root or "Cli"))
+            .Select(r => $"{ComponentOf(r.Source)} -> {r.Target.FullName} ({r.Source.FullName}, {r.Via})"));
+    }
+
+    private static bool IsContainerReference(TypeReference reference) =>
+        reference.Target.Assembly.GetName().Name?.StartsWith("Microsoft.Extensions.DependencyInjection", StringComparison.Ordinal) == true;
+
     [Fact]
     public void Scanner_DetectsExternalBindingInSignaturesAndMethodBodies()
     {

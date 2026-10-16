@@ -59,7 +59,7 @@ public sealed class ModeGateTests : IDisposable
 
     private async Task<string> InvokeThroughChokePoint(ModeGate gate, AIFunction function, AIFunctionArguments args)
     {
-        var invoker = new ToolInvoker(_sessionFolder, "s", new ToolSettings(), gate);
+        var invoker = new ToolInvoker(_sessionFolder, "s", new ToolSettings(), new DisplayReadBudget(), gate);
         var context = new FunctionInvocationContext
         {
             Function = function,

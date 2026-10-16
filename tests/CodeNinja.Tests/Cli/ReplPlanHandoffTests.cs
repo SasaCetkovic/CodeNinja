@@ -97,7 +97,7 @@ public sealed class ReplPlanHandoffTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, StringWriter stdout)
     {
         var settings = CreateSettings();
-        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(input, stdout, new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = AgentMode.Plan });
     }

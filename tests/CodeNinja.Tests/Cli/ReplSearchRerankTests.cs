@@ -64,7 +64,7 @@ public sealed class ReplSearchRerankTests : IDisposable
     private async Task<Repl> CreateAsync(Settings settings, IJevClient? jev, params Handler[] handlers)
     {
         var queue = new Queue<Handler>(handlers);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)

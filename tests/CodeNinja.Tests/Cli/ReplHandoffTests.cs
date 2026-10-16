@@ -128,7 +128,7 @@ public sealed class ReplHandoffTests : IDisposable
             Jev: new JevSettings(ApiKey: ""));
         var terminal = new ConsoleTerminal(input, _stdout, _stderr, width: 200);
         terminalCreated?.Invoke(terminal);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = mode, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });

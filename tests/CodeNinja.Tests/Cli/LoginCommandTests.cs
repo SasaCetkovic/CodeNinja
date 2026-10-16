@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using System.Web;
 using CodeNinja.Cli;
 using CodeNinja.Tests.Providers.ChatGpt;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -25,7 +26,6 @@ namespace CodeNinja.Tests.Cli;
 public sealed class LoginCommandTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("cn-login-").FullName;
-    private readonly Func<ChatGptLoginEnvironment>? _originalOverride = Program.ChatGptLoginOverride;
     private readonly string? _originalPath = System.Environment.GetEnvironmentVariable("PATH");
     private readonly FakeClock _clock = new();
     private readonly SeededSecrets _seeded = new();
@@ -39,12 +39,10 @@ public sealed class LoginCommandTests : IDisposable
     {
         Directory.CreateDirectory(UserRoot);
         _environment = LoginEnvironment(new UnreachableHandler());
-        Program.ChatGptLoginOverride = () => _environment;
     }
 
     public void Dispose()
     {
-        Program.ChatGptLoginOverride = _originalOverride;
         System.Environment.SetEnvironmentVariable("PATH", _originalPath);
         foreach (string folder in Directory.EnumerateDirectories(_root, "*", SearchOption.AllDirectories).Prepend(_root))
         {
@@ -104,7 +102,9 @@ public sealed class LoginCommandTests : IDisposable
     {
         var codexBefore = File.Exists(CodexAuthPath) ? FileSnapshot.Of(CodexAuthPath) : null;
 
-        var result = await ProgramHarness.RunAsync(args, userRoot: UserRoot, cancellationToken: cancellationToken);
+        // Each run's provider reads the environment the test holds at that moment.
+        var result = await ProgramHarness.RunAsync(args, userRoot: UserRoot, cancellationToken: cancellationToken,
+            configureServices: services => services.AddSingleton(_ => _environment));
 
         AssertNoSecretLeaked(result);
         if (codexBefore is not null) codexBefore.AssertUnchanged(CodexAuthPath);

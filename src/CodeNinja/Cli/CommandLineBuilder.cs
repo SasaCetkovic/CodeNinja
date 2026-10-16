@@ -28,25 +28,27 @@ public sealed record CliRequest(
     BufferedHookDiagnostics? DiagnosticsBuffer = null,
     OutputFormat OutputFormat = OutputFormat.Text);
 
-public static partial class CommandLineBuilder
+/// <summary>
+///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
+///     runs in its own scope (<see cref="CommandScopes" />): the root action on the <see cref="SessionCommand" /> it
+///     resolves, the subcommands on their own command classes.
+/// </summary>
+internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandardStreams streams, ProjectRootResolver projectRoots)
 {
     private const string _RedactedPlaceholder = "[redacted]";
     private static readonly string[] _secretKeyFragments = ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
+
+    /// <summary>Parses <paramref name="args" /> and invokes the command tree's action with <paramref name="cancellationToken" />.</summary>
+    public Task<int> InvokeAsync(string[] args, CancellationToken cancellationToken)
+    {
+        return ParseAndInvokeAsync(BuildRootCommand(), args, cancellationToken);
+    }
 
     /// <summary>
     ///     The <c>codeninja</c> command tree. Every action is asynchronous and uses only the token its invocation hands it
     ///     (<see cref="ParseAndInvokeAsync" /> passes the application's shutdown token).
     /// </summary>
-    /// <param name="onExecute">Runs the session with the action's token and returns the process exit code.</param>
-    /// <param name="openStandardOutput">
-    ///     Opens the raw standard output <c>prompt show</c> writes to; defaults to
-    ///     <see cref="Console.OpenStandardOutput()" />.
-    /// </param>
-    /// <param name="chatGptLogin">
-    ///     Returns the environment of one <c>login</c> run (network, browser, clock); defaults to
-    ///     the real one.
-    /// </param>
-    public static RootCommand BuildRootCommand(Func<CliRequest, CancellationToken, Task<int>> onExecute, Func<Stream>? openStandardOutput = null, Func<ChatGptLoginEnvironment>? chatGptLogin = null)
+    public RootCommand BuildRootCommand()
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
 
@@ -104,25 +106,6 @@ public static partial class CommandLineBuilder
         var profilesCommand = new Command("profiles", "List and manage model profiles");
         var listSubCommand = new Command("list", "List available model profiles");
 
-        async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
-        {
-            var resolver = new ProjectRootResolver();
-            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
-            UserSettingsFile.Seed(Console.Error);
-            var settings = SettingsLoader.Load(projectRoot);
-            PrintProfiles(settings);
-        }
-
-        Task<int> ListProfilesAsync(CancellationToken cancellationToken)
-        {
-            return CommandFailures.RunAsync(async () =>
-            {
-                await ExecuteListProfilesAsync(cancellationToken);
-
-                return 0;
-            }, ex => SettingsFailure(ex, false), Console.Error.WriteLine);
-        }
-
         profilesCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
         listSubCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
 
@@ -130,18 +113,19 @@ public static partial class CommandLineBuilder
         rootCommand.Add(profilesCommand);
 
         // Subcommand: prompt (list, show, edit, reset). It loads no settings.
-        rootCommand.Add(PromptCommand.Create(openStandardOutput ?? Console.OpenStandardOutput));
+        rootCommand.Add(PromptCommand.Create(scopes));
 
         // Subcommand: mcp (list, add, remove). It seeds the user settings file like profiles list, and starts no session.
-        rootCommand.Add(McpCommand.Create());
+        rootCommand.Add(McpCommand.Create(scopes));
 
         // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
-        var (loginCommand, logoutCommand) = LoginCommand.Create(chatGptLogin ?? (() => new ChatGptLoginEnvironment()));
+        var (loginCommand, logoutCommand) = LoginCommand.Create(scopes);
 
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
-        rootCommand.SetAction((parseResult, cancellationToken) => CommandFailures.RunAsync(async () =>
+        // The session runs on the SessionCommand of the action's scope.
+        rootCommand.SetAction((parseResult, cancellationToken) => scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(async () =>
         {
             var listProfiles = parseResult.GetValue(listProfilesOption);
             if (listProfiles)
@@ -159,7 +143,7 @@ public static partial class CommandLineBuilder
             var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
             if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
             {
-                Console.Error.WriteLine("Prompt cannot be empty.");
+                streams.Error.WriteLine("Prompt cannot be empty.");
 
                 return 2;
             }
@@ -170,7 +154,7 @@ public static partial class CommandLineBuilder
                 var modeText = parseResult.GetValue(modeOption);
                 if (!AgentModes.TryParse(modeText, out var parsedMode))
                 {
-                    Console.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
+                    streams.Error.WriteLine($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
 
                     return 2;
                 }
@@ -191,7 +175,7 @@ public static partial class CommandLineBuilder
 
                         break;
                     default:
-                        Console.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
+                        streams.Error.WriteLine($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
 
                         return 2;
                 }
@@ -200,19 +184,18 @@ public static partial class CommandLineBuilder
             var worktreeName = parseResult.GetResult(worktreeOption) != null ? parseResult.GetValue(worktreeOption) ?? string.Empty : null;
             if (worktreeName != null && !WorktreeSession.IsValidName(worktreeName))
             {
-                Console.Error.WriteLine(WorktreeSession.InvalidNameLine(worktreeName));
+                streams.Error.WriteLine(WorktreeSession.InvalidNameLine(worktreeName));
 
                 return 2;
             }
 
-            var resolver = new ProjectRootResolver();
-            var projectRoot = await resolver.ResolveProjectRootAsync(null, cancellationToken);
+            var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
             if (worktreeName == null) return await StartSessionAsync(projectRoot);
 
-            var (worktree, error) = await WorktreeSession.EnterAsync(projectRoot, worktreeName, Console.Error, cancellationToken);
+            var (worktree, error) = await WorktreeSession.EnterAsync(projectRoot, worktreeName, projectRoots, streams.Error, cancellationToken);
             if (worktree == null)
             {
-                Console.Error.WriteLine(DisplayText.Safe(error!));
+                streams.Error.WriteLine(DisplayText.Safe(error!));
 
                 return 2;
             }
@@ -221,11 +204,11 @@ public static partial class CommandLineBuilder
             try
             {
                 return await CommandFailures.RunAsync(() => StartSessionAsync(worktree.ProjectRoot),
-                    ex => SettingsFailure(ex, true), Console.Error.WriteLine);
+                    ex => SettingsFailure(ex, true), streams.Error.WriteLine);
             }
             finally
             {
-                await worktree.LeaveAsync(Console.Error);
+                await worktree.LeaveAsync(streams.Error);
             }
 
             // Settings load from the session's project root: the worktree's when there is one.
@@ -236,7 +219,7 @@ public static partial class CommandLineBuilder
                 if (!string.IsNullOrEmpty(profileName)) cliOverrides = new Settings(profileName);
 
                 var diagnosticsBuffer = new BufferedHookDiagnostics();
-                UserSettingsFile.Seed(Console.Error);
+                UserSettingsFile.Seed(streams.Error);
                 var settings = SettingsLoader.Load(sessionRoot, cliOverrides, diagnostics: diagnosticsBuffer);
 
                 Profile? resolvedProfile = null;
@@ -247,7 +230,7 @@ public static partial class CommandLineBuilder
                     resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
                 }
 
-                return await onExecute(new CliRequest(
+                return await session.RunAsync(new CliRequest(
                     sessionRoot,
                     settings,
                     resolvedProfile,
@@ -259,9 +242,27 @@ public static partial class CommandLineBuilder
                     diagnosticsBuffer,
                     outputFormat), cancellationToken);
             }
-        }, ex => SettingsFailure(ex, true), Console.Error.WriteLine));
+        }, ex => SettingsFailure(ex, true), streams.Error.WriteLine)));
 
         return rootCommand;
+    }
+
+    private Task<int> ListProfilesAsync(CancellationToken cancellationToken)
+    {
+        return CommandFailures.RunAsync(async () =>
+        {
+            await ExecuteListProfilesAsync(cancellationToken);
+
+            return 0;
+        }, ex => SettingsFailure(ex, false), streams.Error.WriteLine);
+    }
+
+    private async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
+    {
+        var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
+        UserSettingsFile.Seed(streams.Error);
+        var settings = SettingsLoader.Load(projectRoot);
+        PrintProfiles(settings, streams.Out);
     }
 
     /// <summary>
@@ -292,13 +293,13 @@ public static partial class CommandLineBuilder
     ///     itself (the first cancels the turn, a second exits 1), and SIGTERM and SIGHUP still end the process by the
     ///     signal.
     /// </remarks>
-    public static Task<int> ParseAndInvokeAsync(RootCommand rootCommand, string[] args, CancellationToken cancellationToken)
+    private Task<int> ParseAndInvokeAsync(RootCommand rootCommand, string[] args, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(rootCommand);
         var parseResult = rootCommand.Parse(args);
         if (parseResult.Errors.Count > 0)
         {
-            foreach (var error in parseResult.Errors) Console.Error.WriteLine(error.Message);
+            foreach (var error in parseResult.Errors) streams.Error.WriteLine(error.Message);
 
             return Task.FromResult(2);
         }
@@ -328,12 +329,12 @@ public static partial class CommandLineBuilder
         return false;
     }
 
-    private static void PrintProfiles(Settings settings)
+    private static void PrintProfiles(Settings settings, TextWriter stdout)
     {
-        Console.WriteLine("Available model profiles:");
+        stdout.WriteLine("Available model profiles:");
         if (settings.Profiles == null || settings.Profiles.Count == 0)
         {
-            Console.WriteLine("  (No profiles configured)");
+            stdout.WriteLine("  (No profiles configured)");
 
             return;
         }
@@ -359,7 +360,7 @@ public static partial class CommandLineBuilder
                 WriteLabelled($"      Provider Auth: {auth}");
 
                 // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-                if (auth == ProviderSettings.ChatGptAuth) Console.WriteLine("      Needs: codeninja login chatgpt");
+                if (auth == ProviderSettings.ChatGptAuth) stdout.WriteLine("      Needs: codeninja login chatgpt");
             }
 
             if (profile.Protocol is { } protocol) WriteLabelled($"      Protocol: {protocol}");
@@ -371,14 +372,14 @@ public static partial class CommandLineBuilder
                 if (sampling.Temperature is double temperature) samplingMembers.Add($"Temperature={temperature}");
                 if (sampling.TopP is double topP) samplingMembers.Add($"TopP={topP}");
                 if (sampling.TopK is int topK) samplingMembers.Add($"TopK={topK}");
-                if (samplingMembers.Count > 0) Console.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
+                if (samplingMembers.Count > 0) stdout.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
             }
 
             if (profile.ReasoningEffort is { } reasoningEffort) WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
             if (profile.PromptVariant is { } promptVariant) WriteLabelled($"      Prompt Variant: {promptVariant}");
             if (profile.EditFormat is { } editFormat) WriteLabelled($"      Edit Format: {editFormat}");
-            if (profile.ContextWindow is int contextWindow) Console.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
-            if (profile.LoopLimit is int loopLimit) Console.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
+            if (profile.ContextWindow is int contextWindow) stdout.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
+            if (profile.LoopLimit is int loopLimit) stdout.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
             if (profile.Extras != null && profile.Extras.Count > 0)
             {
                 var extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
@@ -393,9 +394,9 @@ public static partial class CommandLineBuilder
         // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
         // Context Window and Loop Limit lines hold only a positive integer, formatted with the invariant culture, and
         // the Needs line is a literal.
-        static void WriteLabelled(string line)
+        void WriteLabelled(string line)
         {
-            Console.WriteLine(DisplayText.Safe(line));
+            stdout.WriteLine(DisplayText.Safe(line));
         }
     }
 

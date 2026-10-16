@@ -45,13 +45,6 @@ public sealed class ChatGptSignIn
     /// <summary>How long a refresh waits for another process that holds the refresh lock.</summary>
     public static readonly TimeSpan LockTimeout = TimeSpan.FromMinutes(2);
 
-    /// <summary>Never disposed: it lives as long as the process, like the sign-ins that refresh through it.</summary>
-    private static readonly Lazy<HttpClient> _sharedHttpClient = new(() =>
-        new HttpClient(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
-        {
-            Timeout = TimeSpan.FromSeconds(60)
-        });
-
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ChatGptOAuth _oauth;
 
@@ -83,18 +76,6 @@ public sealed class ChatGptSignIn
     public ChatGptCredentialStore Store { get; }
 
     public string CodexHome { get; }
-
-    /// <summary>
-    ///     The sign-in sessions use: CodeNinja's own credentials file (<see cref="AuthPaths.CodeNinjaAuthFile" />), the
-    ///     Codex CLI folder (<see cref="AuthPaths.CodexHome" />) and an OAuth client over one process-wide
-    ///     <see cref="HttpClient" />, which only a token refresh uses.
-    /// </summary>
-    /// <param name="warn">Receives each one-line <c>warning:</c> once.</param>
-    public static ChatGptSignIn CreateDefault(Action<string>? warn = null)
-    {
-        return new ChatGptSignIn(new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile()), AuthPaths.CodexHome(),
-            new ChatGptOAuth(_sharedHttpClient.Value), TimeProvider.System, warn);
-    }
 
     /// <summary>
     ///     The token to sign a request with. CodeNinja's own sign-in wins; otherwise a usable Codex sign-in is used.

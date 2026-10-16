@@ -84,7 +84,7 @@ public sealed class ReplModeTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, string input, AgentMode mode = AgentMode.Ask, Settings? settings = null)
     {
         settings ??= CreateSettings();
-        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = _sessionFolder, ProfileName = "p", InitialMode = mode });
     }

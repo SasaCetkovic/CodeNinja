@@ -47,7 +47,7 @@ public sealed class ReplAnthropicTests : IDisposable
     private async Task<Repl> CreateReplAsync(ResponsesHandler handler, string input, StringWriter stdout, StringWriter stderr)
     {
         var settings = CreateSettings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["claude"],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["claude"],
             new ConsoleTerminal(new StringReader(input), stdout, stderr),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "claude",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler),

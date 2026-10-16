@@ -537,7 +537,7 @@ public sealed class LspToolTests : IDisposable
     }
 
     private ToolInvoker Invoker() =>
-        new(Path.Combine(_fake.Root, ".session"), "session", new ToolSettings(), new ModeGate(_fake.Root) { Mode = AgentMode.Ask });
+        new(Path.Combine(_fake.Root, ".session"), "session", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_fake.Root) { Mode = AgentMode.Ask });
 
     /// <summary>Calls the tool through the choke point with arguments as they arrive from the model (JSON elements).</summary>
     private async Task<string> InvokeThroughChokePointAsync(AIFunction tool, Dictionary<string, object?> args)

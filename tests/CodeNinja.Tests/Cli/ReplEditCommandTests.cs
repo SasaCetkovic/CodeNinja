@@ -174,7 +174,7 @@ public sealed class ReplEditCommandTests : IDisposable
         var stderr = new StringWriter();
         var terminal = new ConsoleTerminal(new StringReader(""), new StringWriter(), stderr, onExit: exits.Add, width: 80,
             readKey: Keys(CtrlG));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["t"], terminal, new ReplOptions { ClientFactory = _ => _client,
             SessionFolder = Path.Combine(_root, "sessions"), ProfileName = "t",
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
 

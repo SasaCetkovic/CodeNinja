@@ -18,7 +18,7 @@ public sealed class ProjectRootResolverTests : IDisposable
         TestGit.Run(repo, "init", "-q");
         string plain = Path.Combine(_root, "plain");
         Directory.CreateDirectory(plain);
-        var resolver = new ProjectRootResolver();
+        var resolver = new ProjectRootResolver(new DefaultProcessRunner());
 
         // git reports the top level with symbolic links resolved, so that is the expected path.
         string topLevel = Path.GetFullPath(TestGit.Run(repo, "rev-parse", "--show-toplevel").Trim());

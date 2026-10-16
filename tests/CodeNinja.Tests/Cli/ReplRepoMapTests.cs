@@ -76,7 +76,7 @@ public sealed class ReplRepoMapTests : IDisposable
         bool defer = false, Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null)
     {
         settings ??= Settings();
-        return await Repl.CreateAsync(_project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(_project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
             SessionFolder = _sessions, ProfileName = "first", InitialMode = AgentMode.Edit,

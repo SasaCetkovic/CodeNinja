@@ -1,22 +1,27 @@
 using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
+using CodeNinja.Providers.ChatGpt;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
-/// Virtual-terminal harness for <see cref="Program.Main(string[])"/> (DW-7, DW-20). It runs Main with stdin treated as a
-/// TTY and captured stdout/stderr; with <c>pipedStdin</c>, stdin is redirected and holds that text instead. A cancellable <c>cancellationToken</c> is linked to Main's shutdown token through
-/// <see cref="Program.CancellationTokenOverride"/>. With <c>typedLines</c>, it attaches a stream-backed <see cref="ConsoleTerminal"/> through
-/// <see cref="Program.TerminalFactoryOverride"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
+/// Virtual-terminal harness for <see cref="Program.Main(string[])"/> (DW-7, DW-20). It runs Main (through
+/// <see cref="Program.RunAsync"/>, which takes the service overrides) with stdin treated as a TTY and captured stdout/stderr;
+/// with <c>pipedStdin</c>, stdin is redirected and holds that text instead. A cancellable <c>cancellationToken</c> is linked
+/// to Main's shutdown token. With <c>typedLines</c>, it registers an <see cref="ITerminalFactory"/> that attaches a
+/// stream-backed <see cref="ConsoleTerminal"/>, so the REPL runs on those lines and then sees EOF. No real PTY is used.
 /// With <c>terminalInput</c> instead (passing both throws), the terminal reads from the reader that function returns;
 /// the function receives the captured stdout writer, so a scripted reader can inspect the output at the moment the
 /// REPL asks for a line.
 /// With <c>readKey</c>, the terminal reads with its line editor, taking its keys from that function (as a real console
 /// would), so a test can press keys such as Ctrl+G; <c>typedLines</c> and <c>terminalInput</c> are then ignored.
-/// With <c>repoMapFactory</c>, the interactive new-session start builds the repository map through
-/// <see cref="Program.RepoMapFactoryOverride"/>, so a test can hold the startup load open.
+/// With <c>repoMapFactory</c>, the session builds the repository map through it (an <see cref="IRepoMapSource"/>), so a
+/// test can hold the startup load open. With <c>clientFactory</c>, every provider client comes from it.
+/// No external runner (<c>claude</c>, <c>agy</c>) is ever found: the harness registers an <see cref="IExecutableResolver"/>
+/// that finds none. <c>configureServices</c> runs last, so a registration it adds wins over the harness's.
 /// With <c>terminalCreated</c>, the test receives each terminal the harness attaches, for example to press Ctrl+C through
 /// <see cref="ConsoleTerminal.HandleCancelKey"/> while a turn runs.
 /// Each run also points <c>HOME</c> and <c>XDG_CONFIG_HOME</c> at empty directories under its own temp root and unsets
@@ -32,9 +37,9 @@ namespace CodeNinja.Tests.Cli;
 /// isolates to that root's <c>home</c>, <c>config</c> and <c>state</c> directories and leaves the root in place.
 /// The harness leaves <c>CODENINJA_PROJECT_ROOT</c> to the caller, who sets it to a temp project: otherwise Main resolves
 /// this checkout through git and loads its project tier and <c>.claude</c> hooks (DW-161).
-/// The raw bytes <c>prompt show</c> writes (through <see cref="Program.StandardOutputOverride"/>) are captured in
-/// <see cref="Result.RawStdout"/>, apart from the text in <see cref="Result.Stdout"/>.
-/// Every static and all three variables are restored afterwards (an unset one is unset again), also when Main throws,
+/// The raw bytes <c>prompt show</c> writes (to the harness's <see cref="IStandardStreams.OpenStandardOutput"/>) are captured
+/// in <see cref="Result.RawStdout"/>, apart from the text in <see cref="Result.Stdout"/>.
+/// The console streams and all three variables are restored afterwards (an unset one is unset again), also when Main throws,
 /// and the temp root is then deleted.
 /// Callers belong to the <c>SequentialCli</c> collection.
 /// </summary>
@@ -57,7 +62,8 @@ internal static class ProgramHarness
         Func<TextWriter, TextReader>? terminalInput = null,
         Func<ConsoleKeyInfo>? readKey = null,
         Action<ConsoleTerminal>? terminalCreated = null,
-        string? pipedStdin = null)
+        string? pipedStdin = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         if (typedLines != null && terminalInput != null)
         {
@@ -67,12 +73,6 @@ internal static class ProgramHarness
         var originalIn = Console.In;
         var originalOut = Console.Out;
         var originalErr = Console.Error;
-        var originalRedirect = Program.IsInputRedirectedOverride;
-        var originalTerminalFactory = Program.TerminalFactoryOverride;
-        var originalClientFactory = Program.ClientFactoryOverride;
-        var originalRepoMapFactory = Program.RepoMapFactoryOverride;
-        var originalCancellationTokenOverride = Program.CancellationTokenOverride;
-        var originalStandardOutputOverride = Program.StandardOutputOverride;
         var originalStateHome = Environment.GetEnvironmentVariable("XDG_STATE_HOME");
 
         using var stdin = new StringReader(pipedStdin ?? string.Empty);
@@ -89,26 +89,11 @@ internal static class ProgramHarness
             Console.SetIn(stdin);
             Console.SetOut(stdout);
             Console.SetError(stderr);
-            Program.IsInputRedirectedOverride = () => pipedStdin != null;
-            Program.StandardOutputOverride = () => rawStdout;
-            if (clientFactory != null)
-            {
-                Program.ClientFactoryOverride = clientFactory;
-            }
-
-            if (repoMapFactory != null)
-            {
-                Program.RepoMapFactoryOverride = repoMapFactory;
-            }
-
-            if (typedLines == null && terminalInput == null && readKey == null)
-            {
-                Program.TerminalFactoryOverride = null;
-            }
-            else
+            Func<ITerminal>? terminalFactory = null;
+            if (typedLines != null || terminalInput != null || readKey != null)
             {
                 string script = string.Concat((typedLines ?? []).Select(l => l + "\n"));
-                Program.TerminalFactoryOverride = () =>
+                terminalFactory = () =>
                 {
                     var terminal = new ConsoleTerminal(
                         terminalInput != null ? terminalInput(stdout) : new StringReader(script),
@@ -122,22 +107,19 @@ internal static class ProgramHarness
                 };
             }
 
-            if (cancellationToken.CanBeCanceled)
+            int exitCode = await Program.RunAsync(args, services =>
             {
-                Program.CancellationTokenOverride = () => cancellationToken;
-            }
-
-            int exitCode = await Program.Main(args);
+                services.AddTransient<IStandardStreams>(_ => new HarnessStreams(pipedStdin != null, rawStdout));
+                services.AddTransient<IExecutableResolver, NoExecutables>();
+                if (terminalFactory != null) services.AddTransient<ITerminalFactory>(_ => new HarnessTerminals(terminalFactory));
+                if (clientFactory != null) services.AddTransient<IChatClientFactory>(_ => new HarnessClients(clientFactory));
+                if (repoMapFactory != null) services.AddTransient<IRepoMapSource>(_ => new HarnessRepoMaps(repoMapFactory));
+                configureServices?.Invoke(services);
+            }, cancellationToken);
             return new Result(exitCode, stdout.ToString(), stderr.ToString()) { RawStdout = rawStdout.ToArray() };
         }
         finally
         {
-            Program.StandardOutputOverride = originalStandardOutputOverride;
-            Program.CancellationTokenOverride = originalCancellationTokenOverride;
-            Program.RepoMapFactoryOverride = originalRepoMapFactory;
-            Program.ClientFactoryOverride = originalClientFactory;
-            Program.TerminalFactoryOverride = originalTerminalFactory;
-            Program.IsInputRedirectedOverride = originalRedirect;
             Console.SetIn(originalIn);
             Console.SetOut(originalOut);
             Console.SetError(originalErr);
@@ -152,5 +134,40 @@ internal static class ProgramHarness
                 // Best effort: every run uses a fresh root, so a leftover one does not affect later runs.
             }
         }
+    }
+
+    /// <summary>The console streams, with stdin a TTY unless the run pipes it, and the raw stdout captured.</summary>
+    private sealed class HarnessStreams(bool inputRedirected, Stream rawStdout) : IStandardStreams
+    {
+        public TextReader In => Console.In;
+        public TextWriter Out => Console.Out;
+        public TextWriter Error => Console.Error;
+        public bool IsInputRedirected => inputRedirected;
+        public bool IsOutputRedirected => Console.IsOutputRedirected;
+        public Stream OpenStandardOutput() => rawStdout;
+    }
+
+    /// <summary>An attached terminal: interactive sessions run on it even though stdout is redirected.</summary>
+    private sealed class HarnessTerminals(Func<ITerminal> create) : ITerminalFactory
+    {
+        public bool CanRunInteractive => true;
+        public ITerminal CreateInteractive() => create();
+        public OneShotTerminal CreateOneShot(JsonLinesOutput? jsonLines) => new(jsonLines: jsonLines);
+    }
+
+    private sealed class HarnessClients(Func<Profile, IChatClient> create) : IChatClientFactory
+    {
+        public IChatClient Create(Profile profile, ISet<string> sessionCallIds, ChatGptSignIn? chatGptSignIn) => create(profile);
+    }
+
+    private sealed class HarnessRepoMaps(Func<string, int, CancellationToken, Task<RepoMapSnapshot>> build) : IRepoMapSource
+    {
+        public Task<RepoMapSnapshot> BuildAsync(string projectRoot, int tokenBudget, CancellationToken cancellationToken) =>
+            build(projectRoot, tokenBudget, cancellationToken);
+    }
+
+    private sealed class NoExecutables : IExecutableResolver
+    {
+        public string? Resolve(string name) => null;
     }
 }

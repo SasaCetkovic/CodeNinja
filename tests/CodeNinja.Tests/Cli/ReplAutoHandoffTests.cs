@@ -170,7 +170,7 @@ public sealed class ReplAutoHandoffTests : IDisposable
         IHookProcessExecutor? hookExecutor = null, JsonLinesOutput? jsonLines = null)
     {
         settings ??= CreateSettings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions, ProfileName = "p",
             InitialMode = AgentMode.Edit, HookExecutor = hookExecutor,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config"),

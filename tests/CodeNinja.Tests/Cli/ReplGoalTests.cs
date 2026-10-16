@@ -207,7 +207,7 @@ public sealed class ReplGoalTests : IDisposable
         settings ??= CreateSettings();
         var terminal = new ConsoleTerminal(input, _stdout, sharedOutput ? _stdout : _stderr, width: 200);
         terminalCreated?.Invoke(terminal);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, Options(handler, mode, hookExecutor));
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, Options(handler, mode, hookExecutor));
     }
 
     /// <summary>A one-shot run's REPL over <see cref="_stdout"/> and <see cref="_stderr"/>, with the jsonl stream when asked.</summary>
@@ -217,7 +217,7 @@ public sealed class ReplGoalTests : IDisposable
         settings ??= CreateSettings();
         var jsonLines = jsonl ? new JsonLinesOutput(_stdout) : null;
         var terminal = new OneShotTerminal(_stdout, _stderr, onExit: _ => throw new InvalidOperationException("exited"), jsonLines: jsonLines);
-        var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+        var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
             Options(handler, AgentMode.Edit, hookExecutor, jsonLines));
         return (repl, terminal);
     }

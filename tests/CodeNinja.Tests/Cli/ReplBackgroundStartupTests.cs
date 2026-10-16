@@ -121,7 +121,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
     {
         var settings = CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "first", InitialMode = AgentMode.Edit, RepoMapFactory = factory,
             UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad });

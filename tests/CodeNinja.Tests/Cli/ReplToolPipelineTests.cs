@@ -62,7 +62,7 @@ public sealed class ReplToolPipelineTests : IDisposable
             var handler = new CapturingHandler();
             var terminal = new ConsoleTerminal(new StringReader("hi\n/exit\n"), new StringWriter(), new StringWriter());
             var settings = CreateSettings();
-            await using (var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
+            await using (var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal,
                 new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = sessions }))
                 await repl.RunAsync();
             using var doc = JsonDocument.Parse(Assert.Single(handler.Bodies));

@@ -112,7 +112,7 @@ public sealed class AgentTypeCatalog
 
     /// <param name="resolveExecutable">
     ///     Finds a runner's binary; the built-in <c>claude</c> and <c>agy</c> types are added
-    ///     only for a binary it finds. Defaults to <see cref="ExternalRunner.DefaultResolver" />.
+    ///     only for a binary it finds. Null finds none, so no built-in runner type is offered.
     /// </param>
     /// <remarks>
     ///     <c>agents.runners</c> in <paramref name="settings" /> forces types onto a runtime (see <see cref="AgentsSettings" />).
@@ -146,9 +146,8 @@ public sealed class AgentTypeCatalog
                 },
                 (path, reason) => Warn(warning, path, reason));
         entries.TryAdd(_reviewer.Name, _reviewer);
-        resolveExecutable ??= ExternalRunner.DefaultResolver;
         foreach (var runnerType in _runnerTypes)
-            if (resolveExecutable(runnerType.Runner!) is not null)
+            if (resolveExecutable?.Invoke(runnerType.Runner!) is not null)
                 entries.TryAdd(runnerType.Name, runnerType);
 
         return runners is null ? new AgentTypeCatalog(entries.Values) : ForceBuiltIns(entries, runners, warning);

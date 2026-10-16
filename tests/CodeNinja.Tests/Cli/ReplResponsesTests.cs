@@ -74,7 +74,7 @@ public sealed class ReplResponsesTests : IDisposable
     {
         settings ??= CreateSettings();
         var signIn = SignIn();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["sub"],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["sub"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "sub", HookExecutor = hooks,
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),

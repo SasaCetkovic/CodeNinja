@@ -1,8 +1,9 @@
 namespace CodeNinja.Cli;
 
-public class ProjectRootResolver
+/// <summary>Finds the project root (AD-17), probing git through <paramref name="processRunner" />.</summary>
+public class ProjectRootResolver(IProcessRunner processRunner)
 {
-    private readonly IProcessRunner _processRunner = new DefaultProcessRunner();
+    private readonly IProcessRunner _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
 
     /// <summary>
     ///     The project root (AD-17): <c>git rev-parse --show-toplevel</c> run in <paramref name="currentWorkingDirectory" />

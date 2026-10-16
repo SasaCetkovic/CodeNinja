@@ -124,7 +124,7 @@ public sealed class ReplResumeTests : IDisposable
         string? sessionFolder = null)
     {
         var settings = CreateSettings();
-        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p),
             SessionFolder = sessionFolder ?? _sessionFolder,
@@ -170,7 +170,7 @@ public sealed class ReplResumeTests : IDisposable
     {
         settings ??= CreateSettings();
         int calls = 0;
-        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = _sessionFolder,
             ProfileName = "ds",
@@ -499,7 +499,7 @@ public sealed class ReplResumeTests : IDisposable
         var handler = new ScriptedHandler([ReadCall("call_r1", file)], [Content("alpha")]);
         var settings = CreateSettings();
         var stderr = new StringWriter();
-        await using (var repl = await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
+        await using (var repl = await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["ds"],
             new ConsoleTerminal(new StringReader("read again\n/exit\n"), new StringWriter(), stderr),
             new ReplOptions { SessionFolder = _sessionFolder, ProfileName = "ds",
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler) }))

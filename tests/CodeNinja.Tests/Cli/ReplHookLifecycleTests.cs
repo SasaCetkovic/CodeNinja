@@ -150,7 +150,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         MockHookExecutor? hookExecutor = null)
     {
         settings ??= CreateSettingsWithHooks(new HookSettings());
-        return await Repl.CreateAsync(
+        return await TestRepl.CreateAsync(
             _projectRoot,
             settings,
             settings.Profiles!["p"],
@@ -162,7 +162,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
         StringWriter stdout, StringWriter stderr)
     {
         var settings = CreateSettingsWithHooks(hooks);
-        return await Repl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
+        return await TestRepl.CreateAsync(_projectRoot, settings, settings.Profiles!["p"], new OneShotTerminal(stdout, stderr),
             Options(handler, hookExecutor));
     }
 

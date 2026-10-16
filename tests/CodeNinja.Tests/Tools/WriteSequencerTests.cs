@@ -24,7 +24,7 @@ public sealed class WriteSequencerTests : IDisposable
         if (Directory.Exists(_sessionFolder)) Directory.Delete(_sessionFolder, recursive: true);
     }
 
-    private ToolInvoker CreateInvoker() => new(_sessionFolder, "sess-1", new ToolSettings());
+    private ToolInvoker CreateInvoker() => new(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget());
 
     private void Record(string e)
     {
@@ -214,7 +214,7 @@ public sealed class WriteSequencerTests : IDisposable
     public async Task ToolInvoker_DroppedPrecedingCall_ReturnsTimedOutError()
     {
         var write = Tool("Write", "write");
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 1));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(TimeoutSeconds: 1), new DisplayReadBudget());
         var c0 = Call("c0", "Write", "A");
         var c1 = Call("c1", "Write", "B");
         var messages = new List<ChatMessage> { new(ChatRole.Assistant, [c0, c1]) };

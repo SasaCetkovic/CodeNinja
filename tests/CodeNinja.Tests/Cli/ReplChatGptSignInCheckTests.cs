@@ -101,7 +101,7 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
     private async Task<Repl> CreateAsync(Handler handler, ChatGptSignIn signIn, ITerminal? terminal = null, string profile = "parent")
     {
         var settings = Settings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles![profile],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles![profile],
             terminal ?? new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (p, ids) => new ChatCompletionsClient(new HttpClient(handler, disposeHandler: false), p,
                 sessionCallIds: ids, disposeHttpClient: true),

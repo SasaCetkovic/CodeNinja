@@ -15,14 +15,15 @@ public partial class EnvironmentChecker
     private readonly Func<bool> _isWindows;
     private readonly IProcessRunner _processRunner;
 
+    /// <param name="processRunner">Runs the <c>--version</c> probes.</param>
     /// <param name="isWindows">Whether the hints are for Windows; <see cref="OperatingSystem.IsWindows" /> when null.</param>
     /// <param name="isMacOs">Whether the hints are for macOS; <see cref="OperatingSystem.IsMacOS" /> when null.</param>
     public EnvironmentChecker(
-        IProcessRunner? processRunner = null,
+        IProcessRunner processRunner,
         Func<bool>? isWindows = null,
         Func<bool>? isMacOs = null)
     {
-        _processRunner = processRunner ?? new DefaultProcessRunner();
+        _processRunner = processRunner ?? throw new ArgumentNullException(nameof(processRunner));
         _isWindows = isWindows ?? OperatingSystem.IsWindows;
         _isMacOs = isMacOs ?? OperatingSystem.IsMacOS;
     }

@@ -66,8 +66,6 @@ public sealed class JevDecisions
     public const int DefaultTimeoutSeconds = 2;
     private const string _DiagnosticsKind = "jev";
 
-    private static readonly Lazy<HttpClient> _sharedHttp = new(() => new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan });
-
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
     private static readonly TimeSpan _maxTimeout = TimeSpan.FromDays(1);
 
@@ -110,14 +108,19 @@ public sealed class JevDecisions
     ///     <c>${TYPESAFE_API_KEY}</c>) and picks the model. When Jev is not enabled no key is read and no client is built; with
     ///     no usable key the runner has no client either, and every decision falls back.
     /// </summary>
-    public static JevDecisions Create(Settings settings, IHookDiagnostics? diagnostics, HttpClient? httpClient = null)
+    /// <param name="httpClient">
+    ///     The client every Jev request goes through, which the caller owns; each request bounds itself with
+    ///     <see cref="Timeout" />, so it needs no timeout of its own.
+    /// </param>
+    public static JevDecisions Create(Settings settings, IHookDiagnostics? diagnostics, HttpClient httpClient)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(httpClient);
         var jev = settings.Jev ?? new JevSettings();
         var apiKey = jev.Enabled == true ? ResolveApiKey(jev) : null;
         IJevClient? client = string.IsNullOrWhiteSpace(apiKey)
             ? null
-            : new JevClient(httpClient ?? _sharedHttp.Value, apiKey, ResolveModel(jev));
+            : new JevClient(httpClient, apiKey, ResolveModel(jev));
 
         return new JevDecisions(client, jev, diagnostics);
     }

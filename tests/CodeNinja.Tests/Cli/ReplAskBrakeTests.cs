@@ -107,7 +107,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         var queue = new Queue<Handler>(handlers);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) =>
             {
                 lock (queue)

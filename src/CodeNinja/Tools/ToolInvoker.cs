@@ -59,10 +59,10 @@ public sealed class ToolInvoker
         string sessionFolder,
         string sessionId,
         ToolSettings settings,
+        DisplayReadBudget displayReads,
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
         HookAgentIdentity? agentIdentity = null,
-        DisplayReadBudget? displayReads = null,
         IHookDiagnostics? diagnostics = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
@@ -75,7 +75,7 @@ public sealed class ToolInvoker
         Sequencer = new WriteSequencer(TimeSpan.FromSeconds(TimeoutSeconds));
         _syntaxChecker = new SyntaxChecker();
         AgentIdentity = agentIdentity;
-        _displayReads = displayReads ?? DisplayReadBudget.Shared;
+        _displayReads = displayReads ?? throw new ArgumentNullException(nameof(displayReads));
         _diagnostics = diagnostics;
     }
 
@@ -144,8 +144,7 @@ public sealed class ToolInvoker
     ///     Raised once per call with its final result, after the tool's <see cref="ToolFunction.InvocationCompleted" />, on
     ///     every path including cancellation (FR21). Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
     ///     target's text read before and after the tool runs, within the <see cref="DisplayReadBudget" /> given to the
-    ///     constructor (<see cref="DisplayReadBudget.Shared" /> by default). Concurrent calls raise it concurrently; exceptions
-    ///     are swallowed.
+    ///     constructor. Concurrent calls raise it concurrently; exceptions are swallowed.
     /// </summary>
     public event Action<ToolCallCompleted>? CallCompleted;
 

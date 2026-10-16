@@ -251,7 +251,7 @@ public class TurnLoopTests
         }
 
         var settings = new ToolSettings();
-        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings));
+        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings, new CodeNinja.Tools.DisplayReadBudget()));
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
 
         var result = await new TurnLoop(session, client, terminal, [readTool]).RunTurnAsync("Q", _dummyPrefix);
@@ -301,7 +301,7 @@ public class TurnLoopTests
         }
 
         var settings = new ToolSettings();
-        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings));
+        var client = FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker("/tmp/cn-unused", "s", settings, new CodeNinja.Tools.DisplayReadBudget()));
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
         int asked = 0;
         var result = await new TurnLoop(session, client, terminal, [readTool], handOffAfterRound: () =>
@@ -387,7 +387,7 @@ public class TurnLoopTests
         string folder = Path.Combine(Path.GetTempPath(), "cn-cancel-" + Guid.NewGuid().ToString("N"));
         var settings = new ToolSettings();
         IChatClient client = throughFicc
-            ? FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker(folder, "s", settings))
+            ? FunctionInvocation.Wrap(model, settings, new CodeNinja.Tools.ToolInvoker(folder, "s", settings, new CodeNinja.Tools.DisplayReadBudget()))
             : new ScriptedStreamChatClient(Streamed);
         var session = new CodeNinja.Session.Session("/tmp/repo", _dummyProfile);
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());

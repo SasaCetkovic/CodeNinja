@@ -75,7 +75,7 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
                 ["p"] = new(ModelId: "m", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
             });
         var handler = new Handler(Call(tool, args), Text("done"));
-        await using var repl = await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        await using var repl = await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { SessionClientFactory = (profile, ids) => new ChatCompletionsClient(new HttpClient(handler), profile, sessionCallIds: ids,
                 disposeHttpClient: true),
             SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home });

@@ -74,7 +74,7 @@ public sealed class ReplSkillHintTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         settings ??= Settings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions(name), ProfileName = "p", HookExecutor = hooks,
             UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev });

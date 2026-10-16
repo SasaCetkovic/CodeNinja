@@ -43,7 +43,7 @@ public sealed class ReplSkillCatalogTests : IDisposable
     {
         Directory.CreateDirectory(Project);
         var settings = Settings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions, ProfileName = "first", InitialMode = AgentMode.Edit,

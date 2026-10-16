@@ -173,7 +173,7 @@ public sealed class McpConnectionsTests
         Assert.False(tool.PreserveSuccessfulResult);
         string folder = Path.Combine(stdio.Root, "session");
         var invoker = new ToolInvoker(folder, "test", new ToolSettings(TimeoutSeconds: timeout ? 1 : 10),
-            new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
+            new DisplayReadBudget(), new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
         Microsoft.Extensions.AI.FunctionInvocationContext Context(string value, string id) => new()
         {
             Function = tool,

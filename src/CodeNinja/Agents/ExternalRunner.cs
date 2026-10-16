@@ -47,12 +47,6 @@ public static class ExternalRunner
 
     private const int _StderrTailLines = 20;
 
-    /// <summary>
-    ///     Finds a runner's binary when no resolver is passed explicitly: <see cref="ExecutableSearch.FindOnPath(string, bool)" />.
-    ///     The test suite replaces it so that no test discovers, or starts, a real <c>claude</c> or <c>agy</c>.
-    /// </summary>
-    public static Func<string, string?> DefaultResolver { get; set; } = name => ExecutableSearch.FindOnPath(name);
-
     public static bool IsKnown(string? runner)
     {
         return runner is Claude or Agy;

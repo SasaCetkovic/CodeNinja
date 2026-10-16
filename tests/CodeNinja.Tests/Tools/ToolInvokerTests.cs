@@ -34,10 +34,10 @@ public sealed class ToolInvokerTests : IDisposable
     private string SpillFolder => Path.Combine(_sessionFolder, "sess-1.spill");
 
     private ToolInvoker CreateInvoker(int maxResultChars = 10000, int timeoutSeconds = 120) =>
-        new(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: maxResultChars, TimeoutSeconds: timeoutSeconds));
+        new(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: maxResultChars, TimeoutSeconds: timeoutSeconds), new DisplayReadBudget());
 
     private ToolInvoker HookedInvoker(HookSettings settings, IHookProcessExecutor executor, AgentMode mode = AgentMode.Edit) =>
-        new(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = mode }, new HookRunner(settings, executor));
+        new(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_bashRoot) { Mode = mode }, new HookRunner(settings, executor));
 
     private static FunctionInvocationContext Context(AIFunction function, string callId, IDictionary<string, object?>? args = null) =>
         new()
@@ -130,7 +130,7 @@ public sealed class ToolInvokerTests : IDisposable
         }
 
         var settings = new ToolSettings(TimeoutSeconds: 1);
-        var client = FunctionInvocation.Wrap(model, settings, new ToolInvoker(_sessionFolder, "sess-1", settings));
+        var client = FunctionInvocation.Wrap(model, settings, new ToolInvoker(_sessionFolder, "sess-1", settings, new DisplayReadBudget()));
         var session = new CodeNinja.Session.Session("/tmp/repo", new Profile(ModelId: "m"));
         var terminal = new ConsoleTerminal(outWriter: new StringWriter(), errorWriter: new StringWriter());
 
@@ -282,7 +282,7 @@ public sealed class ToolInvokerTests : IDisposable
         bool invoked = false;
         var write = new ToolFunction("Write", "w", WriteTool.Create().JsonSchema.GetRawText(), "write",
             (_, _) => { invoked = true; return Task.FromResult("x"); }, ["file_path"]);
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
         var args = new Dictionary<string, object?> { ["file_path"] = Path.Combine(_bashRoot, "a.txt"), ["content"] = "x" };
 
         var result = await invoker.InvokeAsync(Context(write, "c1", args), CancellationToken.None);
@@ -301,7 +301,7 @@ public sealed class ToolInvokerTests : IDisposable
         {
             Handler = (_, _, _, _, _) => Task.FromResult(new HookProcessOutput(2, string.Empty, "PostToolUse block", false, TimeSpan.Zero))
         });
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), gate, hooks);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), gate, hooks);
         var raised = new List<string>();
         invoker.PlanWritten += raised.Add;
 
@@ -506,7 +506,7 @@ public sealed class ToolInvokerTests : IDisposable
             PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "post")])]);
         var identity = new HookAgentIdentity("parent-sess", "/sessions/parent-sess.jsonl", "parent-sess.1",
             "/sessions/parent-sess.1.jsonl", "special");
-        var invoker = new ToolInvoker(_sessionFolder, "parent-sess.1", new ToolSettings(),
+        var invoker = new ToolInvoker(_sessionFolder, "parent-sess.1", new ToolSettings(), new DisplayReadBudget(),
             new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, new HookRunner(settings, mock), agentIdentity: identity);
 
         var result = await invoker.InvokeAsync(Context(tool, "c1", Command("echo hi")), CancellationToken.None);
@@ -543,7 +543,7 @@ public sealed class ToolInvokerTests : IDisposable
     [Fact]
     public async Task CallEvents_SuccessfulCallStartsAndCompletesWithItsResult()
     {
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_bashRoot) { Mode = AgentMode.Ask });
         // Throwing observers leave the call unchanged, and the observers after them still run.
         invoker.CallStarted += _ => throw new InvalidOperationException("display broke");
         invoker.CallCompleted += _ => throw new InvalidOperationException("display broke");
@@ -585,7 +585,7 @@ public sealed class ToolInvokerTests : IDisposable
     [InlineData(DeleteTool.Name)]
     public async Task CallEvents_EditOfAnExistingFileReportsBothTexts(string toolName)
     {
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
         var (_, completed) = Observe(invoker);
         string file = Path.Combine(_bashRoot, "a.txt");
         if (toolName != WriteTool.Name) File.WriteAllText(file, "a\nb\n");
@@ -605,14 +605,14 @@ public sealed class ToolInvokerTests : IDisposable
 
     // DW-168: opening a FIFO for reading blocks until a writer opens it, so the display read of this Write target hangs
     // until the budget's timeout abandons it; the abandoned read is then the FIFO's reader for the write. The budget is
-    // the test's own, so the wait takes no slot of DisplayReadBudget.Shared, which the tests running in parallel need.
+    // the test's own, so the wait takes no slot of a budget other tests share.
     [Fact]
     public async Task Write_ToAFifo_ReturnsWithinTheDisplayReadTimeout()
     {
         if (OperatingSystem.IsWindows()) return;
         string fifo = await TestFifo.CreateAsync(Path.Combine(_bashRoot, "pipe.txt"));
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit },
-            displayReads: new DisplayReadBudget(TimeSpan.FromMilliseconds(200)));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(TimeSpan.FromMilliseconds(200)),
+            new ModeGate(_bashRoot) { Mode = AgentMode.Edit });
         var (started, completed) = Observe(invoker);
 
         var result = await invoker.InvokeAsync(Context(WriteTool.Create(), "c1",
@@ -664,8 +664,8 @@ public sealed class ToolInvokerTests : IDisposable
         var hooks = new HookRunner(new HookSettings(PreToolUse: [new("Probe", [new(Command: "pre")])],
             PostToolUse: [new("Probe", [new(Command: "post")])]), mock);
         using var diagnostics = new DiagnosticsLog(_sessionFolder, "sess-1");
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new ModeGate(_bashRoot) { Mode = AgentMode.Edit },
-            hooks, diagnostics: diagnostics);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(),
+            new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks, diagnostics: diagnostics);
         invoker.SetLoopLimit(3, "p");
         var (started, completed) = Observe(invoker);
 
@@ -802,7 +802,7 @@ public sealed class ToolInvokerTests : IDisposable
                 block ? "{\"decision\":\"block\",\"reason\":\"blocked\"}" : "{\"additionalContext\":\"context\"}", "", false, TimeSpan.Zero))
         };
         var hooks = new HookRunner(new HookSettings(PostToolUse: [new("Preserved", [new(Command: "post")])]), mock);
-        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: 1), hookRunner: hooks);
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(MaxResultChars: 1), new DisplayReadBudget(), hookRunner: hooks);
         var result = await invoker.InvokeAsync(Context(function, "preserved"), CancellationToken.None);
         Assert.Equal(block ? $"{Blocked} {body}\nblocked" : body + "\ncontext", result);
         Assert.Equal(result, completed);

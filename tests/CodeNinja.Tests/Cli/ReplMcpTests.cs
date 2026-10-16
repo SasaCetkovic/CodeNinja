@@ -36,7 +36,7 @@ public sealed class ReplMcpTests : IDisposable
         AgentMode mode = AgentMode.Ask, IHookProcessExecutor? executor = null, CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(Project);
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["first"],
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"],
             new ConsoleTerminal(new StringReader(input), output ?? new StringWriter(), errors ?? new StringWriter()),
             new ReplOptions { ClientFactory = factory ?? (p => new ChatCompletionsClient(new HttpClient(handler), p)),
             SessionFolder = Sessions, ProfileName = "first", DeferRepoMap = defer,

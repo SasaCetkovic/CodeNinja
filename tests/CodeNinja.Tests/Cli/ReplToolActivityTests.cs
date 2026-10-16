@@ -87,7 +87,7 @@ public sealed class ReplToolActivityTests : IDisposable
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal)
     {
         var settings = CreateSettings();
-        return await Repl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions {
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], terminal, new ReplOptions {
             ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "p", InitialMode = AgentMode.Edit,
             UserHomeOverride = Path.Combine(_root, "home"), XdgConfigHomeOverride = Path.Combine(_root, "config") });
