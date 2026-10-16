@@ -4,7 +4,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Origin-aware reasoning replay (AD-3): when history moves to a different origin
+///     Origin-aware reasoning replay: when history moves to a different origin
 ///     (<c>&lt;provider&gt;|&lt;model&gt;|&lt;protocol&gt;</c>), reasoning <c>Text</c> is removed if (model, protocol) differs
 ///     and <c>ProtectedData</c> is removed if (provider, model, protocol) differs. Messages are never mutated.
 /// </summary>
@@ -53,6 +53,12 @@ public static class ReasoningStripper
             return message;
         }
 
+        return StrippedCopy(message, stripText, stripProtected);
+    }
+
+    /// <summary>A copy of <paramref name="message" /> whose reasoning contents are stripped; one left empty is dropped.</summary>
+    private static ChatMessage StrippedCopy(ChatMessage message, bool stripText, bool stripProtected)
+    {
         var contents = new List<AIContent>(message.Contents.Count);
         foreach (var content in message.Contents)
         {
@@ -63,19 +69,10 @@ public static class ReasoningStripper
                 continue;
             }
 
-            var text = stripText ? string.Empty : reasoning.Text;
-            var protectedData = stripProtected ? null : reasoning.ProtectedData;
-
-            if (string.IsNullOrEmpty(text) && protectedData == null)
+            if (StripReasoning(reasoning, stripText, stripProtected) is { } stripped)
             {
-                continue;
+                contents.Add(stripped);
             }
-
-            contents.Add(new TextReasoningContent(text)
-            {
-                ProtectedData = protectedData,
-                AdditionalProperties = reasoning.AdditionalProperties
-            });
         }
 
         return new ChatMessage(message.Role, contents)
@@ -84,6 +81,24 @@ public static class ReasoningStripper
             AuthorName = message.AuthorName,
             CreatedAt = message.CreatedAt,
             AdditionalProperties = message.AdditionalProperties is null ? null : new AdditionalPropertiesDictionary(message.AdditionalProperties)
+        };
+    }
+
+    /// <summary>The reasoning without its text and/or protected data; null when nothing is left.</summary>
+    private static TextReasoningContent? StripReasoning(TextReasoningContent reasoning, bool stripText, bool stripProtected)
+    {
+        var text = stripText ? string.Empty : reasoning.Text;
+        var protectedData = stripProtected ? null : reasoning.ProtectedData;
+
+        if (string.IsNullOrEmpty(text) && protectedData == null)
+        {
+            return null;
+        }
+
+        return new TextReasoningContent(text)
+        {
+            ProtectedData = protectedData,
+            AdditionalProperties = reasoning.AdditionalProperties
         };
     }
 
@@ -98,8 +113,8 @@ public static class ReasoningStripper
 
         var text = value switch
         {
-            JsonElement { ValueKind: JsonValueKind.String } je => je.GetString(),
-            string s => s,
+            JsonElement { ValueKind: JsonValueKind.String } element => element.GetString(),
+            string recorded => recorded,
             _ => null
         };
 

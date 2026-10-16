@@ -7,9 +7,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Hashes of the stable-prefix parts recorded in the session file (AD-14). Each hash is the lowercase hex
+///     Hashes of the stable-prefix parts recorded in the session file. Each hash is the lowercase hex
 ///     SHA-256 of the part's UTF-8 text; absent parts (type prompt, skill catalog, optional repo map) hash the empty text.
-///     <see cref="ProjectRoot" /> hashes the project-root line (DW-112); a session file written before that part existed
+///     <see cref="ProjectRoot" /> hashes the project-root line; a session file written before that part existed
 ///     has no <c>projectRoot</c> key, which reads as <see cref="_emptyHash" />.
 /// </summary>
 public sealed record PrefixHashes(
@@ -29,21 +29,16 @@ public sealed record PrefixHashes(
     public static PrefixHashes Compute(IEnumerable<AITool> tools, PrefixParts parts)
     {
         ArgumentNullException.ThrowIfNull(parts);
-        return Compute(tools, parts.Variant, parts.Instructions, parts.RepoMap, parts.Catalog, parts.TypePrompt, parts.ProjectRoot);
-    }
-
-    private static PrefixHashes Compute(IEnumerable<AITool> tools, string variantText, string instructionsText, string repoMapText = "", string catalogText = "", string typePromptText = "", string projectRootText = "")
-    {
         ArgumentNullException.ThrowIfNull(tools);
 
         return new PrefixHashes(
             Hash(CanonicalToolsJson(tools)),
-            Hash(variantText),
-            Hash(projectRootText),
-            Hash(typePromptText),
-            Hash(instructionsText),
-            Hash(catalogText),
-            Hash(repoMapText));
+            Hash(parts.Variant),
+            Hash(parts.ProjectRoot),
+            Hash(parts.TypePrompt),
+            Hash(parts.Instructions),
+            Hash(parts.Catalog),
+            Hash(parts.RepoMap));
     }
 
     /// <summary>
@@ -108,8 +103,8 @@ public sealed record PrefixHashes(
 
     /// <summary>
     ///     Reads a recorded <c>prefix</c> object. Every part is required except <c>projectRoot</c>, which session files
-    ///     written before DW-112 lack: a missing one reads as <see cref="_emptyHash" />, so it reports as changed on resume.
-    ///     A present part that is not a string throws <see cref="FormatException" />.
+    ///     written before that part existed lack: a missing one reads as <see cref="_emptyHash" />, so it reports as changed
+    ///     on resume. A present part that is not a string throws <see cref="FormatException" />.
     /// </summary>
     public static PrefixHashes FromJson(JsonElement element)
     {
@@ -122,8 +117,13 @@ public sealed record PrefixHashes(
 
         string GetOptional(string name)
         {
-            return !element.TryGetProperty(name, out var value) ? _emptyHash
-                : value.ValueKind == JsonValueKind.String ? value.GetString()!
+            if (!element.TryGetProperty(name, out var value))
+            {
+                return _emptyHash;
+            }
+
+            return value.ValueKind == JsonValueKind.String
+                ? value.GetString()!
                 : throw new FormatException($"prefix '{name}' is not a string");
         }
 

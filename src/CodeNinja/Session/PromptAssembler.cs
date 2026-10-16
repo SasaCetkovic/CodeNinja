@@ -7,10 +7,10 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Assembles the byte-stable prefix held outside the transcript (AD-5, AD-13).
+///     Assembles the byte-stable prefix held outside the transcript.
 ///     The prefix is one system message consisting of:
 ///     1. The profile's prompt variant (project, user or shipped text; see <see cref="PromptLibrary" />)
-///     2. The project-root line: the canonical absolute project root, and the absolute <c>file_path</c> rule (DW-112)
+///     2. The project-root line: the canonical absolute project root, and the absolute <c>file_path</c> rule
 ///     3. The optional child/type prompt
 ///     4. AGENTS.md from the project root, or CLAUDE.md from the project root when there is no AGENTS.md (if present)
 ///     5. ~/.claude/CLAUDE.md from the user profile (if present)
@@ -73,7 +73,7 @@ public static class PromptAssembler
     }
 
     /// <summary>
-    ///     Reads the separate prefix part texts once, so they can be both assembled and hashed (AD-14):
+    ///     Reads the separate prefix part texts once, so they can be both assembled and hashed:
     ///     the trimmed prompt variant, the project-root line, joined instruction files, and supplied frozen catalog and map.
     ///     The variant resolves through <paramref name="prompts" />, read fresh on every call; without one, only the shipped
     ///     text is used and no prompt folder is read. It names the session's shell tool, <paramref name="shellTool" />
@@ -131,7 +131,7 @@ public static class PromptAssembler
     }
 
     /// <summary>
-    ///     The byte-stable project-root line (DW-112). The canonical root (full path, trailing separator trimmed) is
+    ///     The byte-stable project-root line. The canonical root (full path, trailing separator trimmed) is
     ///     inserted verbatim, never escaped, because the path-taking tools need its exact bytes.
     /// </summary>
     private static string ProjectRootLine(string projectRoot)

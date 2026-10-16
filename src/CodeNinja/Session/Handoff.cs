@@ -16,18 +16,14 @@ namespace CodeNinja.Session;
 public sealed record HandoffCommand(string Command, string Outcome, string Output);
 
 /// <summary>
-///     The facts of a handoff the harness takes from a transcript (FR27): the original task, every model shell call,
+///     The facts of a handoff the harness takes from a transcript: the original task, every model shell call,
 ///     the latest one that ran a test command (null when none did; a call that was blocked or not executed did not run)
 ///     and the active plan's project-relative path (null when there is none).
 /// </summary>
-public sealed record HandoffFacts(
-    string OriginalTask,
-    IReadOnlyList<HandoffCommand> Commands,
-    HandoffCommand? LatestTest,
-    string? ActivePlan);
+public sealed record HandoffFacts(string OriginalTask, IReadOnlyList<HandoffCommand> Commands, HandoffCommand? LatestTest, string? ActivePlan);
 
 /// <summary>
-///     The pure parts of <c>/handoff</c> (FR27): the facts taken from a transcript, the test-command match, the file name,
+///     The pure parts of <c>/handoff</c>: the facts taken from a transcript, the test-command match, the file name,
 ///     the file text, the <c>&lt;cn-context kind="handoff"&gt;</c> block and the notes prompt. Nothing here reads the disk
 ///     except through the spill reader it is given, and nothing writes but <see cref="WriteNew" />.
 /// </summary>
@@ -62,7 +58,7 @@ public static partial class Handoff
         "### Next steps\nWhat remains to be done, in order.\n\n" +
         "Be brief and specific: name files, functions and commands.";
 
-    /// <summary>The user prompt a one-shot run's fresh session runs after an automatic handoff (FR28).</summary>
+    /// <summary>The user prompt a one-shot run's fresh session runs after an automatic handoff.</summary>
     public const string ContinuePrompt =
         "Continue the original task from the handoff above. When it is done, give your final answer.";
 
@@ -95,17 +91,31 @@ public static partial class Handoff
     /// <param name="projectRoot">The project root the active plan's path is made relative to.</param>
     /// <param name="testCommands">The <c>handoff.testCommands</c> entries.</param>
     /// <param name="readSpill">Reads a truncated result's spill file by the path its marker names; null when it cannot.</param>
-    public static HandoffFacts ExtractFacts(
-        IReadOnlyList<ChatMessage> transcript,
-        string projectRoot,
-        IReadOnlyList<string> testCommands,
-        Func<string, string?> readSpill)
+    public static HandoffFacts ExtractFacts(IReadOnlyList<ChatMessage> transcript, string projectRoot, IReadOnlyList<string> testCommands, Func<string, string?> readSpill)
     {
         ArgumentNullException.ThrowIfNull(transcript);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ArgumentNullException.ThrowIfNull(testCommands);
         ArgumentNullException.ThrowIfNull(readSpill);
 
+        var results = ResultTexts(transcript);
+        var collector = new CallFacts(projectRoot, testCommands, readSpill);
+        foreach (var message in transcript.Where(m => m.Role == ChatRole.Assistant))
+        {
+            foreach (var call in message.Contents.OfType<FunctionCallContent>())
+            {
+                collector.Add(call, results.GetValueOrDefault(call.CallId) ?? string.Empty);
+            }
+        }
+
+        var first = transcript.FirstOrDefault(m => m.Role == ChatRole.User);
+
+        return new HandoffFacts(first is null ? string.Empty : OriginalTask(first.Text), collector.Commands, collector.LatestTest, collector.ActivePlan);
+    }
+
+    /// <summary>The text of every tool result in <paramref name="transcript" />, by call id (a later result wins).</summary>
+    private static Dictionary<string, string> ResultTexts(IReadOnlyList<ChatMessage> transcript)
+    {
         var results = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var message in transcript.Where(m => m.Role == ChatRole.Tool))
         {
@@ -115,45 +125,7 @@ public static partial class Handoff
             }
         }
 
-        var commands = new List<HandoffCommand>();
-        HandoffCommand? latestTest = null;
-        string? activePlan = null;
-        foreach (var message in transcript.Where(m => m.Role == ChatRole.Assistant))
-        {
-            foreach (var call in message.Contents.OfType<FunctionCallContent>())
-            {
-                var result = results.GetValueOrDefault(call.CallId) ?? string.Empty;
-                var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
-                switch (call.Name)
-                {
-                    case BashTool.Name or PowerShellTool.Name:
-                        var command = OneLine(ToolArgs.GetString(arguments, "command") ?? string.Empty);
-                        var ran = Command(command, result, readSpill);
-                        commands.Add(ran);
-                        if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry)))
-                        {
-                            latestTest = ran;
-                        }
-
-                        break;
-                    case WriteTool.Name or EditTool.Name when Succeeded(result):
-                        activePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? activePlan;
-
-                        break;
-                    case DeleteTool.Name when Succeeded(result):
-                        if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == activePlan)
-                        {
-                            activePlan = null;
-                        }
-
-                        break;
-                }
-            }
-        }
-
-        var first = transcript.FirstOrDefault(m => m.Role == ChatRole.User);
-
-        return new HandoffFacts(first is null ? string.Empty : OriginalTask(first.Text), commands, latestTest, activePlan);
+        return results;
     }
 
     /// <summary>
@@ -188,8 +160,13 @@ public static partial class Handoff
             }
         }
 
+        if (chained == null)
+        {
+            return rest.Trim();
+        }
+
         // Render writes None. for an empty task.
-        return chained != null ? chained == "None." ? string.Empty : Unescape(chained) : rest.Trim();
+        return chained == "None." ? string.Empty : Unescape(chained);
     }
 
     /// <summary>
@@ -438,7 +415,7 @@ public static partial class Handoff
     ///     <c>The model's notes are missing: &lt;reason&gt;</c>.
     /// </summary>
     /// <param name="filesChanged">The files-changed fact as it is shown: lines, or one <c>Not available: …</c>/<c>None.</c> line.</param>
-    /// <param name="reviewed">False for an automatic handoff nobody has read yet (FR28); <c>/handoff</c> writes true.</param>
+    /// <param name="reviewed">False for an automatic handoff nobody has read yet; <c>/handoff</c> writes true.</param>
     public static string Render(
         string sourceSession,
         DateTime createdUtc,
@@ -659,4 +636,52 @@ public static partial class Handoff
 
     /// <summary>The lines from <c>Start</c> up to, not including, <c>End</c>.</summary>
     private readonly record struct LineRange(int Start, int End);
+
+    /// <summary>
+    ///     Collects the facts of a transcript's model calls, taken in transcript order: every shell call, the latest one
+    ///     that ran a test command, and the active plan (the last plan written or edited, unless it was deleted since).
+    /// </summary>
+    private sealed class CallFacts(string projectRoot, IReadOnlyList<string> testCommands, Func<string, string?> readSpill)
+    {
+        public List<HandoffCommand> Commands { get; } = new();
+
+        public HandoffCommand? LatestTest { get; private set; }
+
+        public string? ActivePlan { get; private set; }
+
+        /// <param name="result">The call's result text; empty when it has none.</param>
+        public void Add(FunctionCallContent call, string result)
+        {
+            var arguments = new AIFunctionArguments(call.Arguments ?? new Dictionary<string, object?>());
+            switch (call.Name)
+            {
+                case BashTool.Name or PowerShellTool.Name:
+                    AddShellCall(ToolArgs.GetString(arguments, "command"), result);
+
+                    break;
+                case WriteTool.Name or EditTool.Name when Succeeded(result):
+                    ActivePlan = PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) ?? ActivePlan;
+
+                    break;
+                case DeleteTool.Name when Succeeded(result):
+                    if (PlanPath(projectRoot, ToolArgs.GetString(arguments, "file_path")) == ActivePlan)
+                    {
+                        ActivePlan = null;
+                    }
+
+                    break;
+            }
+        }
+
+        private void AddShellCall(string? commandText, string result)
+        {
+            var command = OneLine(commandText ?? string.Empty);
+            var ran = Command(command, result, readSpill);
+            Commands.Add(ran);
+            if (Ran(result) && testCommands.Any(entry => MatchesTestCommand(command, entry)))
+            {
+                LatestTest = ran;
+            }
+        }
+    }
 }

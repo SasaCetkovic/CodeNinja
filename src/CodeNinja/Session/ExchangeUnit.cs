@@ -3,7 +3,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Represents a committed exchange unit in the session transcript (AD-2).
+///     Represents a committed exchange unit in the session transcript.
 ///     An exchange unit is either:
 ///     1. Exactly one user message.
 ///     2. Exactly one assistant message, plus a result for each of its function calls.

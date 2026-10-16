@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using Microsoft.Extensions.AI;
@@ -7,8 +6,8 @@ namespace CodeNinja.Session;
 
 /// <summary>
 ///     Holds the append-only transcript (List&lt;ChatMessage&gt;) and is the only component that writes to it.
-///     Commits one exchange unit at a time (AD-2). Readers get an immutable snapshot that a commit swaps for a new one,
-///     so a read copies nothing (A11).
+///     Commits one exchange unit at a time. Readers get an immutable snapshot that a commit swaps for a new one,
+///     so a read copies nothing.
 /// </summary>
 public class Session
 {
@@ -17,8 +16,12 @@ public class Session
     private readonly AppendOnlyList<ChatMessage> _transcript = new();
     private bool _repoMapAdopted;
 
-    /// <param name="store">Optional session store every committed unit is written through (AD-14).</param>
-    public Session(string projectRoot, Profile profile, string? sessionId = null, SessionStore? store = null,
+    /// <param name="store">Optional session store every committed unit is written through.</param>
+    public Session(
+        string projectRoot,
+        Profile profile,
+        string? sessionId = null,
+        SessionStore? store = null,
         RepoMapSnapshot? repoMap = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -72,7 +75,7 @@ public class Session
     }
 
     /// <summary>
-    ///     Appends a complete exchange unit to the transcript (AD-2) and persists it through the store, if any,
+    ///     Appends a complete exchange unit to the transcript and persists it through the store, if any,
     ///     before the next unit can start.
     /// </summary>
     public void CommitUnit(ExchangeUnit unit)
@@ -119,27 +122,27 @@ public class Session
     }
 
     /// <summary>
-    ///     Produces an isolated snapshot of all committed units for forking (AD-2).
+    ///     Produces an isolated snapshot of all committed units for forking.
     /// </summary>
     public IReadOnlyList<ChatMessage> ForkSnapshot()
     {
         var transcript = _transcript.Snapshot;
         var snapshot = new List<ChatMessage>(transcript.Count);
-        foreach (var msg in transcript)
+        foreach (var message in transcript)
         {
-            var clone = new ChatMessage(msg.Role, msg.Contents.ToList())
+            var clone = new ChatMessage(message.Role, message.Contents.ToList())
             {
-                MessageId = msg.MessageId,
-                AuthorName = msg.AuthorName,
-                CreatedAt = msg.CreatedAt
+                MessageId = message.MessageId,
+                AuthorName = message.AuthorName,
+                CreatedAt = message.CreatedAt
             };
 
-            if (msg.AdditionalProperties != null)
+            if (message.AdditionalProperties != null)
             {
                 clone.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-                foreach (var prop in msg.AdditionalProperties)
+                foreach (var property in message.AdditionalProperties)
                 {
-                    clone.AdditionalProperties[prop.Key] = prop.Value;
+                    clone.AdditionalProperties[property.Key] = property.Value;
                 }
             }
 
@@ -147,45 +150,5 @@ public class Session
         }
 
         return snapshot;
-    }
-}
-
-/// <summary>
-///     An append-only list read through snapshots that never change: each append (made under the owner's lock) publishes
-///     a read-only view of the items so far. Items go into spare room of the backing array, beyond every earlier view, or
-///     into a new array when it is full, so an earlier view never sees a later item.
-/// </summary>
-internal sealed class AppendOnlyList<T>
-{
-    private static readonly ReadOnlyCollection<T> _empty = new([]);
-
-    private T[] _items = [];
-    private int _count;
-    private ReadOnlyCollection<T> _snapshot = _empty;
-
-    public IReadOnlyList<T> Snapshot => Volatile.Read(ref _snapshot);
-
-    /// <summary>Appends <paramref name="items" />; the caller serializes appends.</summary>
-    public void Append(IReadOnlyList<T> items)
-    {
-        if (items.Count == 0)
-        {
-            return;
-        }
-
-        if (_count + items.Count > _items.Length)
-        {
-            var larger = new T[Math.Max(_count + items.Count, Math.Max(16, _items.Length * 2))];
-            Array.Copy(_items, larger, _count);
-            _items = larger;
-        }
-
-        for (var i = 0; i < items.Count; i++)
-        {
-            _items[_count + i] = items[i];
-        }
-
-        _count += items.Count;
-        Volatile.Write(ref _snapshot, new ReadOnlyCollection<T>(new ArraySegment<T>(_items, 0, _count)));
     }
 }

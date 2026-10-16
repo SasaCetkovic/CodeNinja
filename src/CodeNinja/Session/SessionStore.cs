@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     Header line of a session file (AD-14).
+///     Header line of a session file.
 /// </summary>
 public sealed record SessionHeader(
     string SessionId,
@@ -63,10 +63,10 @@ public sealed class SessionCorruptException(string path, int lineNumber, string 
 }
 
 /// <summary>
-///     The JSONL session store (AD-14): <c>&lt;folder&gt;/&lt;sessionId&gt;.jsonl</c>, one envelope per line
+///     The JSONL session store: <c>&lt;folder&gt;/&lt;sessionId&gt;.jsonl</c>, one envelope per line
 ///     <c>{"t":"header"|"msg"|"event","ts":…}</c>. Each exchange unit is one buffered write followed by a flush.
 ///     The file is created lazily on the first unit or event and stays open with an exclusive lock
-///     (<see cref="FileShare.None" />, flock on Unix) until disposed. A new session's <c>/diff</c> baseline (FR22) is
+///     (<see cref="FileShare.None" />, flock on Unix) until disposed. A new session's <c>/diff</c> baseline is
 ///     written as a <c>{"t":"event","kind":"baseline","tree":"&lt;id&gt;"}</c> line right after the header, in the same
 ///     buffered write that creates the file, and never later.
 /// </summary>
@@ -85,7 +85,11 @@ public sealed class SessionStore : IDisposable
     private bool _disposed;
     private FileStream? _stream;
 
-    private SessionStore(string filePath, string sessionId, Func<SessionHeader>? headerFactory, FileStream? stream,
+    private SessionStore(
+        string filePath,
+        string sessionId,
+        Func<SessionHeader>? headerFactory,
+        FileStream? stream,
         string? baselineTree)
     {
         FilePath = filePath;
@@ -142,8 +146,7 @@ public sealed class SessionStore : IDisposable
     ///     as a <c>baseline</c> event right after the header when the file is created; null for none.
     /// </param>
     /// <exception cref="ArgumentException"><paramref name="baselineTree" /> is not a tree id.</exception>
-    public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory,
-        string? baselineTree = null)
+    public static SessionStore Create(string folder, string sessionId, Func<SessionHeader> headerFactory, string? baselineTree = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(folder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -350,7 +353,7 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Records an accepted plan handoff (FR17): <c>{"t":"event","kind":"planAccepted","path":"&lt;project-relative path&gt;"}</c>.
+    ///     Records an accepted plan handoff: <c>{"t":"event","kind":"planAccepted","path":"&lt;project-relative path&gt;"}</c>.
     /// </summary>
     public void AppendPlanAcceptedEvent(string path)
     {
@@ -367,7 +370,7 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Records a handoff (FR27, AD-14): <c>{"t":"event","kind":"handoff","from":"&lt;old id&gt;","to":"&lt;new id&gt;","file":"&lt;project-relative path&gt;"}</c>.
+    ///     Records a handoff: <c>{"t":"event","kind":"handoff","from":"&lt;old id&gt;","to":"&lt;new id&gt;","file":"&lt;project-relative path&gt;"}</c>.
     ///     The same line goes into both sessions' files, so the link can be followed from either side.
     /// </summary>
     public void AppendHandoffEvent(string from, string to, string file)
@@ -564,208 +567,20 @@ public sealed class SessionStore : IDisposable
         stream.Position = 0;
         stream.ReadExactly(bytes);
 
-        // Split into lines, remembering where each one ends (after its '\n').
-        var lines = new List<(int Start, int Length, long End, bool Terminated)>();
-        var start = 0;
-        while (start < bytes.Length)
-        {
-            var newline = Array.IndexOf(bytes, (byte)'\n', start);
-            if (newline < 0)
-            {
-                lines.Add((start, bytes.Length - start, bytes.Length, false));
-
-                break;
-            }
-
-            lines.Add((start, newline - start, newline + 1, true));
-            start = newline + 1;
-        }
-
-        var lastContent = lines.FindLastIndex(l => !IsBlank(bytes, l.Start, l.Length));
-
-        SessionHeader? header = null;
-        string? profileName = null;
-        PrefixHashes? prefix = null;
-        string? mode = null;
-        string? baselineTree = null;
-        string? goal = null;
-        var units = new List<ExchangeUnit>();
-
-        long goodEnd = 0;
-        ChatMessage? pendingAssistant = null;
-        List<ChatMessage>? pendingResults = null;
-        HashSet<string>? pendingCalls = null;
-        var pendingLine = 0;
-
-        for (var i = 0; i < lines.Count; i++)
-        {
-            var line = lines[i];
-            var lineNumber = i + 1;
-            if (IsBlank(bytes, line.Start, line.Length))
-            {
-                if (pendingAssistant == null)
-                {
-                    goodEnd = line.End;
-                }
-
-                continue;
-            }
-
-            var isTail = i == lastContent;
-            var lineBytes = bytes.AsSpan(line.Start, line.Length);
-            LineShape shape;
-            try
-            {
-                if (!line.Terminated && isTail)
-
-                    // A line without its '\n' was never completely written.
-                {
-                    break;
-                }
-
-                shape = Scan(lineBytes);
-            }
-            catch (JsonException)
-            {
-                if (isTail)
-                {
-                    break; // torn tail
-                }
-
-                throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
-            }
-
-            var type = shape.Type;
-
-            if (header == null)
-            {
-                if (type != "header")
-                {
-                    throw new SessionCorruptException(path, lineNumber, "missing header");
-                }
-
-                using var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
-                header = ReadHeader(path, lineNumber, doc.RootElement);
-                profileName = header.Profile;
-                prefix = header.Prefix;
-                goodEnd = line.End;
-
-                continue;
-            }
-
-            switch (type)
-            {
-                case "event":
-                    if (pendingAssistant != null)
-                    {
-                        throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
-                    }
-
-                    using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
-                        ReadEvent(path, lineNumber, doc.RootElement, ref profileName, ref prefix, ref mode, ref baselineTree, ref goal);
-
-                    goodEnd = line.End;
-
-                    break;
-
-                case "msg":
-                    ChatMessage message;
-                    try
-                    {
-                        // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
-                        if (shape.MessageLength < 0)
-                        {
-                            throw new KeyNotFoundException();
-                        }
-
-                        message = JsonSerializer.Deserialize<ChatMessage>(lineBytes.Slice(shape.MessageStart, shape.MessageLength), _messageOptions)
-                                  ?? throw new JsonException("null message");
-                    }
-                    catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
-                    {
-                        throw new SessionCorruptException(path, lineNumber, "unreadable message: " + DisplayText.Safe(ex.Message));
-                    }
-
-                    if (message.Role == ChatRole.User)
-                    {
-                        if (pendingAssistant != null)
-                        {
-                            throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
-                        }
-
-                        units.Add(new UserExchangeUnit(message));
-                        goodEnd = line.End;
-                    }
-                    else if (message.Role == ChatRole.Assistant)
-                    {
-                        if (pendingAssistant != null)
-                        {
-                            throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
-                        }
-
-                        var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
-                        if (calls.Count == 0)
-                        {
-                            units.Add(new AssistantExchangeUnit(message));
-                            goodEnd = line.End;
-                        }
-                        else
-                        {
-                            pendingAssistant = message;
-                            pendingResults = new List<ChatMessage>();
-                            pendingCalls = calls;
-                            pendingLine = lineNumber;
-                        }
-                    }
-                    else if (message.Role == ChatRole.Tool)
-                    {
-                        if (pendingAssistant == null)
-                        {
-                            throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
-                        }
-
-                        pendingResults!.Add(message);
-                        foreach (var result in message.Contents.OfType<FunctionResultContent>())
-                        {
-                            pendingCalls!.Remove(result.CallId);
-                        }
-
-                        if (pendingCalls!.Count == 0)
-                        {
-                            units.Add(new AssistantExchangeUnit(pendingAssistant, pendingResults));
-                            pendingAssistant = null;
-                            pendingResults = null;
-                            pendingCalls = null;
-                            goodEnd = line.End;
-                        }
-                    }
-                    else
-                    {
-                        throw new SessionCorruptException(path, lineNumber, $"unexpected role '{DisplayText.Safe(message.Role.Value)}'");
-                    }
-
-                    break;
-
-                default:
-                    throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(type ?? string.Empty)}'");
-            }
-        }
-
-        if (header == null)
-        {
-            throw new SessionCorruptException(path, 1, "missing header");
-        }
+        var reader = new SessionFileReader(path, bytes);
+        reader.ReadLines();
+        var loaded = reader.ToLoadedSession();
 
         // An incomplete trailing unit (or a torn last line) is dropped: truncate to the last complete unit.
-        if (goodEnd < bytes.Length)
+        if (reader.GoodEnd < bytes.Length)
         {
-            stream.SetLength(goodEnd);
+            stream.SetLength(reader.GoodEnd);
             stream.Flush();
         }
 
         stream.Seek(0, SeekOrigin.End);
 
-        return new LoadedSession(path, header, units, profileName!, prefix!, mode, baselineTree, goal);
+        return loaded;
     }
 
     private static SessionHeader ReadHeader(string path, int lineNumber, JsonElement root)
@@ -794,65 +609,6 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>
-    ///     Applies one event line: <c>profile</c>, <c>prefix</c>, <c>mode</c> and <c>goal</c> update the latest values, and
-    ///     the first <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field
-    ///     is corrupt, and so is a <c>goal</c> whose <c>condition</c> is neither a string nor null; other kinds
-    ///     (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
-    /// </summary>
-    private static void ReadEvent(string path, int lineNumber, JsonElement root, ref string? profileName, ref PrefixHashes? prefix,
-        ref string? mode, ref string? baselineTree, ref string? goal)
-    {
-        try
-        {
-            var kind = root.GetProperty("kind").GetString();
-            switch (kind)
-            {
-                case "profile":
-                    profileName = root.GetProperty("name").GetString() ?? profileName;
-
-                    break;
-                case "prefix":
-                    prefix = PrefixHashes.FromJson(root.GetProperty("prefix"));
-
-                    break;
-                case "mode":
-                    // An unknown mode name keeps the earlier recorded mode.
-                    var recorded = root.GetProperty("mode").GetString();
-                    if (AgentModes.TryParse(recorded, out var parsed))
-                    {
-                        mode = parsed.ToWire();
-                    }
-
-                    break;
-                case "baseline":
-                    // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
-                    var tree = root.GetProperty("tree");
-                    if (baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
-                    {
-                        baselineTree = tree.GetString();
-                    }
-
-                    break;
-                case "goal":
-                    // A set goal names its condition; an ended one has a null condition.
-                    var condition = root.GetProperty("condition");
-                    goal = condition.ValueKind switch
-                    {
-                        JsonValueKind.String => condition.GetString(),
-                        JsonValueKind.Null => null,
-                        _ => throw new FormatException("goal condition is neither a string nor null")
-                    };
-
-                    break;
-            }
-        }
-        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
-        {
-            throw new SessionCorruptException(path, lineNumber, "invalid event: " + ex.Message);
-        }
-    }
-
     /// <summary>A SHA-1 or SHA-256 object id: 40 or 64 lowercase hex characters, the only baseline ids written or loaded.</summary>
     internal static bool IsTreeId(string? tree)
     {
@@ -876,31 +632,10 @@ public sealed class SessionStore : IDisposable
             throw new JsonException("empty line");
         }
 
-        string? type = null;
-        int messageStart = 0, messageLength = -1;
+        var shape = new LineShape(null, 0, -1);
         if (reader.TokenType == JsonTokenType.StartObject)
         {
-            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
-            {
-                var isType = reader.ValueTextEquals("t"u8);
-                var isMessage = !isType && reader.ValueTextEquals("msg"u8);
-                reader.Read();
-                if (isType)
-                {
-                    type = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
-                    reader.Skip();
-                }
-                else if (isMessage)
-                {
-                    messageStart = (int)reader.TokenStartIndex;
-                    reader.Skip();
-                    messageLength = (int)reader.BytesConsumed - messageStart;
-                }
-                else
-                {
-                    reader.Skip();
-                }
-            }
+            shape = ScanObject(ref reader);
         }
         else
         {
@@ -911,6 +646,36 @@ public sealed class SessionStore : IDisposable
         if (reader.Read())
         {
             throw new JsonException("more than one JSON value");
+        }
+
+        return shape;
+    }
+
+    /// <summary>Reads an object's members, from just after its start to its end, keeping the last <c>t</c> and <c>msg</c>.</summary>
+    private static LineShape ScanObject(ref Utf8JsonReader reader)
+    {
+        string? type = null;
+        int messageStart = 0, messageLength = -1;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var isType = reader.ValueTextEquals("t"u8);
+            var isMessage = !isType && reader.ValueTextEquals("msg"u8);
+            reader.Read();
+            if (isType)
+            {
+                type = reader.TokenType == JsonTokenType.String ? reader.GetString() : null;
+                reader.Skip();
+            }
+            else if (isMessage)
+            {
+                messageStart = (int)reader.TokenStartIndex;
+                reader.Skip();
+                messageLength = (int)reader.BytesConsumed - messageStart;
+            }
+            else
+            {
+                reader.Skip();
+            }
         }
 
         return new LineShape(type, messageStart, messageLength);
@@ -932,4 +697,323 @@ public sealed class SessionStore : IDisposable
 
         return true;
     }
+
+    /// <summary>
+    ///     Reads a session file's lines in order and keeps what they leave: the header, the latest profile name, prefix
+    ///     hashes, mode and goal, the baseline tree, the committed units, and <see cref="GoodEnd" />, where the last complete
+    ///     unit (or line outside a unit) ends. An assistant message with calls stays pending until tool messages answer
+    ///     every call.
+    /// </summary>
+    private sealed class SessionFileReader(string path, byte[] bytes)
+    {
+        private readonly List<ExchangeUnit> _units = new();
+        private string? _baselineTree;
+        private string? _goal;
+        private SessionHeader? _header;
+        private string? _mode;
+        private ChatMessage? _pendingAssistant;
+        private HashSet<string>? _pendingCalls;
+        private List<ChatMessage>? _pendingResults;
+        private PrefixHashes? _prefix;
+        private string? _profileName;
+
+        /// <summary>The end of the last complete unit or line outside a unit; the file is cut back to it.</summary>
+        public long GoodEnd { get; private set; }
+
+        public void ReadLines()
+        {
+            var lines = SplitLines(bytes);
+            var lastContent = lines.FindLastIndex(l => !IsBlank(bytes, l.Start, l.Length));
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                if (IsBlank(bytes, line.Start, line.Length))
+                {
+                    if (_pendingAssistant == null)
+                    {
+                        GoodEnd = line.End;
+                    }
+
+                    continue;
+                }
+
+                if (!ReadLine(line, i + 1, isTail: i == lastContent))
+                {
+                    break;
+                }
+            }
+        }
+
+        /// <exception cref="SessionCorruptException">The file has no header.</exception>
+        public LoadedSession ToLoadedSession()
+        {
+            if (_header == null)
+            {
+                throw new SessionCorruptException(path, 1, "missing header");
+            }
+
+            return new LoadedSession(path, _header, _units, _profileName!, _prefix!, _mode, _baselineTree, _goal);
+        }
+
+        /// <summary>The lines of <paramref name="file" />, each with where it ends (after its '\n').</summary>
+        private static List<LineBounds> SplitLines(byte[] file)
+        {
+            var lines = new List<LineBounds>();
+            var start = 0;
+            while (start < file.Length)
+            {
+                var newline = Array.IndexOf(file, (byte)'\n', start);
+                if (newline < 0)
+                {
+                    lines.Add(new LineBounds(start, file.Length - start, file.Length, Terminated: false));
+
+                    break;
+                }
+
+                lines.Add(new LineBounds(start, newline - start, newline + 1, Terminated: true));
+                start = newline + 1;
+            }
+
+            return lines;
+        }
+
+        /// <summary>Reads one non-blank line.</summary>
+        /// <returns>False for a torn tail, which ends the read.</returns>
+        private bool ReadLine(LineBounds line, int lineNumber, bool isTail)
+        {
+            LineShape shape;
+            try
+            {
+                // A line without its '\n' was never completely written.
+                if (!line.Terminated && isTail)
+                {
+                    return false;
+                }
+
+                shape = Scan(bytes.AsSpan(line.Start, line.Length));
+            }
+            catch (JsonException)
+            {
+                if (isTail)
+                {
+                    return false; // torn tail
+                }
+
+                throw new SessionCorruptException(path, lineNumber, "unparseable JSON");
+            }
+
+            if (_header == null)
+            {
+                ReadHeaderLine(line, lineNumber, shape.Type);
+
+                return true;
+            }
+
+            switch (shape.Type)
+            {
+                case "event":
+                    ReadEventLine(line, lineNumber);
+
+                    break;
+
+                case "msg":
+                    ReadMessageLine(line, lineNumber, shape);
+
+                    break;
+
+                default:
+                    throw new SessionCorruptException(path, lineNumber, $"unknown line type '{DisplayText.Safe(shape.Type ?? string.Empty)}'");
+            }
+
+            return true;
+        }
+
+        private void ReadHeaderLine(LineBounds line, int lineNumber, string? type)
+        {
+            if (type != "header")
+            {
+                throw new SessionCorruptException(path, lineNumber, "missing header");
+            }
+
+            using var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length));
+            _header = ReadHeader(path, lineNumber, doc.RootElement);
+            _profileName = _header.Profile;
+            _prefix = _header.Prefix;
+            GoodEnd = line.End;
+        }
+
+        private void ReadEventLine(LineBounds line, int lineNumber)
+        {
+            if (_pendingAssistant != null)
+            {
+                throw new SessionCorruptException(path, lineNumber, "event inside an incomplete unit");
+            }
+
+            using (var doc = JsonDocument.Parse(bytes.AsMemory(line.Start, line.Length)))
+            {
+                ReadEvent(lineNumber, doc.RootElement);
+            }
+
+            GoodEnd = line.End;
+        }
+
+        /// <summary>
+        ///     Applies one event line: <c>profile</c>, <c>prefix</c>, <c>mode</c> and <c>goal</c> update the latest values, and
+        ///     the first <c>baseline</c> event whose <c>tree</c> is a tree id sets the baseline. A known kind without its field
+        ///     is corrupt, and so is a <c>goal</c> whose <c>condition</c> is neither a string nor null; other kinds
+        ///     (<c>planAccepted</c>, <c>childSpawned</c>, <c>handoff</c>, kinds of later versions) are ignored.
+        /// </summary>
+        private void ReadEvent(int lineNumber, JsonElement root)
+        {
+            try
+            {
+                var kind = root.GetProperty("kind").GetString();
+                switch (kind)
+                {
+                    case "profile":
+                        _profileName = root.GetProperty("name").GetString() ?? _profileName;
+
+                        break;
+                    case "prefix":
+                        _prefix = PrefixHashes.FromJson(root.GetProperty("prefix"));
+
+                        break;
+                    case "mode":
+                        // An unknown mode name keeps the earlier recorded mode.
+                        var recorded = root.GetProperty("mode").GetString();
+                        if (AgentModes.TryParse(recorded, out var parsed))
+                        {
+                            _mode = parsed.ToWire();
+                        }
+
+                        break;
+                    case "baseline":
+                        // A tree that is not a tree id (any other string, or not a string) is ignored; the first valid one wins.
+                        var tree = root.GetProperty("tree");
+                        if (_baselineTree == null && tree.ValueKind == JsonValueKind.String && IsTreeId(tree.GetString()))
+                        {
+                            _baselineTree = tree.GetString();
+                        }
+
+                        break;
+                    case "goal":
+                        // A set goal names its condition; an ended one has a null condition.
+                        var condition = root.GetProperty("condition");
+                        _goal = condition.ValueKind switch
+                        {
+                            JsonValueKind.String => condition.GetString(),
+                            JsonValueKind.Null => null,
+                            _ => throw new FormatException("goal condition is neither a string nor null")
+                        };
+
+                        break;
+                }
+            }
+            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                throw new SessionCorruptException(path, lineNumber, "invalid event: " + ex.Message);
+            }
+        }
+
+        private void ReadMessageLine(LineBounds line, int lineNumber, LineShape shape)
+        {
+            var message = ReadMessage(line, lineNumber, shape);
+            if (message.Role == ChatRole.User)
+            {
+                AddUserMessage(message, line, lineNumber);
+            }
+            else if (message.Role == ChatRole.Assistant)
+            {
+                AddAssistantMessage(message, line, lineNumber);
+            }
+            else if (message.Role == ChatRole.Tool)
+            {
+                AddToolMessage(message, line, lineNumber);
+            }
+            else
+            {
+                throw new SessionCorruptException(path, lineNumber, $"unexpected role '{DisplayText.Safe(message.Role.Value)}'");
+            }
+        }
+
+        private ChatMessage ReadMessage(LineBounds line, int lineNumber, LineShape shape)
+        {
+            try
+            {
+                // Deserialized straight from the line's bytes: the value's own span, as JsonElement.Deserialize reads it.
+                if (shape.MessageLength < 0)
+                {
+                    throw new KeyNotFoundException();
+                }
+
+                var json = bytes.AsSpan(line.Start, line.Length).Slice(shape.MessageStart, shape.MessageLength);
+
+                return JsonSerializer.Deserialize<ChatMessage>(json, _messageOptions) ?? throw new JsonException("null message");
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
+            {
+                throw new SessionCorruptException(path, lineNumber, "unreadable message: " + DisplayText.Safe(ex.Message));
+            }
+        }
+
+        private void AddUserMessage(ChatMessage message, LineBounds line, int lineNumber)
+        {
+            if (_pendingAssistant != null)
+            {
+                throw new SessionCorruptException(path, lineNumber, "user message inside an incomplete unit");
+            }
+
+            _units.Add(new UserExchangeUnit(message));
+            GoodEnd = line.End;
+        }
+
+        /// <summary>An assistant message without calls is a unit; one with calls waits for their results.</summary>
+        private void AddAssistantMessage(ChatMessage message, LineBounds line, int lineNumber)
+        {
+            if (_pendingAssistant != null)
+            {
+                throw new SessionCorruptException(path, lineNumber, "assistant message inside an incomplete unit");
+            }
+
+            var calls = message.Contents.OfType<FunctionCallContent>().Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
+            if (calls.Count == 0)
+            {
+                _units.Add(new AssistantExchangeUnit(message));
+                GoodEnd = line.End;
+            }
+            else
+            {
+                _pendingAssistant = message;
+                _pendingResults = new List<ChatMessage>();
+                _pendingCalls = calls;
+            }
+        }
+
+        /// <summary>A tool message answers pending calls; the one that answers the last call completes the unit.</summary>
+        private void AddToolMessage(ChatMessage message, LineBounds line, int lineNumber)
+        {
+            if (_pendingAssistant == null)
+            {
+                throw new SessionCorruptException(path, lineNumber, "tool message without an assistant message");
+            }
+
+            _pendingResults!.Add(message);
+            foreach (var result in message.Contents.OfType<FunctionResultContent>())
+            {
+                _pendingCalls!.Remove(result.CallId);
+            }
+
+            if (_pendingCalls!.Count == 0)
+            {
+                _units.Add(new AssistantExchangeUnit(_pendingAssistant, _pendingResults));
+                _pendingAssistant = null;
+                _pendingResults = null;
+                _pendingCalls = null;
+                GoodEnd = line.End;
+            }
+        }
+    }
+
+    /// <summary>One line of a session file: its start and length (without the '\n'), where it ends, and whether it has its '\n'.</summary>
+    private readonly record struct LineBounds(int Start, int Length, long End, bool Terminated);
 }

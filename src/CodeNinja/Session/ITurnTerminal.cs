@@ -3,7 +3,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Session;
 
 /// <summary>
-///     The terminal output and cancellation surface the turn loop needs (AD-2). Owned by Session so the
+///     The terminal output and cancellation surface the turn loop needs. Owned by Session so the
 ///     loop does not depend on Cli; Cli's <c>ITerminal</c> extends it.
 /// </summary>
 public interface ITurnTerminal
