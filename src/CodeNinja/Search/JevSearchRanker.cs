@@ -118,7 +118,8 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
         var order = (first == null ? rest : rest.Prepend(first)).ToList();
 
-        // A noul probability and a choice confidence are combined on one comparable scale (see the spec's Design Notes).
+        // A noul probability and a choice confidence are combined on one comparable scale: below 0.5 the "no relevant
+        // hits" reading wins with confidence 1 - p; otherwise the order stands with the weaker of the two confidences.
         return p < 0.5
             ? new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: true), 1 - p)
             : new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: false), Math.Min(choiceConfidence, p));
