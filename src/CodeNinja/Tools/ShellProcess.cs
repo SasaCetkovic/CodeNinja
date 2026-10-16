@@ -94,11 +94,7 @@ internal static class ShellProcess
             new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true),
             cancellationToken);
 
-        var text = run.StdoutCapped
-            ? run.StandardOutput.Length == 0 || run.StandardOutput.EndsWith('\n')
-                ? run.StandardOutput + _CappedMarker
-                : run.StandardOutput + "\n" + _CappedMarker
-            : run.StandardOutput;
+        var text = run.StdoutCapped ? WithCappedMarker(run.StandardOutput) : run.StandardOutput;
 
         if (run.TimedOut)
         {
@@ -117,6 +113,12 @@ internal static class ShellProcess
         }
 
         return text.EndsWith('\n') ? text + exit : text + "\n" + exit;
+    }
+
+    /// <summary>Capped output with the capped marker on a line of its own.</summary>
+    private static string WithCappedMarker(string output)
+    {
+        return output.Length == 0 || output.EndsWith('\n') ? output + _CappedMarker : output + "\n" + _CappedMarker;
     }
 
     private static double? GetDouble(AIFunctionArguments args, string name)

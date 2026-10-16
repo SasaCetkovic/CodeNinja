@@ -184,6 +184,21 @@ public sealed class ToolInvoker
         return result;
     }
 
+    /// <summary>
+    ///     The outcome a finished call decided earlier (a block or a stopped repeat); otherwise failed for an <c>error:</c>
+    ///     result and succeeded for any other.
+    /// </summary>
+    private static ToolCallOutcome CompletedOutcome(CallReport report, string text, bool finished)
+    {
+        // When InvocationCompleted throws, its error replaces the result, so a block decided earlier no longer applies.
+        if (finished && report.Outcome is { } decided)
+        {
+            return decided;
+        }
+
+        return text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed : ToolCallOutcome.Succeeded;
+    }
+
     private void ReportCompleted(FunctionInvocationContext context, CallReport report, object? result, bool finished)
     {
         var observers = CallCompleted;
@@ -196,11 +211,7 @@ public sealed class ToolInvoker
         try
         {
             var text = ResultToString(result);
-
-            // When InvocationCompleted throws, its error replaces the result, so a block decided earlier no longer applies.
-            var outcome = finished && report.Outcome is { } decided ? decided
-                : text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed
-                : ToolCallOutcome.Succeeded;
+            var outcome = CompletedOutcome(report, text, finished);
 
             var reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook
                 or ToolCallOutcome.StoppedRepeated
@@ -263,9 +274,12 @@ public sealed class ToolInvoker
         const string blockedPrefix = "tool call blocked: ";
         const string errorPrefix = "error: ";
 
-        return blocked.StartsWith(blockedPrefix, StringComparison.Ordinal) ? blocked[blockedPrefix.Length..]
-            : blocked.StartsWith(errorPrefix, StringComparison.Ordinal) ? blocked[errorPrefix.Length..]
-            : blocked;
+        if (blocked.StartsWith(blockedPrefix, StringComparison.Ordinal))
+        {
+            return blocked[blockedPrefix.Length..];
+        }
+
+        return blocked.StartsWith(errorPrefix, StringComparison.Ordinal) ? blocked[errorPrefix.Length..] : blocked;
     }
 
     /// <summary>
