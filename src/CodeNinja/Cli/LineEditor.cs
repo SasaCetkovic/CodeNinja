@@ -167,8 +167,14 @@ public sealed class LineEditor
     ///     What Ctrl+G does: given the text typed so far, returns the text to submit as the line, or
     ///     null to go on editing the typed text. None makes Ctrl+G do nothing.
     /// </param>
-    public LineEditor(Func<ConsoleKeyInfo> readKey, Action<string> write, Func<int> width, ISuggestionSource? suggestions = null,
-        Func<bool>? keyAvailable = null, IReadOnlyList<string>? history = null, Func<string?>? rotate = null,
+    public LineEditor(
+        Func<ConsoleKeyInfo> readKey,
+        Action<string> write,
+        Func<int> width,
+        ISuggestionSource? suggestions = null,
+        Func<bool>? keyAvailable = null,
+        IReadOnlyList<string>? history = null,
+        Func<string?>? rotate = null,
         Func<string, string?>? editor = null)
     {
         _readKey = readKey ?? throw new ArgumentNullException(nameof(readKey));
@@ -203,6 +209,31 @@ public sealed class LineEditor
     /// </summary>
     public LineEditorResult ReadLine(string prompt)
     {
+        Reset(prompt);
+        BeginSuggestions();
+
+        while (true)
+        {
+            switch (HandleKey(Next()))
+            {
+                case KeyEffect.Edited:
+                    UpdateList();
+                    Render();
+
+                    break;
+                case KeyEffect.Submitted:
+                    return new LineEditorResult(LineEditorOutcome.Submitted, Text);
+                case KeyEffect.Interrupted:
+                    return new LineEditorResult(LineEditorOutcome.Interrupted, null);
+                case KeyEffect.EndOfInput:
+                    return new LineEditorResult(LineEditorOutcome.EndOfInput, null);
+            }
+        }
+    }
+
+    /// <summary>Starts a read: an empty line after <paramref name="prompt" />, no list, no paste and no history navigation.</summary>
+    private void Reset(string prompt)
+    {
         _prompt = prompt ?? string.Empty;
         Text = string.Empty;
         Cursor = 0;
@@ -217,6 +248,11 @@ public sealed class LineEditor
         _paste.Clear();
         _historyIndex = _history.Count;
         _draft = string.Empty;
+    }
+
+    /// <summary>Tells the suggestion source a prompt is read.</summary>
+    private void BeginSuggestions()
+    {
         try
         {
             _suggestions?.BeginPrompt();
@@ -225,198 +261,271 @@ public sealed class LineEditor
         {
             // A failing source only means no suggestions.
         }
+    }
 
-        while (true)
+    /// <summary>
+    ///     Handles one key: inside a paste, the paste's; after an Esc, a paste start or a back-tab sequence; else Shift+Tab,
+    ///     then the editing keys (<see cref="HandleEditingKey" />).
+    /// </summary>
+    private KeyEffect HandleKey(ConsoleKeyInfo key)
+    {
+        var escape = key.Key == ConsoleKey.Escape || key.KeyChar == '\u001b';
+
+        if (_pasting)
         {
-            var key = Next();
-            var c = key.KeyChar;
-            var control = (key.Modifiers & ConsoleModifiers.Control) != 0;
-            var escape = key.Key == ConsoleKey.Escape || c == '\u001b';
-
-            if (_pasting)
-            {
-                if (ReadPasteKey(key, escape, control))
-                {
-                    continue;
-                }
-            }
-            else if (escape && ReadMarker(_PasteStart, false))
-            {
-                _pasting = true;
-                _pastedReturn = false;
-                _paste.Clear();
-
-                continue;
-            }
-            else if ((escape && ReadMarker(_BackTab, false))
-                     || (key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0))
-            {
-                // Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.
-                if (_rotate?.Invoke() is not { } rotated)
-                {
-                    continue;
-                }
-
-                _prompt = rotated;
-                Render();
-
-                continue;
-            }
-            else if (c == '\a' || (control && key.Key == ConsoleKey.G))
-            {
-                if (_editor is null)
-                {
-                    continue;
-                }
-
-                // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
-                _write("\r" + _ClearScreenEnd);
-                var saved = _editor(Text);
-                if (saved is null)
-                {
-                    Render();
-
-                    continue;
-                }
-
-                Text = saved;
-                Cursor = saved.Length;
-                Finish("\r\n");
-
-                return new LineEditorResult(LineEditorOutcome.Submitted, Text);
-            }
-            else if (key.Key == ConsoleKey.Enter || c is '\r' or '\n')
-            {
-                if (List is { } list && !TokenEquals(list, list.Items[Highlight].Item))
-                {
-                    Accept(list);
-                }
-                else
-                {
-                    Finish("\r\n");
-
-                    return new LineEditorResult(LineEditorOutcome.Submitted, Text);
-                }
-            }
-            else if (c == '\u0003' || (control && key.Key == ConsoleKey.C))
-            {
-                if (Text.Length == 0)
-                {
-                    Finish("\r\n");
-
-                    return new LineEditorResult(LineEditorOutcome.Interrupted, null);
-                }
-
-                Clear();
-            }
-            else if (c == '\u0004' || (control && key.Key == ConsoleKey.D))
-            {
-                if (Text.Length == 0)
-                {
-                    Finish(string.Empty);
-
-                    return new LineEditorResult(LineEditorOutcome.EndOfInput, null);
-                }
-
-                continue;
-            }
-            else if (key.Key == ConsoleKey.Tab || c == '\t')
-            {
-                if (List is not { } list)
-                {
-                    continue;
-                }
-
-                Accept(list);
-            }
-            else if (escape)
-            {
-                if (List is null)
-                {
-                    continue;
-                }
-
-                _dismissedToken = _listToken;
-            }
-            else if (key.Key == ConsoleKey.UpArrow || key.Key == ConsoleKey.DownArrow)
-            {
-                var step = key.Key == ConsoleKey.UpArrow ? -1 : 1;
-                if (List is { } list)
-                {
-                    Highlight = (Highlight + step + list.Items.Count) % list.Items.Count;
-                    ScrollToHighlight();
-                    Render();
-
-                    continue;
-                }
-
-                if (!Recall(step))
-                {
-                    continue;
-                }
-
-                UpdateList();
-
-                // A recalled entry opens no list, so the next ↑/↓ goes on through history; the first edit brings it back.
-                if (List is not null)
-                {
-                    _dismissedToken = _listToken;
-                    List = null;
-                }
-
-                Render();
-
-                continue;
-            }
-            else if (key.Key == ConsoleKey.LeftArrow)
-            {
-                Cursor -= ClusterLengthBefore(Cursor);
-            }
-            else if (key.Key == ConsoleKey.RightArrow)
-            {
-                Cursor += ClusterLengthAt(Cursor);
-            }
-            else if (key.Key == ConsoleKey.Home || c == '\u0001' || (control && key.Key == ConsoleKey.A))
-            {
-                Cursor = 0;
-            }
-            else if (key.Key == ConsoleKey.End || c == '\u0005' || (control && key.Key == ConsoleKey.E))
-            {
-                Cursor = Text.Length;
-            }
-            else if (key.Key == ConsoleKey.Backspace || c is '\b' or '\u007f')
-            {
-                if (Cursor == 0)
-                {
-                    continue;
-                }
-
-                var length = ClusterLengthBefore(Cursor);
-                Text = Text.Remove(Cursor - length, length);
-                Cursor -= length;
-            }
-            else if (key.Key == ConsoleKey.Delete)
-            {
-                if (Cursor == Text.Length)
-                {
-                    continue;
-                }
-
-                Text = Text.Remove(Cursor, ClusterLengthAt(Cursor));
-            }
-            else if (c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0)
-            {
-                Text = Text.Insert(Cursor, c.ToString());
-                Cursor++;
-            }
-            else
-            {
-                continue;
-            }
-
-            UpdateList();
-            Render();
+            return ReadPasteKey(key, escape) ? KeyEffect.Handled : KeyEffect.Edited;
         }
+
+        if (escape && ReadMarker(_PasteStart, wait: false))
+        {
+            StartPaste();
+
+            return KeyEffect.Handled;
+        }
+
+        if ((escape && ReadMarker(_BackTab, wait: false)) || IsShiftTab(key))
+        {
+            return RotatePrompt();
+        }
+
+        return HandleEditingKey(key, escape);
+    }
+
+    /// <summary>Dispatches every key outside a paste other than Shift+Tab, in the order the keys are told apart.</summary>
+    private KeyEffect HandleEditingKey(ConsoleKeyInfo key, bool escape)
+    {
+        return key switch
+        {
+            _ when IsControlKey(key, '\a', ConsoleKey.G) => OpenEditor(),
+            { Key: ConsoleKey.Enter } or { KeyChar: '\r' or '\n' } => Enter(),
+            _ when IsControlKey(key, '\u0003', ConsoleKey.C) => Interrupt(),
+            _ when IsControlKey(key, '\u0004', ConsoleKey.D) => EndInput(),
+            { Key: ConsoleKey.Tab } or { KeyChar: '\t' } => AcceptHighlighted(),
+            _ when escape => HideList(),
+            { Key: ConsoleKey.UpArrow } => MoveVertically(-1),
+            { Key: ConsoleKey.DownArrow } => MoveVertically(1),
+            { Key: ConsoleKey.LeftArrow } => MoveCursor(Cursor - ClusterLengthBefore(Cursor)),
+            { Key: ConsoleKey.RightArrow } => MoveCursor(Cursor + ClusterLengthAt(Cursor)),
+            { Key: ConsoleKey.Home } => MoveCursor(0),
+            _ when IsControlKey(key, '\u0001', ConsoleKey.A) => MoveCursor(0),
+            { Key: ConsoleKey.End } => MoveCursor(Text.Length),
+            _ when IsControlKey(key, '\u0005', ConsoleKey.E) => MoveCursor(Text.Length),
+            { Key: ConsoleKey.Backspace } or { KeyChar: '\b' or '\u007f' } => DeleteBackward(),
+            { Key: ConsoleKey.Delete } => DeleteForward(),
+            _ when IsTyped(key) => InsertTyped(key.KeyChar),
+            _ => KeyEffect.Handled
+        };
+    }
+
+    /// <summary>Whether <paramref name="key" /> is the control character <paramref name="character" /> or Ctrl with <paramref name="letter" />.</summary>
+    private static bool IsControlKey(ConsoleKeyInfo key, char character, ConsoleKey letter)
+    {
+        return key.KeyChar == character || ((key.Modifiers & ConsoleModifiers.Control) != 0 && key.Key == letter);
+    }
+
+    /// <summary>Whether <paramref name="key" /> is a Tab key with the Shift modifier.</summary>
+    private static bool IsShiftTab(ConsoleKeyInfo key)
+    {
+        return key.Key == ConsoleKey.Tab && (key.Modifiers & ConsoleModifiers.Shift) != 0;
+    }
+
+    /// <summary>Whether <paramref name="key" /> types its character: a printable one, not with Alt.</summary>
+    private static bool IsTyped(ConsoleKeyInfo key)
+    {
+        var c = key.KeyChar;
+
+        return c != '\0' && !char.IsControl(c) && (key.Modifiers & ConsoleModifiers.Alt) == 0;
+    }
+
+    /// <summary>After the paste start marker: collects the pasted keys until the end marker.</summary>
+    private void StartPaste()
+    {
+        _pasting = true;
+        _pastedReturn = false;
+        _paste.Clear();
+    }
+
+    /// <summary>Shift+Tab: the prompt changes; the text, cursor and list stay. A null from the hook changes nothing.</summary>
+    private KeyEffect RotatePrompt()
+    {
+        if (_rotate?.Invoke() is not { } rotated)
+        {
+            return KeyEffect.Handled;
+        }
+
+        _prompt = rotated;
+        Render();
+
+        return KeyEffect.Handled;
+    }
+
+    /// <summary>Ctrl+G: hands the typed text to the editor hook, and submits the text it returns.</summary>
+    private KeyEffect OpenEditor()
+    {
+        if (_editor is null)
+        {
+            return KeyEffect.Handled;
+        }
+
+        // The row is cleared so the editor starts on a clean line; the message for an unsaved result lands there.
+        _write("\r" + _ClearScreenEnd);
+        var saved = _editor(Text);
+        if (saved is null)
+        {
+            Render();
+
+            return KeyEffect.Handled;
+        }
+
+        Text = saved;
+        Cursor = saved.Length;
+        Finish("\r\n");
+
+        return KeyEffect.Submitted;
+    }
+
+    /// <summary>Enter: accepts the highlighted item unless the token already equals it; otherwise submits the line.</summary>
+    private KeyEffect Enter()
+    {
+        if (List is { } list && !TokenEquals(list, list.Items[Highlight].Item))
+        {
+            Accept(list);
+
+            return KeyEffect.Edited;
+        }
+
+        Finish("\r\n");
+
+        return KeyEffect.Submitted;
+    }
+
+    /// <summary>Ctrl+C: clears a typed line; on an empty one, interrupts.</summary>
+    private KeyEffect Interrupt()
+    {
+        if (Text.Length == 0)
+        {
+            Finish("\r\n");
+
+            return KeyEffect.Interrupted;
+        }
+
+        Clear();
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>Ctrl+D: ends input on an empty line; does nothing on a typed one.</summary>
+    private KeyEffect EndInput()
+    {
+        if (Text.Length > 0)
+        {
+            return KeyEffect.Handled;
+        }
+
+        Finish(string.Empty);
+
+        return KeyEffect.EndOfInput;
+    }
+
+    /// <summary>Tab: accepts the highlighted item of the list shown.</summary>
+    private KeyEffect AcceptHighlighted()
+    {
+        if (List is not { } list)
+        {
+            return KeyEffect.Handled;
+        }
+
+        Accept(list);
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>Esc: hides the list until the token changes.</summary>
+    private KeyEffect HideList()
+    {
+        if (List is null)
+        {
+            return KeyEffect.Handled;
+        }
+
+        _dismissedToken = _listToken;
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>↑ (<paramref name="step" /> -1) or ↓ (1): moves the highlight of the list shown, or else through history.</summary>
+    private KeyEffect MoveVertically(int step)
+    {
+        if (List is { } list)
+        {
+            Highlight = (Highlight + step + list.Items.Count) % list.Items.Count;
+            ScrollToHighlight();
+            Render();
+
+            return KeyEffect.Handled;
+        }
+
+        if (!Recall(step))
+        {
+            return KeyEffect.Handled;
+        }
+
+        UpdateList();
+
+        // A recalled entry opens no list, so the next ↑/↓ goes on through history; the first edit brings it back.
+        if (List is not null)
+        {
+            _dismissedToken = _listToken;
+            List = null;
+        }
+
+        Render();
+
+        return KeyEffect.Handled;
+    }
+
+    private KeyEffect MoveCursor(int cursor)
+    {
+        Cursor = cursor;
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>Backspace: deletes the grapheme cluster before the cursor.</summary>
+    private KeyEffect DeleteBackward()
+    {
+        if (Cursor == 0)
+        {
+            return KeyEffect.Handled;
+        }
+
+        var length = ClusterLengthBefore(Cursor);
+        Text = Text.Remove(Cursor - length, length);
+        Cursor -= length;
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>Delete: deletes the grapheme cluster at the cursor.</summary>
+    private KeyEffect DeleteForward()
+    {
+        if (Cursor == Text.Length)
+        {
+            return KeyEffect.Handled;
+        }
+
+        Text = Text.Remove(Cursor, ClusterLengthAt(Cursor));
+
+        return KeyEffect.Edited;
+    }
+
+    /// <summary>Inserts a typed character at the cursor.</summary>
+    private KeyEffect InsertTyped(char c)
+    {
+        Text = Text.Insert(Cursor, c.ToString());
+        Cursor++;
+
+        return KeyEffect.Edited;
     }
 
     /// <summary>The next key: one read ahead and not used first, then one from the key source.</summary>
@@ -476,16 +585,15 @@ public sealed class LineEditor
     ///     Handles one key inside a paste. Returns true while the paste goes on; false when it ended (the end marker inserted
     ///     the block, or Ctrl+C cleared the line), so the caller updates the list and redraws.
     /// </summary>
-    private bool ReadPasteKey(ConsoleKeyInfo key, bool escape, bool control)
+    private bool ReadPasteKey(ConsoleKeyInfo key, bool escape)
     {
-        var c = key.KeyChar;
         var afterReturn = _pastedReturn;
         _pastedReturn = false;
         if (escape)
         {
             // An Esc that does not start the end marker is a control character, and dropped. The rest of the marker may
             // arrive in a later chunk of a large paste, so it is waited for.
-            if (!ReadMarker(_PasteEnd, true))
+            if (!ReadMarker(_PasteEnd, wait: true))
             {
                 return true;
             }
@@ -494,29 +602,14 @@ public sealed class LineEditor
             Text = Text.Insert(Cursor, block);
             Cursor += block.Length;
         }
-        else if (c == '\u0003' || (control && key.Key == ConsoleKey.C))
+        else if (IsControlKey(key, '\u0003', ConsoleKey.C))
         {
             // The way out when the end marker never arrives.
             Clear();
         }
         else
         {
-            if (c == '\n')
-            {
-                if (!afterReturn)
-                {
-                    _paste.Append('\n');
-                }
-            }
-            else if (c == '\r' || key.Key == ConsoleKey.Enter)
-            {
-                _paste.Append('\n');
-                _pastedReturn = true;
-            }
-            else if (c == '\t' || (c != '\0' && !char.IsControl(c)))
-            {
-                _paste.Append(c);
-            }
+            AppendPasted(key, afterReturn);
 
             return true;
         }
@@ -525,6 +618,32 @@ public sealed class LineEditor
         _paste.Clear();
 
         return false;
+    }
+
+    /// <summary>
+    ///     Adds one pasted key to the block: <c>\r</c>, <c>\n</c> and <c>\r\n</c> (<paramref name="afterReturn" />: the
+    ///     key before was a <c>\r</c>) each one <c>\n</c>, a tab or a printable character as it is; any other control
+    ///     character is dropped.
+    /// </summary>
+    private void AppendPasted(ConsoleKeyInfo key, bool afterReturn)
+    {
+        var c = key.KeyChar;
+        if (c == '\n')
+        {
+            if (!afterReturn)
+            {
+                _paste.Append('\n');
+            }
+        }
+        else if (c == '\r' || key.Key == ConsoleKey.Enter)
+        {
+            _paste.Append('\n');
+            _pastedReturn = true;
+        }
+        else if (c == '\t' || (c != '\0' && !char.IsControl(c)))
+        {
+            _paste.Append(c);
+        }
     }
 
     /// <summary>Clears the line (Ctrl+C) and leaves history navigation, so the next ↑ shows the newest entry.</summary>
@@ -598,7 +717,10 @@ public sealed class LineEditor
         }
 
         var end = 0;
-        while (end <= index) end += DisplayWidth.ClusterLength(Text.AsSpan(end));
+        while (end <= index)
+        {
+            end += DisplayWidth.ClusterLength(Text.AsSpan(end));
+        }
 
         return end - index;
     }
@@ -776,63 +898,7 @@ public sealed class LineEditor
     /// </summary>
     private static string Displayed(string text, char lineBreak = '↵')
     {
-        var builder = new StringBuilder(text.Length);
-
-        // Whether the row shows a base before i with only shown marks and joiners after it, whether the last
-        // character it shows is a base or a visible mark, and whether it shows an invisible mark on that base.
-        bool based = false, direct = false, selected = false;
-        for (var i = 0; i < text.Length;)
-        {
-            var sequence = TagSequenceLength(text, i);
-            var length = sequence > 0 ? sequence : char.IsSurrogatePair(text, i) ? 2 : 1;
-            var c = text[i];
-            var category = CharUnicodeInfo.GetUnicodeCategory(text, i);
-            var mark = category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
-                or UnicodeCategory.EnclosingMark;
-
-            var invisible = mark && InvisibleMark(ScalarAt(text, i));
-            var shown = c is not ('\n' or '\t')
-                        && (sequence > 0 || (!Hidden(text, i) && (!mark || (invisible ? direct && !selected : based))));
-
-            if (c == '\n')
-            {
-                builder.Append(lineBreak);
-            }
-            else if (c == '\t')
-            {
-                builder.Append(' ');
-            }
-            else if (shown)
-            {
-                builder.Append(text, i, length);
-            }
-            else
-            {
-                builder.Append('_', length);
-            }
-
-            // A tag sequence starts with U+1F3F4, a symbol, so it is a base.
-            if (!shown)
-            {
-                based = direct = false;
-            }
-            else if (category == UnicodeCategory.Format)
-            {
-                (based, direct) = (based && c is '\u200C' or '\u200D', false);
-            }
-            else if (mark)
-            {
-                (direct, selected) = (!invisible, selected || invisible);
-            }
-            else
-            {
-                (based, direct, selected) = (true, true, false);
-            }
-
-            i += length;
-        }
-
-        return builder.ToString();
+        return new DisplayedLine(text, lineBreak).Build();
     }
 
     /// <summary>
@@ -868,11 +934,15 @@ public sealed class LineEditor
             return true;
         }
 
-        if (category != UnicodeCategory.Format)
-        {
-            return false;
-        }
+        return category == UnicodeCategory.Format && OutOfJoiningContext(text, index);
+    }
 
+    /// <summary>
+    ///     Whether the Format character at <paramref name="index" /> is outside its joining context: ZWNJ and ZWJ unless
+    ///     between two <see cref="Joinable" /> characters, a Prepend number sign unless before one, and every other one.
+    /// </summary>
+    private static bool OutOfJoiningContext(string text, int index)
+    {
         var after = index + (char.IsSurrogatePair(text, index) ? 2 : 1);
         var before = index >= 2 && char.IsSurrogatePair(text[index - 2], text[index - 1]) ? index - 2 : index - 1;
 
@@ -921,7 +991,10 @@ public sealed class LineEditor
         }
 
         var end = index + 2;
-        while (ScalarAt(text, end) is >= 0xE0020 and <= 0xE007E) end += 2;
+        while (ScalarAt(text, end) is >= 0xE0020 and <= 0xE007E)
+        {
+            end += 2;
+        }
 
         return end > index + 2 && ScalarAt(text, end) == 0xE007F ? end + 2 - index : 0;
     }
@@ -1027,5 +1100,135 @@ public sealed class LineEditor
         var split = Math.Min(item.Length, line.Length);
 
         return split == line.Length ? line : line[..split] + _Dim + line[split..] + _Reset;
+    }
+
+    /// <summary>What handling one key leaves to <see cref="ReadLine" />.</summary>
+    private enum KeyEffect
+    {
+        /// <summary>Nothing more: the key changed nothing, or already redrew what it changed.</summary>
+        Handled,
+
+        /// <summary>The line, the cursor or the list's state changed: update the list and redraw.</summary>
+        Edited,
+
+        /// <summary>The line is submitted.</summary>
+        Submitted,
+
+        /// <summary>Ctrl+C on an empty line.</summary>
+        Interrupted,
+
+        /// <summary>Ctrl+D on an empty line.</summary>
+        EndOfInput
+    }
+
+    /// <summary>
+    ///     Builds <see cref="Displayed" />'s text one character, or one whole emoji tag sequence, at a time, remembering
+    ///     what the row showed before it.
+    /// </summary>
+    private sealed class DisplayedLine(string text, char lineBreak)
+    {
+        private readonly StringBuilder _builder = new(text.Length);
+
+        // Whether the row shows a base before the next character with only shown marks and joiners after it, whether the
+        // last character it shows is a base or a visible mark, and whether it shows an invisible mark on that base.
+        private bool _based;
+        private bool _direct;
+        private bool _selected;
+
+        public string Build()
+        {
+            for (var i = 0; i < text.Length;)
+            {
+                i += Append(i);
+            }
+
+            return _builder.ToString();
+        }
+
+        /// <summary>Appends the character or tag sequence at <paramref name="index" /> as the row shows it; returns its UTF-16 length.</summary>
+        private int Append(int index)
+        {
+            var sequence = TagSequenceLength(text, index);
+            var length = sequence > 0 ? sequence : ScalarLength(index);
+            var c = text[index];
+            var category = CharUnicodeInfo.GetUnicodeCategory(text, index);
+            var mark = IsMark(category);
+            var invisible = mark && InvisibleMark(ScalarAt(text, index));
+            var shown = c is not ('\n' or '\t') && (sequence > 0 || Shows(index, mark, invisible));
+
+            if (c == '\n')
+            {
+                _builder.Append(lineBreak);
+            }
+            else if (c == '\t')
+            {
+                _builder.Append(' ');
+            }
+            else if (shown)
+            {
+                _builder.Append(text, index, length);
+            }
+            else
+            {
+                _builder.Append('_', length);
+            }
+
+            Track(c, category, shown, invisible);
+
+            return length;
+        }
+
+        private static bool IsMark(UnicodeCategory category)
+        {
+            return category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark
+                or UnicodeCategory.EnclosingMark;
+        }
+
+        private int ScalarLength(int index)
+        {
+            return char.IsSurrogatePair(text, index) ? 2 : 1;
+        }
+
+        /// <summary>
+        ///     Whether the row shows the character at <paramref name="index" />, which is not a line break, tab or tag
+        ///     sequence: not <see cref="Hidden" />, and a mark only after a base, an invisible one only directly after the
+        ///     base or a visible mark and once per base.
+        /// </summary>
+        private bool Shows(int index, bool mark, bool invisible)
+        {
+            if (Hidden(text, index))
+            {
+                return false;
+            }
+
+            if (!mark)
+            {
+                return true;
+            }
+
+            return invisible ? _direct && !_selected : _based;
+        }
+
+        /// <summary>Remembers what the row showed: a base, a mark, a joiner, or a placeholder that ends the base.</summary>
+        private void Track(char c, UnicodeCategory category, bool shown, bool invisible)
+        {
+            // A tag sequence starts with U+1F3F4, a symbol, so it is a base.
+            if (!shown)
+            {
+                _based = _direct = false;
+            }
+            else if (category == UnicodeCategory.Format)
+            {
+                (_based, _direct) = (_based && c is '\u200C' or '\u200D', false);
+            }
+            else if (IsMark(category))
+            {
+                (_direct, _selected) = (!invisible, _selected || invisible);
+            }
+            else
+            {
+                (_based, _direct, _selected) = (true, true, false);
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections;
 using System.CommandLine;
 using System.CommandLine.Parsing;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -51,66 +52,11 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     public RootCommand BuildRootCommand()
     {
         var rootCommand = new RootCommand("CodeNinja CLI coding agent for .NET 10");
-
-        var profileOption = new Option<string?>("--profile")
-        {
-            Description = "Model profile to use"
-        };
-
-        rootCommand.Add(profileOption);
-
-        var listProfilesOption = new Option<bool>("--list-profiles")
-        {
-            Description = "List available model profiles"
-        };
-
-        rootCommand.Add(listProfilesOption);
-
-        var resumeOption = new Option<string?>("--resume")
-        {
-            Description = "Resume a saved session (the latest one for this project when no id is given)",
-            Arity = ArgumentArity.ZeroOrOne
-        };
-
-        rootCommand.Add(resumeOption);
-
-        var promptOption = new Option<string?>("--prompt", "-p")
-        {
-            Description = "Prompt to execute in one-shot mode"
-        };
-
-        rootCommand.Add(promptOption);
-
-        var modeOption = new Option<string?>("--mode")
-        {
-            Description = "Mode: ask, plan or edit (default: ask)"
-        };
-
-        rootCommand.Add(modeOption);
-
-        var outputFormatOption = new Option<string?>("--output-format")
-        {
-            Description = "One-shot stdout: text (the final answer) or jsonl (one JSON event per line; default: text)"
-        };
-
-        rootCommand.Add(outputFormatOption);
-
-        var worktreeOption = new Option<string?>("--worktree", "-w")
-        {
-            Description = "Run the session in a git worktree of this repository, creating it when needed"
-        };
-
-        rootCommand.Add(worktreeOption);
+        var options = new RootOptions();
+        options.AddTo(rootCommand);
 
         // Subcommand: profiles
-        var profilesCommand = new Command("profiles", "List and manage model profiles");
-        var listSubCommand = new Command("list", "List available model profiles");
-
-        profilesCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
-        listSubCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
-
-        profilesCommand.Add(listSubCommand);
-        rootCommand.Add(profilesCommand);
+        rootCommand.Add(BuildProfilesCommand());
 
         // Subcommand: prompt (list, show, edit, reset). It loads no settings.
         rootCommand.Add(PromptCommand.Create(scopes));
@@ -125,143 +71,130 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         rootCommand.Add(logoutCommand);
 
         // The session runs on the SessionCommand of the action's scope.
-        rootCommand.SetAction((parseResult, cancellationToken) => scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(async () =>
-        {
-            var listProfiles = parseResult.GetValue(listProfilesOption);
-            if (listProfiles)
-            {
-                await ExecuteListProfilesAsync(cancellationToken);
-
-                return 0;
-            }
-
-            // The checks that need nothing but the arguments run before a worktree is entered.
-            var resume = parseResult.GetResult(resumeOption) != null;
-            var resumeId = resume ? parseResult.GetValue(resumeOption) : null;
-
-            var promptSpecified = parseResult.GetResult(promptOption) != null;
-            var prompt = promptSpecified ? parseResult.GetValue(promptOption) : null;
-            if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
-            {
-                await streams.Error.WriteLineAsync("Prompt cannot be empty.");
-
-                return 2;
-            }
-
-            AgentMode? mode = null;
-            if (parseResult.GetResult(modeOption) != null)
-            {
-                var modeText = parseResult.GetValue(modeOption);
-                if (!AgentModes.TryParse(modeText, out var parsedMode))
-                {
-                    await streams.Error.WriteLineAsync($"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit");
-
-                    return 2;
-                }
-
-                mode = parsedMode;
-            }
-
-            var outputFormat = OutputFormat.Text;
-            if (parseResult.GetResult(outputFormatOption) != null)
-            {
-                var formatText = parseResult.GetValue(outputFormatOption);
-                switch (formatText?.Trim().ToLowerInvariant())
-                {
-                    case "text":
-                        break;
-                    case "jsonl":
-                        outputFormat = OutputFormat.Jsonl;
-
-                        break;
-                    default:
-                        await streams.Error.WriteLineAsync($"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl");
-
-                        return 2;
-                }
-            }
-
-            var worktreeName = parseResult.GetResult(worktreeOption) != null ? parseResult.GetValue(worktreeOption) ?? string.Empty : null;
-            if (worktreeName != null && !WorktreeSession.IsValidName(worktreeName))
-            {
-                await streams.Error.WriteLineAsync(WorktreeSession.InvalidNameLine(worktreeName));
-
-                return 2;
-            }
-
-            var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
-            if (worktreeName == null)
-            {
-                return await StartSessionAsync(projectRoot);
-            }
-
-            var entry = await WorktreeSession.EnterAsync(projectRoot, worktreeName, projectRoots, streams.Error, cancellationToken);
-            if (!entry.Succeeded)
-            {
-                await streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
-
-                return 2;
-            }
-
-            var worktree = entry.Worktree;
-
-            // The session's failures are reported before the worktree is left, and leaving never changes the exit code.
-            try
-            {
-                return await CommandFailures.RunAsync(() => StartSessionAsync(worktree.ProjectRoot),
-                    ex => SettingsFailure(ex, true), streams.Error.WriteLine);
-            }
-            finally
-            {
-                await worktree.LeaveAsync(streams.Error);
-            }
-
-            // Settings load from the session's project root: the worktree's when there is one.
-            async Task<int> StartSessionAsync(string sessionRoot)
-            {
-                var profileName = parseResult.GetValue(profileOption);
-                Settings? cliOverrides = null;
-                if (!string.IsNullOrEmpty(profileName))
-                {
-                    cliOverrides = new Settings(profileName);
-                }
-
-                var diagnosticsBuffer = new BufferedHookDiagnostics();
-                UserSettingsFile.Seed(streams.Error);
-                var settings = SettingsLoader.Load(sessionRoot, cliOverrides, diagnostics: diagnosticsBuffer);
-
-                Profile? resolvedProfile = null;
-                if (!string.IsNullOrEmpty(profileName))
-                {
-                    // DW-160: use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
-                    profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
-                    resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
-                }
-
-                return await session.RunAsync(new CliRequest(
-                    sessionRoot,
-                    settings,
-                    resolvedProfile,
-                    string.IsNullOrEmpty(profileName) ? null : profileName,
-                    resume,
-                    string.IsNullOrWhiteSpace(resumeId) ? null : resumeId,
-                    prompt,
-                    mode,
-                    diagnosticsBuffer,
-                    outputFormat), cancellationToken);
-            }
-        }, ex => SettingsFailure(ex, true), streams.Error.WriteLine)));
+        rootCommand.SetAction((parseResult, cancellationToken) => scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
+            () => RunRootAsync(parseResult, options, session, cancellationToken),
+            ex => SettingsFailure(ex, sessionStart: true),
+            streams.Error.WriteLine)));
 
         return rootCommand;
     }
 
-    private Task<int> ListProfilesAsync(CancellationToken cancellationToken)
+    /// <summary><c>codeninja profiles [list]</c>.</summary>
+    private Command BuildProfilesCommand()
     {
-        return CommandFailures.RunAsync(async () =>
+        var profilesCommand = new Command("profiles", "List and manage model profiles");
+        var listSubCommand = new Command("list", "List available model profiles");
+
+        profilesCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
+        listSubCommand.SetAction((_, cancellationToken) => ListProfilesAsync(cancellationToken));
+
+        profilesCommand.Add(listSubCommand);
+
+        return profilesCommand;
+    }
+
+    /// <summary>
+    ///     The root command's action: <c>--list-profiles</c>, or a session, in the worktree <c>--worktree</c> names when it
+    ///     is given.
+    /// </summary>
+    private async Task<int> RunRootAsync(ParseResult parseResult, RootOptions options, SessionCommand session, CancellationToken cancellationToken)
+    {
+        if (parseResult.GetValue(options.ListProfilesOption))
         {
             await ExecuteListProfilesAsync(cancellationToken);
+
             return 0;
-        }, ex => SettingsFailure(ex, false), streams.Error.WriteLine);
+        }
+
+        // The checks that need nothing but the arguments run before a worktree is entered.
+        if (!options.TryRead(parseResult, out var arguments, out var error))
+        {
+            await streams.Error.WriteLineAsync(error);
+
+            return 2;
+        }
+
+        var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
+        if (arguments.WorktreeName == null)
+        {
+            return await StartSessionAsync(session, arguments, projectRoot, cancellationToken);
+        }
+
+        var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, projectRoots, streams.Error, cancellationToken);
+        if (!entry.Succeeded)
+        {
+            await streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
+
+            return 2;
+        }
+
+        return await RunInWorktreeAsync(entry.Worktree, session, arguments, cancellationToken);
+    }
+
+    /// <summary>Runs the session in the entered <paramref name="worktree" />, then leaves it.</summary>
+    private async Task<int> RunInWorktreeAsync(WorktreeSession worktree, SessionCommand session, SessionArguments arguments, CancellationToken cancellationToken)
+    {
+        // The session's failures are reported before the worktree is left, and leaving never changes the exit code.
+        try
+        {
+            return await CommandFailures.RunAsync(
+                () => StartSessionAsync(session, arguments, worktree.ProjectRoot, cancellationToken),
+                ex => SettingsFailure(ex, sessionStart: true),
+                streams.Error.WriteLine);
+        }
+        finally
+        {
+            await worktree.LeaveAsync(streams.Error);
+        }
+    }
+
+    /// <summary>Loads the settings from the session's project root (the worktree's when there is one) and runs the session.</summary>
+    private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, CancellationToken cancellationToken)
+    {
+        var profileName = arguments.ProfileName;
+        Settings? cliOverrides = null;
+        if (!string.IsNullOrEmpty(profileName))
+        {
+            cliOverrides = new Settings(profileName);
+        }
+
+        var diagnosticsBuffer = new BufferedHookDiagnostics();
+        UserSettingsFile.Seed(streams.Error);
+        var settings = SettingsLoader.Load(sessionRoot, cliOverrides, diagnostics: diagnosticsBuffer);
+
+        Profile? resolvedProfile = null;
+        if (!string.IsNullOrEmpty(profileName))
+        {
+            // Use the settings key, so errors and CliRequest.ProfileName name the profile as configured.
+            profileName = ProfileResolver.CanonicalProfileName(settings, profileName);
+            resolvedProfile = ProfileResolver.ResolveProfile(settings, profileName);
+        }
+
+        var request = new CliRequest(
+            sessionRoot,
+            settings,
+            resolvedProfile,
+            string.IsNullOrEmpty(profileName) ? null : profileName,
+            arguments.Resume,
+            string.IsNullOrWhiteSpace(arguments.ResumeId) ? null : arguments.ResumeId,
+            arguments.Prompt,
+            arguments.Mode,
+            diagnosticsBuffer,
+            arguments.OutputFormat);
+
+        return await session.RunAsync(request, cancellationToken);
+    }
+
+    private Task<int> ListProfilesAsync(CancellationToken cancellationToken)
+    {
+        return CommandFailures.RunAsync(
+            async () =>
+            {
+                await ExecuteListProfilesAsync(cancellationToken);
+                return 0;
+            },
+            ex => SettingsFailure(ex, sessionStart: false),
+            streams.Error.WriteLine);
     }
 
     private async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
@@ -274,7 +207,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
 
     /// <summary>
     ///     The exit code 2 line of a settings error: an invalid settings file or an unset <c>${VAR}</c>, and, when a
-    ///     session starts, an unknown profile or an unknown or unreadable prompt variant (a config error, AD-14, caught
+    ///     session starts, an unknown profile or an unknown or unreadable prompt variant (a config error, caught
     ///     here because System.CommandLine would otherwise report it as an unhandled exception with exit code 1). Null for
     ///     anything else.
     /// </summary>
@@ -363,109 +296,137 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
                 continue;
             }
 
-            WriteLabelled($"  - {name}:");
-
-            // A value the profile does not set (null) gets no line rather than a label with nothing after it.
-            if (profile.ModelId is { } modelId)
-            {
-                WriteLabelled($"      Model ID: {modelId}");
-            }
-
-            if (profile.Provider?.Endpoint is { } endpoint)
-            {
-                WriteLabelled($"      Provider Endpoint: {endpoint}");
-            }
-
-            // The same holds for a profile with no key, such as every chatgpt-auth profile.
-            if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
-            {
-                WriteLabelled($"      Provider ApiKey: {RedactSecret(apiKey)}");
-            }
-
-            if (profile.Provider?.Auth is { } auth)
-            {
-                WriteLabelled($"      Provider Auth: {auth}");
-
-                // The listing reads no credentials: the line says what the profile needs, not whether it is there.
-                if (auth == ProviderSettings.ChatGptAuth)
-                {
-                    stdout.WriteLine("      Needs: codeninja login chatgpt");
-                }
-            }
-
-            if (profile.Protocol is { } protocol)
-            {
-                WriteLabelled($"      Protocol: {protocol}");
-            }
-
-            // The Sampling line names only the members the profile sets, and is left out when it sets none.
-            if (profile.Sampling is { } sampling)
-            {
-                var samplingMembers = new List<string>();
-                if (sampling.Temperature is double temperature)
-                {
-                    samplingMembers.Add($"Temperature={temperature}");
-                }
-
-                if (sampling.TopP is double topP)
-                {
-                    samplingMembers.Add($"TopP={topP}");
-                }
-
-                if (sampling.TopK is int topK)
-                {
-                    samplingMembers.Add($"TopK={topK}");
-                }
-
-                if (samplingMembers.Count > 0)
-                {
-                    stdout.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
-                }
-            }
-
-            if (profile.ReasoningEffort is { } reasoningEffort)
-            {
-                WriteLabelled($"      Reasoning Effort: {reasoningEffort}");
-            }
-
-            if (profile.PromptVariant is { } promptVariant)
-            {
-                WriteLabelled($"      Prompt Variant: {promptVariant}");
-            }
-
-            if (profile.EditFormat is { } editFormat)
-            {
-                WriteLabelled($"      Edit Format: {editFormat}");
-            }
-
-            if (profile.ContextWindow is int contextWindow)
-            {
-                stdout.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
-            }
-
-            if (profile.LoopLimit is int loopLimit)
-            {
-                stdout.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
-            }
-
-            if (profile.Extras != null && profile.Extras.Count > 0)
-            {
-                var extrasStr = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
-                WriteLabelled($"      Extras: {extrasStr}");
-            }
+            PrintProfile(name, profile, stdout);
         }
+    }
 
-        // Prints a line that interpolates settings strings (names, ids, endpoints, extras after redaction) through
-        // DisplayText.Safe. The literal parts are printable ASCII without line endings, so labelling the whole line
-        // equals labelling each value. The Sampling line is not labelled: it holds no settings text, only numbers the
-        // current culture formats, and some cultures, such as he, ar and fa, put a format mark (for example U+200E,
-        // U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
-        // Context Window and Loop Limit lines hold only a positive integer, formatted with the invariant culture, and
-        // the Needs line is a literal.
-        void WriteLabelled(string line)
+    /// <summary>
+    ///     One profile of the listing: its name, then a line for each value it sets. A value the profile does not set
+    ///     (null) gets no line rather than a label with nothing after it.
+    /// </summary>
+    private static void PrintProfile(string name, Profile profile, TextWriter stdout)
+    {
+        WriteLabelled(stdout, $"  - {name}:");
+
+        if (profile.ModelId is { } modelId)
         {
-            stdout.WriteLine(DisplayText.Safe(line));
+            WriteLabelled(stdout, $"      Model ID: {modelId}");
         }
+
+        PrintProvider(profile, stdout);
+
+        if (profile.Protocol is { } protocol)
+        {
+            WriteLabelled(stdout, $"      Protocol: {protocol}");
+        }
+
+        // The Sampling line names only the members the profile sets, and is left out when it sets none.
+        if (profile.Sampling is { } sampling && SamplingMembers(sampling) is { Count: > 0 } samplingMembers)
+        {
+            stdout.WriteLine($"      Sampling: {string.Join(", ", samplingMembers)}");
+        }
+
+        PrintRunSettings(profile, stdout);
+    }
+
+    /// <summary>The provider lines of a profile: its endpoint, its API key (redacted) and its sign-in.</summary>
+    private static void PrintProvider(Profile profile, TextWriter stdout)
+    {
+        if (profile.Provider?.Endpoint is { } endpoint)
+        {
+            WriteLabelled(stdout, $"      Provider Endpoint: {endpoint}");
+        }
+
+        // A profile with no key, such as every chatgpt-auth profile, gets no line either.
+        if ((profile.Provider?.ApiKey ?? profile.ApiKey) is string apiKey)
+        {
+            WriteLabelled(stdout, $"      Provider ApiKey: {RedactSecret(apiKey)}");
+        }
+
+        if (profile.Provider?.Auth is { } auth)
+        {
+            WriteLabelled(stdout, $"      Provider Auth: {auth}");
+
+            // The listing reads no credentials: the line says what the profile needs, not whether it is there.
+            if (auth == ProviderSettings.ChatGptAuth)
+            {
+                stdout.WriteLine("      Needs: codeninja login chatgpt");
+            }
+        }
+    }
+
+    /// <summary>The sampling members <paramref name="sampling" /> sets, as <c>Name=value</c>.</summary>
+    private static List<string> SamplingMembers(SamplingSettings sampling)
+    {
+        var samplingMembers = new List<string>();
+        if (sampling.Temperature is double temperature)
+        {
+            samplingMembers.Add($"Temperature={temperature}");
+        }
+
+        if (sampling.TopP is double topP)
+        {
+            samplingMembers.Add($"TopP={topP}");
+        }
+
+        if (sampling.TopK is int topK)
+        {
+            samplingMembers.Add($"TopK={topK}");
+        }
+
+        return samplingMembers;
+    }
+
+    /// <summary>
+    ///     The lines of a profile's reasoning effort, prompt variant, edit format, context window, loop limit and extras
+    ///     (secret-bearing values redacted).
+    /// </summary>
+    private static void PrintRunSettings(Profile profile, TextWriter stdout)
+    {
+        if (profile.ReasoningEffort is { } reasoningEffort)
+        {
+            WriteLabelled(stdout, $"      Reasoning Effort: {reasoningEffort}");
+        }
+
+        if (profile.PromptVariant is { } promptVariant)
+        {
+            WriteLabelled(stdout, $"      Prompt Variant: {promptVariant}");
+        }
+
+        if (profile.EditFormat is { } editFormat)
+        {
+            WriteLabelled(stdout, $"      Edit Format: {editFormat}");
+        }
+
+        if (profile.ContextWindow is int contextWindow)
+        {
+            stdout.WriteLine($"      Context Window: {contextWindow.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (profile.LoopLimit is int loopLimit)
+        {
+            stdout.WriteLine($"      Loop Limit: {loopLimit.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (profile.Extras != null && profile.Extras.Count > 0)
+        {
+            var extras = string.Join(", ", profile.Extras.Select(kvp => $"{kvp.Key}={FormatProfileValue(kvp.Key, kvp.Value)}"));
+            WriteLabelled(stdout, $"      Extras: {extras}");
+        }
+    }
+
+    /// <summary>
+    ///     Prints a line that interpolates settings strings (names, ids, endpoints, extras after redaction) through
+    ///     <see cref="DisplayText.Safe" />. The literal parts are printable ASCII without line endings, so labelling the
+    ///     whole line equals labelling each value. The Sampling line is not labelled: it holds no settings text, only
+    ///     numbers the current culture formats, and some cultures, such as he, ar and fa, put a format mark (for example
+    ///     U+200E, U+200F or U+061C) in a negative sign, which Safe would print as '_' and so change an ordinary value. The
+    ///     Context Window and Loop Limit lines hold only a positive integer, formatted with the invariant culture, and the
+    ///     Needs line is a literal.
+    /// </summary>
+    private static void WriteLabelled(TextWriter stdout, string line)
+    {
+        stdout.WriteLine(DisplayText.Safe(line));
     }
 
     /// <summary>
@@ -567,6 +528,176 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
                 return string.Empty;
             default:
                 return element.ToString();
+        }
+    }
+
+    /// <summary>The root command's session arguments, read and checked before a worktree is entered.</summary>
+    private sealed record SessionArguments(
+        string? ProfileName,
+        bool Resume,
+        string? ResumeId,
+        string? Prompt,
+        AgentMode? Mode,
+        OutputFormat OutputFormat,
+        string? WorktreeName);
+
+    /// <summary>The root command's options, and the checks of their values that need nothing but the arguments.</summary>
+    private sealed class RootOptions
+    {
+        public Option<string?> ProfileOption { get; } = new("--profile")
+        {
+            Description = "Model profile to use"
+        };
+
+        public Option<bool> ListProfilesOption { get; } = new("--list-profiles")
+        {
+            Description = "List available model profiles"
+        };
+
+        public Option<string?> ResumeOption { get; } = new("--resume")
+        {
+            Description = "Resume a saved session (the latest one for this project when no id is given)",
+            Arity = ArgumentArity.ZeroOrOne
+        };
+
+        public Option<string?> PromptOption { get; } = new("--prompt", "-p")
+        {
+            Description = "Prompt to execute in one-shot mode"
+        };
+
+        public Option<string?> ModeOption { get; } = new("--mode")
+        {
+            Description = "Mode: ask, plan or edit (default: ask)"
+        };
+
+        public Option<string?> OutputFormatOption { get; } = new("--output-format")
+        {
+            Description = "One-shot stdout: text (the final answer) or jsonl (one JSON event per line; default: text)"
+        };
+
+        public Option<string?> WorktreeOption { get; } = new("--worktree", "-w")
+        {
+            Description = "Run the session in a git worktree of this repository, creating it when needed"
+        };
+
+        /// <summary>Adds the options to <paramref name="rootCommand" />, in the order its help lists them.</summary>
+        public void AddTo(RootCommand rootCommand)
+        {
+            rootCommand.Add(ProfileOption);
+            rootCommand.Add(ListProfilesOption);
+            rootCommand.Add(ResumeOption);
+            rootCommand.Add(PromptOption);
+            rootCommand.Add(ModeOption);
+            rootCommand.Add(OutputFormatOption);
+            rootCommand.Add(WorktreeOption);
+        }
+
+        /// <summary>
+        ///     Reads the session arguments; false, with the exit code 2 line, for an empty prompt, an unknown mode or output
+        ///     format, or an invalid worktree name, checked in that order.
+        /// </summary>
+        public bool TryRead(ParseResult parseResult, [NotNullWhen(true)] out SessionArguments? arguments, [NotNullWhen(false)] out string? error)
+        {
+            arguments = null;
+            var resume = parseResult.GetResult(ResumeOption) != null;
+            var resumeId = resume ? parseResult.GetValue(ResumeOption) : null;
+
+            if (!TryReadPrompt(parseResult, out var prompt, out error)
+                || !TryReadMode(parseResult, out var mode, out error)
+                || !TryReadOutputFormat(parseResult, out var outputFormat, out error)
+                || !TryReadWorktreeName(parseResult, out var worktreeName, out error))
+            {
+                return false;
+            }
+
+            arguments = new SessionArguments(
+                parseResult.GetValue(ProfileOption),
+                resume,
+                resumeId,
+                prompt,
+                mode,
+                outputFormat,
+                worktreeName);
+
+            return true;
+        }
+
+        private bool TryReadPrompt(ParseResult parseResult, out string? prompt, [NotNullWhen(false)] out string? error)
+        {
+            var promptSpecified = parseResult.GetResult(PromptOption) != null;
+            prompt = promptSpecified ? parseResult.GetValue(PromptOption) : null;
+            if (promptSpecified && string.IsNullOrWhiteSpace(prompt))
+            {
+                error = "Prompt cannot be empty.";
+
+                return false;
+            }
+
+            error = null;
+
+            return true;
+        }
+
+        private bool TryReadMode(ParseResult parseResult, out AgentMode? mode, [NotNullWhen(false)] out string? error)
+        {
+            mode = null;
+            error = null;
+            if (parseResult.GetResult(ModeOption) == null)
+            {
+                return true;
+            }
+
+            var modeText = parseResult.GetValue(ModeOption);
+            if (!AgentModes.TryParse(modeText, out var parsedMode))
+            {
+                error = $"Unknown mode '{DisplayText.Safe(modeText ?? string.Empty)}'; must be ask, plan or edit";
+
+                return false;
+            }
+
+            mode = parsedMode;
+
+            return true;
+        }
+
+        private bool TryReadOutputFormat(ParseResult parseResult, out OutputFormat outputFormat, [NotNullWhen(false)] out string? error)
+        {
+            outputFormat = OutputFormat.Text;
+            error = null;
+            if (parseResult.GetResult(OutputFormatOption) == null)
+            {
+                return true;
+            }
+
+            var formatText = parseResult.GetValue(OutputFormatOption);
+            switch (formatText?.Trim().ToLowerInvariant())
+            {
+                case "text":
+                    return true;
+                case "jsonl":
+                    outputFormat = OutputFormat.Jsonl;
+
+                    return true;
+                default:
+                    error = $"Unknown output format '{DisplayText.Safe(formatText ?? string.Empty)}'; must be text or jsonl";
+
+                    return false;
+            }
+        }
+
+        private bool TryReadWorktreeName(ParseResult parseResult, out string? worktreeName, [NotNullWhen(false)] out string? error)
+        {
+            worktreeName = parseResult.GetResult(WorktreeOption) != null ? parseResult.GetValue(WorktreeOption) ?? string.Empty : null;
+            if (worktreeName != null && !WorktreeSession.IsValidName(worktreeName))
+            {
+                error = WorktreeSession.InvalidNameLine(worktreeName);
+
+                return false;
+            }
+
+            error = null;
+
+            return true;
         }
     }
 }

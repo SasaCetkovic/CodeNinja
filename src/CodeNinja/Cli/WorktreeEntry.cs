@@ -23,11 +23,11 @@ internal sealed record WorktreeEntry
 
     public static WorktreeEntry Entered(WorktreeSession worktree)
     {
-        return new WorktreeEntry(true, worktree, null);
+        return new WorktreeEntry(succeeded: true, worktree, error: null);
     }
 
     public static WorktreeEntry Failed(string error)
     {
-        return new WorktreeEntry(false, null, error);
+        return new WorktreeEntry(succeeded: false, worktree: null, error);
     }
 }

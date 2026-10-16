@@ -45,7 +45,12 @@ internal sealed partial class WorktreeSession
     private string? _lockPath;
     private FileStream? _lock;
 
-    private WorktreeSession(string repositoryRoot, string name, string path, bool created, bool createdBranch)
+    private WorktreeSession(
+        string repositoryRoot,
+        string name,
+        string path,
+        bool created,
+        bool createdBranch)
     {
         _repositoryRoot = repositoryRoot;
         _name = name;
@@ -104,21 +109,16 @@ internal sealed partial class WorktreeSession
         var path = SessionPaths.GetWorktreeFolder(commonDir, name);
         if (Path.Exists(path))
         {
-            var existing = new WorktreeSession(repositoryRoot, name, path, false, false);
-            if ((await existing.OpenAsync(commonDir, projectRoots, cancellationToken) ?? existing.Lock()) is { } error)
-            {
-                return WorktreeEntry.Failed(error);
-            }
+            var existing = new WorktreeSession(repositoryRoot, name, path, created: false, createdBranch: false);
 
-            Write(stderr, $"worktree: using {path}");
-
-            return WorktreeEntry.Entered(existing);
+            return await existing.EnterExistingAsync(commonDir, projectRoots, stderr, cancellationToken);
         }
 
         var branchExists = (await RunGitAsync(repositoryRoot, ["show-ref", "--verify", "--quiet", "refs/heads/" + name], cancellationToken)).Failure == null;
-        var add = await RunGitAsync(repositoryRoot, branchExists
+        IReadOnlyList<string> addArguments = branchExists
             ? ["worktree", "add", "--quiet", path, name]
-            : ["worktree", "add", "--quiet", "-b", name, path, "HEAD"], cancellationToken);
+            : ["worktree", "add", "--quiet", "-b", name, path, "HEAD"];
+        var add = await RunGitAsync(repositoryRoot, addArguments, cancellationToken);
         if (add.Failure != null)
         {
             return WorktreeEntry.Failed($"cannot create worktree '{name}': {add.Failure}");
@@ -126,27 +126,49 @@ internal sealed partial class WorktreeSession
 
         Write(stderr, branchExists ? $"worktree: created {path} on branch {name}" : $"worktree: created {path} on new branch {name}");
 
-        // From here on the worktree is this run's: a failure before the lock is taken leaves it as leaving would. A lock
-        // another session holds means that session uses it now, so it is left alone.
-        var created = new WorktreeSession(repositoryRoot, name, path, true, !branchExists);
+        var created = new WorktreeSession(repositoryRoot, name, path, created: true, createdBranch: !branchExists);
+
+        return await created.EnterCreatedAsync(commonDir, projectRoots, stderr, cancellationToken);
+    }
+
+    /// <summary>Enters a worktree folder that already exists: it must be a worktree of this repository, and free.</summary>
+    private async Task<WorktreeEntry> EnterExistingAsync(string commonDir, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        if ((await OpenAsync(commonDir, projectRoots, cancellationToken) ?? Lock()) is { } error)
+        {
+            return WorktreeEntry.Failed(error);
+        }
+
+        Write(stderr, $"worktree: using {_path}");
+
+        return WorktreeEntry.Entered(this);
+    }
+
+    /// <summary>
+    ///     Enters the worktree this run just added. From here on the worktree is this run's: a failure before the lock is
+    ///     taken leaves it as leaving would. A lock another session holds means that session uses it now, so it is left
+    ///     alone.
+    /// </summary>
+    private async Task<WorktreeEntry> EnterCreatedAsync(string commonDir, ProjectRootResolver projectRoots, TextWriter stderr, CancellationToken cancellationToken)
+    {
         string? openError;
         try
         {
-            openError = await created.OpenAsync(commonDir, projectRoots, cancellationToken);
+            openError = await OpenAsync(commonDir, projectRoots, cancellationToken);
         }
         catch (OperationCanceledException)
         {
-            await created.LeaveAsync(stderr);
+            await LeaveAsync(stderr);
             throw;
         }
 
         if (openError != null)
         {
-            await created.LeaveAsync(stderr);
+            await LeaveAsync(stderr);
             return WorktreeEntry.Failed(openError);
         }
 
-        return created.Lock() is { } lockError ? WorktreeEntry.Failed(lockError) : WorktreeEntry.Entered(created);
+        return Lock() is { } lockError ? WorktreeEntry.Failed(lockError) : WorktreeEntry.Entered(this);
     }
 
     /// <summary>
@@ -295,13 +317,13 @@ internal sealed partial class WorktreeSession
 
         if (!_createdBranch)
         {
-            return new Removal(true, null);
+            return new Removal(Removed: true, Reason: null);
         }
 
         // Deletes the branch only while it still points at the start commit, atomically.
         var delete = await RunGitAsync(_repositoryRoot, ["update-ref", "-d", "refs/heads/" + _name, _startCommit], cancellationToken);
 
-        return new Removal(true, delete.Failure);
+        return new Removal(Removed: true, Reason: delete.Failure);
     }
 
     private static bool SamePath(string a, string b)
@@ -367,7 +389,7 @@ internal sealed partial class WorktreeSession
     {
         public static Removal Kept(string? reason)
         {
-            return new Removal(false, reason);
+            return new Removal(Removed: false, Reason: reason);
         }
     }
 }

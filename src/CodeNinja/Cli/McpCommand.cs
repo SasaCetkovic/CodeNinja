@@ -67,7 +67,12 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     /// </summary>
     /// <param name="editor">Returns the settings editor of the session's project.</param>
     /// <returns>The exit code the CLI would return.</returns>
-    internal static async Task<int> RunInReplAsync(string arguments, Func<CancellationToken, Task<SettingsEditor>> editor, Action<string> stdout, Action<string> stderr, CancellationToken cancellationToken)
+    internal static async Task<int> RunInReplAsync(
+        string arguments,
+        Func<CancellationToken, Task<SettingsEditor>> editor,
+        Action<string> stdout,
+        Action<string> stderr,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -125,73 +130,46 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     private static Command Build(Func<Func<Io, Task<int>>, Task<int>> withIo)
     {
         var mcp = new Command("mcp", "List, add and remove the MCP servers in the CodeNinja settings files");
-        mcp.SetAction((_, cancellationToken) => withIo(io =>
-            RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr))));
+        mcp.SetAction((_, cancellationToken) => withIo(io => ListAsync(io, cancellationToken)));
 
         var list = new Command("list", "List the MCP servers the next start configures, and the file of each");
-        list.SetAction((_, cancellationToken) => withIo(io =>
-            RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr))));
+        list.SetAction((_, cancellationToken) => withIo(io => ListAsync(io, cancellationToken)));
         mcp.Add(list);
 
-        var addName = new Argument<string>("name") { Description = "The server name: letters, digits, '_' and '-'" };
-        var command = new Argument<string[]>("command")
-        {
-            Arity = ArgumentArity.ZeroOrMore,
-            Description = "A stdio server's command and its arguments, after --"
-        };
+        mcp.Add(BuildAdd(withIo));
+        mcp.Add(BuildRemove(withIo));
 
-        var url = new Option<string?>("--url") { Description = "An HTTP server's absolute http or https URL" };
-        var header = new Option<string[]>("--header")
-        {
-            Description = "An HTTP header of the server; repeat it for more",
-            HelpName = "\"<Name>: <value>\""
-        };
+        return mcp;
+    }
 
-        var env = new Option<string[]>("--env")
-        {
-            Description = "An environment variable of the stdio server; repeat it for more",
-            HelpName = "<NAME>=<value>"
-        };
-
-        var (addProject, addLocal) = TargetOptions.Create();
+    /// <summary><c>mcp add &lt;name&gt;</c>, with <c>--url</c> and <c>--header</c>, or <c>--env</c> and a command after <c>--</c>.</summary>
+    private static Command BuildAdd(Func<Func<Io, Task<int>>, Task<int>> withIo)
+    {
+        var options = AddOptions.Create();
         var add = new Command("add", "Add an MCP server to the user settings file, or the project's with --project or --local")
         {
-            addName, command, url, header, env, addProject, addLocal
+            options.Name, options.Command, options.Url, options.Header, options.Env, options.Target.Project, options.Target.Local
         };
 
-        add.SetAction((parseResult, cancellationToken) => withIo(io =>
-        {
-            var (editor, stdout, stderr, prepare) = io;
-            if (!TryReadAdd(parseResult, addName, command, url, header, env, addProject, addLocal, out var request,
-                    out var problem))
-            {
-                stderr(DisplayText.Safe(problem));
+        add.SetAction((parseResult, cancellationToken) => withIo(io => AddAsync(parseResult, options, io, cancellationToken)));
 
-                return Task.FromResult(_UsageError);
-            }
+        return add;
+    }
 
-            return RunAsync(prepare, stderr, async () =>
-            {
-                var change = (await editor(cancellationToken)).AddMcpServer(request.Target, request.Name, request.Definition);
-                Report($"Added MCP server {change.Name} to {change.Path}.", change, stdout, stderr);
-
-                return 0;
-            });
-        }));
-
-        mcp.Add(add);
-
+    /// <summary><c>mcp remove &lt;name&gt;</c>.</summary>
+    private static Command BuildRemove(Func<Func<Io, Task<int>>, Task<int>> withIo)
+    {
         var removeName = new Argument<string>("name") { Description = "The server name, matched ignoring case" };
-        var (removeProject, removeLocal) = TargetOptions.Create();
+        var target = TargetOptions.Create();
         var remove = new Command("remove", "Remove an MCP server from the user settings file, or the project's with --project or --local")
         {
-            removeName, removeProject, removeLocal
+            removeName, target.Project, target.Local
         };
 
         remove.SetAction((parseResult, cancellationToken) => withIo(io =>
         {
             var (editor, stdout, stderr, prepare) = io;
-            if (!TryReadTarget(parseResult, removeProject, removeLocal, out var target, out var problem))
+            if (!TryReadTarget(parseResult, target, out var layer, out var problem))
             {
                 stderr(DisplayText.Safe(problem));
 
@@ -202,26 +180,44 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
 
             return RunAsync(prepare, stderr, async () =>
             {
-                var change = (await editor(cancellationToken)).RemoveMcpServer(target, name);
+                var change = (await editor(cancellationToken)).RemoveMcpServer(layer, name);
                 Report($"Removed MCP server {change.Name} from {change.Path}.", change, stdout, stderr);
 
                 return 0;
             });
         }));
 
-        mcp.Add(remove);
+        return remove;
+    }
 
-        return mcp;
+    private static Task<int> ListAsync(Io io, CancellationToken cancellationToken)
+    {
+        return RunAsync(io.Prepare, io.Stderr, async () => List(await io.Editor(cancellationToken), io.Stdout, io.Stderr));
+    }
+
+    private static Task<int> AddAsync(ParseResult parseResult, AddOptions options, Io io, CancellationToken cancellationToken)
+    {
+        var (editor, stdout, stderr, prepare) = io;
+        if (!TryReadAdd(parseResult, options, out var request, out var problem))
+        {
+            stderr(DisplayText.Safe(problem));
+
+            return Task.FromResult(_UsageError);
+        }
+
+        return RunAsync(prepare, stderr, async () =>
+        {
+            var change = (await editor(cancellationToken)).AddMcpServer(request.Target, request.Name, request.Definition);
+            Report($"Added MCP server {change.Name} to {change.Path}.", change, stdout, stderr);
+
+            return 0;
+        });
     }
 
     /// <summary>Where one run of the command reads and writes.</summary>
     /// <param name="Editor">Returns the settings editor of the project.</param>
     /// <param name="Prepare">Runs once the arguments are checked and before the files are read: the CLI's seeding.</param>
-    private sealed record Io(
-        Func<CancellationToken, Task<SettingsEditor>> Editor,
-        Action<string> Stdout,
-        Action<string> Stderr,
-        Action? Prepare);
+    private sealed record Io(Func<CancellationToken, Task<SettingsEditor>> Editor, Action<string> Stdout, Action<string> Stderr, Action? Prepare);
 
     /// <summary>The <c>--project</c> and <c>--local</c> options that choose the settings file a command changes.</summary>
     private sealed record TargetOptions(Option<bool> Project, Option<bool> Local)
@@ -237,7 +233,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     private static Task<int> RunAsync(Action? prepare, Action<string> stderr, Func<Task<int>> action)
     {
         prepare?.Invoke();
-        return CommandFailures.RunAsync(action, ex => ex is SettingsEditException ? new ExitFailure(_Failed, DisplayText.Safe(ex.Message)) : null, stderr);
+        return CommandFailures.RunAsync(
+            action,
+            ex => ex is SettingsEditException ? new ExitFailure(_Failed, DisplayText.Safe(ex.Message)) : null,
+            stderr);
     }
 
     private static void Report(string line, McpServerChange change, Action<string> stdout, Action<string> stderr)
@@ -317,10 +316,10 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
             : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    private static bool TryReadTarget(ParseResult parseResult, Option<bool> project, Option<bool> local, out SettingsLayer target, [NotNullWhen(false)] out string? problem)
+    private static bool TryReadTarget(ParseResult parseResult, TargetOptions options, out SettingsLayer target, [NotNullWhen(false)] out string? problem)
     {
-        var toProject = parseResult.GetValue(project);
-        var toLocal = parseResult.GetValue(local);
+        var toProject = parseResult.GetValue(options.Project);
+        var toLocal = parseResult.GetValue(options.Local);
         target = toProject ? SettingsLayer.Project : toLocal ? SettingsLayer.Local : SettingsLayer.User;
         problem = toProject && toLocal ? "use --project or --local, not both" : null;
 
@@ -328,81 +327,35 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     }
 
     /// <summary>Checks the arguments of <c>mcp add</c> and builds the definition; false with one line naming the problem.</summary>
-    private static bool TryReadAdd(
-        ParseResult parseResult,
-        Argument<string> nameArgument,
-        Argument<string[]> commandArgument,
-        Option<string?> urlOption,
-        Option<string[]> headerOption,
-        Option<string[]> envOption,
-        Option<bool> project,
-        Option<bool> local,
-        [NotNullWhen(true)]
-        out AddRequest? request,
-        [NotNullWhen(false)]
-        out string? problem)
+    private static bool TryReadAdd(ParseResult parseResult, AddOptions options, [NotNullWhen(true)] out AddRequest? request, [NotNullWhen(false)] out string? problem)
     {
         request = null;
 
-        if (!TryReadTarget(parseResult, project, local, out var target, out problem))
+        if (!TryReadTarget(parseResult, options.Target, out var target, out problem))
         {
             return false;
         }
 
-        var name = parseResult.GetValue(nameArgument) ?? string.Empty;
-        var url = parseResult.GetValue(urlOption);
-        var headers = parseResult.GetValue(headerOption) ?? [];
-        var envs = parseResult.GetValue(envOption) ?? [];
-        var command = parseResult.GetValue(commandArgument) ?? [];
-
-        // Everything after -- belongs to the command: a word before it that no option took is a mistake (not echoed,
-        // since it may be part of an unquoted header value), and so is a name taken from after it.
-        var dash = parseResult.Tokens.ToList().FindIndex(token => token.Type == TokenType.DoubleDash);
-        var afterDash = dash < 0 ? 0 : parseResult.Tokens.Count - dash - 1;
-        problem =
-            dash >= 0 && command.Length < afterDash
-                ? "give the server name before --"
-                : !NamePattern().IsMatch(name)
-                    ? $"invalid server name '{name}': use letters, digits, '_' and '-'"
-                    : command.Length > afterDash
-                        ? "unexpected argument before --; put the command and its arguments after --"
-                        : url is not null && command.Length > 0
-                            ? "give --url or a command after --, not both"
-                            : url is null && command.Length == 0
-                                ? "give --url <url> for an HTTP server, or -- <command> [<arg>...] for a stdio server"
-                                : headers.Length > 0 && url is null
-                                    ? "--header needs --url"
-                                    : envs.Length > 0 && command.Length == 0
-                                        ? "--env needs a command after --"
-                                        : url is not null && !IsUrl(url)
-                                            ? $"invalid URL '{url}': use an absolute http or https URL"
-                                            : command.Length > 0 && string.IsNullOrWhiteSpace(command[0])
-                                                ? "the command after -- is blank"
-                                                : null;
-
+        var values = options.Read(parseResult);
+        problem = values.Problem();
         if (problem is not null)
         {
             return false;
         }
 
-        if (!TryReadPairs(headers, ':', StringComparer.OrdinalIgnoreCase, out var headerMap, out var repeated))
+        if (!TryReadPairs(values.Headers, ':', StringComparer.OrdinalIgnoreCase, out var headerMap, out var repeated))
         {
             problem = repeated is null ? "invalid --header: use \"<Name>: <value>\"" : $"repeated header '{repeated}'";
             return false;
         }
 
-        if (!TryReadPairs(envs, '=', StringComparer.Ordinal, out var envMap, out repeated))
+        if (!TryReadPairs(values.Envs, '=', StringComparer.Ordinal, out var envMap, out repeated))
         {
             problem = repeated is null ? "invalid --env: use <NAME>=<value>" : $"repeated --env name '{repeated}'";
             return false;
         }
 
-        var definition = url is not null
-            ? new McpServerSettings(Type: "http", Url: url, Headers: headerMap.Count > 0 ? headerMap : null)
-            : new McpServerSettings(Type: "stdio", Command: command[0], Args: command.Length > 1 ? [.. command[1..]] : null,
-                Env: envMap.Count > 0 ? envMap : null);
-
-        request = new AddRequest(target, name, definition);
+        request = new AddRequest(target, values.Name, values.Definition(headerMap, envMap));
 
         return true;
     }
@@ -425,23 +378,22 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     ///     False for a pair without the separator or with a blank name or one holding whitespace
     ///     (<paramref name="repeated" /> null), or for a name given twice (<paramref name="repeated" /> names it).
     /// </returns>
-    private static bool TryReadPairs(string[] pairs, char separator, StringComparer comparer,
-        out Dictionary<string, string> map, out string? repeated)
+    private static bool TryReadPairs(
+        string[] pairs,
+        char separator,
+        StringComparer comparer,
+        out Dictionary<string, string> map,
+        out string? repeated)
     {
         map = new Dictionary<string, string>(comparer);
         repeated = null;
-        var trim = separator == ':';
         foreach (var pair in pairs)
         {
-            var at = pair.IndexOf(separator, StringComparison.Ordinal);
-            var key = at < 0 ? string.Empty : trim ? pair[..at].Trim() : pair[..at];
-
-            if (key.Length == 0 || key.Any(char.IsWhiteSpace))
+            if (!TrySplitPair(pair, separator, out var key, out var value))
             {
                 return false;
             }
 
-            var value = trim ? pair[(at + 1)..].Trim() : pair[(at + 1)..];
             if (!map.TryAdd(key, value))
             {
                 repeated = key;
@@ -449,6 +401,32 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
                 return false;
             }
         }
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Splits one pair at its first <paramref name="separator" />, trimming the name and value of a header (a <c>:</c>
+    ///     pair); false for a pair without the separator or with a blank name or one holding whitespace.
+    /// </summary>
+    private static bool TrySplitPair(string pair, char separator, out string key, out string value)
+    {
+        var trim = separator == ':';
+        var at = pair.IndexOf(separator, StringComparison.Ordinal);
+        key = string.Empty;
+        value = string.Empty;
+        if (at < 0)
+        {
+            return false;
+        }
+
+        key = trim ? pair[..at].Trim() : pair[..at];
+        if (key.Length == 0 || key.Any(char.IsWhiteSpace))
+        {
+            return false;
+        }
+
+        value = trim ? pair[(at + 1)..].Trim() : pair[(at + 1)..];
 
         return true;
     }
@@ -463,90 +441,232 @@ internal sealed partial class McpCommand(IStandardStreams streams, ProjectRootRe
     private static bool TrySplitWords(string text, out List<string> words, [NotNullWhen(false)] out string? problem)
     {
         ArgumentNullException.ThrowIfNull(text);
-        words = [];
-        problem = null;
-        var word = new StringBuilder();
-        var inWord = false;
-        for (var i = 0; i < text.Length; i++)
+        var splitter = new WordSplitter(text);
+        words = splitter.Words;
+
+        return splitter.TrySplit(out problem);
+    }
+
+    /// <summary>The arguments and options of <c>mcp add</c>.</summary>
+    private sealed record AddOptions(
+        Argument<string> Name,
+        Argument<string[]> Command,
+        Option<string?> Url,
+        Option<string[]> Header,
+        Option<string[]> Env,
+        TargetOptions Target)
+    {
+        public static AddOptions Create()
         {
-            var c = text[i];
-            if (char.IsWhiteSpace(c))
+            var name = new Argument<string>("name") { Description = "The server name: letters, digits, '_' and '-'" };
+            var command = new Argument<string[]>("command")
             {
-                if (inWord)
-                {
-                    words.Add(word.ToString());
-                }
+                Arity = ArgumentArity.ZeroOrMore,
+                Description = "A stdio server's command and its arguments, after --"
+            };
 
-                word.Clear();
-                inWord = false;
+            var url = new Option<string?>("--url") { Description = "An HTTP server's absolute http or https URL" };
+            var header = new Option<string[]>("--header")
+            {
+                Description = "An HTTP header of the server; repeat it for more",
+                HelpName = "\"<Name>: <value>\""
+            };
 
-                continue;
+            var env = new Option<string[]>("--env")
+            {
+                Description = "An environment variable of the stdio server; repeat it for more",
+                HelpName = "<NAME>=<value>"
+            };
+
+            return new AddOptions(name, command, url, header, env, TargetOptions.Create());
+        }
+
+        /// <summary>The values given; <see cref="AddValues.AfterDash" /> counts the tokens after <c>--</c>.</summary>
+        public AddValues Read(ParseResult parseResult)
+        {
+            var name = parseResult.GetValue(Name) ?? string.Empty;
+            var url = parseResult.GetValue(Url);
+            var headers = parseResult.GetValue(Header) ?? [];
+            var envs = parseResult.GetValue(Env) ?? [];
+            var command = parseResult.GetValue(Command) ?? [];
+            var dash = parseResult.Tokens.ToList().FindIndex(token => token.Type == TokenType.DoubleDash);
+            var afterDash = dash < 0 ? 0 : parseResult.Tokens.Count - dash - 1;
+
+            return new AddValues(name, url, headers, envs, command, dash, afterDash);
+        }
+    }
+
+    /// <summary>
+    ///     The values of <c>mcp add</c>: <paramref name="Dash" /> is the index of the <c>--</c> token, -1 without one, and
+    ///     <paramref name="AfterDash" /> the count of tokens after it.
+    /// </summary>
+    private sealed record AddValues(
+        string Name,
+        string? Url,
+        string[] Headers,
+        string[] Envs,
+        string[] Command,
+        int Dash,
+        int AfterDash)
+    {
+        /// <summary>The first problem with the values, as one line; null when there is none.</summary>
+        /// <remarks>
+        ///     Everything after -- belongs to the command: a word before it that no option took is a mistake (not echoed,
+        ///     since it may be part of an unquoted header value), and so is a name taken from after it.
+        /// </remarks>
+        public string? Problem()
+        {
+            return this switch
+            {
+                { Dash: >= 0 } when Command.Length < AfterDash => "give the server name before --",
+                _ when !NamePattern().IsMatch(Name) => $"invalid server name '{Name}': use letters, digits, '_' and '-'",
+                _ when Command.Length > AfterDash => "unexpected argument before --; put the command and its arguments after --",
+                { Url: not null, Command.Length: > 0 } => "give --url or a command after --, not both",
+                { Url: null, Command.Length: 0 } => "give --url <url> for an HTTP server, or -- <command> [<arg>...] for a stdio server",
+                { Headers.Length: > 0, Url: null } => "--header needs --url",
+                { Envs.Length: > 0, Command.Length: 0 } => "--env needs a command after --",
+                { Url: { } url } when !IsUrl(url) => $"invalid URL '{url}': use an absolute http or https URL",
+                { Command: [var program, ..] } when string.IsNullOrWhiteSpace(program) => "the command after -- is blank",
+                _ => null
+            };
+        }
+
+        /// <summary>The server definition: an http server with its headers, or a stdio server with its arguments and environment.</summary>
+        public McpServerSettings Definition(Dictionary<string, string> headerMap, Dictionary<string, string> envMap)
+        {
+            if (Url is not null)
+            {
+                return new McpServerSettings(Type: "http", Url: Url, Headers: headerMap.Count > 0 ? headerMap : null);
             }
 
-            inWord = true;
+            return new McpServerSettings(
+                Type: "stdio",
+                Command: Command[0],
+                Args: Command.Length > 1 ? [.. Command[1..]] : null,
+                Env: envMap.Count > 0 ? envMap : null);
+        }
+    }
+
+    /// <summary>
+    ///     The state of <see cref="TrySplitWords" />: the text, the index of the character read, and the word it is in.
+    /// </summary>
+    private sealed class WordSplitter(string text)
+    {
+        private readonly StringBuilder _word = new();
+        private int _index;
+        private bool _inWord;
+
+        /// <summary>The words split so far.</summary>
+        public List<string> Words { get; } = [];
+
+        /// <summary>Splits the whole text; false, with the problem, for an unterminated quote or a <c>\</c> at the end.</summary>
+        public bool TrySplit([NotNullWhen(false)] out string? problem)
+        {
+            for (_index = 0; _index < text.Length; _index++)
+            {
+                problem = ReadCharacter();
+                if (problem is not null)
+                {
+                    return false;
+                }
+            }
+
+            EndWord();
+            problem = null;
+
+            return true;
+        }
+
+        /// <summary>Reads the character at the index, and a quoted part or escape it starts; the problem, or null.</summary>
+        private string? ReadCharacter()
+        {
+            var c = text[_index];
+            if (char.IsWhiteSpace(c))
+            {
+                EndWord();
+
+                return null;
+            }
+
+            _inWord = true;
             switch (c)
             {
                 case '\'':
-                    var close = text.IndexOf('\'', i + 1);
-                    if (close < 0)
-                    {
-                        problem = "unterminated ' quote";
-
-                        return false;
-                    }
-
-                    word.Append(text, i + 1, close - i - 1);
-                    i = close;
-
-                    break;
+                    return ReadSingleQuoted();
                 case '"':
-                    for (i++;; i++)
-                    {
-                        if (i >= text.Length)
-                        {
-                            problem = "unterminated \" quote";
-
-                            return false;
-                        }
-
-                        if (text[i] == '"')
-                        {
-                            break;
-                        }
-
-                        if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\' or '$' or '`')
-                        {
-                            i++;
-                        }
-
-                        word.Append(text[i]);
-                    }
-
-                    break;
+                    return ReadDoubleQuoted();
                 case '\\':
-                    if (i + 1 >= text.Length)
-                    {
-                        problem = "a \\ at the end escapes nothing";
-
-                        return false;
-                    }
-
-                    word.Append(text[++i]);
-
-                    break;
+                    return ReadEscaped();
                 default:
-                    word.Append(c);
+                    _word.Append(c);
 
-                    break;
+                    return null;
             }
         }
 
-        if (inWord)
+        /// <summary>Adds the word being read, if any, and starts a new one.</summary>
+        private void EndWord()
         {
-            words.Add(word.ToString());
+            if (_inWord)
+            {
+                Words.Add(_word.ToString());
+            }
+
+            _word.Clear();
+            _inWord = false;
         }
 
-        return true;
+        /// <summary><c>'…'</c>: everything up to the closing quote, literally.</summary>
+        private string? ReadSingleQuoted()
+        {
+            var close = text.IndexOf('\'', _index + 1);
+            if (close < 0)
+            {
+                return "unterminated ' quote";
+            }
+
+            _word.Append(text, _index + 1, close - _index - 1);
+            _index = close;
+
+            return null;
+        }
+
+        /// <summary><c>"…"</c>: literal up to the closing quote, except that a backslash escapes <c>"</c>, <c>\</c>, <c>$</c> and <c>`</c>.</summary>
+        private string? ReadDoubleQuoted()
+        {
+            for (_index++;; _index++)
+            {
+                if (_index >= text.Length)
+                {
+                    return "unterminated \" quote";
+                }
+
+                if (text[_index] == '"')
+                {
+                    return null;
+                }
+
+                if (text[_index] == '\\' && _index + 1 < text.Length && text[_index + 1] is '"' or '\\' or '$' or '`')
+                {
+                    _index++;
+                }
+
+                _word.Append(text[_index]);
+            }
+        }
+
+        /// <summary>An unquoted <c>\</c>: the next character, literally.</summary>
+        private string? ReadEscaped()
+        {
+            if (_index + 1 >= text.Length)
+            {
+                return "a \\ at the end escapes nothing";
+            }
+
+            _word.Append(text[++_index]);
+
+            return null;
+        }
     }
 
     private sealed record AddRequest(SettingsLayer Target, string Name, McpServerSettings Definition);

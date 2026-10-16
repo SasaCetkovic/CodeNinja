@@ -124,37 +124,42 @@ internal static class GoalCheck
         try
         {
             using var document = JsonDocument.Parse(text.AsMemory(start, end - start + 1), _verdictOptions);
-            var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var verdict) || verdict.ValueKind != JsonValueKind.String)
-            {
-                return null;
-            }
-
-            GoalVerdictKind? kind = verdict.GetString()!.Trim().ToLowerInvariant() switch
-            {
-                "met" => GoalVerdictKind.Met,
-                "not_met" or "not met" or "not-met" or "notmet" => GoalVerdictKind.NotMet,
-                "impossible" => GoalVerdictKind.Impossible,
-                _ => null
-            };
-
-            if (kind is not { } known)
-            {
-                return null;
-            }
-
-            var reason = root.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
-                ? value.GetString()!.Trim()
-                : string.Empty;
-
-            return new GoalVerdict(known, reason);
+            return ReadVerdict(document.RootElement);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
             // InvalidOperationException: a string that is not valid UTF-16, such as a lone surrogate escape.
             return null;
         }
+    }
+
+    /// <summary>The verdict of the answer's JSON object; null without a known string <c>verdict</c>.</summary>
+    private static GoalVerdict? ReadVerdict(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("verdict", out var verdict) || verdict.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        GoalVerdictKind? kind = verdict.GetString()!.Trim().ToLowerInvariant() switch
+        {
+            "met" => GoalVerdictKind.Met,
+            "not_met" or "not met" or "not-met" or "notmet" => GoalVerdictKind.NotMet,
+            "impossible" => GoalVerdictKind.Impossible,
+            _ => null
+        };
+
+        if (kind is not { } known)
+        {
+            return null;
+        }
+
+        var reason = root.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()!.Trim()
+            : string.Empty;
+
+        return new GoalVerdict(known, reason);
     }
 
     /// <summary>Elapsed time as <c>&lt;s&gt;s</c>, <c>&lt;m&gt;m &lt;ss&gt;s</c> or <c>&lt;h&gt;h &lt;mm&gt;m</c>, rounded down.</summary>

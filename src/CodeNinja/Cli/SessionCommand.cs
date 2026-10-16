@@ -1,4 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
 using CodeNinja.Config;
+using CodeNinja.Prompts;
 using CodeNinja.Providers.ChatGpt;
 using CodeNinja.Tools;
 
@@ -16,7 +18,7 @@ internal sealed class SessionCommand(
     SessionSignIn sessionSignIn)
 {
     /// <summary>
-    /// The ChatGPT sign-in of a new session, and its start check (FR32): a profile with <c>provider.auth: "chatgpt"</c>
+    /// The ChatGPT sign-in of a new session, and its start check: a profile with <c>provider.auth: "chatgpt"</c>
     /// and no sign-in to try is a prerequisite error like an unset <c>${VAR}</c> key, so the caller exits 2 before any
     /// MCP server starts and before any request. The check reads the credential files only. <paramref name="signIn"/>
     /// is the one object the REPL then uses; it stays null for a profile that needs no sign-in.
@@ -40,7 +42,7 @@ internal sealed class SessionCommand(
     /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
     /// always has, so an unset <c>${VAR}</c> still throws. Otherwise <see cref="StartProfileChooser"/> picks the first
     /// usable built-in profile; its note stays off the terminal and is buffered as a <c>startup-note</c> record, which
-    /// the REPL drains into the new session's diagnostics log (DW-187). When none is usable, its one line goes to
+    /// the REPL drains into the new session's diagnostics log. When none is usable, its one line goes to
     /// stderr.
     /// </summary>
     /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
@@ -83,186 +85,7 @@ internal sealed class SessionCommand(
         var cancellationToken = session.Token;
         try
         {
-            // Only session commands need the runtime tools; help, version and profile listing never reach here.
-            var checkResult = await environmentChecker.CheckEnvironmentAsync(cancellationToken);
-            if (!checkResult.Success)
-            {
-                await streams.Error.WriteLineAsync(checkResult.ErrorMessage);
-                return checkResult.ExitCode;
-            }
-
-            // Seeding writes missing or outdated unedited user copies; it only ever warns. The library is read fresh at
-            // every prefix build of this session: startup, /profile, resume and fresh children (FR23, FR24).
-            var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error);
-
-            var settings = request.Settings;
-            // DW-160: use the settings key, so a differently cased defaultProfile is named as configured in errors.
-            // With no profile chosen, a resume holds the default name as a placeholder until it binds the session's own,
-            // and a new session picks one in TryGetStartProfile.
-            var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
-
-            var isOneShot = request.Prompt != null;
-            var prompt = request.Prompt;
-
-            if (!isOneShot && streams.IsInputRedirected)
-            {
-                var stdinContent = await streams.In.ReadToEndAsync(cancellationToken);
-                if (string.IsNullOrWhiteSpace(stdinContent))
-                {
-                    await streams.Error.WriteLineAsync("Prompt cannot be empty.");
-                    return 2;
-                }
-                isOneShot = true;
-                prompt = stdinContent.TrimEnd('\r', '\n');
-            }
-
-            // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
-            var jsonl = request.OutputFormat == OutputFormat.Jsonl;
-            if (jsonl && !isOneShot)
-            {
-                await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
-                return 2;
-            }
-
-            if (isOneShot)
-            {
-                if (string.IsNullOrWhiteSpace(prompt))
-                {
-                    await streams.Error.WriteLineAsync("Prompt cannot be empty.");
-                    return 2;
-                }
-
-                // One-shot runs always use --mode or its default ask, also when resuming (AD-14).
-                var oneShotMode = request.Mode ?? AgentMode.Ask;
-
-                if (request.Resume)
-                {
-                    var resumeProfile = request.Profile
-                                        ?? settings.Profiles?.GetValueOrDefault(profileName)
-                                        ?? new Profile();
-                    var jsonLines = jsonl ? new JsonLinesOutput(streams.Out) : null;
-                    using var terminal = terminals.CreateOneShot(jsonLines);
-                    using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    Repl repl;
-                    using (terminal.RegisterTurnCancellation(startupCts))
-                    {
-                        repl = await replFactory.CreateAsync(request.ProjectRoot, settings, resumeProfile, terminal, new ReplOptions { ProfileName = profileName, InitialMode = oneShotMode, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
-                    }
-
-                    await using (repl)
-                    {
-                        using (terminal.RegisterTurnCancellation(startupCts))
-                        {
-                            if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, oneShotMode, cancellationToken: startupCts.Token))
-                            {
-                                return 2;
-                            }
-                        }
-
-                        return await repl.RunOneShotAsync(prompt, cancellationToken);
-                    }
-                }
-                else
-                {
-                    if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile))
-                    {
-                        return 2;
-                    }
-
-                    // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
-                    prompts.Resolve(effectiveProfile.PromptVariant);
-                    if (!TryGetSignIn(effectiveProfile, profileName, out var signIn))
-                    {
-                        return 2;
-                    }
-
-                    var jsonLines = jsonl ? new JsonLinesOutput(streams.Out) : null;
-                    using var terminal = terminals.CreateOneShot(jsonLines);
-                    sessionSignIn.Write = terminal.WriteError;
-                    using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    Repl repl;
-                    using (terminal.RegisterTurnCancellation(startupCts))
-                    {
-                        repl = await replFactory.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ProfileName = profileName, InitialMode = oneShotMode, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, JsonLines = jsonLines }, cancellationToken: startupCts.Token);
-                    }
-
-                    await using (repl)
-                    {
-                        return await repl.RunOneShotAsync(prompt, cancellationToken);
-                    }
-                }
-            }
-
-            // Interactive / resume path
-            if (!request.Resume)
-            {
-                // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
-                if (!terminals.CanRunInteractive)
-                {
-                    return 0;
-                }
-
-                if (!TryGetStartProfile(request, settings, ref profileName, out var effectiveProfile))
-                {
-                    return 2;
-                }
-
-                // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
-                prompts.Resolve(effectiveProfile.PromptVariant);
-                if (!TryGetSignIn(effectiveProfile, profileName, out var signIn))
-                {
-                    return 2;
-                }
-
-                var terminal = terminals.CreateInteractive();
-                using var terminalScope = terminal as IDisposable;
-                sessionSignIn.Write = terminal.WriteError;
-                using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                Repl repl;
-                using (terminal.RegisterTurnCancellation(startupCts))
-                {
-                    // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
-                    repl = await replFactory.CreateAsync(request.ProjectRoot, settings, effectiveProfile, terminal, new ReplOptions { ProfileName = profileName, InitialMode = request.Mode ?? AgentMode.Ask, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts, ChatGptSignIn = signIn, BackgroundLoad = true }, cancellationToken: startupCts.Token);
-                }
-
-                await using (repl)
-                {
-                    return await repl.RunAsync(cancellationToken);
-                }
-            }
-
-            // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
-            // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
-            var initialProfile = request.Profile
-                                 ?? settings.Profiles?.GetValueOrDefault(profileName)
-                                 ?? new Profile();
-            var resumeTerminal = terminals.CreateInteractive();
-            using var resumeTerminalScope = resumeTerminal as IDisposable;
-            using var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            Repl resumeRepl;
-            using (resumeTerminal.RegisterTurnCancellation(resumeCts))
-            {
-                resumeRepl = await replFactory.CreateAsync(request.ProjectRoot, settings, initialProfile, resumeTerminal, new ReplOptions { ProfileName = profileName, DeferRepoMap = true, DiagnosticsBuffer = request.DiagnosticsBuffer, Prompts = prompts }, cancellationToken: resumeCts.Token);
-            }
-
-            await using (resumeRepl)
-            {
-                using (resumeTerminal.RegisterTurnCancellation(resumeCts))
-                {
-                    // An explicit --mode wins; otherwise the latest recorded mode is restored.
-                    if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
-                    {
-                        return 2;
-                    }
-                }
-
-                if (!terminals.CanRunInteractive)
-                {
-                    return 0;
-                }
-
-                return await resumeRepl.RunAsync(cancellationToken);
-            }
+            return await RunSessionAsync(request, cancellationToken);
         }
         catch (Exception ex) when (ex is OperationCanceledException or SessionInterruptedException)
         {
@@ -274,4 +97,273 @@ internal sealed class SessionCommand(
             await session.CancelAsync();
         }
     }
+
+    /// <summary>
+    ///     The prerequisite check, the prompt library and the profile name, then the one-shot prompt (<c>--prompt</c> or a
+    ///     redirected stdin), and the path that fits: one-shot, interactive or resumed.
+    /// </summary>
+    private async Task<int> RunSessionAsync(CliRequest request, CancellationToken cancellationToken)
+    {
+        // Only session commands need the runtime tools; help, version and profile listing never reach here.
+        var checkResult = await environmentChecker.CheckEnvironmentAsync(cancellationToken);
+        if (!checkResult.Success)
+        {
+            await streams.Error.WriteLineAsync(checkResult.ErrorMessage);
+            return checkResult.ExitCode;
+        }
+
+        // Seeding writes missing or outdated unedited user copies; it only ever warns. The library is read fresh at
+        // every prefix build of this session: startup, /profile, resume and fresh children.
+        var prompts = PromptCommand.Open(request.ProjectRoot, streams.Error);
+
+        var settings = request.Settings;
+        // Use the settings key, so a differently cased defaultProfile is named as configured in errors.
+        // With no profile chosen, a resume holds the default name as a placeholder until it binds the session's own,
+        // and a new session picks one in TryGetStartProfile.
+        var profileName = ProfileResolver.CanonicalProfileName(settings, request.ProfileName ?? settings.DefaultProfile ?? BuiltInProfiles.DefaultName);
+        var start = new SessionStart(request, prompts, profileName);
+
+        var prompt = request.Prompt;
+        if (prompt == null && streams.IsInputRedirected)
+        {
+            var stdinContent = await streams.In.ReadToEndAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(stdinContent))
+            {
+                await streams.Error.WriteLineAsync("Prompt cannot be empty.");
+                return 2;
+            }
+
+            prompt = stdinContent.TrimEnd('\r', '\n');
+        }
+
+        // The event stream belongs to one-shot runs only; nothing reaches stdout before this usage error.
+        if (request.OutputFormat == OutputFormat.Jsonl && prompt == null)
+        {
+            await streams.Error.WriteLineAsync("--output-format jsonl needs a one-shot prompt: pass --prompt or pipe it on stdin.");
+            return 2;
+        }
+
+        if (prompt != null)
+        {
+            return await RunOneShotAsync(start, prompt, cancellationToken);
+        }
+
+        return request.Resume
+            ? await ResumeInteractiveAsync(start, cancellationToken)
+            : await StartInteractiveAsync(start, cancellationToken);
+    }
+
+    /// <summary>A one-shot run, of a new or a resumed session.</summary>
+    private async Task<int> RunOneShotAsync(SessionStart start, string prompt, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+        {
+            await streams.Error.WriteLineAsync("Prompt cannot be empty.");
+            return 2;
+        }
+
+        // One-shot runs always use --mode or its default ask, also when resuming.
+        var mode = start.Request.Mode ?? AgentMode.Ask;
+
+        return start.Request.Resume
+            ? await ResumeOneShotAsync(start, prompt, mode, cancellationToken)
+            : await StartOneShotAsync(start, prompt, mode, cancellationToken);
+    }
+
+    private async Task<int> ResumeOneShotAsync(SessionStart start, string prompt, AgentMode mode, CancellationToken cancellationToken)
+    {
+        var (request, prompts, profileName) = start;
+        var resumeProfile = request.Profile
+                            ?? request.Settings.Profiles?.GetValueOrDefault(profileName)
+                            ?? new Profile();
+        var jsonLines = JsonLinesFor(request);
+        using var terminal = terminals.CreateOneShot(jsonLines);
+        using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Repl repl;
+        using (terminal.RegisterTurnCancellation(startupCts))
+        {
+            var options = new ReplOptions
+            {
+                ProfileName = profileName,
+                InitialMode = mode,
+                DeferRepoMap = true,
+                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                Prompts = prompts,
+                JsonLines = jsonLines
+            };
+
+            repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, resumeProfile, terminal, options, cancellationToken: startupCts.Token);
+        }
+
+        await using (repl)
+        {
+            using (terminal.RegisterTurnCancellation(startupCts))
+            {
+                if (!await repl.ResumeAsync(request.ResumeId, request.ProfileName, mode, cancellationToken: startupCts.Token))
+                {
+                    return 2;
+                }
+            }
+
+            return await repl.RunOneShotAsync(prompt, cancellationToken);
+        }
+    }
+
+    private async Task<int> StartOneShotAsync(SessionStart start, string prompt, AgentMode mode, CancellationToken cancellationToken)
+    {
+        if (!TryGetNewSessionProfile(start, out var chosen))
+        {
+            return 2;
+        }
+
+        var request = start.Request;
+        var jsonLines = JsonLinesFor(request);
+        using var terminal = terminals.CreateOneShot(jsonLines);
+        sessionSignIn.Write = terminal.WriteError;
+        using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Repl repl;
+        using (terminal.RegisterTurnCancellation(startupCts))
+        {
+            var options = new ReplOptions
+            {
+                ProfileName = chosen.Name,
+                InitialMode = mode,
+                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                Prompts = start.Prompts,
+                ChatGptSignIn = chosen.SignIn,
+                JsonLines = jsonLines
+            };
+
+            repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, chosen.Profile, terminal, options, cancellationToken: startupCts.Token);
+        }
+
+        await using (repl)
+        {
+            return await repl.RunOneShotAsync(prompt, cancellationToken);
+        }
+    }
+
+    private async Task<int> StartInteractiveAsync(SessionStart start, CancellationToken cancellationToken)
+    {
+        // In non-interactive environments (such as unit tests redirecting stdout), do not start REPL
+        if (!terminals.CanRunInteractive)
+        {
+            return 0;
+        }
+
+        if (!TryGetNewSessionProfile(start, out var chosen))
+        {
+            return 2;
+        }
+
+        var request = start.Request;
+        var terminal = terminals.CreateInteractive();
+        using var terminalScope = terminal as IDisposable;
+        sessionSignIn.Write = terminal.WriteError;
+        using var startupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Repl repl;
+        using (terminal.RegisterTurnCancellation(startupCts))
+        {
+            // The prompt shows before the repository map and catalogs exist; the first turn waits for them.
+            var options = new ReplOptions
+            {
+                ProfileName = chosen.Name,
+                InitialMode = request.Mode ?? AgentMode.Ask,
+                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                Prompts = start.Prompts,
+                ChatGptSignIn = chosen.SignIn,
+                BackgroundLoad = true
+            };
+
+            repl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, chosen.Profile, terminal, options, cancellationToken: startupCts.Token);
+        }
+
+        await using (repl)
+        {
+            return await repl.RunAsync(cancellationToken);
+        }
+    }
+
+    private async Task<int> ResumeInteractiveAsync(SessionStart start, CancellationToken cancellationToken)
+    {
+        var (request, prompts, profileName) = start;
+
+        // Resume validation runs before the REPL (and even without one) so that its errors exit 2.
+        // Until the resumed session is bound, the REPL holds a placeholder profile; Resume picks the real one.
+        var initialProfile = request.Profile
+                             ?? request.Settings.Profiles?.GetValueOrDefault(profileName)
+                             ?? new Profile();
+        var resumeTerminal = terminals.CreateInteractive();
+        using var resumeTerminalScope = resumeTerminal as IDisposable;
+        using var resumeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Repl resumeRepl;
+        using (resumeTerminal.RegisterTurnCancellation(resumeCts))
+        {
+            var options = new ReplOptions
+            {
+                ProfileName = profileName,
+                DeferRepoMap = true,
+                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                Prompts = prompts
+            };
+
+            resumeRepl = await replFactory.CreateAsync(request.ProjectRoot, request.Settings, initialProfile, resumeTerminal, options, cancellationToken: resumeCts.Token);
+        }
+
+        await using (resumeRepl)
+        {
+            using (resumeTerminal.RegisterTurnCancellation(resumeCts))
+            {
+                // An explicit --mode wins; otherwise the latest recorded mode is restored.
+                if (!await resumeRepl.ResumeAsync(request.ResumeId, request.ProfileName, request.Mode, cancellationToken: resumeCts.Token))
+                {
+                    return 2;
+                }
+            }
+
+            if (!terminals.CanRunInteractive)
+            {
+                return 0;
+            }
+
+            return await resumeRepl.RunAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    ///     The profile a new session starts with (<see cref="TryGetStartProfile" />), its prompt variant resolved and its
+    ///     sign-in checked (<see cref="TryGetSignIn" />). False when the caller exits 2; the line is already on stderr.
+    /// </summary>
+    private bool TryGetNewSessionProfile(SessionStart start, [NotNullWhen(true)] out NewSessionProfile? chosen)
+    {
+        chosen = null;
+        var profileName = start.ProfileName;
+        if (!TryGetStartProfile(start.Request, start.Request.Settings, ref profileName, out var profile))
+        {
+            return false;
+        }
+
+        // An unknown or unreadable variant is a config error: exit 2 before any MCP server starts.
+        start.Prompts.Resolve(profile.PromptVariant);
+        if (!TryGetSignIn(profile, profileName, out var signIn))
+        {
+            return false;
+        }
+
+        chosen = new NewSessionProfile(profileName, profile, signIn);
+
+        return true;
+    }
+
+    /// <summary>The event stream of a one-shot run with <c>--output-format jsonl</c>; null otherwise.</summary>
+    private JsonLinesOutput? JsonLinesFor(CliRequest request)
+    {
+        return request.OutputFormat == OutputFormat.Jsonl ? new JsonLinesOutput(streams.Out) : null;
+    }
+
+    /// <summary>What every session path starts from: the request, the prompt library and the profile name.</summary>
+    private sealed record SessionStart(CliRequest Request, PromptLibrary Prompts, string ProfileName);
+
+    /// <summary>The profile a new session starts with, its name and its ChatGPT sign-in (null when it needs none).</summary>
+    private sealed record NewSessionProfile(string Name, Profile Profile, ChatGptSignIn? SignIn);
 }

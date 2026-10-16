@@ -5,7 +5,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     Standard implementation of <see cref="ITerminal" /> using System.Console and ANSI escape sequences.
 ///     Supports dimmed streaming reasoning, single-line collapse (`thought for &lt;n&gt;s`),
-///     and dual Ctrl+C handling (turn cancel first, exit 1 second) (AC).
+///     and dual Ctrl+C handling (turn cancel first, exit 1 second).
 ///     Tool activity goes to stdout; the terminal tracks whether the cursor is at the start of a line, so a block of tool
 ///     activity never continues a line of streamed text.
 ///     On a real console whose stdin and stdout are terminals and whose <c>TERM</c> is not <c>dumb</c>, <see cref="ReadLine" />
@@ -381,6 +381,54 @@ public class ConsoleTerminal : ITerminal, IDisposable
             prompt = _currentLine;
         }
 
+        var treatControlCAsInput = TakeControlCAsInput();
+
+        // The external editor runs with the terminal as it is outside a read: bracketed paste off and Ctrl+C a signal.
+        var hook = Editor;
+        Func<string, string?>? editorHook = hook is null ? null : text => RunEditor(hook, text, treatControlCAsInput);
+
+        var editor = new LineEditor(
+            _readKey ?? (() => Console.ReadKey(intercept: true)),
+            WriteEditorOutput,
+            () => Width,
+            Suggestions,
+            _keyAvailable,
+            _history,
+            Rotate,
+            editorHook);
+
+        LineEditorResult result;
+        try
+        {
+            SwitchPasteOn();
+            result = editor.ReadLine(prompt);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        {
+            // The terminal went away (stdin closed, hang-up): end of input, as for a plain read.
+            return null;
+        }
+        finally
+        {
+            EndRead(treatControlCAsInput);
+        }
+
+        if (result.Outcome == LineEditorOutcome.Interrupted)
+        {
+            throw new SessionInterruptedException();
+        }
+
+        AddToHistory(result);
+
+        return result.Line;
+    }
+
+    /// <summary>
+    ///     On a real console, makes Ctrl+C a key for the read. Returns the console's mode before, to restore after it; false
+    ///     elsewhere or when the mode cannot be read.
+    /// </summary>
+    private bool TakeControlCAsInput()
+    {
         var treatControlCAsInput = false;
         if (_isRealConsole)
         {
@@ -394,121 +442,90 @@ public class ConsoleTerminal : ITerminal, IDisposable
             }
         }
 
-        // The external editor runs with the terminal as it is outside a read: bracketed paste off and Ctrl+C a signal.
-        var editorHook = Editor;
-        if (editorHook != null)
+        return treatControlCAsInput;
+    }
+
+    /// <summary>On a real console, sets the console's Ctrl+C mode, ignoring a console that refuses it.</summary>
+    private void SetTreatControlCAsInput(bool value)
+    {
+        if (!_isRealConsole)
         {
-            var hook = editorHook;
-            editorHook = text =>
-            {
-                if (_pasteModeOn)
-                {
-                    WriteEditorOutput(_PasteModeOff);
-                    _pasteModeOn = false;
-                }
-
-                if (_isRealConsole)
-                {
-                    try
-                    {
-                        Console.TreatControlCAsInput = treatControlCAsInput;
-                    }
-                    catch
-                    {
-                    }
-                }
-
-                try
-                {
-                    return hook(text);
-                }
-                finally
-                {
-                    if (_isRealConsole)
-                    {
-                        try
-                        {
-                            Console.TreatControlCAsInput = true;
-                        }
-                        catch
-                        {
-                        }
-                    }
-
-                    if (_keyAvailable != null)
-                    {
-                        _pasteModeOn = true;
-                        WriteEditorOutput(_PasteModeOn);
-                    }
-                }
-            };
+            return;
         }
 
-        var editor = new LineEditor(
-            _readKey ?? (() => Console.ReadKey(true)),
-            WriteEditorOutput,
-            () => Width,
-            Suggestions,
-            _keyAvailable,
-            _history,
-            Rotate,
-            editorHook);
-
-        LineEditorResult result;
         try
         {
-            if (_keyAvailable != null)
-            {
-                _pasteModeOn = true;
-                WriteEditorOutput(_PasteModeOn);
-            }
-
-            result = editor.ReadLine(prompt);
+            Console.TreatControlCAsInput = value;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException)
+        catch
         {
-            // The terminal went away (stdin closed, hang-up): end of input, as for a plain read.
-            return null;
+        }
+    }
+
+    /// <summary>When the line editor takes bracketed paste, switches it on for the read.</summary>
+    private void SwitchPasteOn()
+    {
+        if (_keyAvailable != null)
+        {
+            _pasteModeOn = true;
+            WriteEditorOutput(_PasteModeOn);
+        }
+    }
+
+    /// <summary>
+    ///     Runs the editor <paramref name="hook" /> with bracketed paste off and the console's Ctrl+C mode as it was before
+    ///     the read (<paramref name="treatControlCAsInput" />), and puts the read's modes back after it.
+    /// </summary>
+    private string? RunEditor(Func<string, string?> hook, string text, bool treatControlCAsInput)
+    {
+        if (_pasteModeOn)
+        {
+            WriteEditorOutput(_PasteModeOff);
+            _pasteModeOn = false;
+        }
+
+        SetTreatControlCAsInput(treatControlCAsInput);
+        try
+        {
+            return hook(text);
         }
         finally
         {
-            if (_pasteModeOn)
-            {
-                try
-                {
-                    WriteEditorOutput(_PasteModeOff);
-                }
-                catch (IOException)
-                {
-                }
-
-                _pasteModeOn = false;
-            }
-
-            if (_isRealConsole)
-            {
-                try
-                {
-                    Console.TreatControlCAsInput = treatControlCAsInput;
-                }
-                catch
-                {
-                }
-            }
+            SetTreatControlCAsInput(true);
+            SwitchPasteOn();
         }
+    }
 
-        if (result.Outcome == LineEditorOutcome.Interrupted)
+    /// <summary>
+    ///     Ends a read on any path: switches bracketed paste off, a terminal that went away aside, and restores the
+    ///     console's Ctrl+C mode.
+    /// </summary>
+    private void EndRead(bool treatControlCAsInput)
+    {
+        if (_pasteModeOn)
         {
-            throw new SessionInterruptedException();
+            try
+            {
+                WriteEditorOutput(_PasteModeOff);
+            }
+            catch (IOException)
+            {
+            }
+
+            _pasteModeOn = false;
         }
 
+        SetTreatControlCAsInput(treatControlCAsInput);
+    }
+
+    /// <summary>Adds a submitted line to the history, unless it is blank or equal to the last entry.</summary>
+    private void AddToHistory(LineEditorResult result)
+    {
         if (result is (LineEditorOutcome.Submitted, { } line) && !string.IsNullOrWhiteSpace(line)
                                                               && (_history.Count == 0 || _history[^1] != line))
         {
             _history.Add(line);
         }
-
-        return result.Line;
     }
 
     private void WriteEditorOutput(string text)
