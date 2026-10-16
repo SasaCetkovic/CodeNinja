@@ -13,7 +13,7 @@ public sealed record SkillMetadata(string Name, string Description, string FileP
 /// <summary>An immutable, metadata-only snapshot of the available skills.</summary>
 public sealed partial class SkillCatalog
 {
-    private static readonly UTF8Encoding _utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private SkillCatalog(IEnumerable<SkillMetadata> entries)
     {
@@ -22,8 +22,7 @@ public sealed partial class SkillCatalog
         // JSON quoting preserves multiline descriptions and prevents metadata from introducing sections.
         Text = Entries.Count == 0
             ? string.Empty
-            : "Available skills\n" + string.Join("\n",
-                Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description, JsonText.Relaxed)}"));
+            : "Available skills\n" + string.Join("\n", Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description, JsonText.Relaxed)}"));
     }
 
     public static SkillCatalog Empty { get; } = new([]);
@@ -45,8 +44,12 @@ public sealed partial class SkillCatalog
         return entries.Length == 0 ? Empty : new SkillCatalog(entries);
     }
 
-    public static SkillCatalog Discover(string projectRoot, Settings? settings = null,
-        string? userHomeOverride = null, string? xdgConfigHomeOverride = null, Action<string>? warning = null)
+    public static SkillCatalog Discover(
+        string projectRoot,
+        Settings? settings = null,
+        string? userHomeOverride = null,
+        string? xdgConfigHomeOverride = null,
+        Action<string>? warning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -67,7 +70,10 @@ public sealed partial class SkillCatalog
         var entries = new Dictionary<string, SkillMetadata>(StringComparer.Ordinal);
         foreach (var root in roots)
         {
-            DefinitionFiles.Walk(root, "skill root is not a directory", path => Path.GetFileName(path) == "SKILL.md",
+            DefinitionFiles.Walk(
+                root,
+                "skill root is not a directory",
+                path => Path.GetFileName(path) == "SKILL.md",
                 path =>
                 {
                     var skill = ReadMetadata(path);
@@ -89,23 +95,8 @@ public sealed partial class SkillCatalog
         // Reads exactly through the closing delimiter, without decoding any skill body.
         var split = Frontmatter.ReadHeader(path, _utf8);
         var mapping = Frontmatter.Mapping(HeaderOf(split));
-
-        string RequiredScalar(string key)
-        {
-            if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node) ||
-                node is not YamlScalarNode scalar || scalar.Value == null ||
-                scalar.Tag == "tag:yaml.org,2002:null" ||
-                (scalar.Tag != "tag:yaml.org,2002:str" && scalar.Style == ScalarStyle.Plain &&
-                 scalar.Value is "" or "~" or "null" or "Null" or "NULL"))
-            {
-                throw new FormatException($"'{key}' must be a nonblank scalar");
-            }
-
-            return scalar.Value;
-        }
-
-        var name = RequiredScalar("name");
-        var description = RequiredScalar("description");
+        var name = RequiredScalar(mapping, "name");
+        var description = RequiredScalar(mapping, "description");
 
         if (name.Length is < 1 or > 64 || !NamePattern().IsMatch(name))
         {
@@ -123,6 +114,20 @@ public sealed partial class SkillCatalog
         }
 
         return new SkillMetadata(name, description, Path.GetFullPath(path));
+    }
+
+    private static string RequiredScalar(YamlMappingNode mapping, string key)
+    {
+        if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node) ||
+            node is not YamlScalarNode scalar || scalar.Value == null ||
+            scalar.Tag == "tag:yaml.org,2002:null" ||
+            (scalar.Tag != "tag:yaml.org,2002:str" && scalar.Style == ScalarStyle.Plain &&
+             scalar.Value is "" or "~" or "null" or "Null" or "NULL"))
+        {
+            throw new FormatException($"'{key}' must be a nonblank scalar");
+        }
+
+        return scalar.Value;
     }
 
     [GeneratedRegex("\\A[a-z0-9]+(?:-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant)]

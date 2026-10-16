@@ -39,7 +39,7 @@ public sealed record LspServerDefinition(
 }
 
 /// <summary>
-///     The built-in language server table (AD-18): the one data source for routing a file to its server, for the
+///     The built-in language server table: the one data source for routing a file to its server, for the
 ///     <c>lsp.servers</c> overrides and for the errors that name a server.
 /// </summary>
 public static class LspServers

@@ -28,8 +28,7 @@ public sealed class JevSkillHinter
             return null;
         }
 
-        var decision = await _decisions.RunAsync(_point, new SkillHintInput(prompt ?? string.Empty, catalog.Entries), cancellationToken)
-            ;
+        var decision = await _decisions.RunAsync(_point, new SkillHintInput(prompt ?? string.Empty, catalog.Entries), cancellationToken);
 
         return !decision.FallbackUsed && decision.Value is { Length: > 0 } name ? SkillHintPoint.ContextBlock(name) : null;
     }

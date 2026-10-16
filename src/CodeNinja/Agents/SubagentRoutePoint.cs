@@ -12,7 +12,7 @@ public sealed record SubagentRouteCandidate(string Name, string? ModelId, string
 public sealed record SubagentRouteInput(ChildRouteRequest Request, IReadOnlyList<SubagentRouteCandidate> Candidates);
 
 /// <summary>
-///     The <c>subagent.route</c> decision point (FR11): one request holding a <c>profile</c> choice over the candidate
+///     The <c>subagent.route</c> decision point: one request holding a <c>profile</c> choice over the candidate
 ///     profile names and an <c>effort</c> score over <c>low/medium/high</c>. A confident answer is a
 ///     <see cref="ChildRouteOpinion" /> naming both; every other outcome is an empty opinion, so the resolver falls through
 ///     to the parent's profile and the profile's default effort.
@@ -138,8 +138,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         var chosen = input.Candidates.First(c => string.Equals(c.Name, choice, StringComparison.Ordinal));
         var effortOpinion = chosen.DefaultEffort is null ? null : EffortFor(score);
 
-        return new JevInterpretation<ChildRouteOpinion>(
-            new ChildRouteOpinion(choice, effortOpinion), Math.Min(profileConfidence, effortConfidence));
+        return new JevInterpretation<ChildRouteOpinion>(new ChildRouteOpinion(choice, effortOpinion), Math.Min(profileConfidence, effortConfidence));
     }
 
     /// <summary>Maps Jev's 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
@@ -202,11 +201,5 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         return best;
     }
 
-    private sealed record State(
-        [property: JsonPropertyName("task")]
-        string Task,
-        [property: JsonPropertyName("agentType")]
-        string? AgentType,
-        [property: JsonPropertyName("parentProfile")]
-        string ParentProfile);
+    private sealed record State([property: JsonPropertyName("task")] string Task, [property: JsonPropertyName("agentType")] string? AgentType, [property: JsonPropertyName("parentProfile")] string ParentProfile);
 }

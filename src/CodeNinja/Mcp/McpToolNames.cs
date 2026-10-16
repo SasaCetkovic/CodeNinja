@@ -15,51 +15,58 @@ public static class McpToolNames
             .ThenBy(x => x.Tool, StringComparer.Ordinal).ToArray();
 
         var bases = sorted.ToDictionary(x => x, x => Sanitize($"mcp__{x.Server}__{x.Tool}"));
-        var lengths = sorted.ToDictionary(x => x, _ => 0);
+
+        // A name over 64 characters gets a 16-character identity hash from the start.
+        var lengths = sorted.ToDictionary(x => x, x => bases[x].Length > 64 ? 16 : 0);
         var result = new Dictionary<McpToolKey, string>();
         while (true)
         {
             foreach (var identity in sorted)
             {
-                var name = bases[identity];
-                var length = lengths[identity];
-                if (name.Length > 64 && length == 0)
-                {
-                    lengths[identity] = length = 16;
-                }
-
-                if (length > 0)
-                {
-                    var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-                        JsonSerializer.Serialize(new[] { identity.Server, identity.Tool }))));
-
-                    name = name[..Math.Min(name.Length, 64 - length - 2)] + "__" + hash[..length];
-                }
-
-                result[identity] = name;
+                result[identity] = WithHash(identity, bases[identity], lengths[identity]);
             }
 
-            var collisions = result.GroupBy(x => x.Value, StringComparer.Ordinal).Where(g => g.Count() > 1).ToArray();
+            var colliding = result.GroupBy(x => x.Value, StringComparer.Ordinal).Where(g => g.Count() > 1)
+                .SelectMany(g => g).Select(x => x.Key).ToArray();
 
-            if (collisions.Length == 0)
+            if (colliding.Length == 0)
             {
                 return result;
             }
 
-            foreach (var collision in collisions)
+            LengthenHashes(colliding, lengths);
+        }
+    }
+
+    /// <summary>
+    ///     <paramref name="name" /> as is when <paramref name="hashLength" /> is 0; otherwise cut to make room for
+    ///     <c>__</c> and that many characters of the identity's hash, so the result stays within 64 characters.
+    /// </summary>
+    private static string WithHash(McpToolKey identity, string name, int hashLength)
+    {
+        if (hashLength <= 0)
+        {
+            return name;
+        }
+
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { identity.Server, identity.Tool }))));
+
+        return name[..Math.Min(name.Length, 64 - hashLength - 2)] + "__" + hash[..hashLength];
+    }
+
+    /// <summary>Gives each colliding name a hash, or a hash four characters longer than it had.</summary>
+    private static void LengthenHashes(IEnumerable<McpToolKey> colliding, Dictionary<McpToolKey, int> lengths)
+    {
+        foreach (var identity in colliding)
+        {
+            var length = lengths[identity];
+
+            if (length >= 60)
             {
-                foreach (var entry in collision)
-                {
-                    var length = lengths[entry.Key];
-
-                    if (length >= 60)
-                    {
-                        throw new InvalidOperationException("MCP tool identity hash collision");
-                    }
-
-                    lengths[entry.Key] = length == 0 ? 16 : length + 4;
-                }
+                throw new InvalidOperationException("MCP tool identity hash collision");
             }
+
+            lengths[identity] = length == 0 ? 16 : length + 4;
         }
     }
 

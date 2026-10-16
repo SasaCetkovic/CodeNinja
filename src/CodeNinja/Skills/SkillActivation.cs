@@ -14,7 +14,7 @@ public sealed class SkillActivation
     public const string Schema = """{"type":"object","properties":{"name":{"type":"string","description":"Name from the available skills catalog."}},"required":["name"],"additionalProperties":false}""";
     private const string _SuccessPrefix = "Skill activated: ";
 
-    private static readonly UTF8Encoding _utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly Func<SkillCatalog> _catalog;
@@ -30,33 +30,12 @@ public sealed class SkillActivation
     }
 
     /// <summary>Uses actual invocation history, which includes rounds not yet committed to the session.</summary>
-    public async Task<string> ActivateAsync(string name, FunctionInvocationContext? context,
-        IEnumerable<ChatMessage> history, CancellationToken cancellationToken = default)
+    public async Task<string> ActivateAsync(string name, FunctionInvocationContext? context, IEnumerable<ChatMessage> history, CancellationToken cancellationToken = default)
     {
-        IdentityState? identityState = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (BatchKey(context) is { } key && context?.CallContent is { } call)
-            {
-                var batch = _batches.GetValue(key, _ => new BatchState());
-                identityState = batch.Identities.GetOrAdd(name, _ => new IdentityState());
-                await identityState.Gate.WaitAsync(cancellationToken);
-                var pending = _pending.GetValue(call, _ => new PendingCall());
-                lock (pending)
-                {
-                    // The invoker may finish a timed-out call before this read's continuation resumes.
-                    if (pending.Completed)
-                    {
-                        identityState.Gate.Release();
-
-                        throw new OperationCanceledException();
-                    }
-
-                    pending.Identity = name;
-                    pending.State = identityState;
-                }
-            }
+            var identityState = await EnterBatchGateAsync(name, context, cancellationToken);
 
             if (identityState?.Loaded == true || LoadedIdentities(history).Contains(name))
             {
@@ -73,19 +52,7 @@ public sealed class SkillActivation
             var text = await File.ReadAllTextAsync(skill.FilePath, _utf8, cancellationToken);
             var body = Body(text);
             cancellationToken.ThrowIfCancellationRequested();
-            var max = _maxResultChars();
-            if (max > 0 && body.Length > max)
-
-                // Diagnostic failures cannot turn a completed read into a failed activation.
-            {
-                try
-                {
-                    _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body");
-                }
-                catch
-                {
-                }
-            }
+            WarnIfOverLimit(name, body);
 
             return _SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
                    JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), JsonText.Relaxed) + "\n\n" + body;
@@ -97,6 +64,55 @@ public sealed class SkillActivation
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or DecoderFallbackException)
         {
             return "error: cannot activate skill: " + ex.Message.ReplaceLineEndings(" ");
+        }
+    }
+
+    /// <summary>
+    ///     Waits for this name's turn among the calls of the same batch and records the call's identity; null when the call
+    ///     belongs to no batch. A call the invoker already completed releases the turn and is canceled.
+    /// </summary>
+    private async Task<IdentityState?> EnterBatchGateAsync(string name, FunctionInvocationContext? context, CancellationToken cancellationToken)
+    {
+        if (BatchKey(context) is not { } key || context?.CallContent is not { } call)
+        {
+            return null;
+        }
+
+        var batch = _batches.GetValue(key, _ => new BatchState());
+        var identityState = batch.Identities.GetOrAdd(name, _ => new IdentityState());
+        await identityState.Gate.WaitAsync(cancellationToken);
+        var pending = _pending.GetValue(call, _ => new PendingCall());
+        lock (pending)
+        {
+            // The invoker may finish a timed-out call before this read's continuation resumes.
+            if (pending.Completed)
+            {
+                identityState.Gate.Release();
+
+                throw new OperationCanceledException();
+            }
+
+            pending.Identity = name;
+            pending.State = identityState;
+        }
+
+        return identityState;
+    }
+
+    /// <summary>Warns when the body exceeds <c>tools.maxResultChars</c>; the complete body is returned all the same.</summary>
+    private void WarnIfOverLimit(string name, string body)
+    {
+        var max = _maxResultChars();
+        if (max > 0 && body.Length > max)
+        {
+            try
+            {
+                _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body");
+            }
+            catch
+            {
+                // Diagnostic failures cannot turn a completed read into a failed activation.
+            }
         }
     }
 
@@ -145,9 +161,7 @@ public sealed class SkillActivation
                     calls.Add(call.CallId);
                 }
 
-                if (message.Role == ChatRole.Tool && content is FunctionResultContent result &&
-                    result.Exception is null && calls.Contains(result.CallId) &&
-                    SuccessfulIdentity(ResultText(result.Result)) is { } identity)
+                if (LoadedIdentity(message, content, calls) is { } identity)
                 {
                     loaded.Add(identity);
                 }
@@ -155,6 +169,15 @@ public sealed class SkillActivation
         }
 
         return loaded;
+    }
+
+    /// <summary>The skill that a tool message's content reports loaded: a successful result of one of <paramref name="calls" />.</summary>
+    private static string? LoadedIdentity(ChatMessage message, AIContent content, HashSet<string> calls)
+    {
+        return message.Role == ChatRole.Tool && content is FunctionResultContent result &&
+               result.Exception is null && calls.Contains(result.CallId)
+            ? SuccessfulIdentity(ResultText(result.Result))
+            : null;
     }
 
     private static string? ResultText(object? result)
@@ -208,7 +231,11 @@ public sealed class SkillActivation
         }
 
         var start = messages.Count;
-        while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
+        while (start > 0 && messages[start - 1].Role == ChatRole.Assistant)
+        {
+            start--;
+        }
+
         var calls = messages.Skip(start).SelectMany(message => message.Contents.OfType<FunctionCallContent>()).ToArray();
 
         return calls.Any(call => ReferenceEquals(call, context.CallContent)) ? calls.FirstOrDefault() : null;

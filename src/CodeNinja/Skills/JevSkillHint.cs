@@ -9,7 +9,7 @@ namespace CodeNinja.Skills;
 public sealed record SkillHintInput(string Prompt, IReadOnlyList<SkillMetadata> Skills);
 
 /// <summary>
-///     The <c>skill.hint</c> decision point (FR12): one request holding a <c>skill</c> choice over the candidate skill names
+///     The <c>skill.hint</c> decision point: one request holding a <c>skill</c> choice over the candidate skill names
 ///     and a <c>fits</c> noul ("does one listed skill clearly fit?"). The names and descriptions are listed in the state,
 ///     because a noul sees only the state. A confident fit is the chosen skill's name; a confident no-fit and every
 ///     fallback are null.
@@ -174,15 +174,7 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
             JevWire.Options);
     }
 
-    private sealed record State(
-        [property: JsonPropertyName("request")]
-        string Request,
-        [property: JsonPropertyName("skills")]
-        IReadOnlyList<StateSkill> Skills);
+    private sealed record State([property: JsonPropertyName("request")] string Request, [property: JsonPropertyName("skills")] IReadOnlyList<StateSkill> Skills);
 
-    private sealed record StateSkill(
-        [property: JsonPropertyName("name")]
-        string Name,
-        [property: JsonPropertyName("description")]
-        string Description);
+    private sealed record StateSkill([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("description")] string Description);
 }

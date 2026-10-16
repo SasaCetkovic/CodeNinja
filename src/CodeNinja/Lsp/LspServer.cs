@@ -20,7 +20,7 @@ public sealed record LspTimings(TimeSpan QuietPeriod, TimeSpan FirstRequestDelay
 }
 
 /// <summary>
-///     One running language server process (AD-18): launch in the project root, <c>initialize</c>/<c>initialized</c>, the
+///     One running language server process: launch in the project root, <c>initialize</c>/<c>initialized</c>, the
 ///     answers to the server's own requests, work-done progress tracking and the readiness wait, the disk sync before each
 ///     request (the file snapshot and the open documents), and shutdown. Its stderr is kept as a 20-line tail that only
 ///     error results quote. Concurrent calls are safe; the sync step runs one at a time.
@@ -59,7 +59,12 @@ public sealed class LspServer : IAsyncDisposable
     private TaskCompletionSource _progressChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Dictionary<string, FileStamp> _snapshot;
 
-    private LspServer(LspServerDefinition definition, string projectRoot, Process process, LspTimings timings, Dictionary<string, FileStamp> snapshot)
+    private LspServer(
+        LspServerDefinition definition,
+        string projectRoot,
+        Process process,
+        LspTimings timings,
+        Dictionary<string, FileStamp> snapshot)
     {
         Definition = definition;
         _projectRoot = projectRoot;
@@ -154,8 +159,12 @@ public sealed class LspServer : IAsyncDisposable
     ///     <paramref name="projectRoot" /> and runs <c>initialize</c> and <c>initialized</c>. A failed start leaves no process.
     /// </summary>
     /// <exception cref="LspException">The command is not found, cannot start, or the server fails or exits during startup.</exception>
-    public static async Task<LspServer> StartAsync(LspServerDefinition definition, string projectRoot, Func<string, string?> findExecutable,
-        LspTimings timings, CancellationToken cancellationToken)
+    public static async Task<LspServer> StartAsync(
+        LspServerDefinition definition,
+        string projectRoot,
+        Func<string, string?> findExecutable,
+        LspTimings timings,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -293,39 +302,44 @@ public sealed class LspServer : IAsyncDisposable
                 throw new LspException(await ExitedMessageAsync());
             }
 
-            Task changed;
-            TimeSpan? wait;
-            lock (_progressLock)
+            var next = NextWait();
+            if (next.Delay is { } delay)
             {
-                changed = _progressChanged.Task;
-                var now = Stopwatch.GetTimestamp();
-                if (_progress.Count > 0)
+                if (delay <= TimeSpan.Zero)
                 {
-                    wait = null;
+                    return;
                 }
-                else
-                {
-                    var quiet = _lastProgressAt == 0 ? TimeSpan.Zero : _timings.QuietPeriod - Stopwatch.GetElapsedTime(_lastProgressAt, now);
-                    var first = _timings.FirstRequestDelay - Stopwatch.GetElapsedTime(_initializedAt, now);
-                    wait = quiet > first ? quiet : first;
 
-                    if (wait <= TimeSpan.Zero)
-                    {
-                        return;
-                    }
-                }
-            }
-
-            if (wait is { } delay)
-            {
-                await Task.WhenAny(changed, _connection.Completion, Task.Delay(delay, cancellationToken));
+                await Task.WhenAny(next.Changed, _connection.Completion, Task.Delay(delay, cancellationToken));
             }
             else
             {
-                await Task.WhenAny(changed, _connection.Completion).WaitAsync(cancellationToken);
+                await Task.WhenAny(next.Changed, _connection.Completion).WaitAsync(cancellationToken);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
+    /// <summary>
+    ///     What the readiness wait waits for next: with progress in flight, only its next change; otherwise the rest of the
+    ///     quiet period or of the first-request delay, whichever is longer (ready when it is not positive).
+    /// </summary>
+    private ReadinessWait NextWait()
+    {
+        lock (_progressLock)
+        {
+            var changed = _progressChanged.Task;
+            var now = Stopwatch.GetTimestamp();
+            if (_progress.Count > 0)
+            {
+                return new ReadinessWait(changed, null);
+            }
+
+            var quiet = _lastProgressAt == 0 ? TimeSpan.Zero : _timings.QuietPeriod - Stopwatch.GetElapsedTime(_lastProgressAt, now);
+            var first = _timings.FirstRequestDelay - Stopwatch.GetElapsedTime(_initializedAt, now);
+
+            return new ReadinessWait(changed, quiet > first ? quiet : first);
         }
     }
 
@@ -337,6 +351,7 @@ public sealed class LspServer : IAsyncDisposable
     public async Task<JsonElement> RequestAsync(string method, JsonObject parameters, CancellationToken cancellationToken)
     {
         while (true)
+        {
             try
             {
                 return await _connection.RequestAsync(method, parameters.DeepClone(), cancellationToken);
@@ -354,6 +369,7 @@ public sealed class LspServer : IAsyncDisposable
             {
                 throw new LspException(await ExitedMessageAsync());
             }
+        }
     }
 
     /// <summary>
@@ -542,11 +558,12 @@ public sealed class LspServer : IAsyncDisposable
         if (text != document.Text)
         {
             var version = document.Version + 1;
-            await NotifyAsync("textDocument/didChange", new JsonObject
+            var change = new JsonObject
             {
                 ["textDocument"] = new JsonObject { ["uri"] = document.Uri, ["version"] = version },
                 ["contentChanges"] = new JsonArray(new JsonObject { ["text"] = text })
-            }, cancellationToken);
+            };
+            await NotifyAsync("textDocument/didChange", change, cancellationToken);
             document.Version = version;
             document.Text = text;
         }
@@ -568,7 +585,7 @@ public sealed class LspServer : IAsyncDisposable
         }
 
         var document = new OpenDocument(LspUri.FromPath(path), text, stamp ?? default);
-        await NotifyAsync("textDocument/didOpen", new JsonObject
+        var open = new JsonObject
         {
             ["textDocument"] = new JsonObject
             {
@@ -577,7 +594,8 @@ public sealed class LspServer : IAsyncDisposable
                 ["version"] = document.Version,
                 ["text"] = text
             }
-        }, cancellationToken);
+        };
+        await NotifyAsync("textDocument/didOpen", open, cancellationToken);
         _open[path] = document;
     }
 
@@ -654,6 +672,7 @@ public sealed class LspServer : IAsyncDisposable
         try
         {
             while (await stderr.ReadLineAsync(cancellationToken) is { } line)
+            {
                 lock (_stderrTail)
                 {
                     _stderrTail.Enqueue(line);
@@ -662,6 +681,7 @@ public sealed class LspServer : IAsyncDisposable
                         _stderrTail.Dequeue();
                     }
                 }
+            }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
@@ -705,13 +725,19 @@ public sealed class LspServer : IAsyncDisposable
     {
         try
         {
-            _process.Kill(true);
+            _process.Kill(entireProcessTree: true);
         }
         catch (Exception)
         {
             // Already exited, or a descendant could not be killed: nothing more to do.
         }
     }
+
+    /// <summary>
+    ///     The progress change the readiness wait can stop at, and how long it waits at most; no delay while work-done
+    ///     progress is in flight.
+    /// </summary>
+    private readonly record struct ReadinessWait(Task Changed, TimeSpan? Delay);
 
     /// <summary>A work-done progress in flight: its title and the order it began in.</summary>
     private readonly record struct Progress(string Title, long Order);

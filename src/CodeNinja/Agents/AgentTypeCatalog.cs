@@ -31,21 +31,27 @@ public sealed record AgentTypeDefinition(
 /// <summary>Immutable startup/resume snapshot, independent of tool and skill runtime namespaces.</summary>
 public sealed class AgentTypeCatalog
 {
-    private static readonly UTF8Encoding _utf8 = new(false, true);
+    private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    private static readonly AgentTypeDefinition _reviewer = new("reviewer",
+    private static readonly AgentTypeDefinition _reviewer = new(
+        "reviewer",
         "Independently review a change for correctness, risks and missing verification.",
         "You are an independent reviewer. Inspect the delegated change and report actionable findings with evidence. Respect the supplied mode and write scope; you cannot delegate further.",
-        Mode: "ask", Context: "fresh");
+        Mode: "ask",
+        Context: "fresh");
 
     private static readonly AgentTypeDefinition[] _runnerTypes =
     [
-        new(ExternalRunner.Claude,
+        new(
+            ExternalRunner.Claude,
             "Delegate the task to Claude Code (claude -p) with its own tools and models; read-only unless the session is in edit mode.",
-            string.Empty, Runner: ExternalRunner.Claude),
-        new(ExternalRunner.Agy,
+            string.Empty,
+            Runner: ExternalRunner.Claude),
+        new(
+            ExternalRunner.Agy,
             "Delegate the task to Antigravity (agy -p) with its own tools and models; read-only unless the session is in edit mode.",
-            string.Empty, Runner: ExternalRunner.Agy)
+            string.Empty,
+            Runner: ExternalRunner.Agy)
     ];
 
     private AgentTypeCatalog(IEnumerable<AgentTypeDefinition> entries, string? defaultRunner = null)
@@ -129,8 +135,12 @@ public sealed class AgentTypeCatalog
     ///     A type whose runtime changes loses its <c>model</c> and <c>effort</c>, and a built-in <c>claude</c> or
     ///     <c>agy</c> type whose runtime would change is not offered.
     /// </remarks>
-    public static AgentTypeCatalog Discover(string projectRoot, Settings? settings = null,
-        string? userHomeOverride = null, Action<string>? warning = null, Func<string, string?>? resolveExecutable = null)
+    public static AgentTypeCatalog Discover(
+        string projectRoot,
+        Settings? settings = null,
+        string? userHomeOverride = null,
+        Action<string>? warning = null,
+        Func<string, string?>? resolveExecutable = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         var home = userHomeOverride ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -155,7 +165,9 @@ public sealed class AgentTypeCatalog
         var entries = new Dictionary<string, AgentTypeDefinition>(StringComparer.Ordinal);
         foreach (var root in roots)
         {
-            DefinitionFiles.Walk(root, "agent root is not a directory",
+            DefinitionFiles.Walk(
+                root,
+                "agent root is not a directory",
                 path => Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase),
                 path =>
                 {
@@ -183,8 +195,7 @@ public sealed class AgentTypeCatalog
     ///     change is dropped. A name that matches no type is reported; a name that matches a dropped built-in type counts as
     ///     found and is not reported.
     /// </summary>
-    private static AgentTypeCatalog ForceBuiltIns(Dictionary<string, AgentTypeDefinition> entries,
-        Dictionary<string, string> runners, Action<string>? warning)
+    private static AgentTypeCatalog ForceBuiltIns(Dictionary<string, AgentTypeDefinition> entries, Dictionary<string, string> runners, Action<string>? warning)
     {
         foreach (var name in runners.Keys.Where(n => n != AgentsSettings.AllTypes && !entries.ContainsKey(n)).Order(StringComparer.Ordinal))
         {
@@ -223,8 +234,7 @@ public sealed class AgentTypeCatalog
         return forced == AgentsSettings.CodeNinjaRunner ? null : forced;
     }
 
-    private static AgentTypeDefinition Read(string path, Settings? settings, Dictionary<string, string>? runners,
-        Action<string>? warning)
+    private static AgentTypeDefinition Read(string path, Settings? settings, Dictionary<string, string>? runners, Action<string>? warning)
     {
         // Avoid opening empty files and special files such as named pipes.
         if (new FileInfo(path).Length == 0)
@@ -240,9 +250,169 @@ public sealed class AgentTypeCatalog
             throw new FormatException("missing or unclosed YAML frontmatter");
         }
 
-        var mapping = Frontmatter.Mapping(split.Header);
+        var declared = new DeclaredAgentType(Frontmatter.Mapping(split.Header));
+        var model = declared.Model;
+        var effort = declared.Effort;
+        var effective = EffectiveRunner(runners, declared.Name, declared.Runner);
+        if (effective != declared.Runner)
+        {
+            WarnIgnoredFields(declared, effective, path, warning);
+            WarnRefusedFields(declared, effective, path, warning);
+            model = null;
+            effort = null;
+        }
+        else if (declared.Runner is not null)
+        {
+            if (declared.Tools is not null || declared.Skills is not null)
+            {
+                warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {declared.Runner} runner");
+            }
 
-        string Scalar(YamlNode node, string key)
+            // A runner's model is the CLI's own model name, passed through as given.
+        }
+        else if (model is not null)
+        {
+            model = CanonicalProfile(model, settings, path, warning);
+        }
+
+        return new AgentTypeDefinition(
+            declared.Name,
+            declared.Description,
+            source[(int)split.BodyStart..],
+            Path.GetFullPath(path),
+            declared.Tools,
+            model,
+            declared.Mode,
+            declared.PermissionMode,
+            declared.WriteScope,
+            declared.Context,
+            declared.Skills,
+            effort,
+            effective);
+    }
+
+    /// <summary>Warns about the fields that a type forced onto another runtime ignores.</summary>
+    private static void WarnIgnoredFields(DeclaredAgentType declared, string? effective, string path, Action<string>? warning)
+    {
+        // The model and effort name values of the type's own runtime, so they mean nothing to the forced one.
+        // A CLI also ignores the tools and skills that a CodeNinja child would apply.
+        var ignored = new[]
+        {
+            declared.Model is null ? null : "model",
+            declared.Effort is null ? null : "effort",
+            effective is null || declared.Tools is null ? null : "tools",
+            effective is null || declared.Skills is null ? null : "skills"
+        }.OfType<string>().ToArray();
+        if (ignored.Length > 0)
+        {
+            warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: agents.runners runs it in " +
+                            $"{effective ?? AgentsSettings.CodeNinjaRunner}, so its {Enumeration(ignored)}" +
+                            (ignored is ["model"] or ["effort"] ? " is ignored" : " are ignored"));
+        }
+    }
+
+    /// <summary>Warns about the fields that the CLI a type is forced onto refuses.</summary>
+    private static void WarnRefusedFields(DeclaredAgentType declared, string? effective, string path, Action<string>? warning)
+    {
+        // The CLI refuses these on every call (fork) or every edit-mode call (writeScope), so say so now.
+        var refused = new[]
+        {
+            effective is null || declared.Context != "fork" ? null : "its fork context",
+            effective is null || declared.WriteScope is null ? null : "its writeScope in edit mode"
+        }.OfType<string>().ToArray();
+        if (refused.Length > 0)
+        {
+            warning?.Invoke($"warning: agent type '{declared.Name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, " +
+                            $"which refuses {string.Join(" and ", refused)}");
+        }
+    }
+
+    /// <summary>The names as English prose: <c>a</c>, <c>a and b</c>, <c>a, b and c</c>.</summary>
+    private static string Enumeration(string[] names)
+    {
+        return names.Length == 1 ? names[0] : $"{string.Join(", ", names[..^1])} and {names[^1]}";
+    }
+
+    /// <summary>The configured profile name that <paramref name="model" /> names, ignoring case; null (with a warning) when none does.</summary>
+    private static string? CanonicalProfile(string model, Settings? settings, string path, Action<string>? warning)
+    {
+        var canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
+        if (canonical is null)
+        {
+            Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
+        }
+
+        return canonical;
+    }
+
+    private static void Warn(Action<string>? warning, string path, string reason)
+    {
+        warning?.Invoke($"warning: cannot discover agent at {path}: {reason.ReplaceLineEndings(" ")}");
+    }
+
+    /// <summary>
+    ///     The fields an agent definition's frontmatter declares, read and checked in a fixed order so that the first
+    ///     problem is the one reported. <see cref="Mode" /> defaults from <see cref="PermissionMode" />.
+    /// </summary>
+    private sealed class DeclaredAgentType
+    {
+        private readonly YamlMappingNode _mapping;
+
+        public DeclaredAgentType(YamlMappingNode mapping)
+        {
+            _mapping = mapping;
+            Name = Required("name");
+            Description = Required("description");
+            var mode = Optional("mode");
+            PermissionMode = Optional("permissionMode");
+            Context = Optional("context");
+
+            if (mode is not null && mode is not ("ask" or "plan" or "edit"))
+            {
+                throw new FormatException("invalid mode; expected ask, plan or edit");
+            }
+
+            if (Context is not null && Context is not ("fresh" or "fork"))
+            {
+                throw new FormatException("invalid context; expected fresh or fork");
+            }
+
+            Mode = mode ?? PermissionMode switch
+            {
+                null => null,
+                "plan" => "plan",
+                _ => "edit"
+            };
+            Runner = Optional("runner");
+
+            if (Runner is not null && !ExternalRunner.IsKnown(Runner))
+            {
+                throw new FormatException($"runner must be {ExternalRunner.Claude} or {ExternalRunner.Agy}");
+            }
+
+            Tools = List("tools", commaList: true);
+            Skills = List("skills");
+            Model = Optional("model");
+            WriteScope = List("writeScope");
+            Effort = Optional("effort");
+        }
+
+        public string Name { get; }
+        public string Description { get; }
+        public string? Mode { get; }
+        public string? PermissionMode { get; }
+        public string? Context { get; }
+
+        /// <summary>The type's own <c>runner</c>, before <c>agents.runners</c>.</summary>
+        public string? Runner { get; }
+
+        public IReadOnlyList<string>? Tools { get; }
+        public IReadOnlyList<string>? Skills { get; }
+        public string? Model { get; }
+        public IReadOnlyList<string>? WriteScope { get; }
+        public string? Effort { get; }
+
+        private static string Scalar(YamlNode node, string key)
         {
             if (node is not YamlScalarNode s || string.IsNullOrWhiteSpace(s.Value) ||
                 s.Tag == "tag:yaml.org,2002:null" ||
@@ -254,21 +424,21 @@ public sealed class AgentTypeCatalog
             return s.Value;
         }
 
-        string? Optional(string key)
+        private string? Optional(string key)
         {
-            return mapping.Children.TryGetValue(new YamlScalarNode(key), out var node)
+            return _mapping.Children.TryGetValue(new YamlScalarNode(key), out var node)
                 ? Scalar(node, key)
                 : null;
         }
 
-        string Required(string key)
+        private string Required(string key)
         {
             return Optional(key) ?? throw new FormatException($"missing '{key}'");
         }
 
-        IReadOnlyList<string>? List(string key, bool commaList = false)
+        private IReadOnlyList<string>? List(string key, bool commaList = false)
         {
-            if (!mapping.Children.TryGetValue(new YamlScalarNode(key), out var node))
+            if (!_mapping.Children.TryGetValue(new YamlScalarNode(key), out var node))
             {
                 return null;
             }
@@ -294,94 +464,5 @@ public sealed class AgentTypeCatalog
 
             return Array.AsReadOnly(values);
         }
-
-        string name = Required("name"), description = Required("description");
-        string? mode = Optional("mode"), permissionMode = Optional("permissionMode"), context = Optional("context");
-
-        if (mode is not null && mode is not ("ask" or "plan" or "edit"))
-        {
-            throw new FormatException("invalid mode; expected ask, plan or edit");
-        }
-
-        if (context is not null && context is not ("fresh" or "fork"))
-        {
-            throw new FormatException("invalid context; expected fresh or fork");
-        }
-
-        mode ??= permissionMode is null ? null : permissionMode == "plan" ? "plan" : "edit";
-        var runner = Optional("runner");
-
-        if (runner is not null && !ExternalRunner.IsKnown(runner))
-        {
-            throw new FormatException($"runner must be {ExternalRunner.Claude} or {ExternalRunner.Agy}");
-        }
-
-        var tools = List("tools", true);
-        var skills = List("skills");
-        var model = Optional("model");
-        var writeScope = List("writeScope");
-        var effort = Optional("effort");
-        var effective = EffectiveRunner(runners, name, runner);
-        if (effective != runner)
-        {
-            // The model and effort name values of the type's own runtime, so they mean nothing to the forced one.
-            // A CLI also ignores the tools and skills that a CodeNinja child would apply.
-            var ignored = new[]
-            {
-                model is null ? null : "model",
-                effort is null ? null : "effort",
-                effective is null || tools is null ? null : "tools",
-                effective is null || skills is null ? null : "skills"
-            }.OfType<string>().ToArray();
-            if (ignored.Length > 0)
-            {
-                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in " +
-                                $"{effective ?? AgentsSettings.CodeNinjaRunner}, so its " +
-                                (ignored.Length == 1 ? ignored[0] : $"{string.Join(", ", ignored[..^1])} and {ignored[^1]}") +
-                                (ignored is ["model"] or ["effort"] ? " is ignored" : " are ignored"));
-            }
-
-            // The CLI refuses these on every call (fork) or every edit-mode call (writeScope), so say so now.
-            var refused = new[]
-            {
-                effective is null || context != "fork" ? null : "its fork context",
-                effective is null || writeScope is null ? null : "its writeScope in edit mode"
-            }.OfType<string>().ToArray();
-            if (refused.Length > 0)
-            {
-                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: agents.runners runs it in {effective}, " +
-                                $"which refuses {string.Join(" and ", refused)}");
-            }
-
-            model = null;
-            effort = null;
-        }
-        else if (runner is not null)
-        {
-            if (tools is not null || skills is not null)
-            {
-                warning?.Invoke($"warning: agent type '{name}' at {Path.GetFullPath(path)}: tools and skills are ignored for the {runner} runner");
-            }
-
-            // A runner's model is the CLI's own model name, passed through as given.
-        }
-        else if (model is not null)
-        {
-            var canonical = settings?.Profiles?.Keys.FirstOrDefault(k => string.Equals(k, model, StringComparison.OrdinalIgnoreCase));
-            if (canonical is null)
-            {
-                Warn(warning, path, $"unknown model profile '{model}'; ignoring model default");
-            }
-
-            model = canonical;
-        }
-
-        return new AgentTypeDefinition(name, description, source[(int)split.BodyStart..], Path.GetFullPath(path), tools, model,
-            mode, permissionMode, writeScope, context, skills, effort, effective);
-    }
-
-    private static void Warn(Action<string>? warning, string path, string reason)
-    {
-        warning?.Invoke($"warning: cannot discover agent at {path}: {reason.ReplaceLineEndings(" ")}");
     }
 }

@@ -206,7 +206,10 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         var reader = new FrameReader(_input);
         try
         {
-            while (await reader.ReadFrameAsync(cancellationToken) is { } body) Dispatch(body);
+            while (await reader.ReadFrameAsync(cancellationToken) is { } body)
+            {
+                Dispatch(body);
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -258,42 +261,54 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         var hasId = root.TryGetProperty("id", out var id) && id.ValueKind is JsonValueKind.Number or JsonValueKind.String;
         if (root.TryGetProperty("method", out var methodElement) && methodElement.ValueKind == JsonValueKind.String)
         {
-            var method = methodElement.GetString()!;
-            var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default;
-            if (hasId)
-            {
-                Answer(id.Clone(), method, parameters);
-            }
-            else
-            {
-                try
-                {
-                    _onNotification(method, parameters);
-                }
-                catch (Exception)
-                {
-                    // A notification handler failing must not stop the connection.
-                }
-            }
-
-            return;
+            Receive(root, methodElement.GetString()!, hasId, id);
         }
-
-        if (!hasId || id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || !_pending.TryRemove(number, out var answer))
+        else if (hasId && id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var number) && _pending.TryRemove(number, out var answer))
         {
+            Complete(answer, root);
+        }
+    }
+
+    /// <summary>Handles a request (when it has an id) or a notification from the peer.</summary>
+    private void Receive(JsonElement root, string method, bool hasId, JsonElement id)
+    {
+        var parameters = root.TryGetProperty("params", out var p) ? p.Clone() : default;
+        if (hasId)
+        {
+            Answer(id.Clone(), method, parameters);
+
             return;
         }
 
+        try
+        {
+            _onNotification(method, parameters);
+        }
+        catch (Exception)
+        {
+            // A notification handler failing must not stop the connection.
+        }
+    }
+
+    /// <summary>Completes one of our requests with the peer's answer: its error, else its result.</summary>
+    private static void Complete(TaskCompletionSource<JsonElement> answer, JsonElement root)
+    {
         if (root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object)
         {
-            var code = error.TryGetProperty("code", out var c) && c.TryGetInt32(out var value) ? value : JsonRpcException.InternalError;
-            var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
-            answer.TrySetException(new JsonRpcException(code, message));
+            answer.TrySetException(ErrorOf(error));
         }
         else
         {
             answer.TrySetResult(root.TryGetProperty("result", out var result) ? result.Clone() : default);
         }
+    }
+
+    private static JsonRpcException ErrorOf(JsonElement error)
+    {
+        var code = error.TryGetProperty("code", out var c) && c.TryGetInt32(out var value) ? value : JsonRpcException.InternalError;
+        var message = error.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
+
+        return new JsonRpcException(code, message);
     }
 
     /// <summary>Answers a request from the peer. The write is not awaited: the read loop must keep draining the peer's output.</summary>
@@ -344,45 +359,12 @@ public sealed class JsonRpcConnection : IAsyncDisposable
         /// <returns>The frame body; null at the end of the stream between frames.</returns>
         public async Task<byte[]?> ReadFrameAsync(CancellationToken cancellationToken)
         {
-            int? length = null;
-            var first = true;
-            while (true)
+            if (await ReadHeadersAsync(cancellationToken) is not { } length)
             {
-                var line = await ReadHeaderLineAsync(cancellationToken);
-                if (line is null)
-                {
-                    if (first)
-                    {
-                        return null;
-                    }
-
-                    throw new EndOfStreamException("the stream ended inside a frame header");
-                }
-
-                first = false;
-                if (line.Length == 0)
-                {
-                    if (length is null)
-                    {
-                        continue;
-                    }
-
-                    break;
-                }
-
-                var colon = line.IndexOf(':');
-                if (colon > 0 && line[..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (!int.TryParse(line[(colon + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
-                    {
-                        throw new FormatException($"invalid Content-Length header: {line}");
-                    }
-
-                    length = parsed;
-                }
+                return null;
             }
 
-            var body = new byte[length.Value];
+            var body = new byte[length];
             var filled = Math.Min(_count - _offset, body.Length);
             Buffer.BlockCopy(_buffer, _offset, body, 0, filled);
             _offset += filled;
@@ -394,28 +376,56 @@ public sealed class JsonRpcConnection : IAsyncDisposable
             return body;
         }
 
+        /// <summary>
+        ///     Reads header lines through the empty line that ends them; an empty line before any <c>Content-Length</c> is
+        ///     skipped.
+        /// </summary>
+        /// <returns>The frame's <c>Content-Length</c>; null at the end of the stream between frames.</returns>
+        private async Task<int?> ReadHeadersAsync(CancellationToken cancellationToken)
+        {
+            var line = await ReadHeaderLineAsync(cancellationToken);
+            if (line is null)
+            {
+                return null;
+            }
+
+            int? length = null;
+            while (line.Length > 0 || length is null)
+            {
+                if (ContentLength(line) is { } parsed)
+                {
+                    length = parsed;
+                }
+
+                line = await ReadHeaderLineAsync(cancellationToken) ?? throw new EndOfStreamException("the stream ended inside a frame header");
+            }
+
+            return length;
+        }
+
+        /// <returns>The value of a <c>Content-Length</c> header line; null for any other line.</returns>
+        private static int? ContentLength(string line)
+        {
+            var colon = line.IndexOf(':');
+            if (colon <= 0 || !line[..colon].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (!int.TryParse(line[(colon + 1)..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+            {
+                throw new FormatException($"invalid Content-Length header: {line}");
+            }
+
+            return parsed;
+        }
+
         /// <returns>The line without its CR LF; null at the end of the stream with no partial line.</returns>
         private async Task<string?> ReadHeaderLineAsync(CancellationToken cancellationToken)
         {
             var line = new List<byte>();
-            while (true)
+            while (await NextByteAsync(cancellationToken) is { } b)
             {
-                if (_offset == _count)
-                {
-                    _offset = 0;
-                    _count = await stream.ReadAsync(_buffer, cancellationToken);
-                    if (_count == 0)
-                    {
-                        if (line.Count == 0)
-                        {
-                            return null;
-                        }
-
-                        throw new EndOfStreamException("the stream ended inside a frame header");
-                    }
-                }
-
-                var b = _buffer[_offset++];
                 if (b == (byte)'\n')
                 {
                     return Encoding.ASCII.GetString(line.ToArray()).TrimEnd('\r');
@@ -427,6 +437,29 @@ public sealed class JsonRpcConnection : IAsyncDisposable
                     throw new FormatException("frame header line too long");
                 }
             }
+
+            if (line.Count == 0)
+            {
+                return null;
+            }
+
+            throw new EndOfStreamException("the stream ended inside a frame header");
+        }
+
+        /// <returns>The next byte, refilling the buffer when it is used up; null at the end of the stream.</returns>
+        private async ValueTask<byte?> NextByteAsync(CancellationToken cancellationToken)
+        {
+            if (_offset == _count)
+            {
+                _offset = 0;
+                _count = await stream.ReadAsync(_buffer, cancellationToken);
+                if (_count == 0)
+                {
+                    return null;
+                }
+            }
+
+            return _buffer[_offset++];
         }
     }
 }

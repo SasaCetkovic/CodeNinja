@@ -4,7 +4,7 @@ using CodeNinja.Search;
 namespace CodeNinja.Lsp;
 
 /// <summary>
-///     The session's language servers (AD-18): one per server id, started on the first call that needs it (concurrent
+///     The session's language servers: one per server id, started on the first call that needs it (concurrent
 ///     callers share one start), started again by the next call after it exited, and shared by the session and its
 ///     sub-agents. Each call is bounded by <c>lsp.timeout</c>, which covers the server start, the readiness wait and the
 ///     request. <see cref="DisposeAsync" /> shuts every server down within about three seconds.
@@ -32,7 +32,7 @@ public sealed class LspManager : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
         _settings = settings;
-        _findExecutable = findExecutable ?? (name => ExecutableSearch.FindOnPath(name, true));
+        _findExecutable = findExecutable ?? (name => ExecutableSearch.FindOnPath(name, tryPathExtensions: true));
         _timings = timings ?? LspTimings.Default;
     }
 
@@ -87,8 +87,13 @@ public sealed class LspManager : IAsyncDisposable
     ///     caller's cancellation is thrown, and it leaves the server running.
     /// </summary>
     /// <param name="operation">The tool operation, as a capability error names it.</param>
-    public async Task<string> RunAsync(LspServerDefinition server, string filePath, string operation, string capability,
-        Func<LspServer, CancellationToken, Task<string>> run, CancellationToken cancellationToken)
+    public async Task<string> RunAsync(
+        LspServerDefinition server,
+        string filePath,
+        string operation,
+        string capability,
+        Func<LspServer, CancellationToken, Task<string>> run,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(run);

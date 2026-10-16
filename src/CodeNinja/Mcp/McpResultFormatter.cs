@@ -17,17 +17,7 @@ internal static class McpResultFormatter
         var parts = new List<string>();
         foreach (var block in result.Content ?? [])
         {
-            parts.Add(block switch
-            {
-                TextContentBlock text => text.Text,
-                ImageContentBlock => "[image omitted]",
-                AudioContentBlock => "[audio omitted]",
-                EmbeddedResourceBlock { Resource: TextResourceContents text } => $"{text.Uri}\n{text.Text}",
-                EmbeddedResourceBlock { Resource: BlobResourceContents } => "[binary resource omitted]",
-                ResourceLinkBlock link => string.Join('\n', new[] { string.IsNullOrEmpty(link.Title) ? link.Name : link.Title, link.Uri, link.Description }
-                    .Where(value => !string.IsNullOrEmpty(value))),
-                _ => "[unsupported content omitted]"
-            });
+            parts.Add(Text(block));
         }
 
         if (result.StructuredContent is { } structured)
@@ -37,6 +27,33 @@ internal static class McpResultFormatter
 
         var output = string.Join('\n', parts);
 
-        return result.IsError == true ? output.Length == 0 ? "error:" : "error: " + output : output;
+        if (result.IsError != true)
+        {
+            return output;
+        }
+
+        return output.Length == 0 ? "error:" : "error: " + output;
+    }
+
+    private static string Text(ContentBlock block)
+    {
+        return block switch
+        {
+            TextContentBlock text => text.Text,
+            ImageContentBlock => "[image omitted]",
+            AudioContentBlock => "[audio omitted]",
+            EmbeddedResourceBlock { Resource: TextResourceContents text } => $"{text.Uri}\n{text.Text}",
+            EmbeddedResourceBlock { Resource: BlobResourceContents } => "[binary resource omitted]",
+            ResourceLinkBlock link => LinkText(link),
+            _ => "[unsupported content omitted]"
+        };
+    }
+
+    /// <summary>A resource link's title (or name), URI and description, one per line, skipping empty ones.</summary>
+    private static string LinkText(ResourceLinkBlock link)
+    {
+        var lines = new[] { string.IsNullOrEmpty(link.Title) ? link.Name : link.Title, link.Uri, link.Description };
+
+        return string.Join('\n', lines.Where(value => !string.IsNullOrEmpty(value)));
     }
 }
