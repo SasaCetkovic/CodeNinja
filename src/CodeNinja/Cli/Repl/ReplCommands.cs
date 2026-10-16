@@ -26,7 +26,7 @@ internal readonly record struct CommandInput(string Input, string[] Words, strin
 }
 
 /// <summary>
-///     One built-in slash command (B9): its name and alias, the description its suggestion shows, its <c>/help</c> lines,
+///     One built-in slash command: its name and alias, the description its suggestion shows, its <c>/help</c> lines,
 ///     whether it runs while a background start is still loading (it reads nothing that load builds), the argument list
 ///     the editor offers, and its handler, which returns whether the session ends.
 /// </summary>
@@ -52,62 +52,116 @@ public partial class Repl
     /// </summary>
     internal static IReadOnlyList<SlashCommand> SlashCommands { get; } =
     [
-        new("/profile", "Switch model profile for the next turn",
+        new(
+            "/profile",
+            "Switch model profile for the next turn",
             ["  /profile <name>       Switch model profile for the next turn"],
-            false, static (repl, input, _) => repl.ProfileCommand(input), Arguments: SlashArguments.Profiles),
-        new("/ask", "Switch to ask mode from the next prompt",
+            RunsBeforeLoad: false,
+            static (repl, input, _) => repl.ProfileCommand(input),
+            Arguments: SlashArguments.Profiles),
+        new(
+            "/ask",
+            "Switch to ask mode from the next prompt",
             ["  /ask                  Switch to ask mode from the next prompt (read-only)"],
-            true, static (repl, input, _) => repl.ModeCommand(AgentMode.Ask, input)),
-        new("/plan", "Switch to plan mode from the next prompt",
+            RunsBeforeLoad: true,
+            static (repl, input, _) => repl.ModeCommand(AgentMode.Ask, input)),
+        new(
+            "/plan",
+            "Switch to plan mode from the next prompt",
             ["  /plan                 Switch to plan mode from the next prompt (read-only, plans under .agents/plans/)"],
-            true, static (repl, input, _) => repl.ModeCommand(AgentMode.Plan, input)),
-        new("/edit", "Switch to edit mode from the next prompt",
-        [
-            "  /edit                 Switch to edit mode from the next prompt (read and write everything)",
-            "                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode",
-            "                        (Enter/y accepts, n declines, other text becomes the instructions)"
-        ], true, static (repl, input, _) => repl.ModeCommand(AgentMode.Edit, input)),
-        new("/resume", "Resume a saved session",
+            RunsBeforeLoad: true,
+            static (repl, input, _) => repl.ModeCommand(AgentMode.Plan, input)),
+        new(
+            "/edit",
+            "Switch to edit mode from the next prompt",
+            [
+                "  /edit                 Switch to edit mode from the next prompt (read and write everything)",
+                "                        After a plan-mode turn writes a plan, you're asked whether to implement it in edit mode",
+                "                        (Enter/y accepts, n declines, other text becomes the instructions)"
+            ],
+            RunsBeforeLoad: true,
+            static (repl, input, _) => repl.ModeCommand(AgentMode.Edit, input)),
+        new(
+            "/resume",
+            "Resume a saved session",
             ["  /resume [<id>]        Resume a saved session (the latest one when no id is given)"],
-            false, static (repl, input, ct) => repl.ResumeCommandAsync(input, ct), Arguments: SlashArguments.Sessions),
-        new("/diff", "Show every change since the session started",
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.ResumeCommandAsync(input, ct),
+            Arguments: SlashArguments.Sessions),
+        new(
+            "/diff",
+            "Show every change since the session started",
             ["  /diff                 Show every change since the session started (git repositories only)"],
-            false, static (repl, input, ct) => repl.DiffCommandAsync(input, ct)),
-        new("/context", "Show what fills the model's context",
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.DiffCommandAsync(input, ct)),
+        new(
+            "/context",
+            "Show what fills the model's context",
             ["  /context              Show what fills the model's context and how full it is"],
-            false, static (repl, input, _) => repl.ContextCommand(input)),
-        new("/config", "View and change settings",
-        [
-            "  /config [<key> [<value>|--unset]] [--project|--local]",
-            "                        List the settings, show one, or set or remove one in a settings file (alias /settings)"
-        ], true, static (repl, input, _) => RunSync(() => repl.ConfigCommand(input.Input)), "/settings", SlashArguments.SettingKeys),
-        new("/mcp", "List, add and remove MCP servers",
-        [
-            "  /mcp [list]           List the MCP servers the next start configures, and the file of each",
-            "  /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local]",
-            "  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]",
-            "  /mcp remove <name> [--project|--local]",
-            "                        Add or remove an MCP server in a settings file; applies from the next start"
-        ], true, static (repl, input, ct) => repl.McpServersCommandAsync(input.Input, ct), Arguments: SlashArguments.McpSubcommands),
-        new("/handoff", "Write a handoff and offer a fresh session",
-        [
-            "  /handoff              Write a handoff file and offer to continue in a fresh session",
-            "                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed"
-        ], false, static (repl, input, ct) => repl.HandoffCommandAsync(input, ct)),
-        new("/goal", "Keep working until a model judges the condition met",
-        [
-            "  /goal <condition>     Keep working until a model judges the condition met",
-            "                        /goal shows the goal; /goal clear removes it"
-        ], false, static (repl, input, _) => repl.GoalCommand(input)),
-        new("/reasoning", "Toggle reasoning display",
+            RunsBeforeLoad: false,
+            static (repl, input, _) => repl.ContextCommand(input)),
+        new(
+            "/config",
+            "View and change settings",
+            [
+                "  /config [<key> [<value>|--unset]] [--project|--local]",
+                "                        List the settings, show one, or set or remove one in a settings file (alias /settings)"
+            ],
+            RunsBeforeLoad: true,
+            static (repl, input, _) => RunSync(() => repl.ConfigCommand(input.Input)),
+            "/settings",
+            SlashArguments.SettingKeys),
+        new(
+            "/mcp",
+            "List, add and remove MCP servers",
+            [
+                "  /mcp [list]           List the MCP servers the next start configures, and the file of each",
+                "  /mcp add <name> --url <url> [--header \"<Name>: <value>\"]... [--project|--local]",
+                "  /mcp add <name> [--env <NAME>=<value>]... [--project|--local] -- <command> [<arg>...]",
+                "  /mcp remove <name> [--project|--local]",
+                "                        Add or remove an MCP server in a settings file; applies from the next start"
+            ],
+            RunsBeforeLoad: true,
+            static (repl, input, ct) => repl.McpServersCommandAsync(input.Input, ct),
+            Arguments: SlashArguments.McpSubcommands),
+        new(
+            "/handoff",
+            "Write a handoff and offer a fresh session",
+            [
+                "  /handoff              Write a handoff file and offer to continue in a fresh session",
+                "                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed"
+            ],
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.HandoffCommandAsync(input, ct)),
+        new(
+            "/goal",
+            "Keep working until a model judges the condition met",
+            [
+                "  /goal <condition>     Keep working until a model judges the condition met",
+                "                        /goal shows the goal; /goal clear removes it"
+            ],
+            RunsBeforeLoad: false,
+            static (repl, input, _) => repl.GoalCommand(input)),
+        new(
+            "/reasoning",
+            "Toggle reasoning display",
             ["  /reasoning on|off     Toggle reasoning display (always stored in transcript)"],
-            true, static (repl, input, _) => repl.ReasoningCommand(input), Arguments: SlashArguments.ReasoningValues),
-        new("/help", "Show the commands",
+            RunsBeforeLoad: true,
+            static (repl, input, _) => repl.ReasoningCommand(input),
+            Arguments: SlashArguments.ReasoningValues),
+        new(
+            "/help",
+            "Show the commands",
             ["  /help                 Show this help message"],
-            true, static (repl, _, _) => RunSync(repl.PrintHelp)),
-        new("/exit", "Exit the session",
+            RunsBeforeLoad: true,
+            static (repl, _, _) => RunSync(repl.PrintHelp)),
+        new(
+            "/exit",
+            "Exit the session",
             ["  /exit                 Exit the session"],
-            true, static (_, _, _) => Task.FromResult(true), "/quit")
+            RunsBeforeLoad: true,
+            static (_, _, _) => Task.FromResult(true),
+            "/quit")
     ];
 
     // Exact lower-case names and aliases, as the dispatch has always compared them (after ToLowerInvariant).
@@ -152,7 +206,7 @@ public partial class Repl
             return await builtIn.RunAsync(this, command, cancellationToken);
         }
 
-        // Unknown command prints /help's list without sending anything to the model (AC)
+        // Unknown command prints /help's list without sending anything to the model
         _terminal.WriteLine($"Unknown command: {DisplayText.Safe(words[0])}");
         PrintHelp();
 

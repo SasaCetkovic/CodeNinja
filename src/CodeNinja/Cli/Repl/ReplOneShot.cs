@@ -12,12 +12,12 @@ public partial class Repl
     private int HandoffPercent => _settings.Context?.HandoffPercent ?? ContextSettings.DefaultHandoffPercent;
 
     /// <summary>
-    ///     Executes a single one-shot prompt turn over <see cref="TurnLoop" /> (AD-14), persisting the exchange
+    ///     Executes a single one-shot prompt turn over <see cref="TurnLoop" />, persisting the exchange
     ///     units to <see cref="SessionStore" />.
     ///     Returns 0 on success (with the final answer delivered to stdout via terminal) or 1 on turn failure/cancellation.
     ///     With <c>--output-format jsonl</c>, the event stream starts here and ends with exactly one <c>result</c> or
     ///     <c>error</c>, also when an exception escapes. A run whose context fills up hands off to a fresh session and
-    ///     continues there (FR28); the stream's tool events follow it. A prompt whose command word is <c>/goal</c> sets the
+    ///     continues there; the stream's tool events follow it. A prompt whose command word is <c>/goal</c> sets the
     ///     goal and runs it to its end; a missing, clear-word or too-long condition returns 2 before the stream starts.
     /// </summary>
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
@@ -79,7 +79,7 @@ public partial class Repl
     /// <summary>
     ///     The one-shot run: the prompt's turn and its Stop hooks, then, while a turn stops for a handoff or fails as too
     ///     long, an automatic handoff and <see cref="Handoff.ContinuePrompt" /> in the fresh session, which follows the same
-    ///     rules (FR28). The last turn's answer is delivered. A turn stops for a handoff only while the run has made fewer
+    ///     rules. The last turn's answer is delivered. A turn stops for a handoff only while the run has made fewer
     ///     than <c>context.maxHandoffs</c>, so at the limit it continues in the current session; a too-long rejection at
     ///     the limit ends the run with code 1. While a goal is active (set here or restored by <c>--resume</c>), each
     ///     successful turn that did not hand off is checked, and a not-met verdict continues the run; an achieved goal
@@ -87,7 +87,12 @@ public partial class Repl
     /// </summary>
     /// <param name="goalCondition">The condition of a <c>/goal</c> prompt, which is then the prompt; null for any other.</param>
     /// <param name="onSessionSwitched">Called after each handoff, once the fresh session is bound.</param>
-    private async Task<int> RunOneShotCoreAsync(string trimmedPrompt, string? goalCondition, JsonLinesOutput? jsonLines, Action? onSessionSwitched, CancellationToken cancellationToken)
+    private async Task<int> RunOneShotCoreAsync(
+        string trimmedPrompt,
+        string? goalCondition,
+        JsonLinesOutput? jsonLines,
+        Action? onSessionSwitched,
+        CancellationToken cancellationToken)
     {
         await EnsureSessionStartAsync("startup", cancellationToken);
 
@@ -101,7 +106,7 @@ public partial class Repl
         var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
         if (promptHookResult.IsBlocked)
         {
-            jsonLines?.Error(PromptBlockReason(promptHookResult), false);
+            jsonLines?.Error(PromptBlockReason(promptHookResult), canceled: false);
 
             return 1;
         }
@@ -110,162 +115,214 @@ public partial class Repl
         var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(goalCondition), skillHint);
 
         var maxHandoffs = _settings.Context?.MaxHandoffs ?? ContextSettings.DefaultMaxHandoffs;
-        var handoffs = 0;
-        TurnResult result;
-        GoalStep? goalStep = null;
+        var run = new OneShotRun(jsonLines, onSessionSwitched, maxHandoffs) { Prompt = prompt, ContextBlocks = contextBlocks };
+        TurnResult? result;
 
         // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
-        _handOffAfterRound = () => handoffs < maxHandoffs && IsOverHandoffPercent();
+        _handOffAfterRound = () => run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
 
         try
         {
-            while (true)
-            {
-                var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
-                result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
-                result = await HandleStopHooksAsync(result, cancellationToken);
-
-                var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
-
-                if (!result.IsHandedOff && !tooLong)
-                {
-                    if (_goal is null)
-                    {
-                        break;
-                    }
-
-                    if (!result.IsSuccess)
-                    {
-                        PauseGoal(TurnPause(result));
-
-                        break;
-                    }
-
-                    goalStep = await CheckGoalAsync(result.ToolCalls, cancellationToken);
-
-                    if (goalStep.Value.Kind != GoalStepKind.Continue)
-                    {
-                        break;
-                    }
-
-                    // Like a Stop continuation: no UserPromptSubmit hook and no skill hint.
-                    prompt = GoalCheck.ContinuationPrompt(goalStep.Value.Text);
-                    contextBlocks = GoalContinuationBlocks();
-
-                    continue;
-                }
-
-                // Only a too-long rejection gets here at the limit: the threshold no longer stops a turn there.
-                if (handoffs >= maxHandoffs)
-                {
-                    var message = string.Create(CultureInfo.InvariantCulture,
-                        $"the run reached context.maxHandoffs ({maxHandoffs}) and cannot hand off again");
-
-                    _terminal.WriteError("Error: " + message);
-                    if (_goal != null)
-                    {
-                        PauseGoal(TurnPause(result));
-                    }
-
-                    jsonLines?.Error(message, false);
-
-                    return 1;
-                }
-
-                handoffs++;
-
-                if (tooLong)
-
-                    // Text the rejected response streamed was never committed, so it gets no assistant event.
-                {
-                    jsonLines?.ResponseDiscarded();
-                }
-
-                // The notes request carries the same transcript, so it is skipped when the context is already full.
-                var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), jsonLines, cancellationToken)
-                    ;
-
-                if (outcome.Canceled)
-                {
-                    if (_goal != null)
-                    {
-                        PauseGoal("the turn was canceled");
-                    }
-
-                    jsonLines?.Error("Handoff canceled.", true);
-
-                    return 1;
-                }
-
-                if (!outcome.Continued)
-                {
-                    if (_goal != null)
-                    {
-                        PauseGoal("the turn failed");
-                    }
-
-                    jsonLines?.Error(outcome.Failure ?? "Handoff failed.", false);
-
-                    return 1;
-                }
-
-                onSessionSwitched?.Invoke();
-
-                // No UserPromptSubmit hook and no skill hint: the blocks are the mode, the handoff and SessionStart's.
-                prompt = Handoff.ContinuePrompt;
-                contextBlocks = PrepareTurnContextBlocks();
-            }
+            result = await RunOneShotTurnsAsync(run, cancellationToken);
         }
         finally
         {
             _handOffAfterRound = null;
         }
 
-        // The stderr line is printed already; an achieved goal delivers the last turn's answer below.
-        if (goalStep is { Kind: GoalStepKind.Impossible or GoalStepKind.Paused } ended)
+        // A run that ended early has printed its error and closed the stream.
+        return result == null ? 1 : FinishOneShotRun(run, result);
+    }
+
+    /// <summary>
+    ///     The run's turns and their Stop hooks, each followed by the goal check, or by an automatic handoff when it stopped
+    ///     for one or was rejected as too long: the last turn's result, or null when the run ended early with code 1.
+    /// </summary>
+    private async Task<TurnResult?> RunOneShotTurnsAsync(OneShotRun run, CancellationToken cancellationToken)
+    {
+        while (true)
         {
-            var message = ended.Kind != GoalStepKind.Impossible ? $"goal paused: {ended.Text}"
-                : ended.Text.Length > 0 ? $"goal impossible: {ended.Text}"
-                : "goal impossible";
-            jsonLines?.Error(message, ended.Canceled);
+            var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
+            var result = await turnLoop.RunTurnAsync(run.Prompt, _currentPrefix, cancellationToken, run.ContextBlocks);
+            result = await HandleStopHooksAsync(result, cancellationToken);
+
+            var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
+
+            if (!result.IsHandedOff && !tooLong)
+            {
+                if (!await ContinueTowardGoalAsync(run, result, cancellationToken))
+                {
+                    return result;
+                }
+            }
+            else if (!await HandOffOneShotAsync(run, result, tooLong, cancellationToken))
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     After a turn that did not hand off, while a goal is active: a failed turn pauses it, and a successful one is
+    ///     checked. True when a not-met verdict continues the run, with the check's reason as the next prompt.
+    /// </summary>
+    private async Task<bool> ContinueTowardGoalAsync(OneShotRun run, TurnResult result, CancellationToken cancellationToken)
+    {
+        if (_goal is null)
+        {
+            return false;
+        }
+
+        if (!result.IsSuccess)
+        {
+            PauseGoal(TurnPause(result));
+
+            return false;
+        }
+
+        var goalStep = await CheckGoalAsync(result.ToolCalls, cancellationToken);
+        run.LastGoalStep = goalStep;
+
+        if (goalStep.Kind != GoalStepKind.Continue)
+        {
+            return false;
+        }
+
+        // Like a Stop continuation: no UserPromptSubmit hook and no skill hint.
+        run.Prompt = GoalCheck.ContinuationPrompt(goalStep.Text);
+        run.ContextBlocks = GoalContinuationBlocks();
+
+        return true;
+    }
+
+    /// <summary>
+    ///     After a turn that stopped for a handoff or was rejected as too long: hands off to a fresh session, whose next
+    ///     prompt is <see cref="Handoff.ContinuePrompt" />. False when the run ends instead with code 1: at the limit, or
+    ///     when the handoff was canceled or failed.
+    /// </summary>
+    private async Task<bool> HandOffOneShotAsync(OneShotRun run, TurnResult result, bool tooLong, CancellationToken cancellationToken)
+    {
+        // Only a too-long rejection gets here at the limit: the threshold no longer stops a turn there.
+        if (run.Handoffs >= run.MaxHandoffs)
+        {
+            var message = string.Create(
+                CultureInfo.InvariantCulture,
+                $"the run reached context.maxHandoffs ({run.MaxHandoffs}) and cannot hand off again");
+
+            _terminal.WriteError("Error: " + message);
+            EndOneShotRun(run, TurnPause(result), message, canceled: false);
+
+            return false;
+        }
+
+        run.Handoffs++;
+
+        if (tooLong)
+        {
+            // Text the rejected response streamed was never committed, so it gets no assistant event.
+            run.JsonLines?.ResponseDiscarded();
+        }
+
+        // The notes request carries the same transcript, so it is skipped when the context is already full.
+        var outcome = await AutoHandoffAsync(tooLong || IsContextFull(), run.JsonLines, cancellationToken);
+
+        if (outcome.Canceled)
+        {
+            EndOneShotRun(run, "the turn was canceled", "Handoff canceled.", canceled: true);
+
+            return false;
+        }
+
+        if (!outcome.Continued)
+        {
+            EndOneShotRun(run, "the turn failed", outcome.Failure ?? "Handoff failed.", canceled: false);
+
+            return false;
+        }
+
+        run.OnSessionSwitched?.Invoke();
+
+        // No UserPromptSubmit hook and no skill hint: the blocks are the mode, the handoff and SessionStart's.
+        run.Prompt = Handoff.ContinuePrompt;
+        run.ContextBlocks = PrepareTurnContextBlocks();
+
+        return true;
+    }
+
+    /// <summary>Ends the run early: an active goal pauses with <paramref name="pause" />, and the stream ends with <paramref name="error" />.</summary>
+    private void EndOneShotRun(OneShotRun run, string pause, string error, bool canceled)
+    {
+        if (_goal != null)
+        {
+            PauseGoal(pause);
+        }
+
+        run.JsonLines?.Error(error, canceled);
+    }
+
+    /// <summary>
+    ///     The end of a run whose turns are over: an impossible or paused goal (its stderr line is printed already) or a
+    ///     failed last turn ends it with code 1; otherwise the last turn's answer is delivered, also for an achieved goal.
+    /// </summary>
+    private int FinishOneShotRun(OneShotRun run, TurnResult result)
+    {
+        if (run.LastGoalStep is { Kind: GoalStepKind.Impossible or GoalStepKind.Paused } ended)
+        {
+            run.JsonLines?.Error(EndedGoalError(ended), ended.Canceled);
 
             return 1;
         }
 
-        if (result.IsSuccess)
+        if (!result.IsSuccess)
         {
-            var answer = result.AssistantMessage?.Text ?? string.Empty;
-            if (jsonLines != null)
-            {
-                // The stream is the Repl's own, so its result does not depend on which terminal this is.
-                jsonLines.Result(answer);
-            }
-            else if (_terminal is OneShotTerminal oneShotTerminal)
-            {
-                oneShotTerminal.DeliverFinalAnswer(answer);
-            }
-            else
-            {
-                if (!string.IsNullOrEmpty(answer))
-                {
-                    _terminal.Write(answer);
-                    if (!answer.EndsWith('\n'))
-                    {
-                        _terminal.WriteLine();
-                    }
-                }
-            }
+            run.JsonLines?.Error(result.IsCanceled ? "Turn canceled." : result.Error?.Message ?? "Turn failed.", result.IsCanceled);
 
-            return 0;
+            return 1;
         }
 
-        jsonLines?.Error(result.IsCanceled ? "Turn canceled." : result.Error?.Message ?? "Turn failed.", result.IsCanceled);
+        DeliverAnswer(run.JsonLines, result.AssistantMessage?.Text ?? string.Empty);
 
-        return 1;
+        return 0;
+    }
+
+    /// <summary>The stream's error for a goal that ended the run as impossible or paused.</summary>
+    private static string EndedGoalError(GoalStep ended)
+    {
+        return ended switch
+        {
+            { Kind: not GoalStepKind.Impossible } => $"goal paused: {ended.Text}",
+            { Text.Length: > 0 } => $"goal impossible: {ended.Text}",
+            _ => "goal impossible"
+        };
     }
 
     /// <summary>
-    ///     FR28: whether the last provider-reported prompt tokens are over <c>context.handoffPercent</c> of the current
+    ///     Delivers a successful run's answer: as the stream's <c>result</c>, as a one-shot terminal's final answer, or as
+    ///     text on stdout ending in a line break.
+    /// </summary>
+    private void DeliverAnswer(JsonLinesOutput? jsonLines, string answer)
+    {
+        if (jsonLines != null)
+        {
+            // The stream is the Repl's own, so its result does not depend on which terminal this is.
+            jsonLines.Result(answer);
+        }
+        else if (_terminal is OneShotTerminal oneShotTerminal)
+        {
+            oneShotTerminal.DeliverFinalAnswer(answer);
+        }
+        else if (!string.IsNullOrEmpty(answer))
+        {
+            _terminal.Write(answer);
+            if (!answer.EndsWith('\n'))
+            {
+                _terminal.WriteLine();
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Whether the last provider-reported prompt tokens are over <c>context.handoffPercent</c> of the current
     ///     profile's <c>contextWindow</c> and have grown past the session's starting fill (its first reported prompt
     ///     tokens), so a session that starts over the threshold hands off only once it grows; false without a window or a
     ///     report.
@@ -280,5 +337,26 @@ public partial class Repl
     private bool IsContextFull()
     {
         return CurrentProfile.ContextWindow is int window and > 0 && _promptTokens.Last is long tokens && tokens >= window;
+    }
+
+    /// <summary>
+    ///     A one-shot run's state across its turns: the stream and the session-switch callback it was started with, the next
+    ///     prompt and its context blocks, the handoffs made against <c>context.maxHandoffs</c>, and the last goal check.
+    /// </summary>
+    private sealed class OneShotRun(JsonLinesOutput? jsonLines, Action? onSessionSwitched, int maxHandoffs)
+    {
+        public JsonLinesOutput? JsonLines { get; } = jsonLines;
+
+        public Action? OnSessionSwitched { get; } = onSessionSwitched;
+
+        public int MaxHandoffs { get; } = maxHandoffs;
+
+        public int Handoffs { get; set; }
+
+        public required string Prompt { get; set; }
+
+        public required List<string> ContextBlocks { get; set; }
+
+        public GoalStep? LastGoalStep { get; set; }
     }
 }

@@ -310,7 +310,7 @@ public partial class Repl
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             return cts.IsCancellationRequested
-                ? PauseGoal("the goal check was canceled", true)
+                ? PauseGoal("the goal check was canceled", canceled: true)
                 : PauseGoal($"the goal check failed: {ex.Message}");
         }
 

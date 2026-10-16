@@ -21,8 +21,14 @@ internal sealed class ReplFactory(
     DisplayReadBudget displayReads,
     [FromKeyedServices(CodeNinjaServices.JevHttpClient)] HttpClient jevHttpClient)
 {
-    private readonly ReplServices _services = new(clientFactory, signInFactory, executableResolver, hookExecutor,
-        repoMapSource, displayReads, jevHttpClient);
+    private readonly ReplServices _services = new(
+        clientFactory,
+        signInFactory,
+        executableResolver,
+        hookExecutor,
+        repoMapSource,
+        displayReads,
+        jevHttpClient);
 
     /// <summary>
     ///     Creates a <see cref="Repl" /> through <see cref="Repl.CreateAsync" />; see there for what it connects and builds.
@@ -32,7 +38,13 @@ internal sealed class ReplFactory(
     ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
     ///     background load and the file listing.
     /// </param>
-    public Task<Repl> CreateAsync(string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options = null, CancellationToken cancellationToken = default)
+    public Task<Repl> CreateAsync(
+        string projectRoot,
+        Settings settings,
+        Profile initialProfile,
+        ITerminal terminal,
+        ReplOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         return Repl.CreateAsync(_services, projectRoot, settings, initialProfile, terminal, options, cancellationToken);
     }

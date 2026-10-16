@@ -41,8 +41,8 @@ public sealed record ReplOptions
     public IHookProcessExecutor? HookExecutor { get; init; }
 
     /// <summary>
-    ///     Session-aware provider-client factory, called with the profile and the session's call-id set
-    ///     (DW-2). The REPL owns and disposes the clients it returns, as for
+    ///     Session-aware provider-client factory, called with the profile and the session's call-id set.
+    ///     The REPL owns and disposes the clients it returns, as for
     ///     <see cref="ClientFactory" />. When neither factory is given, the injected <see cref="IChatClientFactory" /> is used
     ///     (<see cref="Repl.CreateDefaultClient" /> in production), which also receives the session call-id set.
     /// </summary>
@@ -79,7 +79,7 @@ public sealed record ReplOptions
     public string? XdgConfigHomeOverride { get; init; }
 
     /// <summary>
-    ///     Optional pre-connected MCP connections (DW-65), which the caller keeps owning; <see cref="ReplFactory.CreateAsync" />
+    ///     Optional pre-connected MCP connections, which the caller keeps owning; <see cref="ReplFactory.CreateAsync" />
     ///     connects, and the REPL then owns, its own when null.
     /// </summary>
     public McpConnections? McpConnections { get; init; }

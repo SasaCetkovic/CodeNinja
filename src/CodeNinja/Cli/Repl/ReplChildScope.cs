@@ -9,55 +9,50 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The bookkeeping every child shares, whether it runs as a CodeNinja session or in an external CLI (B4): its file,
+///     The bookkeeping every child shares, whether it runs as a CodeNinja session or in an external CLI: its file,
 ///     spawn event, mode event, log and hook runner when it starts, and its status lines and jsonl events while it runs.
 /// </summary>
 public partial class Repl
 {
     /// <summary>
-    ///     Allocates the child of <paramref name="parent" /> for the current <c>Agent</c> call: its session file (named after
-    ///     <paramref name="profileOrRunner" /> in the header), the parent's <c>childSpawned</c> event, the child session with
-    ///     <paramref name="history" /> committed, its <c>mode</c> event, its diagnostics log with one
-    ///     <paramref name="diagnosticsKind" /> record, and its hook runner, whose ask brake logs to that log.
+    ///     Allocates the child of <see cref="ChildStart.Parent" /> for the current <c>Agent</c> call: its session file (named
+    ///     after <see cref="ChildStart.ProfileOrRunner" /> in the header), the parent's <c>childSpawned</c> event, the child
+    ///     session with <see cref="ChildStart.History" /> committed, its <c>mode</c> event, its diagnostics log with one
+    ///     <see cref="ChildStart.DiagnosticsKind" /> record, and its hook runner, whose ask brake logs to that log.
     /// </summary>
-    private ChildScope BeginChild(
-        Session.Session parent,
-        SessionStore parentStore,
-        string profileOrRunner,
-        Profile profile,
-        PrefixParts parts,
-        RepoMapSnapshot? repoMap,
-        IEnumerable<ExchangeUnit> history,
-        AgentMode mode,
-        string diagnosticsKind,
-        object diagnosticsFields,
-        CancellationToken cancellationToken)
+    private ChildScope BeginChild(ChildStart start, CancellationToken cancellationToken)
     {
         var spawnCallId = FunctionInvokingChatClient.CurrentContext?.CallContent.CallId
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
-        var store = AllocateChild(parent.SessionId, profileOrRunner, parts, spawnCallId);
+        var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId);
         DiagnosticsLog? diagnostics = null;
 
         try
         {
-            parentStore.AppendChildSpawnedEvent(store.SessionId, spawnCallId);
-            var child = new Session.Session(_projectRoot, profile, store.SessionId, store, repoMap);
-            foreach (var unit in history)
+            start.ParentStore.AppendChildSpawnedEvent(store.SessionId, spawnCallId);
+            var child = new Session.Session(_projectRoot, start.Profile, store.SessionId, store, start.RepoMap);
+            foreach (var unit in start.History)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 child.CommitUnit(unit);
             }
 
-            store.AppendModeEvent(mode.ToWire());
+            store.AppendModeEvent(start.Mode.ToWire());
             diagnostics = new DiagnosticsLog(_sessionFolder, child.SessionId);
-            diagnostics.Write(diagnosticsKind, diagnosticsFields);
+            diagnostics.Write(start.DiagnosticsKind, start.DiagnosticsFields);
 
-            // DW-81: the child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
+            // The child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
             var jev = _jevDecisions.WithDiagnostics(diagnostics);
             var hooks = new HookRunner(_settings, _hookExecutor, diagnostics, new JevAskBrake(jev, _sensitiveFiles));
+            var identity = new HookAgentIdentity(
+                start.Parent.SessionId,
+                start.ParentStore.FilePath,
+                child.SessionId,
+                store.FilePath,
+                start.AgentType);
 
-            return new ChildScope(child, store, spawnCallId, diagnostics, jev, hooks);
+            return new ChildScope(child, store, spawnCallId, diagnostics, jev, hooks, identity, start.Mode);
         }
         catch
         {
@@ -75,7 +70,14 @@ public partial class Repl
     ///     call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the
     ///     call makes the outcome <c>canceled</c>.
     /// </summary>
-    private async Task<string> RunChildScopeAsync(ChildScope scope, string description, string startedBy, string jsonLabel, Func<Task<string>> body, Action? finish, CancellationToken cancellationToken)
+    private async Task<string> RunChildScopeAsync(
+        ChildScope scope,
+        string description,
+        string startedBy,
+        string jsonLabel,
+        Func<Task<string>> body,
+        Action? finish,
+        CancellationToken cancellationToken)
     {
         var id = scope.Child.SessionId;
         try
@@ -115,6 +117,43 @@ public partial class Repl
         }
     }
 
+    /// <summary>
+    ///     The context of a child's <c>SubagentStop</c> hooks: the parent's session and file, the child's, its agent type
+    ///     and its mode, given whether a continuation has already run (<c>stop_hook_active</c>).
+    /// </summary>
+    private HookContext SubagentStopContext(ChildScope scope, bool stopHookActive)
+    {
+        var identity = scope.Identity;
+
+        return new HookContext(
+            identity.SessionId,
+            identity.TranscriptPath,
+            _projectRoot,
+            scope.Mode.ToPermissionMode(),
+            StopHookActive: stopHookActive,
+            AgentId: identity.AgentId,
+            AgentTranscriptPath: identity.AgentTranscriptPath,
+            AgentType: identity.AgentType);
+    }
+
+    /// <summary>
+    ///     What <see cref="BeginChild" /> starts a child with: the parent session and its store, the profile or runner its
+    ///     header names, the profile and prefix parts it runs with, its map, the history it starts from, its mode, the agent
+    ///     type its hooks see, and the one record its log starts with.
+    /// </summary>
+    private sealed record ChildStart(
+        Session.Session Parent,
+        SessionStore ParentStore,
+        string ProfileOrRunner,
+        Profile Profile,
+        PrefixParts Parts,
+        RepoMapSnapshot? RepoMap,
+        IEnumerable<ExchangeUnit> History,
+        AgentMode Mode,
+        string AgentType,
+        string DiagnosticsKind,
+        object DiagnosticsFields);
+
     /// <summary>One child from spawn to finish; disposing it closes its log, then its session file.</summary>
     private sealed class ChildScope(
         Session.Session child,
@@ -122,7 +161,9 @@ public partial class Repl
         string spawnCallId,
         DiagnosticsLog diagnostics,
         JevDecisions jev,
-        HookRunner hooks) : IDisposable
+        HookRunner hooks,
+        HookAgentIdentity identity,
+        AgentMode mode) : IDisposable
     {
         /// <summary>The tool calls the child has made so far.</summary>
         public int ToolCount;
@@ -133,6 +174,12 @@ public partial class Repl
         public DiagnosticsLog Diagnostics { get; } = diagnostics;
         public JevDecisions Jev { get; } = jev;
         public HookRunner Hooks { get; } = hooks;
+
+        /// <summary>The parent's and the child's session and file, and the agent type, as the child's hooks see them.</summary>
+        public HookAgentIdentity Identity { get; } = identity;
+
+        /// <summary>The mode the child runs in.</summary>
+        public AgentMode Mode { get; } = mode;
 
         /// <summary>Identifies this child's count line, which each call rewrites in place on a terminal that can.</summary>
         public object CountLine { get; } = new();

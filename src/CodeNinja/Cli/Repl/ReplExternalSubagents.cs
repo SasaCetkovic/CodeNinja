@@ -16,17 +16,20 @@ public partial class Repl
 {
     private readonly Func<string, string?> _resolveExecutable;
 
-    private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments, string description, string prompt, string? context, string? callEffort, CancellationToken cancellationToken)
+    /// <summary>
+    ///     Runs <paramref name="call" /> in <paramref name="type" />'s external CLI, after checking what the CLI cannot do (a
+    ///     fork, an enforced write scope) and that it is installed; a rejected call's result is an <c>error:</c> line.
+    /// </summary>
+    private async Task<string> RunExternalChildAsync(AgentTypeDefinition type, AIFunctionArguments arguments, ChildCall call, CancellationToken cancellationToken)
     {
         var runner = type.Runner!;
 
-        if (context == "fork")
+        if (call.Fork)
         {
             return $"error: the {runner} runner does not support fork context";
         }
 
-        var typeMode = AgentModes.TryParse(type.Mode, out var parsedMode) ? parsedMode : AgentMode.Edit;
-        var mode = (AgentMode)Math.Min((int)Gate.Mode, (int)typeMode);
+        var mode = ChildMode(type);
         var hasScope = type.WriteScope is not null || arguments.ContainsKey("writeScope");
 
         // The CLI's own tools bypass the mode gate, so a scope could not be enforced.
@@ -42,80 +45,117 @@ public partial class Repl
             return $"error: {runner} is not installed or not on PATH";
         }
 
-        var model = ToolArgs.GetString(arguments, "model") ?? type.Model;
+        var model = call.Model ?? type.Model;
 
         if (model is not null && string.IsNullOrWhiteSpace(model))
         {
             return "error: Agent model must be nonempty";
         }
 
-        var effort = callEffort ?? type.Effort;
+        var effort = call.Effort ?? type.Effort;
         cancellationToken.ThrowIfCancellationRequested();
 
-        var parent = Session;
-        var parentStore = _store;
-        using var childScope = BeginChild(parent, parentStore, runner, CurrentProfile, _prefixParts, null, [], mode,
-            "agent-runner", new { runner, executable, mode = mode.ToWire(), model, effort }, cancellationToken);
+        var start = new ChildStart(
+            Session,
+            _store,
+            runner,
+            CurrentProfile,
+            _prefixParts,
+            null,
+            [],
+            mode,
+            type.Name,
+            "agent-runner",
+            new { runner, executable, mode = mode.ToWire(), model, effort });
 
+        using var childScope = BeginChild(start, cancellationToken);
+        var request = new ExternalRunRequest(
+            runner,
+            executable,
+            call.Prompt,
+            mode == AgentMode.Edit,
+            _projectRoot,
+            model,
+            effort,
+            string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim());
+
+        return await RunChildScopeAsync(
+            childScope,
+            call.Description,
+            $"runner '{runner}'",
+            runner,
+            () => RunExternalTurnsAsync(request, childScope, cancellationToken),
+            null,
+            cancellationToken);
+    }
+
+    /// <summary>
+    ///     The external child's run of <paramref name="request" /> and its <c>SubagentStop</c> continuations, each resuming
+    ///     the CLI's session with the hook's reason: the last answer, or an <c>error:</c> line when a run failed.
+    /// </summary>
+    private async Task<string> RunExternalTurnsAsync(ExternalRunRequest request, ChildScope childScope, CancellationToken cancellationToken)
+    {
         var child = childScope.Child;
-        return await RunChildScopeAsync(childScope, description, $"runner '{runner}'", runner, async () =>
+
+        // Each answer is committed as the child's assistant message before its SubagentStop hooks run.
+        async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
         {
-            ExternalRunRequest Request(string text, string? resumeId)
+            var run = await ExternalRunner.RunAsync(request with { Prompt = text, ResumeId = resumeId }, () => CountChildCall(childScope), cancellationToken);
+            if (run.Succeeded)
             {
-                return new ExternalRunRequest(runner, executable, text,
-                    mode == AgentMode.Edit, _projectRoot, model, effort,
-                    string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim(), resumeId);
+                child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
             }
 
-            // Each answer is committed as the child's assistant message before its SubagentStop hooks run.
-            async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
+            return run;
+        }
+
+        child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, request.Prompt)));
+        var result = await RunAsync(request.Prompt, null);
+        var stopHooks = new StopHookLoop<ExternalRunResult>
+        {
+            Hooks = childScope.Hooks,
+            Diagnostics = childScope.Diagnostics,
+            HookEvent = "SubagentStop",
+            Context = stopHookActive => SubagentStopContext(childScope, stopHookActive),
+            Settled = current => !current.Succeeded,
+            Refused = current => current.SessionId is null
+                ? new StopRefusal("no_resume_id", $"The {request.Runner} run reported no session to resume")
+                : null,
+            ContinueAsync = async (current, stopResult) =>
             {
-                var run = await ExternalRunner.RunAsync(Request(text, resumeId), () => CountChildCall(childScope), cancellationToken)
-                    ;
-                if (run.Succeeded)
-                {
-                    child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
-                }
+                var reason = ExternalContinuationText(stopResult);
+                child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
 
-                return run;
+                return await RunAsync(reason, current.SessionId);
             }
+        };
 
-            child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, prompt)));
-            var result = await RunAsync(prompt, null);
-            result = await RunStopHookLoopAsync(result, childScope.Hooks, childScope.Diagnostics, "SubagentStop",
-                stopHookActive => new HookContext(
-                    parent.SessionId, parentStore.FilePath, _projectRoot,
-                    mode.ToPermissionMode(), StopHookActive: stopHookActive,
-                    AgentId: child.SessionId, AgentTranscriptPath: childScope.Store.FilePath, AgentType: type.Name),
-                current => !current.Succeeded,
-                current => current.SessionId is null
-                    ? new StopRefusal("no_resume_id", $"The {runner} run reported no session to resume")
-                    : null,
-                async (current, stopResult) =>
-                {
-                    var reason = !string.IsNullOrWhiteSpace(stopResult.Reason) ? stopResult.Reason : "SubagentStop hook continuation";
+        result = await RunStopHookLoopAsync(result, stopHooks, cancellationToken);
 
-                    // The CLI does not read CodeNinja's context blocks, so hook context is plain text after the reason.
-                    if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
-                    {
-                        reason += "\n\nAdditional context from a hook:\n" + stopResult.AdditionalContext.Trim();
-                    }
+        if (!result.Succeeded)
+        {
+            return "error: child failed: " + DisplayText.OneLine(result.Text);
+        }
 
-                    child.CommitUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, reason)));
+        cancellationToken.ThrowIfCancellationRequested();
+        childScope.Outcome = "completed";
 
-                    return await RunAsync(reason, current.SessionId);
-                },
-                cancellationToken);
+        return result.Text;
+    }
 
-            if (!result.Succeeded)
-            {
-                return "error: child failed: " + DisplayText.OneLine(result.Text);
-            }
+    /// <summary>
+    ///     The text an external child continues with after a blocking <c>SubagentStop</c> hook: the hook's reason, then its
+    ///     context as plain text, since the CLI does not read CodeNinja's context blocks.
+    /// </summary>
+    private static string ExternalContinuationText(MergedHookResult stopResult)
+    {
+        var reason = !string.IsNullOrWhiteSpace(stopResult.Reason) ? stopResult.Reason : "SubagentStop hook continuation";
 
-            cancellationToken.ThrowIfCancellationRequested();
-            childScope.Outcome = "completed";
+        if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
+        {
+            reason += "\n\nAdditional context from a hook:\n" + stopResult.AdditionalContext.Trim();
+        }
 
-            return result.Text;
-        }, null, cancellationToken);
+        return reason;
     }
 }

@@ -48,17 +48,33 @@ public partial class Repl
             ? null
             : input[words[valueAt].Index..(words[valueEnd].Index + words[valueEnd].Length)];
 
-        var unset = flags.Contains("--unset");
-        var target = flags.Contains("--project") ? SettingsLayer.Project
-            : flags.Contains("--local") ? SettingsLayer.Local
-            : SettingsLayer.User;
+        arguments = new ConfigArguments(key, value, ConfigTarget(flags), flags.Contains("--unset"));
 
-        arguments = new ConfigArguments(key, value, target, unset);
+        return IsConfigUsage(flags, arguments);
+    }
+
+    /// <summary>The settings file a <c>/config</c> change goes to: <c>--project</c>, else <c>--local</c>, else the user file.</summary>
+    private static SettingsLayer ConfigTarget(HashSet<string> flags)
+    {
+        if (flags.Contains("--project"))
+        {
+            return SettingsLayer.Project;
+        }
+
+        return flags.Contains("--local") ? SettingsLayer.Local : SettingsLayer.User;
+    }
+
+    /// <summary>
+    ///     False for a usage error: both targets, a target without a set or unset, or <c>--unset</c> without a key or with a
+    ///     value.
+    /// </summary>
+    private static bool IsConfigUsage(HashSet<string> flags, ConfigArguments arguments)
+    {
         var targeted = flags.Contains("--project") || flags.Contains("--local");
 
         return !(flags.Contains("--project") && flags.Contains("--local"))
-               && !(unset && (key is null || value is not null))
-               && !(targeted && !unset && value is null);
+               && !(arguments.Unset && (arguments.Key is null || arguments.Value is not null))
+               && !(targeted && !arguments.Unset && arguments.Value is null);
     }
 
     private void ConfigCommand(string input)
@@ -154,10 +170,9 @@ public partial class Repl
             _ => throw new ArgumentOutOfRangeException(nameof(key), key.Name, "Not a live setting.")
         };
 
-        if (key.Name == "context.warnPercent" && !_contextWarning.IsArmed && CurrentContextFill().Percent is long percent &&
-            percent < WarnPercent)
+        if (key.Name == "context.warnPercent")
         {
-            _contextWarning.Rearm();
+            RearmContextWarningBelowThreshold();
         }
 
         return true;

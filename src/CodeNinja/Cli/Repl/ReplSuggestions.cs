@@ -83,9 +83,16 @@ public sealed class ReplSuggestions : ISuggestionSource
     ///     The session's lifetime: every file listing is canceled when it is. A token that cannot be canceled
     ///     (the default) leaves only the per-prompt timeout.
     /// </param>
-    public ReplSuggestions(string projectRoot, Settings settings, Func<SkillCatalog> skills, Func<Profile, bool> hasSignIn,
-        string sessionFolder, Func<string?> currentSessionId, SensitiveFiles sensitiveFiles,
-        Func<CancellationToken, Task<List<string>>>? discoverFiles = null, Func<Settings>? effectiveSettings = null,
+    public ReplSuggestions(
+        string projectRoot,
+        Settings settings,
+        Func<SkillCatalog> skills,
+        Func<Profile, bool> hasSignIn,
+        string sessionFolder,
+        Func<string?> currentSessionId,
+        SensitiveFiles sensitiveFiles,
+        Func<CancellationToken, Task<List<string>>>? discoverFiles = null,
+        Func<Settings>? effectiveSettings = null,
         CancellationToken lifetime = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -145,42 +152,91 @@ public sealed class ReplSuggestions : ISuggestionSource
             return null;
         }
 
-        var firstStart = 0;
-        while (firstStart < line.Length && char.IsWhiteSpace(line[firstStart])) firstStart++;
-        var firstEnd = firstStart;
-        while (firstEnd < line.Length && !char.IsWhiteSpace(line[firstEnd])) firstEnd++;
+        var firstStart = SkipWhiteSpace(line, 0);
+        var firstEnd = SkipToWhiteSpace(line, firstStart);
         var first = line[firstStart..firstEnd];
 
         if (cursor >= firstStart && cursor <= firstEnd && first.StartsWith('/'))
         {
-            return List(firstStart, firstEnd, Filter(CommandItems(), first), true);
+            return List(firstStart, firstEnd, Filter(CommandItems(), first), appendSpace: true);
         }
 
-        var start = cursor;
-        while (start > 0 && line[start - 1] != ' ') start--;
-        var end = cursor;
-        while (end < line.Length && line[end] != ' ') end++;
+        var start = SpaceWordStart(line, cursor);
+        var end = SpaceWordEnd(line, cursor);
 
         if (line[start..end].StartsWith('@'))
         {
-            return List(start, end, MatchFiles(line[(start + 1)..end]), false);
+            return List(start, end, MatchFiles(line[(start + 1)..end]), appendSpace: false);
         }
 
         if (cursor > firstEnd && ArgumentItems(first.ToLowerInvariant()) is { } arguments)
         {
-            // The argument is the rest of the line after the command word with surrounding whitespace trimmed, as the
-            // command reads it, so a profile name may contain spaces. The span is exactly that argument, so an accepted
-            // item equals it (Enter then submits) and a space is appended only when none follows it already.
-            var argumentStart = firstEnd;
-            while (argumentStart < line.Length && char.IsWhiteSpace(line[argumentStart])) argumentStart++;
-            var argumentEnd = line.Length;
-            while (argumentEnd > argumentStart && char.IsWhiteSpace(line[argumentEnd - 1])) argumentEnd--;
-
-            return List(argumentStart, argumentEnd, Filter(arguments(), line[argumentStart..argumentEnd]),
-                argumentEnd == line.Length);
+            return SuggestArgument(line, firstEnd, arguments);
         }
 
         return null;
+    }
+
+    /// <summary>
+    ///     The argument suggestions for the rest of the line after the command word that ends at
+    ///     <paramref name="commandEnd" />. The argument is that rest with surrounding whitespace trimmed, as the command reads
+    ///     it, so a profile name may contain spaces. The span is exactly that argument, so an accepted item equals it (Enter
+    ///     then submits) and a space is appended only when none follows it already.
+    /// </summary>
+    private static SuggestionList? SuggestArgument(string line, int commandEnd, Func<IReadOnlyList<Suggestion>> arguments)
+    {
+        var argumentStart = SkipWhiteSpace(line, commandEnd);
+        var argumentEnd = line.Length;
+        while (argumentEnd > argumentStart && char.IsWhiteSpace(line[argumentEnd - 1]))
+        {
+            argumentEnd--;
+        }
+
+        return List(argumentStart, argumentEnd, Filter(arguments(), line[argumentStart..argumentEnd]), argumentEnd == line.Length);
+    }
+
+    /// <summary>The first index from <paramref name="index" /> on that is not whitespace, or the line's length.</summary>
+    private static int SkipWhiteSpace(string line, int index)
+    {
+        while (index < line.Length && char.IsWhiteSpace(line[index]))
+        {
+            index++;
+        }
+
+        return index;
+    }
+
+    /// <summary>The first index from <paramref name="index" /> on that is whitespace, or the line's length.</summary>
+    private static int SkipToWhiteSpace(string line, int index)
+    {
+        while (index < line.Length && !char.IsWhiteSpace(line[index]))
+        {
+            index++;
+        }
+
+        return index;
+    }
+
+    /// <summary>The start of the space-separated word the <paramref name="cursor" /> is in or at the end of.</summary>
+    private static int SpaceWordStart(string line, int cursor)
+    {
+        while (cursor > 0 && line[cursor - 1] != ' ')
+        {
+            cursor--;
+        }
+
+        return cursor;
+    }
+
+    /// <summary>The end of the space-separated word the <paramref name="cursor" /> is in or at the start of.</summary>
+    private static int SpaceWordEnd(string line, int cursor)
+    {
+        while (cursor < line.Length && line[cursor] != ' ')
+        {
+            cursor++;
+        }
+
+        return cursor;
     }
 
     /// <summary>
@@ -267,8 +323,7 @@ public sealed class ReplSuggestions : ISuggestionSource
         try
         {
             return SessionStore.ListRecent(_sessionFolder, _currentSessionId(), LineEditor.MaxRows)
-                .Select(s => new Suggestion(s.SessionId,
-                    s.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)))
+                .Select(s => new Suggestion(s.SessionId, s.LastWriteUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)))
                 .ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -296,10 +351,17 @@ public sealed class ReplSuggestions : ISuggestionSource
             query = query[2..];
         }
 
-        var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return BestFileMatches(files, query).Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)).ToArray();
+    }
 
-        // The best MaxFileSuggestions matches, kept in a heap whose root is the worst kept one, so a keystroke over a
-        // large repository never sorts every match (A5).
+    /// <summary>
+    ///     The best <see cref="_MaxFileSuggestions" /> matches of <paramref name="query" /> among <paramref name="files" />,
+    ///     best first. They are kept in a heap whose root is the worst kept one, so a keystroke over a large repository
+    ///     never sorts every match.
+    /// </summary>
+    private static FileMatch[] BestFileMatches(IReadOnlyList<string> files, string query)
+    {
+        var pieces = query.Split('/', StringSplitOptions.RemoveEmptyEntries);
         var best = new PriorityQueue<FileMatch, FileMatch>(_MaxFileSuggestions + 1, FileMatchWorstFirst.Instance);
         foreach (var path in files)
         {
@@ -325,7 +387,7 @@ public sealed class ReplSuggestions : ISuggestionSource
             kept[i] = best.Dequeue();
         }
 
-        return kept.Select(m => new Suggestion(m.Path.Contains(' ') ? "\"" + m.Path + "\"" : m.Path)).ToArray();
+        return kept;
     }
 
     private readonly record struct FileMatch(string Path, bool SegmentStart);
@@ -357,6 +419,25 @@ public sealed class ReplSuggestions : ISuggestionSource
     /// <summary>Null when <paramref name="path" /> does not match; otherwise whether a match starts a path segment.</summary>
     private static bool? Match(string path, string query, string[] pieces)
     {
+        if (MatchSubstring(path, query) is { } segmentStart)
+        {
+            return segmentStart;
+        }
+
+        if (pieces.Length < 2 || !query.Contains('/'))
+        {
+            return null;
+        }
+
+        return MatchPieces(path, pieces) ? true : null;
+    }
+
+    /// <summary>
+    ///     Null when <paramref name="query" /> is not in <paramref name="path" /> (ignoring case); otherwise whether an
+    ///     occurrence starts a path segment.
+    /// </summary>
+    private static bool? MatchSubstring(string path, string query)
+    {
         var found = false;
         for (var at = path.IndexOf(query, StringComparison.OrdinalIgnoreCase);
              at >= 0;
@@ -375,25 +456,24 @@ public sealed class ReplSuggestions : ISuggestionSource
             }
         }
 
-        if (found)
-        {
-            return false;
-        }
+        return found ? false : null;
+    }
 
-        if (pieces.Length < 2 || !query.Contains('/'))
-        {
-            return null;
-        }
-
+    /// <summary>Whether path segments of <paramref name="path" /> start with each of <paramref name="pieces" />, in order.</summary>
+    private static bool MatchPieces(string path, string[] pieces)
+    {
         var from = 0;
         foreach (var piece in pieces)
         {
             var at = path.IndexOf(piece, from, StringComparison.OrdinalIgnoreCase);
-            while (at >= 0 && !IsSegmentStart(path, at)) at = path.IndexOf(piece, at + 1, StringComparison.OrdinalIgnoreCase);
+            while (at >= 0 && !IsSegmentStart(path, at))
+            {
+                at = path.IndexOf(piece, at + 1, StringComparison.OrdinalIgnoreCase);
+            }
 
             if (at < 0)
             {
-                return null;
+                return false;
             }
 
             from = at + piece.Length;

@@ -20,9 +20,9 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     Interactive REPL loop for CodeNinja sessions (FR1, AC).
+///     Interactive REPL loop for CodeNinja sessions.
 ///     Supports streaming answers, reasoning visibility toggle, profile switching, session resume,
-///     help, and session exit. Each session is persisted to its JSONL file (AD-14).
+///     help, and session exit. Each session is persisted to its JSONL file.
 /// </summary>
 /// <remarks>
 ///     A REPL is built only by <see cref="CreateAsync" />, which <see cref="ReplFactory" /> calls: it connects the MCP
@@ -34,7 +34,7 @@ namespace CodeNinja.Cli;
 /// </remarks>
 public partial class Repl : IAsyncDisposable
 {
-    /// <summary>The line after an interactive turn the provider rejected as too long (FR28).</summary>
+    /// <summary>The line after an interactive turn the provider rejected as too long.</summary>
     private const string _ContextTooLongOffer = "the context is too long for the model; type /handoff to continue in a fresh session";
     private const string _PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
     private const string _DefaultPlanPrompt = "Implement the plan.";
@@ -46,7 +46,7 @@ public partial class Repl : IAsyncDisposable
 
     // Armed for each new or resumed session; warns once each time the fill crosses context.warnPercent. It re-arms when
     // the fill falls below the threshold after a prompt, or right after a /profile switch that puts it there, through the
-    // new profile's window or, for an estimated fill, its prompt (DW-170).
+    // new profile's window or, for an estimated fill, its prompt.
     private readonly ContextWarningLatch _contextWarning = new();
 
     // The display-only reads of Write/Edit targets of every invoker this REPL builds, the session's and each child's.
@@ -65,7 +65,7 @@ public partial class Repl : IAsyncDisposable
     private readonly Lock _loadLock = new();
     private readonly Task? _loadTask;
 
-    // The session's language servers (AD-18), shared by the LSP tool of the session and its children; started lazily.
+    // The session's language servers, shared by the LSP tool of the session and its children; started lazily.
     private readonly LspManager _lspManager;
     private readonly int _maxRepairs;
     private readonly McpConnections _mcpConnections;
@@ -74,7 +74,7 @@ public partial class Repl : IAsyncDisposable
 
     private readonly string _projectRoot;
 
-    // FR26: the root session's last provider-reported prompt tokens. Only pipelines built by BindSession and
+    // The root session's last provider-reported prompt tokens. Only pipelines built by BindSession and
     // SwitchProfile record into it, never a child's; a /profile switch keeps it and a committed resume resets it.
     private readonly PromptTokenTracker _promptTokens = new();
 
@@ -99,7 +99,7 @@ public partial class Repl : IAsyncDisposable
 
     private readonly ITerminal _terminal;
 
-    // Shows the main session's tool calls and owns the lock child status lines share (FR21).
+    // Shows the main session's tool calls and owns the lock child status lines share.
     private readonly ToolActivityRenderer _toolActivity;
     private readonly ToolSettings _toolSettings;
     private readonly string? _userHomeOverride;
@@ -112,10 +112,10 @@ public partial class Repl : IAsyncDisposable
 
     private bool _disposed;
 
-    // FR28: during a one-shot run, asked after each answered round whether to stop the turn for a handoff; null in the REPL.
+    // During a one-shot run, asked after each answered round whether to stop the turn for a handoff; null in the REPL.
     private Func<bool>? _handOffAfterRound;
 
-    // The <cn-context kind="handoff"> block a session started by /handoff carries in its first user message (FR27).
+    // The <cn-context kind="handoff"> block a session started by /handoff carries in its first user message.
     private string? _pendingHandoffContext;
     private string? _pendingSessionStartContext;
     private PrefixParts _prefixParts;
@@ -143,39 +143,32 @@ public partial class Repl : IAsyncDisposable
     ///     What <see cref="CreateAsync" /> prepared: the MCP diagnostics router it connected through, the map's failure,
     ///     whether the REPL owns the connections and the <c>/diff</c> baseline.
     /// </param>
-    private Repl(ReplServices services, string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions options, CancellationToken cancellationToken, AsyncStartup startup)
+    private Repl(
+        ReplServices services,
+        string projectRoot,
+        Settings settings,
+        Profile initialProfile,
+        ITerminal terminal,
+        ReplOptions options,
+        CancellationToken cancellationToken,
+        AsyncStartup startup)
     {
-        var clientFactory = options.ClientFactory;
-        var sessionClientFactory = options.SessionClientFactory;
-        var mcpConnections = options.McpConnections;
-        var jsonLines = options.JsonLines;
-        var chatGptSignIn = options.ChatGptSignIn;
-        var initialMode = options.InitialMode;
-        var deferRepoMap = options.DeferRepoMap;
-        var backgroundLoad = options.BackgroundLoad;
-        var repoMap = options.RepoMap;
-        var repoMapFailure = startup.RepoMapFailure;
-
-        if (clientFactory != null && sessionClientFactory != null)
-        {
-            throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
-        }
-
+        RejectBothClientFactories(options);
         _projectRoot = projectRoot ?? throw new ArgumentNullException(nameof(projectRoot));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         CurrentProfile = initialProfile ?? throw new ArgumentNullException(nameof(initialProfile));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
         _toolActivity = new ToolActivityRenderer(_terminal, _projectRoot);
 
-        // DW-153: a given name is stored as its settings key, like the switch line and resume.
+        // A given name is stored as its settings key, like the switch line and resume.
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
         _hookExecutor = options.HookExecutor ?? services.HookExecutor;
         _displayReads = services.DisplayReads;
         var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         _mcpDiagnostics = startup.McpDiagnostics;
 
-        // Jev decisions (search.rerank FR10, subagent.route FR11, skill.hint FR12, hook.askBrake FR7) log through the
-        // router, which buffers until a session log binds.
+        // Jev decisions (search.rerank, subagent.route, skill.hint, hook.askBrake) log through the router, which
+        // buffers until a session log binds.
         _jevDecisions = options.JevClient is { } jevClient
             ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
             : JevDecisions.Create(_settings, _mcpDiagnostics, services.JevHttpClient);
@@ -189,146 +182,60 @@ public partial class Repl : IAsyncDisposable
         _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
         _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
         _resolveExecutable = options.ResolveExecutable ?? services.ExecutableResolver.Resolve;
-
-        // The terminal writes response text and the second Ctrl+C's error to its own stream, so it must be this one.
-        if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines))
-        {
-            throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
-        }
-
-        JsonLines = jsonLines;
+        JsonLines = RequireTerminalEventStream(terminal, options.JsonLines);
 
         // One sign-in for every client this REPL creates (the session's, each /profile switch's and each child's) and
         // for every sign-in check. Unless the caller passed one, it is made when the first profile that needs it is
         // used, and its warnings go to the terminal's error output.
-        _chatGptSignIn = new Lazy<ChatGptSignIn>(() => chatGptSignIn ?? services.SignInFactory.Create(line => _terminal.WriteError(DisplayText.Safe(line))));
-        _clientFactory = sessionClientFactory
-                         ?? (clientFactory != null
-                             ? (p, _) => clientFactory(p)
-                             : (p, ids) => services.ClientFactory.Create(p, ids,
-                                 ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null));
-
+        _chatGptSignIn = new Lazy<ChatGptSignIn>(() => options.ChatGptSignIn ?? services.SignInFactory.Create(line => _terminal.WriteError(DisplayText.Safe(line))));
+        _clientFactory = ChooseClientFactory(services, options);
         _sessionFolder = options.SessionFolder ?? SessionPaths.GetSessionFolder(_projectRoot);
         _ownsMcpConnections = startup.OwnsMcpConnections;
-        _mcpConnections = mcpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
+        _mcpConnections = options.McpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
-        var placeholders = deferRepoMap || backgroundLoad;
+        var placeholders = options.DeferRepoMap || options.BackgroundLoad;
         try
         {
-            // Tools and the choke point are built once per session (AD-5, AD-7).
+            // Tools and the choke point are built once per session.
             _toolSettings = _settings.Tools ?? new ToolSettings();
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
-            var skillTool = SkillToolFactory.Create(
-                () => _skillCatalog,
-                () => _toolSettings.EffectiveMaxResultChars,
-                message => SkillWarningSink(_diagnostics)(message),
-                () => Session?.Transcript ?? [],
-                SkillToolFactory.Description(_shellTool));
-
-            _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyDiagnostics);
-            var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
-            Tools = PromptAssembler.BuildToolsParameter(BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat,
-                    searchRanker, _symbolIndex, _lspManager)
-                .Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
-
+            Tools = BuildStartupTools(placeholders, earlyDiagnostics);
             _invalidToolCall = InvalidToolCallTool.Create(Tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
-            Gate = new ModeGate(_projectRoot, _toolSettings.Bash?.ReadOnlyPrefixes,
-                powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes) { Mode = initialMode };
+            Gate = new ModeGate(
+                _projectRoot,
+                _toolSettings.Bash?.ReadOnlyPrefixes,
+                powerShellReadOnlyPrefixes: _toolSettings.PowerShell?.ReadOnlyPrefixes) { Mode = options.InitialMode };
 
-            Mode = initialMode;
-
+            Mode = options.InitialMode;
             _repoMapFactory = options.RepoMapFactory ?? services.RepoMapSource.BuildAsync;
 
-            // DW-43: a failed map build never stops the session; its diagnostic is logged once the session is bound.
+            // A failed map build never stops the session; its diagnostic is logged once the session is bound.
             // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.
-            var snapshot = repoMap ?? RepoMapSnapshot.Empty;
+            var snapshot = options.RepoMap ?? RepoMapSnapshot.Empty;
+            BuildStartupPrefix(placeholders, snapshot, earlyDiagnostics);
 
-            // DW-96/DW-187: startup skill warnings stay off the terminal; they are buffered with the startup agent
-            // warnings, so they drain into the new session log when _mcpDiagnostics binds.
-            _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyDiagnostics));
-            if (!placeholders)
-            {
-                WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
-            }
-
-            _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text,
-                prompts: _prompts, shellTool: _shellTool);
-
-            _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
-
-            // FR22: a new session's /diff baseline, captured by CreateAsync; a resume placeholder adopts the resumed
+            // A new session's /diff baseline, captured by CreateAsync; a resume placeholder adopts the resumed
             // session's instead, and a background start supplies it on adoption, before the file exists.
-            var baselineTree = placeholders ? null : startup.BaselineTree;
-
-            // A new session: its file is created lazily, with a header describing the state at that moment (AD-14).
-            var sessionId = Guid.CreateVersion7().ToString();
-            _store = SessionStore.Create(_sessionFolder, sessionId, () =>
-            {
-                var hashes = CurrentPrefixHashes();
-                _recordedPrefix = hashes;
-
-                return new SessionHeader(sessionId, _projectRoot, CurrentProfileName, hashes);
-            }, baselineTree);
-
-            Session = new Session.Session(_projectRoot, CurrentProfile, sessionId, _store, snapshot);
-            SessionCallIds = new HashSet<string>(StringComparer.Ordinal);
-            if (_terminal is ConsoleTerminal console)
-            {
-                console.Suggestions = new ReplSuggestions(_projectRoot, _settings, () => _skillCatalog,
-                    p => SignInProblem(p) is null, _sessionFolder, () => Session?.SessionId, _sensitiveFiles,
-                    effectiveSettings: ConfigSuggestionSettings, lifetime: _lifetime.Token);
-
-                console.Rotate = RotatePrompt;
-                console.Editor = EditText;
-            }
-
-            var bound = BindSession(Session, CurrentProfile, CurrentProfileName, SessionCallIds);
-            _diagnostics = bound.Diagnostics;
-            HookRunner = bound.HookRunner;
-            ToolInvoker = bound.ToolInvoker;
-            Client = bound.Client;
-            _provider = bound.Provider;
-            if (repoMapFailure is not null)
-            {
-                WriteRepoMapFailure(_diagnostics, repoMapFailure);
-            }
+            CreateStartupSession(snapshot, placeholders ? null : startup.BaselineTree);
+            AttachLineEditor();
+            BindStartupSession(startup.RepoMapFailure);
 
             // A background start is a normal new session: its MCP diagnostics bind now, and the startup warnings
             // discovered later go straight to this log. Only a resume placeholder waits for the adopted session.
-            if (!deferRepoMap)
+            if (!options.DeferRepoMap)
             {
                 _mcpDiagnostics.Bind(_diagnostics);
             }
 
-            if (backgroundLoad)
-            {
-                var loadToken = _lifetime.Token;
-                _loadTask = Task.Run(() => LoadInBackgroundAsync(loadToken), loadToken);
-            }
+            _loadTask = options.BackgroundLoad ? StartBackgroundLoad() : null;
         }
         catch
         {
-            // CreateAsync releases the MCP connections it made. The LSP manager starts no server before the first LSP
-            // call, so it holds nothing to release yet.
-            try
-            {
-                _provider?.Dispose();
-            }
-            finally
-            {
-                try
-                {
-                    _store?.Dispose();
-                }
-                finally
-                {
-                    _lifetime.Dispose();
-                }
-            }
+            ReleaseFailedStart();
 
             throw;
         }
@@ -371,7 +278,7 @@ public partial class Repl : IAsyncDisposable
     private ModeGate Gate { get; }
 
     /// <summary>
-    ///     The current session's tool-call id set (DW-2): passed to every provider client created by the default factory or
+    ///     The current session's tool-call id set: passed to every provider client created by the default factory or
     ///     a <c>sessionClientFactory</c>, so a provider-reused call id is replaced even across <c>/profile</c> switches.
     ///     Clients from the legacy <c>clientFactory</c> never receive it. A resume starts a new set seeded with the restored
     ///     calls' and results' ids.
@@ -476,8 +383,7 @@ public partial class Repl : IAsyncDisposable
     ///     Other profiles never use it.
     /// </param>
     /// <exception cref="ArgumentNullException">A <c>provider.auth: "chatgpt"</c> profile and no <paramref name="chatGptSignIn" />.</exception>
-    public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null,
-        ChatGptSignIn? chatGptSignIn = null)
+    public static IChatClient CreateDefaultClient(Profile profile, ISet<string> sessionCallIds, HttpMessageHandler? handler = null, ChatGptSignIn? chatGptSignIn = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(sessionCallIds);
@@ -486,7 +392,7 @@ public partial class Repl : IAsyncDisposable
             ArgumentNullException.ThrowIfNull(chatGptSignIn);
         }
 
-        var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, true);
+        var httpClient = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
         try
         {
             if (ProtocolClientSupport.IsResponses(profile))
@@ -516,8 +422,8 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Creates a <see cref="Repl" />, the only way to build one: connects the MCP servers (unless
     ///     <see cref="ReplOptions.McpConnections" /> are given), builds the repository map and captures the new session's
-    ///     <c>/diff</c> baseline (unless the start defers the map or loads it in the background), all without blocking
-    ///     (DW-65), then composes the tools and the session. For example, null <see cref="ReplOptions.Prompts" /> means the
+    ///     <c>/diff</c> baseline (unless the start defers the map or loads it in the background), all without blocking,
+    ///     then composes the tools and the session. For example, null <see cref="ReplOptions.Prompts" /> means the
     ///     shipped prompt text only. The caller disposes the REPL with <c>await using</c>. <see cref="ReplFactory" /> calls
     ///     it with the process's <paramref name="services" />.
     /// </summary>
@@ -527,7 +433,14 @@ public partial class Repl : IAsyncDisposable
     ///     Cancels the startup; the REPL's session-lifetime token stays linked to it, so cancelling it later also stops the
     ///     background load and the file listing.
     /// </param>
-    internal static async Task<Repl> CreateAsync(ReplServices services, string projectRoot, Settings settings, Profile initialProfile, ITerminal terminal, ReplOptions? options, CancellationToken cancellationToken)
+    internal static async Task<Repl> CreateAsync(
+        ReplServices services,
+        string projectRoot,
+        Settings settings,
+        Profile initialProfile,
+        ITerminal terminal,
+        ReplOptions? options,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(projectRoot);
@@ -535,25 +448,15 @@ public partial class Repl : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(initialProfile);
         ArgumentNullException.ThrowIfNull(terminal);
         options ??= ReplOptions.Default;
-
-        if (options.ClientFactory != null && options.SessionClientFactory != null)
-        {
-            throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
-        }
-
+        RejectBothClientFactories(options);
         cancellationToken.ThrowIfCancellationRequested();
 
         var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
         var mcpDiagnostics = new McpDiagnosticRouter(earlyDiagnostics);
 
-        var connections = options.McpConnections;
-        var ownsConnections = false;
-
-        if (connections is null)
-        {
-            connections = await McpConnections.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, mcpDiagnostics, cancellationToken);
-            ownsConnections = true;
-        }
+        // The REPL owns, and releases, only the connections made here.
+        var ownsConnections = options.McpConnections is null;
+        var connections = options.McpConnections ?? await McpConnections.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, mcpDiagnostics, cancellationToken);
 
         Repl repl;
         try
@@ -575,33 +478,29 @@ public partial class Repl : IAsyncDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            // FR22: a new session's /diff baseline, before anything can create its file. A deferred start has none yet: a
+            // A new session's /diff baseline, before anything can create its file. A deferred start has none yet: a
             // resume adopts the resumed session's, and a background load captures it before adoption.
             var baselineTree = options.DeferRepoMap || options.BackgroundLoad
                 ? null
-                : await CaptureBaselineAsync(projectRoot, options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot),
-                    terminal, cancellationToken);
+                : await CaptureBaselineAsync(projectRoot, options.SessionFolder ?? SessionPaths.GetSessionFolder(projectRoot), terminal, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            repl = new Repl(services, projectRoot, settings, initialProfile, terminal,
+            repl = new Repl(
+                services,
+                projectRoot,
+                settings,
+                initialProfile,
+                terminal,
                 options with { RepoMap = snapshot, DiagnosticsBuffer = earlyDiagnostics, McpConnections = connections },
-                cancellationToken, new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections, baselineTree));
+                cancellationToken,
+                new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections, baselineTree));
         }
         catch (Exception ex)
         {
             if (ownsConnections)
             {
-                try
-                {
-                    await (ex is OperationCanceledException || cancellationToken.IsCancellationRequested
-                        ? connections.AbortAsync()
-                        : connections.DisposeAsync());
-                }
-                catch
-                {
-                    // Suppress secondary cleanup errors to avoid masking initialization exceptions
-                }
+                await ReleaseConnectionsAfterFailureAsync(connections, ex, cancellationToken);
             }
 
             throw;
@@ -619,11 +518,208 @@ public partial class Repl : IAsyncDisposable
         return repl;
     }
 
+    /// <summary>
+    ///     Releases the MCP connections a failed <see cref="CreateAsync" /> made: aborted after a cancellation, otherwise
+    ///     disposed. A secondary cleanup error is suppressed so it cannot mask the initialization exception.
+    /// </summary>
+    private static async Task ReleaseConnectionsAfterFailureAsync(McpConnections connections, Exception failure, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await (failure is OperationCanceledException || cancellationToken.IsCancellationRequested
+                ? connections.AbortAsync()
+                : connections.DisposeAsync());
+        }
+        catch
+        {
+            // Suppress secondary cleanup errors to avoid masking initialization exceptions
+        }
+    }
+
+    /// <summary>
+    ///     Rejects <paramref name="options" /> that set both <see cref="ReplOptions.ClientFactory" /> and
+    ///     <see cref="ReplOptions.SessionClientFactory" />.
+    /// </summary>
+    private static void RejectBothClientFactories(ReplOptions options)
+    {
+        if (options.ClientFactory != null && options.SessionClientFactory != null)
+        {
+            throw new ArgumentException($"Pass either {nameof(ReplOptions.ClientFactory)} or {nameof(ReplOptions.SessionClientFactory)}, not both.", nameof(options));
+        }
+    }
+
+    /// <summary>
+    ///     The one-shot event stream, checked against the terminal's: a one-shot terminal writes response text and the
+    ///     second Ctrl+C's error to its own stream, so it must be this one.
+    /// </summary>
+    private static JsonLinesOutput? RequireTerminalEventStream(ITerminal terminal, JsonLinesOutput? jsonLines)
+    {
+        if (terminal is OneShotTerminal oneShot && !ReferenceEquals(oneShot.JsonLines, jsonLines))
+        {
+            throw new ArgumentException("The one-shot terminal's event stream must be the one passed to the Repl.", nameof(jsonLines));
+        }
+
+        return jsonLines;
+    }
+
+    /// <summary>
+    ///     The provider-client factory: <see cref="ReplOptions.SessionClientFactory" />, else the legacy
+    ///     <see cref="ReplOptions.ClientFactory" /> (whose clients never get the call-id set), else the injected
+    ///     <see cref="IChatClientFactory" />, given this REPL's sign-in for a profile that needs one.
+    /// </summary>
+    private Func<Profile, ISet<string>, IChatClient> ChooseClientFactory(ReplServices services, ReplOptions options)
+    {
+        if (options.SessionClientFactory is { } sessionClientFactory)
+        {
+            return sessionClientFactory;
+        }
+
+        if (options.ClientFactory is { } clientFactory)
+        {
+            return (p, _) => clientFactory(p);
+        }
+
+        return (p, ids) => services.ClientFactory.Create(p, ids, ProtocolClientSupport.UsesChatGptSignIn(p) ? _chatGptSignIn.Value : null);
+    }
+
+    /// <summary>
+    ///     The session's tools parameter: the built-in tools, the Skill tool, the Agent tool for the agent types (discovered
+    ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders) and the MCP servers' tools.
+    /// </summary>
+    private IReadOnlyList<AITool> BuildStartupTools(bool placeholders, BufferedHookDiagnostics earlyDiagnostics)
+    {
+        var skillTool = SkillToolFactory.Create(
+            () => _skillCatalog,
+            () => _toolSettings.EffectiveMaxResultChars,
+            message => SkillWarningSink(_diagnostics)(message),
+            () => Session?.Transcript ?? [],
+            SkillToolFactory.Description(_shellTool));
+
+        _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyDiagnostics);
+        var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
+        var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
+
+        return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
+    }
+
+    /// <summary>
+    ///     The startup skill catalog, the agent reference check and the stable prefix over <paramref name="snapshot" />; a
+    ///     start with placeholders discovers nothing. Startup skill warnings stay off the terminal: they are buffered with
+    ///     the startup agent warnings, so they drain into the new session log when <see cref="_mcpDiagnostics" /> binds.
+    /// </summary>
+    [MemberNotNull(nameof(_prefixParts), nameof(_currentPrefix))]
+    private void BuildStartupPrefix(bool placeholders, RepoMapSnapshot snapshot, BufferedHookDiagnostics earlyDiagnostics)
+    {
+        _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyDiagnostics));
+        if (!placeholders)
+        {
+            WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
+        }
+
+        _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
+        _currentPrefix = PromptAssembler.BuildStablePrefix(_prefixParts);
+    }
+
+    /// <summary>
+    ///     The startup session and its empty call-id set. Its file is created lazily, with a header describing the state at
+    ///     that moment and <paramref name="baselineTree" /> as its <c>/diff</c> baseline.
+    /// </summary>
+    [MemberNotNull(nameof(_store), nameof(Session), nameof(SessionCallIds))]
+    private void CreateStartupSession(RepoMapSnapshot snapshot, string? baselineTree)
+    {
+        var sessionId = Guid.CreateVersion7().ToString();
+        _store = SessionStore.Create(
+            _sessionFolder,
+            sessionId,
+            () =>
+            {
+                var hashes = CurrentPrefixHashes();
+                _recordedPrefix = hashes;
+
+                return new SessionHeader(sessionId, _projectRoot, CurrentProfileName, hashes);
+            },
+            baselineTree);
+
+        Session = new Session.Session(_projectRoot, CurrentProfile, sessionId, _store, snapshot);
+        SessionCallIds = new HashSet<string>(StringComparer.Ordinal);
+    }
+
+    /// <summary>On a console, the line editor's suggestions, its Shift+Tab rotation and its Ctrl+G editor.</summary>
+    private void AttachLineEditor()
+    {
+        if (_terminal is not ConsoleTerminal console)
+        {
+            return;
+        }
+
+        console.Suggestions = new ReplSuggestions(
+            _projectRoot,
+            _settings,
+            () => _skillCatalog,
+            p => SignInProblem(p) is null,
+            _sessionFolder,
+            () => Session?.SessionId,
+            _sensitiveFiles,
+            effectiveSettings: ConfigSuggestionSettings,
+            lifetime: _lifetime.Token);
+
+        console.Rotate = RotatePrompt;
+        console.Editor = EditText;
+    }
+
+    /// <summary>Binds the startup session's log, hook runner, invoker and client, and logs the map's failure to that log.</summary>
+    [MemberNotNull(nameof(_diagnostics), nameof(ToolInvoker), nameof(Client), nameof(_provider))]
+    private void BindStartupSession(Exception? repoMapFailure)
+    {
+        var bound = BindSession(Session, CurrentProfile, CurrentProfileName, SessionCallIds);
+        _diagnostics = bound.Diagnostics;
+        HookRunner = bound.HookRunner;
+        ToolInvoker = bound.ToolInvoker;
+        Client = bound.Client;
+        _provider = bound.Provider;
+        if (repoMapFailure is not null)
+        {
+            WriteRepoMapFailure(_diagnostics, repoMapFailure);
+        }
+    }
+
+    /// <summary>Starts the background startup load on the thread pool, under the session-lifetime token.</summary>
+    private Task StartBackgroundLoad()
+    {
+        var loadToken = _lifetime.Token;
+
+        return Task.Run(() => LoadInBackgroundAsync(loadToken), loadToken);
+    }
+
+    /// <summary>
+    ///     Releases what a failed construction made: the provider client, the session store and the lifetime token source.
+    ///     <see cref="CreateAsync" /> releases the MCP connections it made. The LSP manager starts no server before the
+    ///     first LSP call, so it holds nothing to release yet.
+    /// </summary>
+    private void ReleaseFailedStart()
+    {
+        try
+        {
+            _provider?.Dispose();
+        }
+        finally
+        {
+            try
+            {
+                _store?.Dispose();
+            }
+            finally
+            {
+                _lifetime.Dispose();
+            }
+        }
+    }
+
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
         ShowLogo();
 
-        // FR28: handoffs written by unattended runs come first.
+        // Handoffs written by unattended runs come first.
         ShowUnreviewedHandoffs();
         _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");
 
@@ -648,128 +744,188 @@ public partial class Repl : IAsyncDisposable
             }
             else
             {
-                _atPrompt = true;
-                _terminal.Write(Prompt);
-                line = _terminal.ReadLine();
-                _atPrompt = false;
+                line = ReadPromptLine();
             }
 
-            // Null input indicates EOF / Ctrl+D (AC)
+            // Null input indicates EOF / Ctrl+D
             if (line == null)
             {
                 _terminal.WriteLine();
                 break;
             }
 
-            var trimmed = line.Trim();
-
-            if (string.IsNullOrEmpty(trimmed))
+            var outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+            if (outcome.EndsSession)
             {
-                continue;
+                break;
             }
 
-            // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
-            // every command that reads them wait for the load here, not before ReadLine.
-            if (directive != null || !trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
-            {
-                await EnsureLoadedAsync(cancellationToken);
-            }
-
-            var prompt = trimmed;
-            string? skillName = null;
-            if (directive == null && trimmed.StartsWith("/"))
-            {
-                if (!TryParseSkillCommand(trimmed, out skillName, out var skillPrompt))
-                {
-                    var shouldExit = await HandleSlashCommandAsync(trimmed, cancellationToken);
-
-                    if (shouldExit)
-                    {
-                        break;
-                    }
-
-                    continue;
-                }
-
-                prompt = skillPrompt;
-            }
-
-            // UserPromptSubmit hook
-            var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
-
-            if (promptHookResult.IsBlocked)
-            {
-                continue;
-            }
-
-            // A skill command activates its skill only once the prompt may go ahead.
-            AssistantExchangeUnit? skillUnit = null;
-            if (skillName != null)
-            {
-                skillUnit = await ActivateSkillAsync(skillName, cancellationToken);
-
-                if (skillUnit == null)
-                {
-                    continue;
-                }
-            }
-
-            // Normal user prompt: execute turn through TurnLoop (AD-2, AD-5)
-            var skillHint = await SkillHintAsync(prompt, cancellationToken);
-            var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(directive), skillHint);
-
-            if (skillUnit != null)
-            {
-                ShowSkillCall(skillUnit);
-            }
-
-            var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-            var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
-
-            // Post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null).
-            while (true)
-            {
-                result = await HandleStopHooksAsync(result, cancellationToken);
-                result = await PursueGoalAsync(result, cancellationToken);
-
-                if (!result.IsSuccess || result.PlanPath is not { } plan)
-                {
-                    break;
-                }
-
-                var (editResult, command) = await OfferPlanHandoffAsync(plan, cancellationToken);
-                if (command != null && TryParseSkillCommand(command, out _, out _))
-                {
-                    pending = command;
-                    break;
-                }
-
-                if (command != null && await HandleSlashCommandAsync(command, cancellationToken))
-                {
-                    return 0;
-                }
-
-                if (editResult == null)
-                {
-                    break;
-                }
-
-                result = editResult;
-            }
-
-            if (result.IsSuccess && !result.IsCanceled)
-            {
-                ShowContextMeter();
-            }
-            else if (!result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error))
-
-                // FR28: TurnLoop has printed the error; only offer the handoff, never start one here.
-            {
-                _terminal.WriteError(_ContextTooLongOffer);
-            }
+            pending = outcome.PendingInput ?? pending;
         }
 
         return 0;
+    }
+
+    /// <summary>Reads one line at the REPL prompt, the only place where Shift+Tab rotates the mode (<see cref="RotatePrompt" />).</summary>
+    private string? ReadPromptLine()
+    {
+        _atPrompt = true;
+        _terminal.Write(Prompt);
+        var line = _terminal.ReadLine();
+        _atPrompt = false;
+
+        return line;
+    }
+
+    /// <summary>
+    ///     One line of input, trimmed: nothing for a blank line, a built-in command, or a prompt (typed, a skill command or
+    ///     the goal <paramref name="directive" />) whose turn runs with its post-turn path.
+    /// </summary>
+    private async Task<InputOutcome> HandleInputAsync(string trimmed, string? directive, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return InputOutcome.Continue;
+        }
+
+        // A background start's prompt is shown before the map and catalogs exist; a prompt, a skill command and
+        // every command that reads them wait for the load here, not before ReadLine.
+        if (directive != null || !trimmed.StartsWith("/") || !RunsBeforeLoad(trimmed))
+        {
+            await EnsureLoadedAsync(cancellationToken);
+        }
+
+        var prompt = trimmed;
+        string? skillName = null;
+        if (directive == null && trimmed.StartsWith("/"))
+        {
+            if (!TryParseSkillCommand(trimmed, out skillName, out var skillPrompt))
+            {
+                return await RunSlashCommandAsync(trimmed, cancellationToken);
+            }
+
+            prompt = skillPrompt;
+        }
+
+        return await RunPromptAsync(prompt, skillName, directive, cancellationToken);
+    }
+
+    /// <summary>Runs a built-in command, or reports an unknown one, and whether the session ends.</summary>
+    private async Task<InputOutcome> RunSlashCommandAsync(string input, CancellationToken cancellationToken)
+    {
+        return await HandleSlashCommandAsync(input, cancellationToken) ? InputOutcome.End : InputOutcome.Continue;
+    }
+
+    /// <summary>
+    ///     A prompt's turn: the UserPromptSubmit hook (a block ends it there), the activation of a skill command's skill, the
+    ///     skill hint and the context blocks, then the turn through <see cref="TurnLoop" /> and its post-turn path.
+    /// </summary>
+    private async Task<InputOutcome> RunPromptAsync(string prompt, string? skillName, string? directive, CancellationToken cancellationToken)
+    {
+        // UserPromptSubmit hook
+        var promptHookResult = await RunUserPromptSubmitHookAsync(prompt, cancellationToken);
+
+        if (promptHookResult.IsBlocked)
+        {
+            return InputOutcome.Continue;
+        }
+
+        // A skill command activates its skill only once the prompt may go ahead.
+        AssistantExchangeUnit? skillUnit = null;
+        if (skillName != null)
+        {
+            skillUnit = await ActivateSkillAsync(skillName, cancellationToken);
+
+            if (skillUnit == null)
+            {
+                return InputOutcome.Continue;
+            }
+        }
+
+        // Normal user prompt: execute turn through TurnLoop
+        var skillHint = await SkillHintAsync(prompt, cancellationToken);
+        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, GoalDirectiveBlock(directive), skillHint);
+
+        if (skillUnit != null)
+        {
+            ShowSkillCall(skillUnit);
+        }
+
+        var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
+
+        return await FinishTurnAsync(result, cancellationToken);
+    }
+
+    /// <summary>
+    ///     The post-turn path, applied to every turn result including an accepted edit turn (whose PlanPath is null): the
+    ///     Stop hooks, the goal loop and the plan offer, then the context meter or the too-long offer. A command answered
+    ///     at the plan offer can end the session, or become the pending input.
+    /// </summary>
+    private async Task<InputOutcome> FinishTurnAsync(TurnResult result, CancellationToken cancellationToken)
+    {
+        var outcome = InputOutcome.Continue;
+        while (true)
+        {
+            result = await HandleStopHooksAsync(result, cancellationToken);
+            result = await PursueGoalAsync(result, cancellationToken);
+
+            if (!result.IsSuccess || result.PlanPath is not { } plan)
+            {
+                break;
+            }
+
+            var handoff = await OfferPlanHandoffAsync(plan, cancellationToken);
+            if (handoff.Command is { } command)
+            {
+                outcome = await AnswerPlanOfferAsync(command, cancellationToken);
+                break;
+            }
+
+            if (handoff.Result is not { } editResult)
+            {
+                break;
+            }
+
+            result = editResult;
+        }
+
+        if (!outcome.EndsSession)
+        {
+            ShowTurnEnd(result);
+        }
+
+        return outcome;
+    }
+
+    /// <summary>
+    ///     A <c>/</c>-prefixed answer to the plan offer: a skill command becomes the pending input, run once this turn has
+    ///     finished; any other command runs now.
+    /// </summary>
+    private async Task<InputOutcome> AnswerPlanOfferAsync(string command, CancellationToken cancellationToken)
+    {
+        if (TryParseSkillCommand(command, out _, out _))
+        {
+            return new InputOutcome(EndsSession: false, PendingInput: command);
+        }
+
+        return await RunSlashCommandAsync(command, cancellationToken);
+    }
+
+    /// <summary>
+    ///     The end of an interactive prompt's post-turn path: the context meter after a success; after a too-long rejection,
+    ///     whose error TurnLoop has printed, only the handoff offer, never a handoff.
+    /// </summary>
+    private void ShowTurnEnd(TurnResult result)
+    {
+        if (result.IsSuccess && !result.IsCanceled)
+        {
+            ShowContextMeter();
+        }
+        else if (!result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error))
+        {
+            _terminal.WriteError(_ContextTooLongOffer);
+        }
     }
 
     /// <summary>
@@ -807,16 +963,15 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     The background start's load: builds the deferred parts and captures the <c>/diff</c> baseline, then adopts them
     ///     under <see cref="_loadLock" /> unless the REPL was disposed meanwhile. It never writes to the terminal (the line
-    ///     editor cannot redraw after a foreign write) and never faults: the map's own failure is logged on adoption
-    ///     (DW-43), cancellation ends it silently, and any other failure leaves the placeholders with one diagnostics record.
+    ///     editor cannot redraw after a foreign write) and never faults: the map's own failure is logged on adoption,
+    ///     cancellation ends it silently, and any other failure leaves the placeholders with one diagnostics record.
     /// </summary>
     private async Task LoadInBackgroundAsync(CancellationToken cancellationToken)
     {
         try
         {
             // The map warning text is dropped: the failure itself is logged once below.
-            var parts = await BuildDeferredPartsAsync(CurrentProfile, Tools, _ => { }, cancellationToken)
-                ;
+            var parts = await BuildDeferredPartsAsync(CurrentProfile, Tools, _ => { }, cancellationToken);
 
             var baseline = await WorkingTreeSnapshots.CaptureAsync(_projectRoot, _sessionFolder, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -889,7 +1044,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     The user's <c>Skill</c> call for <c>/&lt;skill-name&gt;</c> (AD-15): an assistant <c>Skill</c> call
+    ///     The user's <c>Skill</c> call for <c>/&lt;skill-name&gt;</c>: an assistant <c>Skill</c> call
     ///     <c>{"name": …}</c> and its result from <see cref="SkillActivation.ActivateAsync" />, the text the model would get
     ///     (<c>Skill already loaded</c> included), as one unit for the turn to commit after its user message. No hook runs
     ///     for it. On an activation error, prints the error to stderr and returns null, so nothing is sent.
@@ -933,8 +1088,7 @@ public partial class Repl : IAsyncDisposable
         var call = unit.AssistantMessage.Contents.OfType<FunctionCallContent>().Single();
         if (Tools.OfType<AIFunction>().FirstOrDefault(tool => tool.Name == SkillActivation.Name) is { } function)
         {
-            _toolActivity.Started(new ToolCallStarted(new FunctionInvocationContext(), function,
-                new AIFunctionArguments(call.Arguments)));
+            _toolActivity.Started(new ToolCallStarted(new FunctionInvocationContext(), function, new AIFunctionArguments(call.Arguments)));
         }
     }
 
@@ -953,8 +1107,8 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     FR26: after an interactive prompt's post-turn path, one meter line on stderr and, with a window, the warning when
-    ///     the fill crosses <c>context.warnPercent</c>, which offers <c>/handoff</c> (FR28). Display-only (NFR18): never in
+    ///     After an interactive prompt's post-turn path, one meter line on stderr and, with a window, the warning when
+    ///     the fill crosses <c>context.warnPercent</c>, which offers <c>/handoff</c>. Display-only: never in
     ///     the transcript, the session file, a request or a diagnostics record.
     /// </summary>
     private void ShowContextMeter()
@@ -969,8 +1123,8 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     <c>/context</c> (FR26): each part of the context with its estimated tokens and window share, and the total, on
-    ///     stdout. Display-only (NFR18).
+    ///     <c>/context</c>: each part of the context with its estimated tokens and window share, and the total, on
+    ///     stdout. Display-only.
     /// </summary>
     private void ShowContext()
     {
@@ -1052,7 +1206,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     The <c>skill.hint</c> block (FR12) for a user prompt that starts a turn, or null. Runs after an unblocked
+    ///     The <c>skill.hint</c> block for a user prompt that starts a turn, or null. Runs after an unblocked
     ///     UserPromptSubmit hook against the current catalog; never for Stop-hook continuations or child turns.
     /// </summary>
     private Task<string?> SkillHintAsync(string prompt, CancellationToken cancellationToken)
@@ -1101,7 +1255,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     The root session's <c>Stop</c> hooks after a successful turn (AD-8), each blocking one continuing the turn with its
+    ///     The root session's <c>Stop</c> hooks after a successful turn, each blocking one continuing the turn with its
     ///     reason as the prompt. The result carries the latest plan path any of those turns wrote, and the tool calls of
     ///     them all.
     /// </summary>
@@ -1114,25 +1268,24 @@ public partial class Repl : IAsyncDisposable
 
         var planPath = initialResult.PlanPath;
         var toolCalls = initialResult.ToolCalls;
-        var result = await RunStopHookLoopAsync(initialResult, HookRunner, _diagnostics, "Stop",
-            stopHookActive => new HookContext(
+        var stopHooks = new StopHookLoop<TurnResult>
+        {
+            Hooks = HookRunner,
+            Diagnostics = _diagnostics,
+            HookEvent = "Stop",
+            Context = stopHookActive => new HookContext(
                 Session.SessionId,
                 _store.FilePath,
                 _projectRoot,
                 Mode.ToPermissionMode(),
                 StopHookActive: stopHookActive),
-            current => !current.IsSuccess || current.IsCanceled,
-            null,
-            async (_, stopResult) =>
+            Settled = current => !current.IsSuccess || current.IsCanceled,
+            ContinueAsync = async (_, stopResult) =>
             {
-                // DW-97: the reason becomes the user prompt after the real context blocks, so it cannot forge one.
-                var continuationPrompt = !string.IsNullOrWhiteSpace(stopResult.Reason)
-                    ? HookModels.EscapeContextTags(stopResult.Reason)
-                    : "Stop hook continuation";
-
+                var continuationPrompt = StopContinuationPrompt(stopResult, "Stop hook continuation");
                 var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
 
-                // AD-8: the blocking Stop result's additionalContext rides only on this continuation turn,
+                // The blocking Stop result's additionalContext rides only on this continuation turn,
                 // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
                 var contextBlocks = BeginTurn().ToList();
                 if (!string.IsNullOrWhiteSpace(stopResult.AdditionalContext))
@@ -1150,14 +1303,16 @@ public partial class Repl : IAsyncDisposable
                 toolCalls += continued.ToolCalls;
 
                 return continued;
-            },
-            cancellationToken);
+            }
+        };
+
+        var result = await RunStopHookLoopAsync(initialResult, stopHooks, cancellationToken);
 
         return result with { PlanPath = planPath, ToolCalls = toolCalls };
     }
 
     /// <summary>
-    ///     The plan→edit handoff (FR17): asks <see cref="_PlanOffer" />; on acceptance reads the plan, switches to edit mode,
+    ///     The plan→edit handoff: asks <see cref="_PlanOffer" />; on acceptance reads the plan, switches to edit mode,
     ///     records <c>planAccepted</c> after the <c>mode</c> event and runs an edit turn whose user message carries the plan
     ///     in a <c>&lt;cn-context kind="plan"&gt;</c> block, returning that turn's result. A decline (or EOF) leaves the mode
     ///     unchanged and runs nothing; a <c>/</c>-prefixed answer declines too and is returned as the slash command to handle.
@@ -1177,24 +1332,58 @@ public partial class Repl : IAsyncDisposable
 
         if (prompt == null)
         {
-            return new PlanHandoff(null, null);
+            return PlanHandoff.Declined;
         }
 
         var relative = Path.GetRelativePath(Gate.ProjectRoot, planPath).Replace(Path.DirectorySeparatorChar, '/');
-        string content;
+        if (ReadPlan(planPath, relative) is not { } content)
+        {
+            return PlanHandoff.Declined;
+        }
+
+        if (await PlanTurnContextBlocksAsync(prompt, content, cancellationToken) is not { } contextBlocks)
+        {
+            return PlanHandoff.Declined;
+        }
+
         try
         {
-            content = File.ReadAllText(planPath, Encoding.UTF8);
+            _store.AppendPlanAcceptedEvent(relative);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
+        }
+
+        var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
+        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
+
+        return new PlanHandoff(result, null);
+    }
+
+    /// <summary>The plan file's text; null when it cannot be read, which prints one line.</summary>
+    private string? ReadPlan(string planPath, string relative)
+    {
+        try
+        {
+            return File.ReadAllText(planPath, Encoding.UTF8);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or SecurityException)
         {
             _terminal.WriteError($"cannot read plan {relative}: {ex.Message}");
 
-            return new PlanHandoff(null, null);
+            return null;
         }
+    }
 
-        // DW-38: the UserPromptSubmit hook runs under the edit permission mode, but if it blocks (or throws) no edit turn
-        // starts, so the mode requested before the handoff is restored; no mode event has been recorded at that point.
+    /// <summary>
+    ///     The accepted plan's edit turn context blocks, with <paramref name="content" /> in the <c>plan</c> block: requests
+    ///     edit mode, then runs the UserPromptSubmit hook and the skill hint. The hook runs under the edit permission mode,
+    ///     but if it blocks (null) or throws, no edit turn starts, so the mode requested before the handoff is restored; no
+    ///     mode event has been recorded at that point.
+    /// </summary>
+    private async Task<List<string>?> PlanTurnContextBlocksAsync(string prompt, string content, CancellationToken cancellationToken)
+    {
         var previousMode = Mode;
         RequestMode(AgentMode.Edit);
 
@@ -1214,7 +1403,7 @@ public partial class Repl : IAsyncDisposable
         {
             RequestMode(previousMode);
 
-            return new PlanHandoff(null, null);
+            return null;
         }
 
         string? skillHint;
@@ -1230,20 +1419,7 @@ public partial class Repl : IAsyncDisposable
             throw;
         }
 
-        var contextBlocks = PrepareTurnContextBlocks(promptHookResult, AgentModes.PlanContextBlock(content), skillHint);
-        try
-        {
-            _store.AppendPlanAcceptedEvent(relative);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
-        }
-
-        var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
-
-        return new PlanHandoff(result, null);
+        return PrepareTurnContextBlocks(promptHookResult, AgentModes.PlanContextBlock(content), skillHint);
     }
 
     /// <summary>
@@ -1276,7 +1452,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     Applies the requested mode to the gate for the turn about to start (AD-7). When it differs from the mode last
+    ///     Applies the requested mode to the gate for the turn about to start. When it differs from the mode last
     ///     announced to this session's model, records a <c>mode</c> event (before the user message) and returns the
     ///     <c>&lt;cn-context kind="mode"&gt;</c> block for that user message; otherwise returns no blocks.
     /// </summary>
@@ -1311,9 +1487,14 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     /// <param name="onProviderCall">
     ///     Also gets each request's record: root-session pipelines pass one for the context meter
-    ///     (FR26) and the jsonl <c>usage</c> events, and a child's pipeline passes one for its own <c>usage</c> events.
+    ///     and the jsonl <c>usage</c> events, and a child's pipeline passes one for its own <c>usage</c> events.
     /// </param>
-    private ClientPipeline CreateClient(Profile profile, ISet<string> callIds, ToolInvoker invoker, DiagnosticsLog diagnostics, Action<ProviderCallRecord>? onProviderCall = null)
+    private ClientPipeline CreateClient(
+        Profile profile,
+        ISet<string> callIds,
+        ToolInvoker invoker,
+        DiagnosticsLog diagnostics,
+        Action<ProviderCallRecord>? onProviderCall = null)
     {
         var provider = _clientFactory(profile, callIds)
                        ?? throw new InvalidOperationException($"The client factory returned no client for profile '{profile.ModelId}'.");
@@ -1355,104 +1536,141 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     <c>/profile &lt;name&gt;</c> (AD-14): builds the new profile, prefix and provider into locals, persists the
-    ///     <c>profile</c> (and, if the prefix changed, <c>prefix</c>) event in one append when the session file exists,
-    ///     and only then commits and disposes the replaced provider. Any failure keeps the current profile. A committed
-    ///     switch re-arms the context warning when it puts the fill below <c>context.warnPercent</c> (DW-170).
+    ///     <c>/profile &lt;name&gt;</c>: builds the new profile, prefix and provider into a <see cref="ProfileSwitch" />,
+    ///     persists the <c>profile</c> (and, if the prefix changed, <c>prefix</c>) event in one append when the session file
+    ///     exists, and only then commits and disposes the replaced provider. Any failure keeps the current profile. A
+    ///     committed switch re-arms the context warning when it puts the fill below <c>context.warnPercent</c>.
     /// </summary>
     private void SwitchProfile(string profileName)
     {
-        IChatClient? newProvider = null;
-        Profile resolved;
-
-        // DW-152: the settings key (or the typed text when none matches) names the profile in success and failure.
+        // The settings key (or the typed text when none matches) names the profile in success and failure.
         var canonicalName = CanonicalProfileName(profileName);
-        PrefixParts parts;
-        ChatMessage prefix;
-        IChatClient pipeline;
-        try
+        if (PrepareProfileSwitch(canonicalName) is not { } next || !TryRecordProfileSwitch(canonicalName, next, out var recordedPrefix))
         {
-            resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
-
-            if (SignInProblem(resolved) is { } signInProblem)
-            {
-                throw signInProblem;
-            }
-
-            parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
-
-            prefix = PromptAssembler.BuildStablePrefix(parts);
-            (pipeline, newProvider) = CreateClient(resolved, SessionCallIds, ToolInvoker, _diagnostics, RecordRootProviderCall);
-        }
-        catch (Exception ex)
-        {
-            DisposeIfNotCurrent(newProvider);
-            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {DisplayText.Safe(ex.Message)}");
-            _terminal.WriteLine("Available profiles:");
-            if (_settings.Profiles != null)
-            {
-                foreach (var name in _settings.Profiles.Keys)
-                {
-                    _terminal.WriteLine($"  - {DisplayText.Safe(name)}");
-                }
-            }
-
             return;
         }
 
-        // Before the file exists nothing is persisted: its lazily built header captures the committed state.
-        var recordedPrefix = _recordedPrefix;
-        if (_store.IsCreated)
-        {
-            var hashes = PrefixHashes.Compute(Tools, parts);
-            var prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
-            try
-            {
-                _store.AppendTransitionEvents(canonicalName, prefixEvent);
-            }
-            catch (Exception ex)
-            {
-                DisposeIfNotCurrent(newProvider);
-                _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
-                return;
-            }
-
-            recordedPrefix = prefixEvent ?? _recordedPrefix;
-        }
-
         var previousProvider = _provider;
-        CurrentProfile = resolved;
+        var newProvider = next.Client.Provider;
+        CurrentProfile = next.Profile;
         CurrentProfileName = canonicalName;
-        Session.CurrentProfile = resolved;
-        ToolInvoker.SetLoopLimit(resolved.LoopLimit, canonicalName);
-        _prefixParts = parts;
-        _currentPrefix = prefix;
+        Session.CurrentProfile = next.Profile;
+        ToolInvoker.SetLoopLimit(next.Profile.LoopLimit, canonicalName);
+        _prefixParts = next.Parts;
+        _currentPrefix = next.Prefix;
         _recordedPrefix = recordedPrefix;
-        Client = pipeline;
+        Client = next.Client.Pipeline;
         _provider = newProvider;
         if (!ReferenceEquals(previousProvider, newProvider))
         {
             previousProvider.Dispose();
         }
 
-        // DW-170: a switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
+        // A switch can drop the fill below context.warnPercent without a turn (through the new window or, for an
         // estimated fill, the new prompt), so evaluate the committed profile's fill as the meter does and re-arm then. A
         // switch only re-arms: it never disarms and prints nothing, and a window-less profile (no percent) leaves the
-        // latch as it is. Only a disarmed latch needs the measurement.
-        if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent)
-        {
-            _contextWarning.Rearm();
-        }
+        // latch as it is.
+        RearmContextWarningBelowThreshold();
 
         _terminal.WriteLine($"Switched to profile '{DisplayText.Safe(canonicalName)}' for the next turn.");
     }
 
     /// <summary>
-    ///     Snapshots the working tree as a new session's <c>/diff</c> baseline (FR22) and returns its tree id; null outside
+    ///     The resolved profile with its prefix and client pipeline, built without changing any field; null after a failure,
+    ///     which prints the reason and the available profiles.
+    /// </summary>
+    private ProfileSwitch? PrepareProfileSwitch(string canonicalName)
+    {
+        try
+        {
+            var resolved = ProfileResolver.ResolveProfile(_settings, canonicalName);
+
+            if (SignInProblem(resolved) is { } signInProblem)
+            {
+                throw signInProblem;
+            }
+
+            var parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
+            var prefix = PromptAssembler.BuildStablePrefix(parts);
+            var client = CreateClient(resolved, SessionCallIds, ToolInvoker, _diagnostics, RecordRootProviderCall);
+
+            return new ProfileSwitch(resolved, parts, prefix, client);
+        }
+        catch (Exception ex)
+        {
+            _terminal.WriteError($"Cannot switch to profile '{DisplayText.Safe(canonicalName)}': {DisplayText.Safe(ex.Message)}");
+            ShowAvailableProfiles();
+
+            return null;
+        }
+    }
+
+    /// <summary>The <c>Available profiles:</c> line, then each profile's settings key.</summary>
+    private void ShowAvailableProfiles()
+    {
+        _terminal.WriteLine("Available profiles:");
+        if (_settings.Profiles == null)
+        {
+            return;
+        }
+
+        foreach (var name in _settings.Profiles.Keys)
+        {
+            _terminal.WriteLine($"  - {DisplayText.Safe(name)}");
+        }
+    }
+
+    /// <summary>
+    ///     Persists a prepared switch: the <c>profile</c> event and, when the prefix changed, the <c>prefix</c> event, in one
+    ///     append. Before the file exists nothing is persisted: its lazily built header captures the committed state.
+    ///     <paramref name="recordedPrefix" /> is the prefix the file records then. False after a failed append, which
+    ///     disposes the new provider and prints one line.
+    /// </summary>
+    private bool TryRecordProfileSwitch(string canonicalName, ProfileSwitch next, out PrefixHashes? recordedPrefix)
+    {
+        recordedPrefix = _recordedPrefix;
+        if (!_store.IsCreated)
+        {
+            return true;
+        }
+
+        var hashes = PrefixHashes.Compute(Tools, next.Parts);
+        var prefixEvent = _recordedPrefix == null || _recordedPrefix.ChangedParts(hashes).Count > 0 ? hashes : null;
+        try
+        {
+            _store.AppendTransitionEvents(canonicalName, prefixEvent);
+        }
+        catch (Exception ex)
+        {
+            DisposeIfNotCurrent(next.Client.Provider);
+            _terminal.WriteError($"cannot record profile switch in {_store.FilePath}: {ex.Message}");
+
+            return false;
+        }
+
+        recordedPrefix = prefixEvent ?? _recordedPrefix;
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Re-arms a disarmed context warning when the current fill, evaluated as the meter does, is below
+    ///     <c>context.warnPercent</c>. It never disarms and prints nothing; a fill without a percent (no window) leaves the
+    ///     latch as it is. Only a disarmed latch needs the measurement.
+    /// </summary>
+    private void RearmContextWarningBelowThreshold()
+    {
+        if (!_contextWarning.IsArmed && CurrentContextFill().Percent is long percent && percent < WarnPercent)
+        {
+            _contextWarning.Rearm();
+        }
+    }
+
+    /// <summary>
+    ///     Snapshots the working tree as a new session's <c>/diff</c> baseline and returns its tree id; null outside
     ///     a git work tree, or after a failure, which prints one warning to stderr. The session continues either way.
     /// </summary>
-    private static async Task<string?> CaptureBaselineAsync(string projectRoot, string sessionFolder, ITerminal terminal,
-        CancellationToken cancellationToken)
+    private static async Task<string?> CaptureBaselineAsync(string projectRoot, string sessionFolder, ITerminal terminal, CancellationToken cancellationToken)
     {
         var result = await WorkingTreeSnapshots.CaptureAsync(projectRoot, sessionFolder, cancellationToken);
         if (result.Status == SnapshotStatus.Failed)
@@ -1470,10 +1688,10 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     <c>/diff</c> (FR22): every change between the current session's baseline (after a resume, the resumed session's
+    ///     <c>/diff</c>: every change between the current session's baseline (after a resume, the resumed session's
     ///     original one) and the working tree now, as git's unified diff on stdout; one line when the project is not a git
     ///     work tree, the session has no baseline or nothing changed, and one stderr line when the snapshot or the diff fails.
-    ///     Display-only: nothing reaches the transcript, a tool result or the session file (NFR18).
+    ///     Display-only: nothing reaches the transcript, a tool result or the session file.
     /// </summary>
     private async Task ShowDiffAsync(CancellationToken cancellationToken)
     {
@@ -1513,9 +1731,9 @@ public partial class Repl : IAsyncDisposable
     }
 
     /// <summary>
-    ///     Resumes a saved session of this project (AD-14): the latest one when <paramref name="id" /> is null
-    ///     (excluding the currently open session). Restores its history with reasoning, applies AD-3 stripping
-    ///     for the target origin, rebuilds the prefix, reports changed prefix parts and runs the SessionStart hooks. On
+    ///     Resumes a saved session of this project: the latest one when <paramref name="id" /> is null
+    ///     (excluding the currently open session). Restores its history with reasoning, strips the reasoning the target
+    ///     origin cannot replay, rebuilds the prefix, reports changed prefix parts and runs the SessionStart hooks. On
     ///     failure an error is written to stderr and the current session is kept.
     /// </summary>
     /// <param name="id">The unique identifier of the session to resume, or null for the latest session.</param>
@@ -1527,158 +1745,154 @@ public partial class Repl : IAsyncDisposable
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     public async Task<bool> ResumeAsync(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
     {
-        string path;
-        if (id == null)
+        var path = id == null ? FindLatestSessionPath() : FindSessionPath(id);
+        if (path == null || OpenSession(path) is not { } opened)
         {
-            string? latest;
-            try
-            {
-                latest = SessionStore.FindLatest(_sessionFolder, Session.SessionId);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _terminal.WriteError($"cannot list sessions in {_sessionFolder}: {ex.Message}");
-                return false;
-            }
-
-            if (latest == null)
-            {
-                _terminal.WriteError("no session to resume");
-                return false;
-            }
-
-            path = latest;
-        }
-        else
-        {
-            if (!Guid.TryParse(id, out var parsedId) ||
-                !File.Exists(path = SessionStore.PathFor(_sessionFolder, parsedId.ToString())))
-            {
-                _terminal.WriteError($"session not found: {DisplayText.Safe(id)}");
-
-                return false;
-            }
+            return false;
         }
 
-        SessionStore store;
-        LoadedSession loaded;
+        var request = new ResumeRequest(path, opened, profileOverride, modeOverride);
+        if (await AdoptResumedSessionAsync(request, cancellationToken) is not { } resumed)
+        {
+            return false;
+        }
+
+        var changed = resumed.ChangedParts;
+        if (changed.Count > 0)
+        {
+            _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
+            _diagnostics.Write("cache", new { reason = "prefix changed", changed });
+        }
+
+        var session = resumed.Session;
+        _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').");
+        ShowRestoredGoal();
+
+        _sessionStartExecuted = false;
+        await EnsureSessionStartAsync("resume", cancellationToken);
+
+        return true;
+    }
+
+    /// <summary>The latest session file of this project except the open one; null after printing why there is none.</summary>
+    private string? FindLatestSessionPath()
+    {
+        string? latest;
         try
         {
-            (store, loaded) = SessionStore.Open(path);
+            latest = SessionStore.FindLatest(_sessionFolder, Session.SessionId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _terminal.WriteError($"cannot list sessions in {_sessionFolder}: {ex.Message}");
+            return null;
+        }
+
+        if (latest == null)
+        {
+            _terminal.WriteError("no session to resume");
+        }
+
+        return latest;
+    }
+
+    /// <summary>The file of the session <paramref name="id" /> names; null after printing that there is none.</summary>
+    private string? FindSessionPath(string id)
+    {
+        if (Guid.TryParse(id, out var parsedId))
+        {
+            var path = SessionStore.PathFor(_sessionFolder, parsedId.ToString());
+            if (File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        _terminal.WriteError($"session not found: {DisplayText.Safe(id)}");
+
+        return null;
+    }
+
+    /// <summary>Opens the session file at <paramref name="path" />; null after printing why it cannot be.</summary>
+    private OpenedSession? OpenSession(string path)
+    {
+        try
+        {
+            return SessionStore.Open(path);
         }
         catch (SessionInUseException)
         {
             _terminal.WriteError($"session in use: {path}");
 
-            return false;
+            return null;
         }
         catch (SessionCorruptException ex)
         {
             _terminal.WriteError(ex.Message);
 
-            return false;
+            return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _terminal.WriteError($"cannot open session {path}: {ex.Message}");
 
-            return false;
+            return null;
         }
+    }
 
-        // Prepare everything into locals; nothing about the current session changes until the events are persisted.
+    /// <summary>
+    ///     Prepares the opened session into locals, so nothing about the current session changes until its events are
+    ///     persisted, then commits and switches over to it. Null after a failure, which prints its reason; the opened store
+    ///     is released and the current session kept.
+    /// </summary>
+    private async Task<ResumedSession?> AdoptResumedSessionAsync(ResumeRequest request, CancellationToken cancellationToken)
+    {
+        var store = request.Opened.Store;
+        var loaded = request.Opened.Session;
         IChatClient? newProvider = null;
         var committed = false;
-        Session.Session session;
-        string chosenName;
-        IReadOnlyList<string> changed;
-
         try
         {
-            var recordedName = loaded.ProfileName;
-            var requestedName = profileOverride ?? recordedName;
-            if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
+            if (ResolveResumeProfile(loaded.ProfileName, request.ProfileOverride) is not { } target)
             {
-                _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles?.Keys ?? Enumerable.Empty<string>()).Select(DisplayText.Safe))}");
-                return false;
+                return null;
             }
 
-            chosenName = CanonicalProfileName(requestedName);
-            Profile profile;
-            try
-            {
-                profile = ProfileResolver.ResolveProfile(_settings, chosenName);
-            }
-            catch (Exception ex)
-            {
-                _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
-                return false;
-            }
+            // Skill discovery, agent discovery and reference warnings are buffered until the commit point, so a failed
+            // resume emits none and a successful one logs them to the resumed session in that order: skills, then
+            // agents, then references.
+            var deferred = await BuildDeferredPartsAsync(target.Profile, Tools, _terminal.WriteError, cancellationToken);
+            var changed = loaded.Prefix.ChangedParts(deferred.Hashes);
 
-            if (SignInProblem(profile) is { } signInProblem)
-            {
-                _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {DisplayText.Safe(signInProblem.Message)}");
-                return false;
-            }
+            // Stripping applies to the in-memory history only; the file keeps the originals.
+            var units = StripReasoning(loaded.Units, target.Profile);
 
-            // DW-72/DW-89/DW-95: skill discovery, agent discovery and reference warnings are buffered until the commit
-            // point, so a failed resume emits none and a successful one logs them to the resumed session in that order:
-            // skills, then agents, then references.
-            var deferred = await BuildDeferredPartsAsync(profile, Tools, _terminal.WriteError, cancellationToken);
-            var (snapshot, _, skillCatalog, _, agentCatalog, _, tools, parts, prefix, hashes) = deferred;
-            changed = loaded.Prefix.ChangedParts(hashes);
-
-            // AD-3: stripping applies to the in-memory history only; the file keeps the originals.
-            var targetOrigin = ProtocolClientSupport.OriginFor(profile);
-            var units = loaded.Units.Select(u => u is AssistantExchangeUnit a
-                    ? new AssistantExchangeUnit(ReasoningStripper.Strip(a.AssistantMessage, targetOrigin), a.FunctionResults)
-                    : u)
-                .ToList();
-
-            // DW-2: the resumed session's call ids are unique against everything it already contains.
+            // The resumed session's call ids are unique against everything it already contains.
             var callIds = SeedCallIds(loaded.Units);
 
-            session = new Session.Session(_projectRoot, profile, loaded.Header.SessionId, store, snapshot);
+            var session = new Session.Session(_projectRoot, target.Profile, loaded.Header.SessionId, store, deferred.Snapshot);
             session.Restore(units);
 
-            var bound = BindSession(session, profile, chosenName, callIds);
+            var bound = BindSession(session, target.Profile, target.Name, callIds);
             newProvider = bound.Provider;
 
             // The commit point: profile and prefix events reach the file together or not at all.
             cancellationToken.ThrowIfCancellationRequested();
             store.AppendTransitionEvents(
-                string.Equals(chosenName, recordedName, StringComparison.Ordinal) ? null : chosenName,
-                changed.Count > 0 ? hashes : null);
+                string.Equals(target.Name, loaded.ProfileName, StringComparison.Ordinal) ? null : target.Name,
+                changed.Count > 0 ? deferred.Hashes : null);
 
             // Switch over: bind the resumed session, then release what it replaced.
-            AgentMode? recordedMode = AgentModes.TryParse(loaded.Mode, out var parsedMode) ? parsedMode : null;
-            SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
-            {
-                // A parent may have gained children while inactive, including on an earlier adoption by this REPL.
-                lock (_childAllocationLock)
-                {
-                    _childNumbersToRefresh.Add(session.SessionId);
-                }
+            SwitchSession(
+                store,
+                session,
+                callIds,
+                deferred.Hashes,
+                bound,
+                ref committed,
+                () => AdoptResumedState(session, target, deferred, request));
 
-                CurrentProfile = profile;
-                CurrentProfileName = chosenName;
-                _skillCatalog = skillCatalog;
-                _agentCatalog = agentCatalog;
-                Tools = tools;
-                _prefixParts = parts;
-                _currentPrefix = prefix;
-                _announcedMode = recordedMode;
-
-                // A handoff not yet sent belongs to the session it started, not to the resumed one.
-                _pendingHandoffContext = null;
-
-                // The goal is the resumed session's own: the one it recorded as still active, if any.
-                RestoreGoal(loaded.Goal);
-                Mode = modeOverride ?? recordedMode ?? Mode;
-
-                // DW-72/DW-89/DW-95: discovery and reference warnings belong to the adopted catalogs and the resumed
-                // session's log only (DW-187); skill warnings replay before agent warnings, matching discovery order.
-                LogDeferredWarnings(deferred);
-            });
+            return new ResumedSession(session, target.Name, changed);
         }
         catch (OperationCanceledException)
         {
@@ -1686,9 +1900,9 @@ public partial class Repl : IAsyncDisposable
         }
         catch (Exception ex) when (!committed)
         {
-            _terminal.WriteError($"cannot resume session {path}: {DisplayText.Safe(ex.Message)}");
+            _terminal.WriteError($"cannot resume session {request.Path}: {DisplayText.Safe(ex.Message)}");
 
-            return false;
+            return null;
         }
         finally
         {
@@ -1698,20 +1912,84 @@ public partial class Repl : IAsyncDisposable
                 store.Dispose();
             }
         }
+    }
 
-        if (changed.Count > 0)
+    /// <summary>
+    ///     The profile a resume switches to: <paramref name="profileOverride" />, else the recorded one, by its settings key.
+    ///     Null after printing why it cannot be used: it is not configured, cannot be resolved or lacks its sign-in.
+    /// </summary>
+    private ResumeTarget? ResolveResumeProfile(string recordedName, string? profileOverride)
+    {
+        var requestedName = profileOverride ?? recordedName;
+        if (_settings.Profiles == null || !_settings.Profiles.ContainsKey(requestedName))
         {
-            _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
-            _diagnostics.Write("cache", new { reason = "prefix changed", changed });
+            _terminal.WriteError($"profile '{DisplayText.Safe(requestedName)}' not found; available profiles: {string.Join(", ", (_settings.Profiles?.Keys ?? Enumerable.Empty<string>()).Select(DisplayText.Safe))}");
+            return null;
         }
 
-        _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(chosenName)}', mode '{Mode.ToWire()}').");
-        ShowRestoredGoal();
+        var chosenName = CanonicalProfileName(requestedName);
+        Profile profile;
+        try
+        {
+            profile = ProfileResolver.ResolveProfile(_settings, chosenName);
+        }
+        catch (Exception ex)
+        {
+            _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {ex.Message}");
+            return null;
+        }
 
-        _sessionStartExecuted = false;
-        await EnsureSessionStartAsync("resume", cancellationToken);
+        if (SignInProblem(profile) is { } signInProblem)
+        {
+            _terminal.WriteError($"Cannot use profile '{DisplayText.Safe(chosenName)}': {DisplayText.Safe(signInProblem.Message)}");
+            return null;
+        }
 
-        return true;
+        return new ResumeTarget(chosenName, profile);
+    }
+
+    /// <summary><paramref name="units" /> with the reasoning stripped that <paramref name="profile" />'s origin cannot replay.</summary>
+    private static List<ExchangeUnit> StripReasoning(IEnumerable<ExchangeUnit> units, Profile profile)
+    {
+        var targetOrigin = ProtocolClientSupport.OriginFor(profile);
+
+        return units.Select(u => u is AssistantExchangeUnit a
+                ? new AssistantExchangeUnit(ReasoningStripper.Strip(a.AssistantMessage, targetOrigin), a.FunctionResults)
+                : u)
+            .ToList();
+    }
+
+    /// <summary>
+    ///     A committed resume's own fields: the profile, the catalogs, tools and prefix built for it, the recorded mode
+    ///     (unless overridden) and goal, then the deferred warnings. Discovery and reference warnings belong to the adopted
+    ///     catalogs and the resumed session's log only; skill warnings replay before agent warnings, matching discovery
+    ///     order.
+    /// </summary>
+    private void AdoptResumedState(Session.Session session, ResumeTarget target, DeferredParts deferred, ResumeRequest request)
+    {
+        // A parent may have gained children while inactive, including on an earlier adoption by this REPL.
+        lock (_childAllocationLock)
+        {
+            _childNumbersToRefresh.Add(session.SessionId);
+        }
+
+        AgentMode? recordedMode = AgentModes.TryParse(request.Opened.Session.Mode, out var parsedMode) ? parsedMode : null;
+        CurrentProfile = target.Profile;
+        CurrentProfileName = target.Name;
+        _skillCatalog = deferred.Skills;
+        _agentCatalog = deferred.Agents;
+        Tools = deferred.Tools;
+        _prefixParts = deferred.Parts;
+        _currentPrefix = deferred.Prefix;
+        _announcedMode = recordedMode;
+
+        // A handoff not yet sent belongs to the session it started, not to the resumed one.
+        _pendingHandoffContext = null;
+
+        // The goal is the resumed session's own: the one it recorded as still active, if any.
+        RestoreGoal(request.Opened.Session.Goal);
+        Mode = request.ModeOverride ?? recordedMode ?? Mode;
+        LogDeferredWarnings(deferred);
     }
 
     /// <summary>
@@ -1772,8 +2050,7 @@ public partial class Repl : IAsyncDisposable
     {
         var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
         var hookRunner = new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
-        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _displayReads, Gate, hookRunner,
-            diagnostics: diagnostics);
+        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _displayReads, Gate, hookRunner, diagnostics: diagnostics);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.CallStarted += _toolActivity.Started;
@@ -1786,11 +2063,18 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Switches this REPL to <paramref name="session" /> (a resume or a fresh session, never the startup bind). Up to
     ///     the commit point it only assigns fields: the store, session, call-id set, recorded prefix and the
-    ///     <paramref name="bound" /> pipeline, then a fill that starts unreported and an armed warning (FR26). Then
+    ///     <paramref name="bound" /> pipeline, then a fill that starts unreported and an armed warning. Then
     ///     <paramref name="committed" /> turns true, <paramref name="adopt" /> sets the caller's own fields, the buffered MCP
     ///     diagnostics drain into the new log, and the old store and the provider it replaced are released.
     /// </summary>
-    private void SwitchSession(SessionStore store, Session.Session session, ISet<string> callIds, PrefixHashes hashes, BoundSession bound, ref bool committed, Action? adopt = null)
+    private void SwitchSession(
+        SessionStore store,
+        Session.Session session,
+        ISet<string> callIds,
+        PrefixHashes hashes,
+        BoundSession bound,
+        ref bool committed,
+        Action? adopt = null)
     {
         var previousStore = _store;
         var previousProvider = _provider;
@@ -1838,13 +2122,13 @@ public partial class Repl : IAsyncDisposable
         return AgentTypeCatalog.Discover(_projectRoot, _settings, _userHomeOverride, warning, _resolveExecutable);
     }
 
-    // DW-72: discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
+    // Discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
     private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools, SkillCatalog skills, IHookDiagnostics? diagnostics)
     {
         agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name), AgentWarningLog(diagnostics));
     }
 
-    // DW-187: discovery and reference warnings are written to the session log only, never to the terminal.
+    // Discovery and reference warnings are written to the session log only, never to the terminal.
     private static Action<string> AgentWarningLog(IHookDiagnostics? diagnostics)
     {
         return message => diagnostics?.Write("agent-warning", new { message });
@@ -1861,7 +2145,7 @@ public partial class Repl : IAsyncDisposable
     }
 
     // The Skill tool's body-size warning only: it is printed and logged. A Skill call can warn while sibling calls
-    // run, so the warning takes the tool activity lock (FR21).
+    // run, so the warning takes the tool activity lock.
     private Action<string> SkillWarningSink(IHookDiagnostics? diagnostics)
     {
         return message =>
@@ -1879,7 +2163,7 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Builds the <see cref="DeferredParts" /> for <paramref name="profile" /> from <paramref name="tools" /> (whose Agent
     ///     tool is replaced); the single source of truth for the resume and background-load fill-ins. Discovery warnings
-    ///     are collected, not printed; a failed map build prints through <paramref name="repoMapWarning" /> only (DW-43).
+    ///     are collected, not printed; a failed map build prints through <paramref name="repoMapWarning" /> only.
     /// </summary>
     private async Task<DeferredParts> BuildDeferredPartsAsync(Profile profile, IReadOnlyList<AITool> tools, Action<string> repoMapWarning, CancellationToken cancellationToken)
     {
@@ -1902,7 +2186,7 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Records the adopted parts' warnings in the current session's log: the map failure first, then skill warnings,
     ///     then agent and reference warnings, matching discovery order. Nothing is written to the terminal, for the
-    ///     background load and for a resume alike (DW-187).
+    ///     background load and for a resume alike.
     /// </summary>
     private void LogDeferredWarnings(DeferredParts parts)
     {
@@ -1950,11 +2234,7 @@ public partial class Repl : IAsyncDisposable
     ///     through, the map's failure, whether the REPL owns the connections, and the new session's <c>/diff</c> baseline
     ///     tree (null for a deferred start, outside a git work tree or after a failure).
     /// </summary>
-    private sealed record AsyncStartup(
-        McpDiagnosticRouter McpDiagnostics,
-        Exception? RepoMapFailure,
-        bool OwnsMcpConnections,
-        string? BaselineTree);
+    private sealed record AsyncStartup(McpDiagnosticRouter McpDiagnostics, Exception? RepoMapFailure, bool OwnsMcpConnections, string? BaselineTree);
 
     /// <summary>What <see cref="BindSession" /> builds for one session, before any field holds it.</summary>
     private sealed record BoundSession(
@@ -1971,7 +2251,32 @@ public partial class Repl : IAsyncDisposable
     ///     The end of <see cref="OfferPlanHandoffAsync" />: the edit turn's result when one ran, or the slash command the
     ///     answer was; both null for a decline.
     /// </summary>
-    private sealed record PlanHandoff(TurnResult? Result, string? Command);
+    private sealed record PlanHandoff(TurnResult? Result, string? Command)
+    {
+        public static readonly PlanHandoff Declined = new(null, null);
+    }
+
+    /// <summary>
+    ///     How one line of input ended: <see cref="EndsSession" /> ends the REPL; otherwise <see cref="PendingInput" />,
+    ///     when set, is a skill command answered at the plan offer, to run as the next input.
+    /// </summary>
+    private sealed record InputOutcome(bool EndsSession, string? PendingInput)
+    {
+        public static readonly InputOutcome Continue = new(EndsSession: false, PendingInput: null);
+        public static readonly InputOutcome End = new(EndsSession: true, PendingInput: null);
+    }
+
+    /// <summary>What <see cref="PrepareProfileSwitch" /> builds for <c>/profile</c>, before any field holds it.</summary>
+    private sealed record ProfileSwitch(Profile Profile, PrefixParts Parts, ChatMessage Prefix, ClientPipeline Client);
+
+    /// <summary>A resume's session file, the session opened from it, and the explicit profile and mode.</summary>
+    private sealed record ResumeRequest(string Path, OpenedSession Opened, string? ProfileOverride, AgentMode? ModeOverride);
+
+    /// <summary>The profile a resume switches to: its settings key and the resolved profile.</summary>
+    private sealed record ResumeTarget(string Name, Profile Profile);
+
+    /// <summary>A committed resume: the resumed session, its profile's settings key and the prefix parts that changed.</summary>
+    private sealed record ResumedSession(Session.Session Session, string ProfileName, IReadOnlyList<string> ChangedParts);
 
     internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
     {
