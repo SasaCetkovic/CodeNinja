@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using CodeNinja.Config;
 
@@ -53,7 +54,7 @@ public static class JevFallbackReasons
 }
 
 /// <summary>
-///     The fail-open runner (AD-10): applies disabled (Jev not enabled or point off), key, filter, limit, timeout, error and
+///     The fail-open runner: applies disabled (Jev not enabled or point off), key, filter, limit, timeout, error and
 ///     threshold fallbacks around one Jev request and logs exactly one <c>jev</c> event per decision. Only the caller's own
 ///     cancellation escapes. Jev is off unless the user opted in with <c>jev.enabled: true</c>; the gate is checked here, not
 ///     only in <see cref="Create" />, so a runner built around an injected <see cref="IJevClient" /> fails closed too.
@@ -172,17 +173,14 @@ public sealed class JevDecisions
     ///     sending a request, even with no key or with an injected client. Precedence: <c>canceled</c>, <c>disabled</c>,
     ///     <c>no-key</c>, then the request-time reasons.
     /// </summary>
-    public async Task<JevDecision<TResult>> RunAsync<TInput, TResult>(
-        JevDecisionPoint<TInput, TResult> point,
-        TInput input,
-        CancellationToken cancellationToken = default)
+    public async Task<JevDecision<TResult>> RunAsync<TInput, TResult>(JevDecisionPoint<TInput, TResult> point, TInput input, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(point);
         var name = point.Name;
 
         if (cancellationToken.IsCancellationRequested)
         {
-            Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Canceled));
+            LogCanceled(name);
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -196,23 +194,9 @@ public sealed class JevDecisions
             return FallBack(point, input, name, JevFallbackReasons.NoKey, null);
         }
 
-        JevRequest request;
-        try
+        if (!TryBuildRequest(point, input, out var request, out var invalidReason))
         {
-            request = point.BuildRequest(input);
-        }
-        catch (Exception)
-        {
-            return FallBack(point, input, name, JevFallbackReasons.FilterError, null);
-        }
-
-        try
-        {
-            request = JevLimits.Enforce(request);
-        }
-        catch (Exception)
-        {
-            return FallBack(point, input, name, JevFallbackReasons.InvalidRequest, null);
+            return FallBack(point, input, name, invalidReason, null);
         }
 
         JevResult result;
@@ -225,29 +209,76 @@ public sealed class JevDecisions
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                Log(new JevDecisionLogEntry(name, null, null, null, null, true, JevFallbackReasons.Canceled));
+                LogCanceled(name);
 
                 throw;
             }
-            catch (OperationCanceledException)
+            catch (Exception ex)
             {
-                return FallBack(point, input, name, JevFallbackReasons.Timeout, null);
-            }
-            catch (JevException ex)
-            {
-                return FallBack(point, input, name,
-                    ex.StatusCode.HasValue ? JevFallbackReasons.HttpError : JevFallbackReasons.InvalidResponse, null);
-            }
-            catch (HttpRequestException)
-            {
-                return FallBack(point, input, name, JevFallbackReasons.HttpError, null);
-            }
-            catch (Exception)
-            {
-                return FallBack(point, input, name, JevFallbackReasons.InvalidResponse, null);
+                return FallBack(point, input, name, RequestFailureReason(ex), null);
             }
         }
 
+        return Decide(point, input, name, result);
+    }
+
+    /// <summary>
+    ///     The point's request within Jev's limits; false with <c>filter-error</c> when the point's state filter throws, or
+    ///     with <c>invalid-request</c> when the request breaks a limit.
+    /// </summary>
+    private static bool TryBuildRequest<TInput, TResult>(JevDecisionPoint<TInput, TResult> point, TInput input, [NotNullWhen(true)] out JevRequest? request, [NotNullWhen(false)] out string? fallbackReason)
+    {
+        request = null;
+        JevRequest built;
+        try
+        {
+            built = point.BuildRequest(input);
+        }
+        catch (Exception)
+        {
+            fallbackReason = JevFallbackReasons.FilterError;
+
+            return false;
+        }
+
+        try
+        {
+            request = JevLimits.Enforce(built);
+        }
+        catch (Exception)
+        {
+            fallbackReason = JevFallbackReasons.InvalidRequest;
+
+            return false;
+        }
+
+        fallbackReason = null;
+
+        return true;
+    }
+
+    /// <summary>
+    ///     The fallback reason for a request that failed other than by the caller's cancellation: <c>timeout</c>, an
+    ///     <c>http-error</c> (a non-2xx status or a failed connection), or an <c>invalid-response</c>.
+    /// </summary>
+    private static string RequestFailureReason(Exception exception)
+    {
+        return exception switch
+        {
+            OperationCanceledException => JevFallbackReasons.Timeout,
+            JevException { StatusCode: not null } => JevFallbackReasons.HttpError,
+            JevException => JevFallbackReasons.InvalidResponse,
+            HttpRequestException => JevFallbackReasons.HttpError,
+            _ => JevFallbackReasons.InvalidResponse
+        };
+    }
+
+    /// <summary>
+    ///     Jev's answer interpreted by the point: its value when the confidence reaches the threshold, else the fallback with
+    ///     <c>interpret-error</c>, <c>no-interpretation</c> or <c>low-confidence</c>.
+    /// </summary>
+    private JevDecision<TResult> Decide<TInput, TResult>(JevDecisionPoint<TInput, TResult> point, TInput input, string name, JevResult result)
+    {
         JevInterpretation<TResult>? interpretation;
         try
         {
@@ -270,10 +301,16 @@ public sealed class JevDecisions
             return FallBack(point, input, name, JevFallbackReasons.LowConfidence, result, interpretation.Confidence);
         }
 
-        Log(new JevDecisionLogEntry(name, result.Model, result.RawAnswers, interpretation.Confidence,
-            interpretation.Value, false, null));
+        Log(new JevDecisionLogEntry(
+            name,
+            result.Model,
+            result.RawAnswers,
+            interpretation.Confidence,
+            interpretation.Value,
+            FallbackUsed: false,
+            FallbackReason: null));
 
-        return new JevDecision<TResult>(interpretation.Value, false, null, interpretation.Confidence, result.Model);
+        return new JevDecision<TResult>(interpretation.Value, FallbackUsed: false, FallbackReason: null, interpretation.Confidence, result.Model);
     }
 
     private JevDecision<TResult> FallBack<TInput, TResult>(
@@ -285,9 +322,22 @@ public sealed class JevDecisions
         double? confidence = null)
     {
         var value = point.Fallback(input);
-        Log(new JevDecisionLogEntry(name, result?.Model, result?.RawAnswers, confidence, value, true, reason));
+        Log(new JevDecisionLogEntry(name, result?.Model, result?.RawAnswers, confidence, value, FallbackUsed: true, reason));
 
-        return new JevDecision<TResult>(value, true, reason, confidence, result?.Model);
+        return new JevDecision<TResult>(value, FallbackUsed: true, reason, confidence, result?.Model);
+    }
+
+    /// <summary>Logs the caller's cancellation, which the decision then throws.</summary>
+    private void LogCanceled(string name)
+    {
+        Log(new JevDecisionLogEntry(
+            name,
+            Model: null,
+            Answers: null,
+            Confidence: null,
+            Chosen: null,
+            FallbackUsed: true,
+            JevFallbackReasons.Canceled));
     }
 
     private void Log(JevDecisionLogEntry entry)

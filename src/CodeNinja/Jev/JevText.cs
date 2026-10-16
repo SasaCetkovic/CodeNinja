@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace CodeNinja.Jev;
 
-/// <summary>The text shaping every Jev state filter shares (B7).</summary>
+/// <summary>The text shaping every Jev state filter shares.</summary>
 public static partial class JevText
 {
     /// <summary>The text with every whitespace run collapsed to one space, trimmed; empty for null.</summary>

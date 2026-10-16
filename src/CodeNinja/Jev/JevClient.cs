@@ -5,7 +5,7 @@ using System.Text.Json;
 namespace CodeNinja.Jev;
 
 /// <summary>
-///     AD-10's single Jev client: one batched <c>POST /v1/systemone</c> per call, no retries.
+///     The single Jev client: one batched <c>POST /v1/systemone</c> per call, no retries.
 /// </summary>
 public interface IJevClient
 {
@@ -88,8 +88,7 @@ public sealed class JevClient : IJevClient
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken)
-            ;
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -169,7 +168,10 @@ public sealed class JevClient : IJevClient
         switch (question)
         {
             case NoulQuestion:
-                return new JevAnswer(type!, RequiredNumber(element, "noul", question.Id), Confidence: confidence,
+                return new JevAnswer(
+                    type!,
+                    RequiredNumber(element, "noul", question.Id),
+                    Confidence: confidence,
                     Probabilities: probabilities);
 
             case ChoiceQuestion choiceQuestion:
@@ -180,12 +182,19 @@ public sealed class JevClient : IJevClient
                     throw new JevException($"Jev answer '{question.Id}' has no valid choice.");
                 }
 
-                return new JevAnswer(type!, Choice: choiceElement.GetString(), Confidence: confidence,
+                return new JevAnswer(
+                    type!,
+                    Choice: choiceElement.GetString(),
+                    Confidence: confidence,
                     Probabilities: probabilities);
 
             case ScoreQuestion:
-                return new JevAnswer(type!, Score: RequiredNumber(element, "score", question.Id), Confidence: confidence,
-                    Probabilities: probabilities, Legend: OptionalStringMap(element, "legend", question.Id));
+                return new JevAnswer(
+                    type!,
+                    Score: RequiredNumber(element, "score", question.Id),
+                    Confidence: confidence,
+                    Probabilities: probabilities,
+                    Legend: OptionalStringMap(element, "legend", question.Id));
 
             default:
                 throw new JevException($"Unsupported Jev question type '{question.Type}'.");

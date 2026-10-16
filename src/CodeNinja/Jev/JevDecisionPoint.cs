@@ -145,56 +145,7 @@ public static partial class JevLimits
         var longestQuestionBytes = 0;
         foreach (var question in request.Questions)
         {
-            if (question == null)
-            {
-                throw new JevInvalidRequestException("A Jev question is null.");
-            }
-
-            if (string.IsNullOrEmpty(question.Id))
-            {
-                throw new JevInvalidRequestException("A Jev question id is empty.");
-            }
-
-            if (!ids.Add(question.Id))
-            {
-                throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
-            }
-
-            if (question.Instructions == null)
-            {
-                throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
-            }
-
-            if (CountOrComputeGuard().IsMatch(question.Instructions))
-            {
-                throw new JevInvalidRequestException(
-                    $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
-            }
-
-            switch (question)
-            {
-                case ChoiceQuestion choice:
-                    var options = choice.Options?.Count ?? 0;
-
-                    if (options < 1 || options > MaxChoiceOptions)
-                    {
-                        throw new JevInvalidRequestException(
-                            $"Jev choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
-                    }
-
-                    break;
-                case ScoreQuestion score:
-                    var levels = score.Levels?.Count ?? 0;
-
-                    if (levels < _MinScoreLevels || levels > _MaxScoreLevels)
-                    {
-                        throw new JevInvalidRequestException(
-                            $"Jev score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
-                    }
-
-                    break;
-            }
-
+            Validate(question, ids);
             longestQuestionBytes = Math.Max(longestQuestionBytes, QuestionBytes(question));
         }
 
@@ -210,6 +161,72 @@ public static partial class JevLimits
         var truncated = Truncate(state, stateBudget, markerBytes);
 
         return ReferenceEquals(truncated, state) && request.State != null ? request : request with { State = truncated };
+    }
+
+    /// <summary>
+    ///     Checks one question: present, with a non-empty id not in <paramref name="ids" /> (which it is added to),
+    ///     instructions that do not ask Jev to count or compute, and a valid option or level count.
+    /// </summary>
+    private static void Validate(JevQuestion question, HashSet<string> ids)
+    {
+        if (question == null)
+        {
+            throw new JevInvalidRequestException("A Jev question is null.");
+        }
+
+        if (string.IsNullOrEmpty(question.Id))
+        {
+            throw new JevInvalidRequestException("A Jev question id is empty.");
+        }
+
+        if (!ids.Add(question.Id))
+        {
+            throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
+        }
+
+        if (question.Instructions == null)
+        {
+            throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
+        }
+
+        if (CountOrComputeGuard().IsMatch(question.Instructions))
+        {
+            throw new JevInvalidRequestException(
+                $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
+        }
+
+        ValidateAnswerRange(question);
+    }
+
+    /// <summary>
+    ///     A choice needs 1 to <see cref="MaxChoiceOptions" /> options, and a score <see cref="_MinScoreLevels" /> to
+    ///     <see cref="_MaxScoreLevels" /> levels.
+    /// </summary>
+    private static void ValidateAnswerRange(JevQuestion question)
+    {
+        switch (question)
+        {
+            case ChoiceQuestion choice:
+                var options = choice.Options?.Count ?? 0;
+
+                if (options < 1 || options > MaxChoiceOptions)
+                {
+                    throw new JevInvalidRequestException(
+                        $"Jev choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
+                }
+
+                break;
+            case ScoreQuestion score:
+                var levels = score.Levels?.Count ?? 0;
+
+                if (levels < _MinScoreLevels || levels > _MaxScoreLevels)
+                {
+                    throw new JevInvalidRequestException(
+                        $"Jev score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
+                }
+
+                break;
+        }
     }
 
     /// <summary>UTF-8 size of the question's serialized <c>"id":{...}</c> member as sent on the wire.</summary>
