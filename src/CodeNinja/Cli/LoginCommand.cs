@@ -1,136 +1,15 @@
 using System.CommandLine;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using CodeNinja.Config;
 using CodeNinja.Providers.ChatGpt;
 
 namespace CodeNinja.Cli;
 
-/// <summary>Opens a URL in the user's browser.</summary>
-public interface IBrowserLauncher
-{
-    /// <summary>Opens <paramref name="url" />; returns null once the launcher succeeded, or a one-line reason.</summary>
-    Task<string?> LaunchAsync(string url, CancellationToken cancellationToken);
-}
-
-/// <summary>
-///     Runs <c>open</c> (macOS) or <c>xdg-open</c> with the URL, its standard streams on <c>/dev/null</c> so a browser that
-///     inherits them can never block CodeNinja, and waits at most <see cref="ExitTimeout" /> for it to exit. A launcher that
-///     cannot start or exits non-zero is a failure; one still running after the wait counts as launched.
-/// </summary>
-public sealed class SystemBrowserLauncher(TimeSpan? exitTimeout = null) : IBrowserLauncher
-{
-    private static readonly TimeSpan _defaultExitTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>How long to wait for the launcher to exit: <see cref="_defaultExitTimeout" /> unless given.</summary>
-    public TimeSpan ExitTimeout { get; } = exitTimeout ?? _defaultExitTimeout;
-
-    public async Task<string?> LaunchAsync(string url, CancellationToken cancellationToken)
-    {
-        var launcher = OperatingSystem.IsMacOS() ? "open" : "xdg-open";
-
-        // exec keeps the launcher's own exit code, and a missing launcher exits 127.
-        var startInfo = new ProcessStartInfo("/bin/sh") { UseShellExecute = false };
-        startInfo.ArgumentList.Add("-c");
-        startInfo.ArgumentList.Add("exec \"$0\" \"$1\" </dev/null >/dev/null 2>&1");
-        startInfo.ArgumentList.Add(launcher);
-        startInfo.ArgumentList.Add(url);
-
-        Process? process;
-        try
-        {
-            process = Process.Start(startInfo);
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
-        {
-            return $"{launcher} could not start: {ex.Message}";
-        }
-
-        if (process is null)
-        {
-            return $"{launcher} could not start";
-        }
-
-        using (process)
-        {
-            using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            wait.CancelAfter(ExitTimeout);
-            try
-            {
-                await process.WaitForExitAsync(wait.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return null;
-            }
-
-            return process.ExitCode == 0
-                ? null
-                : string.Create(CultureInfo.InvariantCulture, $"{launcher} exited with code {process.ExitCode}");
-        }
-    }
-}
-
-/// <summary>
-///     Everything <c>codeninja login</c> and <c>logout</c> reach outside the process, so tests can replace its registration
-///     (<see cref="CodeNinjaServices.AddCodeNinja" />): the HTTP handler and issuer, the callback ports, the browser launcher and
-///     availability check, the clock, the device-code poll delay and the timeouts. The defaults are the real ones.
-/// </summary>
-public sealed record ChatGptLoginEnvironment
-{
-    /// <summary>The transport for every OAuth request; null uses a new <see cref="SocketsHttpHandler" />.</summary>
-    public HttpMessageHandler? HttpHandler { get; init; }
-
-    public Uri Issuer { get; init; } = new(ChatGptOAuth.DefaultIssuer);
-
-    public IReadOnlyList<int> CallbackPorts { get; init; } = ChatGptOAuth.CallbackPorts;
-
-    public IBrowserLauncher BrowserLauncher { get; init; } = new SystemBrowserLauncher();
-
-    public Func<bool> IsBrowserAvailable { get; init; } = () =>
-        BrowserAvailable(Environment.GetEnvironmentVariable, OperatingSystem.IsMacOS(), OperatingSystem.IsLinux());
-
-    public TimeProvider Time { get; init; } = TimeProvider.System;
-
-    /// <summary>Waits between device-code polls; null waits on <see cref="Time" />.</summary>
-    public Func<TimeSpan, CancellationToken, Task>? PollDelay { get; init; }
-
-    /// <summary>How long the browser sign-in waits for its callback.</summary>
-    public TimeSpan BrowserTimeout { get; init; } = TimeSpan.FromMinutes(10);
-
-    /// <summary>How long the device flow polls before it gives up.</summary>
-    public TimeSpan DeviceTimeout { get; init; } = ChatGptOAuth.DeviceCodeTimeout;
-
-    /// <summary>The timeout of each OAuth request.</summary>
-    public TimeSpan HttpTimeout { get; init; } = TimeSpan.FromSeconds(60);
-
-    /// <summary>How long <c>logout</c> waits for a refresh in progress to release the lock.</summary>
-    public TimeSpan LogoutLockTimeout { get; init; } = TimeSpan.FromSeconds(10);
-
-    /// <summary>
-    ///     Whether a browser can be opened: on macOS unless <c>SSH_CONNECTION</c> or <c>SSH_TTY</c> is set, on Linux when
-    ///     <c>DISPLAY</c> or <c>WAYLAND_DISPLAY</c> is non-blank, and never elsewhere.
-    /// </summary>
-    private static bool BrowserAvailable(Func<string, string?> getVariable, bool isMacOs, bool isLinux)
-    {
-        ArgumentNullException.ThrowIfNull(getVariable);
-
-        if (isMacOs)
-        {
-            return string.IsNullOrEmpty(getVariable("SSH_CONNECTION")) && string.IsNullOrEmpty(getVariable("SSH_TTY"));
-        }
-
-        return isLinux && (!string.IsNullOrWhiteSpace(getVariable("DISPLAY")) || !string.IsNullOrWhiteSpace(getVariable("WAYLAND_DISPLAY")));
-    }
-}
-
 /// <summary>The <c>login</c> and <c>logout</c> commands <see cref="LoginCommand.Create" /> builds.</summary>
 internal sealed record LoginCommands(Command Login, Command Logout);
 
 /// <summary>
-///     <c>codeninja login chatgpt [--device]</c>, <c>codeninja login status</c> and <c>codeninja logout chatgpt</c> (FR32,
-///     NFR23). They load no settings and run no prerequisite check. <c>login</c> and <c>logout</c> write plain lines to
+///     <c>codeninja login chatgpt [--device]</c>, <c>codeninja login status</c> and <c>codeninja logout chatgpt</c>. They
+///     load no settings and run no prerequisite check. <c>login</c> and <c>logout</c> write plain lines to
 ///     stderr and <c>status</c> one line to stdout; every path, email, plan and server-provided error is labelled with
 ///     <see cref="DisplayText.Safe" />, and no token, authorization code or verifier is ever printed. Exit codes: 0 on
 ///     success, 1 for a denial, timeout, Ctrl+C, network or HTTP failure, or a file that cannot be written or deleted, and
@@ -203,8 +82,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         return LogoutChatGptAsync(environment, streams.Error, cancellationToken);
     }
 
-    private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr,
-        CancellationToken cancellationToken)
+    private static async Task<int> LoginChatGptAsync(bool device, ChatGptLoginEnvironment environment, TextWriter stderr, CancellationToken cancellationToken)
     {
         await stderr.WriteLineAsync(_UnofficialWarning);
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
@@ -241,26 +119,9 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
 
             // 2. A Codex CLI sign-in, reused read-only.
             var codex = ownFailed ? null : CodexAuthReader.Read(codexHome);
-            var now = environment.Time.GetUtcNow();
-            switch (codex?.State)
+            if (ReusesCodex(codex, environment.Time.GetUtcNow(), stderr))
             {
-                case CodexAuthState.Usable when codex!.ExpiresAt > now:
-                    Write(stderr, $"Reusing the Codex CLI sign-in at {codex.AuthPath}{As(codex.Email)}, expires " +
-                                  $"{Utc(codex.ExpiresAt)}; CodeNinja only reads that file, so no new sign-in is needed");
-
-                    return 0;
-                case CodexAuthState.Usable:
-                    Write(stderr, $"The Codex CLI sign-in at {codex!.AuthPath} expired {Utc(codex.ExpiresAt)}; signing in to CodeNinja instead");
-
-                    break;
-                case CodexAuthState.Keyring:
-                    Write(stderr, "Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read; signing in to CodeNinja instead");
-
-                    break;
-                case CodexAuthState.Unusable:
-                    Write(stderr, $"Cannot reuse the Codex CLI sign-in at {codex!.AuthPath}: {codex.Reason}; signing in to CodeNinja instead");
-
-                    break;
+                return 0;
             }
 
             // 3. A new sign-in.
@@ -271,24 +132,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                 return 1;
             }
 
-            var credentials = ChatGptCredentials.FromTokens(tokens.IdToken!, tokens.AccessToken!, tokens.RefreshToken!,
-                environment.Time.GetUtcNow());
-
-            try
-            {
-                store.Save(credentials);
-            }
-            catch (ChatGptStoreException ex)
-            {
-                Write(stderr, $"ChatGPT sign-in failed: {ex.Message}");
-
-                return 1;
-            }
-
-            var who = credentials.Identity;
-            Write(stderr, $"Signed in with ChatGPT{Who(who.Email, who.Plan)}; credentials saved to {store.FilePath}");
-
-            return 0;
+            return SaveSignIn(tokens, store, environment.Time, stderr);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -311,11 +155,67 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
     }
 
     /// <summary>
+    ///     Whether the Codex CLI sign-in <paramref name="codex" /> can be reused: usable and not expired at
+    ///     <paramref name="now" />. Otherwise writes why a new sign-in follows, when there is a Codex sign-in at all.
+    /// </summary>
+    private static bool ReusesCodex(CodexAuthStatus? codex, DateTimeOffset now, TextWriter stderr)
+    {
+        switch (codex?.State)
+        {
+            case CodexAuthState.Usable when codex!.ExpiresAt > now:
+                Write(stderr, $"Reusing the Codex CLI sign-in at {codex.AuthPath}{As(codex.Email)}, expires " +
+                              $"{Utc(codex.ExpiresAt)}; CodeNinja only reads that file, so no new sign-in is needed");
+
+                return true;
+            case CodexAuthState.Usable:
+                Write(stderr, $"The Codex CLI sign-in at {codex!.AuthPath} expired {Utc(codex.ExpiresAt)}; signing in to CodeNinja instead");
+
+                return false;
+            case CodexAuthState.Keyring:
+                Write(stderr, "Codex keeps its sign-in in the OS keyring, which CodeNinja doesn't read; signing in to CodeNinja instead");
+
+                return false;
+            case CodexAuthState.Unusable:
+                Write(stderr, $"Cannot reuse the Codex CLI sign-in at {codex!.AuthPath}: {codex.Reason}; signing in to CodeNinja instead");
+
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>Saves the credentials of a new sign-in and reports it; 1 when the file cannot be written.</summary>
+    private static int SaveSignIn(ChatGptTokenResponse tokens, ChatGptCredentialStore store, TimeProvider time, TextWriter stderr)
+    {
+        var credentials = ChatGptCredentials.FromTokens(tokens.IdToken!, tokens.AccessToken!, tokens.RefreshToken!, time.GetUtcNow());
+
+        try
+        {
+            store.Save(credentials);
+        }
+        catch (ChatGptStoreException ex)
+        {
+            Write(stderr, $"ChatGPT sign-in failed: {ex.Message}");
+
+            return 1;
+        }
+
+        var who = credentials.Identity;
+        Write(stderr, $"Signed in with ChatGPT{Who(who.Email, who.Plan)}; credentials saved to {store.FilePath}");
+
+        return 0;
+    }
+
+    /// <summary>
     ///     The browser flow unless <c>--device</c> was given, no browser is available, the browser cannot be launched or
     ///     both callback ports are busy; each fallback prints one line. Returns null after printing a failure line.
     /// </summary>
-    private static async Task<ChatGptTokenResponse?> NewSignInAsync(bool device, ChatGptLoginEnvironment environment,
-        ChatGptOAuth oauth, TextWriter stderr, CancellationToken cancellationToken)
+    private static async Task<ChatGptTokenResponse?> NewSignInAsync(
+        bool device,
+        ChatGptLoginEnvironment environment,
+        ChatGptOAuth oauth,
+        TextWriter stderr,
+        CancellationToken cancellationToken)
     {
         if (!device)
         {
@@ -339,16 +239,22 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                       $"(waiting up to {Duration(environment.DeviceTimeout)})");
 
         var delay = environment.PollDelay ?? ((span, token) => Task.Delay(span, environment.Time, token));
-        var authorization = await oauth.WaitForDeviceAuthorizationAsync(deviceCode, environment.Time, delay,
-            environment.DeviceTimeout, cancellationToken);
+        var authorization = await oauth.WaitForDeviceAuthorizationAsync(
+            deviceCode,
+            environment.Time,
+            delay,
+            environment.DeviceTimeout,
+            cancellationToken);
 
-        return await oauth.ExchangeCodeAsync(authorization.AuthorizationCode, oauth.DeviceRedirectUri,
-            authorization.CodeVerifier, cancellationToken);
+        return await oauth.ExchangeCodeAsync(
+            authorization.AuthorizationCode,
+            oauth.DeviceRedirectUri,
+            authorization.CodeVerifier,
+            cancellationToken);
     }
 
     /// <summary>Tokens; or neither tokens nor a failure to fall back to the device flow; or a failure already printed.</summary>
-    private static async Task<BrowserOutcome> BrowserSignInAsync(ChatGptLoginEnvironment environment, ChatGptOAuth oauth,
-        TextWriter stderr, CancellationToken cancellationToken)
+    private static async Task<BrowserOutcome> BrowserSignInAsync(ChatGptLoginEnvironment environment, ChatGptOAuth oauth, TextWriter stderr, CancellationToken cancellationToken)
     {
         var pkce = ChatGptOAuth.CreatePkce();
         var state = ChatGptOAuth.CreateState();
@@ -392,7 +298,7 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                     Write(stderr, $"ChatGPT sign-in timed out: no browser sign-in arrived within {Duration(environment.BrowserTimeout)}; " +
                                   "nothing was saved");
 
-                    return new BrowserOutcome(null, true);
+                    return new BrowserOutcome(Tokens: null, Failed: true);
                 }
             }
 
@@ -401,13 +307,12 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
                 var description = string.IsNullOrWhiteSpace(result.ErrorDescription) ? string.Empty : $": {Clip(result.ErrorDescription)}";
                 Write(stderr, $"ChatGPT sign-in was denied ({Clip(error)}{description}); nothing was saved");
 
-                return new BrowserOutcome(null, true);
+                return new BrowserOutcome(Tokens: null, Failed: true);
             }
 
-            var tokens = await oauth.ExchangeCodeAsync(result.Code!, redirectUri, pkce.Verifier, cancellationToken)
-                ;
+            var tokens = await oauth.ExchangeCodeAsync(result.Code!, redirectUri, pkce.Verifier, cancellationToken);
 
-            return new BrowserOutcome(tokens, false);
+            return new BrowserOutcome(tokens, Failed: false);
         }
     }
 
@@ -416,23 +321,19 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
     {
         var store = new ChatGptCredentialStore(AuthPaths.CodeNinjaAuthFile());
         using var http = CreateHttpClient(environment);
-        var signIn = new ChatGptSignIn(store, AuthPaths.CodexHome(), new ChatGptOAuth(http, environment.Issuer),
-            environment.Time, line => Write(stderr, line));
+        var signIn = new ChatGptSignIn(
+            store,
+            AuthPaths.CodexHome(),
+            new ChatGptOAuth(http, environment.Issuer),
+            environment.Time,
+            line => Write(stderr, line));
 
         var status = signIn.Describe();
 
         if (status.Source is { } source)
         {
             var label = source == ChatGptSource.CodeNinja ? "CodeNinja" : "Codex CLI";
-            var expiry = status.ExpiresAt is null
-                ? ", expiry unknown"
-                : status.Expired
-                    ? $", expired {Utc(status.ExpiresAt)}; " + (source == ChatGptSource.CodeNinja
-                        ? $"{ChatGptSignIn.LoginHint} to refresh it"
-                        : ChatGptSignIn.CodexHint)
-                    : $", expires {Utc(status.ExpiresAt)}";
-
-            Write(stdout, $"ChatGPT: signed in ({label}, {status.Path}){As(status.Email)}{expiry}");
+            Write(stdout, $"ChatGPT: signed in ({label}, {status.Path}){As(status.Email)}{Expiry(status, source)}");
 
             return 0;
         }
@@ -456,11 +357,11 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         try
         {
             IDisposable? fileLock = null;
-            if (store.Exists)
 
-                // Wait for a refresh in progress, so it cannot write the file back after it is deleted. When it holds
-                // the lock past the wait, nothing is deleted. A lock file that can't even be created can't be held by a
-                // refresh either, so the file is then deleted without it.
+            // Wait for a refresh in progress, so it cannot write the file back after it is deleted. When it holds
+            // the lock past the wait, nothing is deleted. A lock file that can't even be created can't be held by a
+            // refresh either, so the file is then deleted without it.
+            if (store.Exists)
             {
                 try
                 {
@@ -504,6 +405,27 @@ internal sealed class LoginCommand(ChatGptLoginEnvironment environment, IStandar
         }
 
         return 0;
+    }
+
+    /// <summary>
+    ///     The expiry part of a signed-in status line, with what to run to sign in again when the sign-in from
+    ///     <paramref name="source" /> expired.
+    /// </summary>
+    private static string Expiry(ChatGptSignInStatus status, ChatGptSource source)
+    {
+        if (status.ExpiresAt is null)
+        {
+            return ", expiry unknown";
+        }
+
+        if (!status.Expired)
+        {
+            return $", expires {Utc(status.ExpiresAt)}";
+        }
+
+        return $", expired {Utc(status.ExpiresAt)}; " + (source == ChatGptSource.CodeNinja
+            ? $"{ChatGptSignIn.LoginHint} to refresh it"
+            : ChatGptSignIn.CodexHint);
     }
 
     private static HttpClient CreateHttpClient(ChatGptLoginEnvironment environment)
