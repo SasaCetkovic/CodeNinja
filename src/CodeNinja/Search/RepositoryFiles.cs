@@ -3,7 +3,7 @@ using CodeNinja.Config;
 namespace CodeNinja.Search;
 
 /// <summary>
-///     The single ignore-respecting repository file discovery policy (AD-11), shared by search, symbol lookup and
+///     The single ignore-respecting repository file discovery policy, shared by search, symbol lookup and
 ///     the repository map. Traversal errors outside the requested scope keep healthy records; an error on the scope
 ///     itself (or an ancestor up to the discovery root) is a <see cref="SearchException" />. Process-launch failures
 ///     and cancellation propagate from <see cref="RipgrepRunner" />.
@@ -30,8 +30,7 @@ public static class RepositoryFiles
     ///     Lists eligible files under <paramref name="scope" /> (the whole project root when null; relative scopes
     ///     resolve against it) as absolute, deduplicated, ordinal-sorted paths.
     /// </summary>
-    public static async Task<List<string>> DiscoverAsync(string projectRoot, string? scope,
-        CancellationToken cancellationToken)
+    public static async Task<List<string>> DiscoverAsync(string projectRoot, string? scope, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         cancellationToken.ThrowIfCancellationRequested();
@@ -46,32 +45,11 @@ public static class RepositoryFiles
         var discoveryRoot = string.IsNullOrWhiteSpace(scope) ? root : FindDiscoveryRoot(root, target, fileScope);
 
         // Ordinary discovery never follows links. Explicit link scopes need their lexical alias paths listed.
-        var argv = BuildArguments(discoveryRoot, HasLinkAncestor(target, discoveryRoot, false));
+        var argv = BuildArguments(discoveryRoot, HasLinkAncestor(target, discoveryRoot, includeRoot: false));
         var listing = await RipgrepRunner.RunAsync(argv, root, cancellationToken);
         if (listing.ExitCode >= 2)
         {
-            for (var current = target;
-                 current is not null && IsWithin(current, discoveryRoot);
-                 current = Path.GetDirectoryName(current))
-            {
-                var scopeError = listing.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-                    .FirstOrDefault(error => error.StartsWith("rg: " + current + ": ", StringComparison.Ordinal) ||
-                                             error.StartsWith(current + ": ", StringComparison.Ordinal));
-
-                if (scopeError is not null)
-                {
-                    throw new SearchException(new RipgrepResult(2, string.Empty, scopeError).FirstErrorLine);
-                }
-            }
-
-            // Only recoverable traversal errors may yield an empty listing; anything else (bad flag, crash) is a failure.
-            var errors = listing.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            if (listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).Length == 0 &&
-                !errors.All(error => error.Contains("(os error ", StringComparison.Ordinal)))
-            {
-                throw new SearchException(listing.FirstErrorLine);
-            }
+            ThrowOnListingFailure(listing, target, discoveryRoot);
         }
 
         // Traversal may fail in an unrelated directory after producing useful records. Keep those records;
@@ -82,14 +60,49 @@ public static class RepositoryFiles
         {
             cancellationToken.ThrowIfCancellationRequested();
             var absolute = Path.GetFullPath(file, root);
-            if ((fileScope ? ProjectPaths.Comparer.Equals(absolute, target) : IsWithin(absolute, target)) &&
-                !links.Has(absolute))
+            if (IsInScope(absolute, target, fileScope) && !links.Has(absolute))
             {
                 files.Add(absolute);
             }
         }
 
         return files.Order(StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    ///     For a failed listing: an error on the scope or an ancestor up to the discovery root is a
+    ///     <see cref="SearchException" />, and so is an empty listing that failed for anything but traversal errors.
+    /// </summary>
+    private static void ThrowOnListingFailure(RipgrepResult listing, string target, string discoveryRoot)
+    {
+        for (var current = target;
+             current is not null && IsWithin(current, discoveryRoot);
+             current = Path.GetDirectoryName(current))
+        {
+            var scopeError = listing.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(error => error.StartsWith("rg: " + current + ": ", StringComparison.Ordinal) ||
+                                         error.StartsWith(current + ": ", StringComparison.Ordinal));
+
+            if (scopeError is not null)
+            {
+                throw new SearchException(new RipgrepResult(2, string.Empty, scopeError).FirstErrorLine);
+            }
+        }
+
+        // Only recoverable traversal errors may yield an empty listing; anything else (bad flag, crash) is a failure.
+        var errors = listing.StandardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (listing.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).Length == 0 &&
+            !errors.All(error => error.Contains("(os error ", StringComparison.Ordinal)))
+        {
+            throw new SearchException(listing.FirstErrorLine);
+        }
+    }
+
+    /// <summary>Whether a listed file is the file scope itself, or lies under the directory scope.</summary>
+    private static bool IsInScope(string path, string target, bool fileScope)
+    {
+        return fileScope ? ProjectPaths.Comparer.Equals(path, target) : IsWithin(path, target);
     }
 
     /// <summary>The backend runs in the project root, so a missing or unenterable root is a clean scope error.</summary>
@@ -172,7 +185,7 @@ public static class RepositoryFiles
 
     /// <summary>
     ///     <see cref="HasLinkAncestor" /> for many files under one root, the root itself excluded, with each directory's
-    ///     answer remembered (A2): a listing stats every directory once instead of once per file below it.
+    ///     answer remembered: a listing stats every directory once instead of once per file below it.
     /// </summary>
     private sealed class LinkAncestors(string root)
     {
@@ -183,37 +196,8 @@ public static class RepositoryFiles
         public bool Has(string file)
         {
             _visited.Clear();
-            var found = false;
-            for (var current = file;
-                 current is not null && IsWithin(current, root);
-                 current = Path.GetDirectoryName(current))
-            {
-                if (!ReferenceEquals(current, file) && _directories.TryGetValue(current, out var known))
-                {
-                    found = known;
-
-                    break;
-                }
-
-                if (ProjectPaths.Comparer.Equals(current, root))
-                {
-                    break;
-                }
-
-                if (!ReferenceEquals(current, file))
-                {
-                    _visited.Add(current);
-                }
-
-                if (!IsLink(current))
-                {
-                    continue;
-                }
-
-                found = true;
-
-                break;
-            }
+            var found = IsWithin(file, root) && !ProjectPaths.Comparer.Equals(file, root) &&
+                        (IsLink(file) || HasLinkDirectory(Path.GetDirectoryName(file)));
 
             // Every directory walked through leads to the same answer from there on up.
             foreach (var directory in _visited)
@@ -222,6 +206,37 @@ public static class RepositoryFiles
             }
 
             return found;
+        }
+
+        /// <summary>
+        ///     Whether <paramref name="directory" /> or one above it, below the root, is a link; each directory stat is
+        ///     recorded, up to a directory whose answer is remembered.
+        /// </summary>
+        private bool HasLinkDirectory(string? directory)
+        {
+            for (var current = directory;
+                 current is not null && IsWithin(current, root);
+                 current = Path.GetDirectoryName(current))
+            {
+                if (_directories.TryGetValue(current, out var known))
+                {
+                    return known;
+                }
+
+                if (ProjectPaths.Comparer.Equals(current, root))
+                {
+                    return false;
+                }
+
+                _visited.Add(current);
+
+                if (IsLink(current))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 }

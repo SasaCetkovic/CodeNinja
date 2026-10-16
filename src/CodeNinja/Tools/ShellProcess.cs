@@ -41,9 +41,11 @@ internal static class ShellProcess
     /// </summary>
     public static string TimeoutDescription(int capSeconds, int defaultCallTimeoutMs)
     {
-        return string.Create(CultureInfo.InvariantCulture,
+        return string.Create(
+                   CultureInfo.InvariantCulture,
                    $"You can specify an optional timeout in milliseconds (up to {capSeconds * 1000L} ms / {capSeconds / 60.0:0.##} minutes). ") +
-               string.Create(CultureInfo.InvariantCulture,
+               string.Create(
+                   CultureInfo.InvariantCulture,
                    $"If not specified, commands time out after {Math.Min(defaultCallTimeoutMs, capSeconds * 1000L)} ms. ") +
                "On timeout the whole process tree is killed and the partial output is returned. ";
     }
@@ -71,8 +73,12 @@ internal static class ShellProcess
     /// </summary>
     /// <exception cref="System.ComponentModel.Win32Exception">The process cannot start.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken" /> was canceled; the tree is gone.</exception>
-    public static async Task<string> RunAsync(ProcessStartInfo startInfo, AIFunctionArguments args, int capSeconds,
-        int defaultCallTimeoutMs, CancellationToken cancellationToken)
+    public static async Task<string> RunAsync(
+        ProcessStartInfo startInfo,
+        AIFunctionArguments args,
+        int capSeconds,
+        int defaultCallTimeoutMs,
+        CancellationToken cancellationToken)
     {
         var requestedMs = GetDouble(args, "timeout") ?? defaultCallTimeoutMs;
         var effectiveMs = Math.Min(Math.Min(requestedMs, capSeconds * 1000.0), _MaxTimeoutMs);
@@ -83,8 +89,10 @@ internal static class ShellProcess
         }
 
         // Stdout and stderr together, capped at ProcessRunner.DefaultMaxCapturedChars; the rest is drained and discarded.
-        var run = await ProcessRunner.RunAsync(startInfo,
-            new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true), cancellationToken);
+        var run = await ProcessRunner.RunAsync(
+            startInfo,
+            new ProcessRunOptions(TimeSpan.FromMilliseconds(effectiveMs), MergeOutput: true),
+            cancellationToken);
 
         var text = run.StdoutCapped
             ? run.StandardOutput.Length == 0 || run.StandardOutput.EndsWith('\n')

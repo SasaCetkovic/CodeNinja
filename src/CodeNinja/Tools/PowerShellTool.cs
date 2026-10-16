@@ -54,8 +54,7 @@ public sealed class PowerShellTool
         startInfo.Environment["NO_COLOR"] = "1";
         try
         {
-            return await ShellProcess.RunAsync(startInfo, args, _capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs,
-                cancellationToken);
+            return await ShellProcess.RunAsync(startInfo, args, _capSeconds, PowerShellToolSettings.DefaultCallTimeoutMs, cancellationToken);
         }
         catch (Win32Exception ex)
         {

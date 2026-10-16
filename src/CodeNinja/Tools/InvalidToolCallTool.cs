@@ -3,7 +3,7 @@ using CodeNinja.Config;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     <c>InvalidToolCall</c>: the reserved tool a malformed call is rewritten to once repairs are exhausted (AD-4).
+///     <c>InvalidToolCall</c>: the reserved tool a malformed call is rewritten to once repairs are exhausted.
 ///     It lives in FICC's <c>AdditionalTools</c>, never in the <c>tools</c> parameter, and always answers with <c>error:</c>.
 /// </summary>
 public static class InvalidToolCallTool

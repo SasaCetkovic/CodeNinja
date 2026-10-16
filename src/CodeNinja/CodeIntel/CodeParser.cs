@@ -6,7 +6,7 @@ namespace CodeNinja.CodeIntel;
 
 /// <summary>
 ///     Executes the same native parse and tags-query pipeline for every registration. Instances are safe for concurrent
-///     use: each call rents a native grammar, parser and compiled tags query from a per-language pool (A1), so none is ever
+///     use: each call rents a native grammar, parser and compiled tags query from a per-language pool, so none is ever
 ///     used by two threads at once, and returns them after a successful call; a call that fails discards what it rented.
 ///     The stages a <see cref="CodeParserException" /> names, and their order, are those of a fresh build.
 /// </summary>
@@ -62,34 +62,7 @@ public sealed class CodeParser
             stage = "tags query execution";
             using var cursor = new QueryCursor();
             cursor.Execute(query, tree.RootNode);
-            var lineStarts = new List<int> { 0 };
-            for (var i = 0; i < source.Length; i++)
-            {
-                if (source[i] == '\n')
-                {
-                    lineStarts.Add(i + 1);
-                }
-            }
-
-            var captures = new List<TagCapture>();
-            foreach (var match in cursor.Matches)
-            {
-                // The binding handles built-in predicates and retains unknown directives as metadata.
-                // R5 intentionally does not execute strip!, select-adjacent! or user directives.
-                var names = match.Captures.Where(c => c.Name == "name").ToArray();
-                foreach (var tag in match.Captures.Where(c => c.Name.StartsWith("definition.", StringComparison.Ordinal)
-                                                              || c.Name.StartsWith("reference.", StringComparison.Ordinal)))
-                {
-                    var contained = names.Where(n => n.Node.StartIndex >= tag.Node.StartIndex
-                                                     && n.Node.EndIndex <= tag.Node.EndIndex).ToArray();
-
-                    // Some upstream patterns capture a sibling (e.g. call arguments) as @reference.call.
-                    foreach (var name in contained.Length > 0 ? contained : names)
-                    {
-                        captures.Add(new TagCapture(name.Node.Text, tag.Name, Range(name.Node), Range(tag.Node)));
-                    }
-                }
-            }
+            var captures = Captures(cursor, new LineIndex(source));
 
             if (cursor.IsMatchLimitExceeded)
             {
@@ -103,22 +76,6 @@ public sealed class CodeParser
             succeeded = true;
 
             return result;
-
-            SourceRange Range(Node node)
-            {
-                return new SourceRange(Location(node.StartIndex), Location(node.EndIndex));
-            }
-
-            SourceLocation Location(int offset)
-            {
-                var line = lineStarts.BinarySearch(offset);
-                if (line < 0)
-                {
-                    line = ~line - 1;
-                }
-
-                return new SourceLocation(offset, line, offset - lineStarts[line]);
-            }
         }
         catch (Exception ex) when (ex is not CodeParserException)
         {
@@ -159,6 +116,39 @@ public sealed class CodeParser
         }
     }
 
+    /// <summary>
+    ///     The definition and reference captures of every match, each with the names it contains.
+    /// </summary>
+    private static List<TagCapture> Captures(QueryCursor cursor, LineIndex lines)
+    {
+        var captures = new List<TagCapture>();
+        foreach (var match in cursor.Matches)
+        {
+            AddCaptures(captures, match, lines);
+        }
+
+        return captures;
+    }
+
+    private static void AddCaptures(List<TagCapture> captures, QueryMatch match, LineIndex lines)
+    {
+        // The binding handles built-in predicates and retains unknown directives as metadata.
+        // The parser intentionally does not execute strip!, select-adjacent! or user directives.
+        var names = match.Captures.Where(c => c.Name == "name").ToArray();
+        foreach (var tag in match.Captures.Where(c => c.Name.StartsWith("definition.", StringComparison.Ordinal)
+                                                      || c.Name.StartsWith("reference.", StringComparison.Ordinal)))
+        {
+            var contained = names.Where(n => n.Node.StartIndex >= tag.Node.StartIndex
+                                             && n.Node.EndIndex <= tag.Node.EndIndex).ToArray();
+
+            // Some upstream patterns capture a sibling (e.g. call arguments) as @reference.call.
+            foreach (var name in contained.Length > 0 ? contained : names)
+            {
+                captures.Add(new TagCapture(name.Node.Text, tag.Name, lines.Range(name.Node), lines.Range(tag.Node)));
+            }
+        }
+    }
+
     private static IReadOnlyList<SyntaxDiagnostic> SyntaxDiagnostics(Node root, string source)
     {
         if (!root.HasError)
@@ -166,29 +156,13 @@ public sealed class CodeParser
             return [];
         }
 
-        var lineStarts = new List<int> { 0 };
-        for (var i = 0; i < source.Length; i++)
-        {
-            if (source[i] == '\n')
-            {
-                lineStarts.Add(i + 1);
-            }
-        }
-
+        var lines = new LineIndex(source);
         var diagnostics = new List<SyntaxDiagnostic>();
         var nodes = new Stack<Node>();
         nodes.Push(root);
         while (nodes.TryPop(out var node))
         {
-            if (node.IsError)
-            {
-                diagnostics.Add(new SyntaxDiagnostic("ERROR", node.Type, Range(node)));
-            }
-
-            if (node.IsMissing)
-            {
-                diagnostics.Add(new SyntaxDiagnostic("MISSING", node.Type, Range(node)));
-            }
+            AddDiagnostics(diagnostics, node, lines);
 
             // Include anonymous children and continue below errors: every native error node is reported.
             foreach (var child in node.Children.Reverse())
@@ -201,21 +175,54 @@ public sealed class CodeParser
         }
 
         return Array.AsReadOnly(diagnostics.ToArray());
+    }
 
-        SourceRange Range(Node node)
+    /// <summary>The ERROR and MISSING diagnostics of one node.</summary>
+    private static void AddDiagnostics(List<SyntaxDiagnostic> diagnostics, Node node, LineIndex lines)
+    {
+        if (node.IsError)
+        {
+            diagnostics.Add(new SyntaxDiagnostic("ERROR", node.Type, lines.Range(node)));
+        }
+
+        if (node.IsMissing)
+        {
+            diagnostics.Add(new SyntaxDiagnostic("MISSING", node.Type, lines.Range(node)));
+        }
+    }
+
+    /// <summary>
+    ///     The line starts of a source text, for the zero-based line and column of its offsets.
+    /// </summary>
+    private sealed class LineIndex
+    {
+        private readonly List<int> _lineStarts = [0];
+
+        public LineIndex(string source)
+        {
+            for (var i = 0; i < source.Length; i++)
+            {
+                if (source[i] == '\n')
+                {
+                    _lineStarts.Add(i + 1);
+                }
+            }
+        }
+
+        public SourceRange Range(Node node)
         {
             return new SourceRange(Location(node.StartIndex), Location(node.EndIndex));
         }
 
-        SourceLocation Location(int offset)
+        private SourceLocation Location(int offset)
         {
-            var line = lineStarts.BinarySearch(offset);
+            var line = _lineStarts.BinarySearch(offset);
             if (line < 0)
             {
                 line = ~line - 1;
             }
 
-            return new SourceLocation(offset, line, offset - lineStarts[line]);
+            return new SourceLocation(offset, line, offset - _lineStarts[line]);
         }
     }
 

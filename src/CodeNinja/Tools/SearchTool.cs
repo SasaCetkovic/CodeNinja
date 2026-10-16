@@ -38,8 +38,13 @@ public sealed class SearchTool
     ///     The sensitive-file denylist for the engine this tool creates; null applies the
     ///     defaults with this project root. Ignored when <paramref name="engine" /> is given.
     /// </param>
-    public SearchTool(string projectRoot, bool respectIgnoreDefault = false, SearchEngine? engine = null,
-        ISearchRanker? ranker = null, SymbolIndex? symbolIndex = null, SensitiveFiles? sensitiveFiles = null)
+    public SearchTool(
+        string projectRoot,
+        bool respectIgnoreDefault = false,
+        SearchEngine? engine = null,
+        ISearchRanker? ranker = null,
+        SymbolIndex? symbolIndex = null,
+        SensitiveFiles? sensitiveFiles = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _respectIgnoreDefault = respectIgnoreDefault;
@@ -63,10 +68,13 @@ public sealed class SearchTool
 
         try
         {
-            var ranking = await _engine.SearchAsync(query, ToolArgs.GetString(args, "path"),
-                ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault, cancellationToken);
+            var ranking = await _engine.SearchAsync(
+                query,
+                ToolArgs.GetString(args, "path"),
+                ToolArgs.GetBool(args, "respectIgnore") ?? _respectIgnoreDefault,
+                cancellationToken);
 
-            // The withheld line comes first, before "no relevant hits" and before "No matches found" (Story 9.2).
+            // The withheld line comes first, before "no relevant hits" and before "No matches found".
             var notice = ranking?.Withheld is > 0 ? SensitiveFiles.WithheldNotice(ranking.Withheld) + "\n" : string.Empty;
 
             if (ranking?.Hits is not { Count: > 0 } hits)

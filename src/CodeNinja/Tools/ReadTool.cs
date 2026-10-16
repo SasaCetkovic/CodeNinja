@@ -57,44 +57,62 @@ public static class ReadTool
             limit = _DefaultLimit;
         }
 
-        var sb = new StringBuilder();
-        var lineNumber = 0;
-        var emitted = 0;
+        var lines = new NumberedLines(offset, limit);
         await foreach (var line in File.ReadLinesAsync(filePath, cancellationToken))
         {
-            lineNumber++;
+            lines.Add(line);
+        }
 
-            if (lineNumber < offset)
+        return lines.ToResult();
+    }
+
+    /// <summary>
+    ///     The <c>cat -n</c> lines from <c>offset</c>, at most <c>limit</c> of them, and the count of every line read.
+    /// </summary>
+    private sealed class NumberedLines(int offset, int limit)
+    {
+        private readonly StringBuilder _text = new();
+        private int _emitted;
+        private int _lineNumber;
+
+        public void Add(string line)
+        {
+            _lineNumber++;
+
+            if (_lineNumber < offset)
             {
-                continue;
+                return;
             }
 
-            if (emitted >= limit)
+            if (_emitted >= limit)
             {
-                continue; // keep counting so the reply can say how much is left
+                return; // keep counting so the reply can say how much is left
             }
 
             var text = line.Length > _MaxLineLength ? line[.._MaxLineLength] : line;
-            sb.Append(lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append('\t').Append(text).Append('\n');
-            emitted++;
+            _text.Append(_lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(6)).Append('\t').Append(text).Append('\n');
+            _emitted++;
         }
 
-        if (lineNumber == 0)
+        public string ToResult()
         {
-            return "(file is empty)";
-        }
+            if (_lineNumber == 0)
+            {
+                return "(file is empty)";
+            }
 
-        if (emitted == 0)
-        {
-            return $"(no lines at offset {offset}; the file has {lineNumber} lines)";
-        }
+            if (_emitted == 0)
+            {
+                return $"(no lines at offset {offset}; the file has {_lineNumber} lines)";
+            }
 
-        var remaining = lineNumber - (offset - 1) - emitted;
-        if (remaining > 0)
-        {
-            sb.Append($"(file continues: {remaining} more lines; use offset to read more)\n");
-        }
+            var remaining = _lineNumber - (offset - 1) - _emitted;
+            if (remaining > 0)
+            {
+                _text.Append($"(file continues: {remaining} more lines; use offset to read more)\n");
+            }
 
-        return sb.ToString();
+            return _text.ToString();
+        }
     }
 }

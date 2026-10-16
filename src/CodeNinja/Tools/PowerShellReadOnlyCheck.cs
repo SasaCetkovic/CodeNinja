@@ -4,7 +4,7 @@ using System.Text;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The ask/plan-mode <c>PowerShell</c> check (AD-7): a convenience, not a security boundary. A command is read-only when
+///     The ask/plan-mode <c>PowerShell</c> check: a convenience, not a security boundary. A command is read-only when
 ///     it has no backtick, line break (CR, LF, U+0085, U+2028, U+2029), curly quote (U+2018–U+201E) or stop-parsing token
 ///     (<c>--%</c>, with any of PowerShell's dashes) anywhere, no <c>$</c> outside single quotes, no unquoted <c>;</c>
 ///     <c>|</c> <c>&amp;</c> <c>&gt;</c> <c>&lt;</c> <c>(</c> <c>)</c> <c>{</c> <c>}</c>, no unterminated quote, and its token
@@ -30,26 +30,35 @@ public static class PowerShellReadOnlyCheck
 
         foreach (var prefix in prefixes)
         {
-            var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-
-            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
-            {
-                continue;
-            }
-
-            var match = true;
-            for (var i = 0; i < prefixTokens.Length && match; i++)
-            {
-                match = string.Equals(prefixTokens[i], tokens[i], StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (match)
+            if (StartsWith(tokens, prefix))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="tokens" /> start with the space- or tab-separated tokens of <paramref name="prefix" />,
+    ///     compared ignoring case; never for a blank prefix.
+    /// </summary>
+    private static bool StartsWith(List<string> tokens, string prefix)
+    {
+        var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+        if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
+        {
+            return false;
+        }
+
+        var match = true;
+        for (var i = 0; i < prefixTokens.Length && match; i++)
+        {
+            match = string.Equals(prefixTokens[i], tokens[i], StringComparison.OrdinalIgnoreCase);
+        }
+
+        return match;
     }
 
     /// <summary>
@@ -67,99 +76,7 @@ public static class PowerShellReadOnlyCheck
             return null;
         }
 
-        var tokens = new List<string>();
-        var current = new StringBuilder();
-        var inToken = false;
-        var i = 0;
-
-        while (i < command.Length)
-        {
-            var c = command[i];
-            switch (c)
-            {
-                case ' ':
-                case '\t':
-                    if (inToken)
-                    {
-                        tokens.Add(current.ToString());
-                        current.Clear();
-                        inToken = false;
-                    }
-
-                    i++;
-
-                    break;
-
-                case '$':
-                case ';':
-                case '|':
-                case '&':
-                case '>':
-                case '<':
-                case '(':
-                case ')':
-                case '{':
-                case '}':
-                    return null;
-
-                case '\'':
-                case '"':
-                {
-                    inToken = true;
-                    i++;
-                    var closed = false;
-                    while (i < command.Length)
-                    {
-                        var d = command[i];
-                        if (d == c)
-                        {
-                            // A doubled quote is one literal quote; a single one closes the string.
-                            if (i + 1 < command.Length && command[i + 1] == c)
-                            {
-                                current.Append(c);
-                                i += 2;
-
-                                continue;
-                            }
-
-                            closed = true;
-                            i++;
-
-                            break;
-                        }
-
-                        if (d == '$' && c == '"')
-                        {
-                            return null;
-                        }
-
-                        current.Append(d);
-                        i++;
-                    }
-
-                    if (!closed)
-                    {
-                        return null;
-                    }
-
-                    break;
-                }
-
-                default:
-                    inToken = true;
-                    current.Append(c);
-                    i++;
-
-                    break;
-            }
-        }
-
-        if (inToken)
-        {
-            tokens.Add(current.ToString());
-        }
-
-        return tokens;
+        return new Tokenizer(command).Run();
     }
 
     /// <summary>
@@ -190,5 +107,125 @@ public static class PowerShellReadOnlyCheck
     private static bool IsDash(char c)
     {
         return c is '-' or '\u2013' or '\u2014' or '\u2015';
+    }
+
+    /// <summary>
+    ///     One pass of <see cref="Tokenize" /> over a command, character by character from <c>_position</c>.
+    /// </summary>
+    private sealed class Tokenizer(string command)
+    {
+        private readonly StringBuilder _current = new();
+        private readonly List<string> _tokens = [];
+        private bool _inToken;
+        private int _position;
+
+        public List<string>? Run()
+        {
+            while (_position < command.Length)
+            {
+                if (!ReadNext())
+                {
+                    return null;
+                }
+            }
+
+            if (_inToken)
+            {
+                _tokens.Add(_current.ToString());
+            }
+
+            return _tokens;
+        }
+
+        /// <summary>
+        ///     Reads the character at the position, and the quoted text it starts; false when it rejects the command.
+        /// </summary>
+        private bool ReadNext()
+        {
+            var c = command[_position];
+            switch (c)
+            {
+                case ' ':
+                case '\t':
+                    EndToken();
+
+                    return true;
+
+                case '$':
+                case ';':
+                case '|':
+                case '&':
+                case '>':
+                case '<':
+                case '(':
+                case ')':
+                case '{':
+                case '}':
+                    return false;
+
+                case '\'':
+                case '"':
+                    return ReadQuoted(c);
+
+                default:
+                    _inToken = true;
+                    _current.Append(c);
+                    _position++;
+
+                    return true;
+            }
+        }
+
+        /// <summary>A space or tab ends the current token.</summary>
+        private void EndToken()
+        {
+            if (_inToken)
+            {
+                _tokens.Add(_current.ToString());
+                _current.Clear();
+                _inToken = false;
+            }
+
+            _position++;
+        }
+
+        /// <summary>
+        ///     Text in <paramref name="quote" />s, where a doubled quote is one literal quote; false when the quote is not
+        ///     closed or a double-quoted string holds a <c>$</c>.
+        /// </summary>
+        private bool ReadQuoted(char quote)
+        {
+            _inToken = true;
+            _position++;
+            while (_position < command.Length)
+            {
+                var d = command[_position];
+                if (d == quote)
+                {
+                    // A doubled quote is one literal quote; a single one closes the string.
+                    if (_position + 1 < command.Length && command[_position + 1] == quote)
+                    {
+                        _current.Append(quote);
+                        _position += 2;
+
+                        continue;
+                    }
+
+                    _position++;
+
+                    return true;
+                }
+
+                if (d == '$' && quote == '"')
+                {
+                    return false;
+                }
+
+                _current.Append(d);
+                _position++;
+            }
+
+            return false;
+        }
     }
 }

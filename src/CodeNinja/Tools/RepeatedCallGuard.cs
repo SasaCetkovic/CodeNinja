@@ -8,7 +8,7 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 ///     Counts a model's identical consecutive calls for one <see cref="ToolInvoker" /> and decides which ones the profile's
-///     <c>loopLimit</c> stops (FR29). Two calls are identical when the tool name matches (ordinal) and the model's arguments
+///     <c>loopLimit</c> stops. Two calls are identical when the tool name matches (ordinal) and the model's arguments
 ///     (<see cref="FunctionCallContent.Arguments" />, before any <c>updatedInput</c>) are equal as canonical JSON, with object
 ///     keys sorted at every depth. Calls are counted in model call order: FICC runs one message's calls concurrently, so a
 ///     message's whole batch is decided, in index order, when its first call arrives. Every non-informational call of the
@@ -17,7 +17,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 internal sealed class RepeatedCallGuard
 {
-    private static readonly Decision _runs = new(false, 0, 0, null);
+    private static readonly Decision _runs = new(Stopped: false, 0, 0, null);
     private readonly ConditionalWeakTable<FunctionCallContent, Decision> _decisions = new();
 
     private readonly Lock _lock = new();
@@ -130,7 +130,7 @@ internal sealed class RepeatedCallGuard
             _run = 1;
         }
 
-        return _limit is int limit && _run > limit ? new Decision(true, _run, limit, _profileName) : _runs;
+        return _limit is int limit && _run > limit ? new Decision(Stopped: true, _run, limit, _profileName) : _runs;
     }
 
     /// <summary>

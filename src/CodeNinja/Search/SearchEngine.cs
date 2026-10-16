@@ -6,7 +6,7 @@ using CodeNinja.Config;
 namespace CodeNinja.Search;
 
 /// <summary>
-///     Combines text matches and symbol definitions into a bounded shortlist before ranking (AD-11).
+///     Combines text matches and symbol definitions into a bounded shortlist before ranking.
 /// </summary>
 public sealed class SearchEngine
 {
@@ -41,11 +41,7 @@ public sealed class SearchEngine
     ///     <see cref="SearchRankingResult.Withheld" />), caps the rest in Grep order, then dispatches to the ranking seam, so
     ///     the ranker never sees a withheld hit.
     /// </summary>
-    public async Task<SearchRankingResult> SearchAsync(
-        string query,
-        string? path = null,
-        bool? respectIgnore = null,
-        CancellationToken cancellationToken = default)
+    public async Task<SearchRankingResult> SearchAsync(string query, string? path = null, bool? respectIgnore = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
@@ -65,8 +61,7 @@ public sealed class SearchEngine
 
         var effectiveRespectIgnore = respectIgnore ?? _respectIgnoreDefault;
         var eligibleFiles = await RepositoryFiles.DiscoverAsync(_projectRoot, searchPath, cancellationToken);
-        var textHits = await SearchTextAsync(query, searchPath, effectiveRespectIgnore, eligibleFiles,
-            cancellationToken);
+        var textHits = await SearchTextAsync(query, searchPath, effectiveRespectIgnore, eligibleFiles, cancellationToken);
 
         var symbolHits = await SearchSymbolsAsync(query, eligibleFiles, cancellationToken);
 
@@ -84,7 +79,7 @@ public sealed class SearchEngine
             byLine.TryAdd(hit.LineNumber, hit with { FilePath = filePath });
         }
 
-        // Withheld entries are counted before the cap and never reach the ranker (Story 9.2).
+        // Withheld entries are counted before the cap and never reach the ranker.
         var withheld = 0;
         var kept = new List<SearchHit>();
         foreach (var (filePath, byLine) in byFile)
@@ -115,13 +110,17 @@ public sealed class SearchEngine
             : Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(_projectRoot, path));
     }
 
-    private async Task<List<SearchHit>> SearchTextAsync(string query, string scope, bool respectIgnore,
-        IReadOnlyList<string> eligibleFiles, CancellationToken cancellationToken)
+    private async Task<List<SearchHit>> SearchTextAsync(
+        string query,
+        string scope,
+        bool respectIgnore,
+        IReadOnlyList<string> eligibleFiles,
+        CancellationToken cancellationToken)
     {
         var hits = new List<SearchHit>();
         if (!respectIgnore)
         {
-            var argv = MatchArguments(query, false);
+            var argv = MatchArguments(query, respectIgnore: false);
             argv.AddRange(["--", scope]);
             var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken);
             AddTextResult(result, hits, Directory.Exists(scope), cancellationToken);
@@ -139,7 +138,7 @@ public sealed class SearchEngine
         }
 
         string? error = null;
-        var baseArguments = MatchArguments(query, true);
+        var baseArguments = MatchArguments(query, respectIgnore: true);
         baseArguments.Add("--");
         foreach (var batch in BatchFiles(eligibleFiles, baseArguments))
         {
@@ -153,8 +152,7 @@ public sealed class SearchEngine
                 error ??= result.FirstErrorLine;
             }
 
-            hits.AddRange(records.Select(record => new SearchHit(Path.GetFullPath(record.Path),
-                record.LineNumber, record.Content)));
+            hits.AddRange(records.Select(record => new SearchHit(Path.GetFullPath(record.Path), record.LineNumber, record.Content)));
         }
 
         if (hits.Count == 0 && error is not null)
@@ -165,8 +163,7 @@ public sealed class SearchEngine
         return hits;
     }
 
-    private static IEnumerable<IReadOnlyList<string>> BatchFiles(IReadOnlyList<string> files,
-        IReadOnlyList<string> baseArguments)
+    private static IEnumerable<IReadOnlyList<string>> BatchFiles(IReadOnlyList<string> files, IReadOnlyList<string> baseArguments)
     {
         // Doubling every character conservatively accounts for Windows quoting and escaped backslashes.
         var fixedLength = QuotedLength(RipgrepRunner.Executable) + baseArguments.Sum(QuotedLength);
@@ -211,8 +208,7 @@ public sealed class SearchEngine
         return argv;
     }
 
-    private static void AddTextResult(RipgrepResult result, List<SearchHit> hits, bool directoryScope,
-        CancellationToken cancellationToken)
+    private static void AddTextResult(RipgrepResult result, List<SearchHit> hits, bool directoryScope, CancellationToken cancellationToken)
     {
         var records = ParseMatches(result.StandardOutput, cancellationToken);
 
@@ -235,8 +231,7 @@ public sealed class SearchEngine
         return errors.Length > 0 && errors.All(error => error.Contains("(os error ", StringComparison.Ordinal));
     }
 
-    private async Task<List<SearchHit>> SearchSymbolsAsync(string query, IReadOnlyList<string> files,
-        CancellationToken cancellationToken)
+    private async Task<List<SearchHit>> SearchSymbolsAsync(string query, IReadOnlyList<string> files, CancellationToken cancellationToken)
     {
         var definitions = new List<SymbolDefinition>();
         foreach (var file in files)
@@ -280,7 +275,7 @@ public sealed class SearchEngine
 
     private async Task<List<MatchRecord>> MatchNamesAsync(string query, string names, CancellationToken cancellationToken)
     {
-        var argv = MatchArguments(query, true);
+        var argv = MatchArguments(query, respectIgnore: true);
         argv.AddRange(["--", "-"]);
         var result = await RipgrepRunner.RunAsync(argv, _projectRoot, cancellationToken, names);
 
@@ -303,44 +298,57 @@ public sealed class SearchEngine
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
             var type = root.GetProperty("type").GetString();
-            if (type == "end")
+            if (type == "end" && BinaryPath(root.GetProperty("data")) is { } binaryPath)
             {
-                var end = root.GetProperty("data");
-                if (end.TryGetProperty("binary_offset", out var offset) && offset.ValueKind != JsonValueKind.Null)
-                {
-                    binaryPaths.Add(Decode(end.GetProperty("path")));
-                }
+                binaryPaths.Add(binaryPath);
             }
 
-            if (type != "match")
+            if (type == "match" && ReadMatch(root.GetProperty("data")) is { } match)
             {
-                continue;
+                matches.Add(match);
             }
-
-            var data = root.GetProperty("data");
-            var number = data.GetProperty("line_number").GetInt32();
-
-            if (number <= 0)
-            {
-                continue;
-            }
-
-            var content = Decode(data.GetProperty("lines"));
-            if (content.EndsWith('\n'))
-            {
-                content = content[..^1];
-            }
-
-            if (content.EndsWith('\r'))
-            {
-                content = content[..^1];
-            }
-
-            content = TruncateLine(content);
-            matches.Add(new MatchRecord(Decode(data.GetProperty("path")), number, content));
         }
 
         return matches.Where(match => !binaryPaths.Contains(match.Path)).ToList();
+    }
+
+    /// <summary>
+    ///     The path of an <c>end</c> record's file when the backend found it binary; null otherwise.
+    /// </summary>
+    private static string? BinaryPath(JsonElement end)
+    {
+        return end.TryGetProperty("binary_offset", out var offset) && offset.ValueKind != JsonValueKind.Null
+            ? Decode(end.GetProperty("path"))
+            : null;
+    }
+
+    /// <summary>
+    ///     A <c>match</c> record's line without its line break, capped like the backend's preview; null without a line
+    ///     number.
+    /// </summary>
+    private static MatchRecord? ReadMatch(JsonElement data)
+    {
+        var number = data.GetProperty("line_number").GetInt32();
+
+        if (number <= 0)
+        {
+            return null;
+        }
+
+        var content = Decode(data.GetProperty("lines"));
+        if (content.EndsWith('\n'))
+        {
+            content = content[..^1];
+        }
+
+        if (content.EndsWith('\r'))
+        {
+            content = content[..^1];
+        }
+
+        content = TruncateLine(content);
+
+        return new MatchRecord(Decode(data.GetProperty("path")), number, content);
     }
 
     /// <summary>

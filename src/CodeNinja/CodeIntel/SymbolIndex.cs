@@ -14,8 +14,7 @@ public sealed record SymbolDefinition(
     public int NameLine => NameRange.Start.Line + 1;
     public int StartLine => DeclarationRange.Start.Line + 1;
 
-    public int EndLine => Math.Max(StartLine,
-        DeclarationRange.End.Line + (DeclarationRange.End.Column == 0 ? 0 : 1));
+    public int EndLine => Math.Max(StartLine, DeclarationRange.End.Line + (DeclarationRange.End.Column == 0 ? 0 : 1));
 }
 
 /// <summary>
@@ -67,8 +66,7 @@ public sealed class SymbolIndex
             .ThenBy(c => c.NameRange.Start.Offset)
             .ThenBy(c => c.NodeRange.End.Offset)
             .ThenBy(c => c.CaptureName, StringComparer.Ordinal)
-            .Select(c => new SymbolDefinition(fullPath, c.CaptureName["definition.".Length..],
-                c.Name, c.NameRange, c.NodeRange))
+            .Select(c => new SymbolDefinition(fullPath, c.CaptureName["definition.".Length..], c.Name, c.NameRange, c.NodeRange))
             .ToArray());
     }
 

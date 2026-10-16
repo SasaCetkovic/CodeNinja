@@ -4,7 +4,7 @@ namespace CodeNinja.Tools;
 
 /// <summary>
 ///     The limits on the display-only reads of a <c>Write</c>/<c>Edit</c> target that <see cref="ToolInvoker" /> makes for
-///     <see cref="ToolCallCompleted.Change" /> (FR21): each read is bounded in time and in bytes, and at most
+///     <see cref="ToolCallCompleted.Change" />: each read is bounded in time and in bytes, and at most
 ///     <see cref="MaxOutstanding" /> reads have started and not yet finished, abandoned ones included. A read that is over a
 ///     limit, or that the budget does not start, only drops the diff; it never changes a call.
 /// </summary>
@@ -136,7 +136,12 @@ public sealed class DisplayReadBudget
     private string? Read(string path)
     {
         // The mode, sharing and options of File.ReadAllText's open; reads are chunked here, so the stream buffers nothing.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            1,
             FileOptions.SequentialScan);
 
         long expected = 0;
@@ -176,7 +181,7 @@ public sealed class DisplayReadBudget
         }
 
         bytes.Position = 0;
-        using var reader = new StreamReader(bytes, Encoding.UTF8, true);
+        using var reader = new StreamReader(bytes, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
 
         return reader.ReadToEnd();
     }
@@ -195,7 +200,7 @@ public sealed record DisplayReadResult
     }
 
     /// <summary>No read started, or it failed, was over the cap, timed out or was canceled.</summary>
-    public static DisplayReadResult Failed { get; } = new(false, null);
+    public static DisplayReadResult Failed { get; } = new(succeeded: false, text: null);
 
     public bool Succeeded { get; }
 
@@ -204,6 +209,6 @@ public sealed record DisplayReadResult
     /// <summary>A read that succeeded with <paramref name="text" />.</summary>
     public static DisplayReadResult Read(string? text)
     {
-        return new DisplayReadResult(true, text);
+        return new DisplayReadResult(succeeded: true, text);
     }
 }

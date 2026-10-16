@@ -3,7 +3,7 @@ using CodeNinja.Hooks;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The three agent modes (FR3, AD-7). <c>ask</c> is the default for interactive and one-shot runs.
+///     The three agent modes. <c>ask</c> is the default for interactive and one-shot runs.
 /// </summary>
 public enum AgentMode
 {
@@ -97,7 +97,7 @@ public static class AgentModes
     }
 
     /// <summary>
-    ///     The <c>&lt;cn-context kind="plan"&gt;</c> block carrying an accepted plan's full content (FR17); one trailing
+    ///     The <c>&lt;cn-context kind="plan"&gt;</c> block carrying an accepted plan's full content; one trailing
     ///     newline of the content is dropped so no blank line precedes the closing tag. Any opening
     ///     <c>&lt;cn-context</c> or closing <c>&lt;/cn-context</c> sequence inside the content is escaped via
     ///     <see cref="HookModels.EscapeContextTags" /> so the plan can neither close the block early nor forge a nested

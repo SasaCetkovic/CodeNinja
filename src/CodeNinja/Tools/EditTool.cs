@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using CodeNinja.Config;
@@ -33,7 +34,7 @@ public static class EditTool
                                   }
                                   """;
 
-    private static readonly UTF8Encoding _utf8Strict = new(false, true);
+    private static readonly UTF8Encoding _utf8Strict = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly byte[] _bom = [0xEF, 0xBB, 0xBF];
 
     public static ToolFunction Create()
@@ -52,14 +53,9 @@ public static class EditTool
         var newString = ToolArgs.GetString(args, "new_string") ?? string.Empty;
         var replaceAll = ToolArgs.GetBool(args, "replace_all") ?? false;
 
-        if (oldString.Length == 0)
+        if (StringsError(oldString, newString) is { } invalid)
         {
-            return "error: old_string must not be empty";
-        }
-
-        if (string.Equals(oldString, newString, StringComparison.Ordinal))
-        {
-            return "error: old_string and new_string are identical";
+            return invalid;
         }
 
         if (ToolArgs.ExistingFileError(filePath) is { } missing)
@@ -69,12 +65,7 @@ public static class EditTool
 
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
         var hasBom = bytes.AsSpan().StartsWith(_bom);
-        string text;
-        try
-        {
-            text = _utf8Strict.GetString(bytes, hasBom ? _bom.Length : 0, bytes.Length - (hasBom ? _bom.Length : 0));
-        }
-        catch (DecoderFallbackException)
+        if (!TryDecode(bytes, hasBom, out var text))
         {
             return $"error: {filePath} is not valid UTF-8 text";
         }
@@ -82,14 +73,7 @@ public static class EditTool
         var count = CountOccurrences(text, oldString);
         if (count == 0)
         {
-            // The file's CRLF line breaks cannot match an LF-only multi-line old_string; say so instead of fuzzy matching.
-            var crlfHint = text.Contains("\r\n", StringComparison.Ordinal)
-                           && oldString.Contains('\n', StringComparison.Ordinal)
-                           && !oldString.Contains("\r\n", StringComparison.Ordinal);
-
-            return crlfHint
-                ? $"error: old_string not found in {filePath} (the file uses CRLF line endings; use \\r\\n line breaks in old_string)"
-                : $"error: old_string not found in {filePath}";
+            return NotFoundError(filePath, text, oldString);
         }
 
         if (count > 1 && !replaceAll)
@@ -113,6 +97,51 @@ public static class EditTool
         var noun = count == 1 ? "replacement" : "replacements";
 
         return $"The file {filePath} has been updated ({count.ToString(CultureInfo.InvariantCulture)} {noun}).";
+    }
+
+    /// <summary>The result for an empty <c>old_string</c> or one equal to <c>new_string</c>; null when they are usable.</summary>
+    private static string? StringsError(string oldString, string newString)
+    {
+        if (oldString.Length == 0)
+        {
+            return "error: old_string must not be empty";
+        }
+
+        if (string.Equals(oldString, newString, StringComparison.Ordinal))
+        {
+            return "error: old_string and new_string are identical";
+        }
+
+        return null;
+    }
+
+    /// <summary>The file's text after a leading BOM, strictly decoded; false when it is not valid UTF-8.</summary>
+    private static bool TryDecode(byte[] bytes, bool hasBom, [NotNullWhen(true)] out string? text)
+    {
+        try
+        {
+            text = _utf8Strict.GetString(bytes, hasBom ? _bom.Length : 0, bytes.Length - (hasBom ? _bom.Length : 0));
+
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            text = null;
+
+            return false;
+        }
+    }
+
+    private static string NotFoundError(string filePath, string text, string oldString)
+    {
+        // The file's CRLF line breaks cannot match an LF-only multi-line old_string; say so instead of fuzzy matching.
+        var crlfHint = text.Contains("\r\n", StringComparison.Ordinal)
+                       && oldString.Contains('\n', StringComparison.Ordinal)
+                       && !oldString.Contains("\r\n", StringComparison.Ordinal);
+
+        return crlfHint
+            ? $"error: old_string not found in {filePath} (the file uses CRLF line endings; use \\r\\n line breaks in old_string)"
+            : $"error: old_string not found in {filePath}";
     }
 
     private static int CountOccurrences(string text, string value)

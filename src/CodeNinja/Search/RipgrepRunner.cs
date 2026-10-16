@@ -29,7 +29,7 @@ public sealed record RipgrepResult(int ExitCode, string StandardOutput, string S
 }
 
 /// <summary>
-///     The only file walker (AD-11). The only place that builds the pinned flag prefix every call starts with.
+///     The only file walker. The only place that builds the pinned flag prefix every call starts with.
 /// </summary>
 public static class RipgrepRunner
 {
@@ -79,12 +79,16 @@ public static class RipgrepRunner
     ///     Output is read whole, unless <paramref name="maxOutputChars" /> is set: then the backend is killed as soon as its
     ///     output reaches that many characters, and the result keeps those and is <see cref="RipgrepResult.OutputCapped" />.
     /// </summary>
-    public static async Task<RipgrepResult> RunAsync(IReadOnlyList<string> arguments, string workingDirectory,
-        CancellationToken cancellationToken, string? standardInput = null, int? maxOutputChars = null)
+    public static async Task<RipgrepResult> RunAsync(
+        IReadOnlyList<string> arguments,
+        string workingDirectory,
+        CancellationToken cancellationToken,
+        string? standardInput = null,
+        int? maxOutputChars = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var psi = new ProcessStartInfo
+        var startInfo = new ProcessStartInfo
         {
             FileName = Executable,
             WorkingDirectory = workingDirectory,
@@ -95,7 +99,7 @@ public static class RipgrepRunner
 
         foreach (var arg in arguments)
         {
-            psi.ArgumentList.Add(arg);
+            startInfo.ArgumentList.Add(arg);
         }
 
         var options = new ProcessRunOptions(
@@ -106,7 +110,7 @@ public static class RipgrepRunner
         ProcessRunResult run;
         try
         {
-            run = await ProcessRunner.RunAsync(psi, options, cancellationToken);
+            run = await ProcessRunner.RunAsync(startInfo, options, cancellationToken);
         }
         catch (Win32Exception)
         {
@@ -115,7 +119,7 @@ public static class RipgrepRunner
 
         // Killed at the cap: hits were found, so the stop is no failure.
         return run.StdoutCapped
-            ? new RipgrepResult(0, run.StandardOutput, run.StandardError, true)
+            ? new RipgrepResult(0, run.StandardOutput, run.StandardError, OutputCapped: true)
             : new RipgrepResult(run.ExitCode ?? -1, run.StandardOutput, run.StandardError);
     }
 }

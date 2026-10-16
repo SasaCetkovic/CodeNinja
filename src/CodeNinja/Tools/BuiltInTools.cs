@@ -20,7 +20,12 @@ public static class BuiltInTools
     ///     The session's language servers, which the <c>LSP</c> tool starts and the caller disposes; null creates one that
     ///     starts no server until the first <c>LSP</c> call (the composition root passes the one it disposes).
     /// </param>
-    public static IReadOnlyList<AITool> Create(string projectRoot, Settings settings, string? editFormat = null, ISearchRanker? searchRanker = null, SymbolIndex? symbolIndex = null,
+    public static IReadOnlyList<AITool> Create(
+        string projectRoot,
+        Settings settings,
+        string? editFormat = null,
+        ISearchRanker? searchRanker = null,
+        SymbolIndex? symbolIndex = null,
         LspManager? lspManager = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
@@ -50,7 +55,7 @@ public static class BuiltInTools
     }
 
     /// <summary>
-    ///     The name of the session's one shell tool (AD-7): <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
+    ///     The name of the session's one shell tool: <c>PowerShell</c> when <c>tools.shell</c> is <c>powershell</c>,
     ///     <c>Bash</c> when it is <c>bash</c>, and when it is unset, <c>PowerShell</c> on Windows and <c>Bash</c> elsewhere.
     /// </summary>
     public static string ShellToolName(ToolSettings? tools, bool isWindows)
@@ -78,7 +83,12 @@ public static class BuiltInTools
     ///     <paramref name="sensitiveFiles" />, the denylist is built from <paramref name="projectRoot" /> and
     ///     <c>search.sensitiveFiles</c>.
     /// </summary>
-    internal static ToolFunction CreateSearch(string projectRoot, Settings settings, ISearchRanker? ranker, SymbolIndex symbolIndex, SensitiveFiles? sensitiveFiles = null)
+    internal static ToolFunction CreateSearch(
+        string projectRoot,
+        Settings settings,
+        ISearchRanker? ranker,
+        SymbolIndex symbolIndex,
+        SensitiveFiles? sensitiveFiles = null)
     {
         return new SearchTool(projectRoot, settings.Search?.RespectIgnore ?? false, ranker: ranker, symbolIndex: symbolIndex, sensitiveFiles: sensitiveFiles ?? SensitiveFiles.FromSettings(projectRoot, settings)).Create();
     }

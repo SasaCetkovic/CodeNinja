@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using CodeNinja.Config;
@@ -6,7 +7,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     Orders <c>write</c>/<c>exec</c> calls within one assistant message (AD-6). FICC runs calls concurrently;
+///     Orders <c>write</c>/<c>exec</c> calls within one assistant message. FICC runs calls concurrently;
 ///     each non-<c>read</c> call waits for every lower-index non-<c>read</c> call of the same message to finish
 ///     (success, failure, cancellation or error), so they run one at a time in call order. <c>read</c> calls skip it.
 /// </summary>
@@ -17,7 +18,7 @@ public sealed class WriteSequencer
 
     public WriteSequencer(TimeSpan? defaultTimeout = null)
     {
-        if (defaultTimeout.HasValue && defaultTimeout.Value < TimeSpan.Zero && defaultTimeout.Value != Timeout.InfiniteTimeSpan)
+        if (IsNegative(defaultTimeout))
         {
             throw new ArgumentOutOfRangeException(nameof(defaultTimeout), defaultTimeout.Value, "Timeout must not be negative.");
         }
@@ -34,7 +35,7 @@ public sealed class WriteSequencer
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        if (timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan)
+        if (IsNegative(timeout))
         {
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout.Value, "Timeout must not be negative.");
         }
@@ -51,13 +52,7 @@ public sealed class WriteSequencer
         if (k < 0)
         {
             // The call is not in the trailing assistant message: one at a time, order not guaranteed.
-            if (!await _fallback.WaitAsync(waitTimeout, cancellationToken))
-            {
-                throw new TimeoutException(
-                    $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for fallback lock.");
-            }
-
-            return new Releaser(() => _fallback.Release());
+            return await EnterFallbackAsync(waitTimeout, cancellationToken);
         }
 
         // Claim this call's slot before waiting, so a later call finds it even if it asks first.
@@ -70,20 +65,7 @@ public sealed class WriteSequencer
             {
                 if (IsSequenced(batch[j].Name, tools))
                 {
-                    try
-                    {
-                        await Done(batch[j]).Task.WaitAsync(waitTimeout, cancellationToken);
-                    }
-                    catch (TimeoutException ex)
-                    {
-                        var callDetail = !string.IsNullOrEmpty(batch[j].CallId)
-                            ? $"call '{batch[j].Name}' ({batch[j].CallId}) at index {j}"
-                            : $"call '{batch[j].Name}' at index {j}";
-
-                        throw new TimeoutException(
-                            $"Timed out waiting after {waitTimeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.",
-                            ex);
-                    }
+                    await WaitForAsync(batch[j], j, waitTimeout, cancellationToken);
                 }
             }
         }
@@ -95,6 +77,43 @@ public sealed class WriteSequencer
         }
 
         return release;
+    }
+
+    /// <summary>A negative timeout other than <see cref="Timeout.InfiniteTimeSpan" />.</summary>
+    private static bool IsNegative([NotNullWhen(true)] TimeSpan? timeout)
+    {
+        return timeout.HasValue && timeout.Value < TimeSpan.Zero && timeout.Value != Timeout.InfiniteTimeSpan;
+    }
+
+    /// <summary>Takes the fallback lock, which orders nothing but runs calls one at a time.</summary>
+    private async Task<IDisposable> EnterFallbackAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (!await _fallback.WaitAsync(timeout, cancellationToken))
+        {
+            throw new TimeoutException(
+                $"Timed out waiting after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for fallback lock.");
+        }
+
+        return new Releaser(() => _fallback.Release());
+    }
+
+    /// <summary>Waits for the preceding call at <paramref name="index" /> to finish; a timeout names that call.</summary>
+    private async Task WaitForAsync(FunctionCallContent call, int index, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Done(call).Task.WaitAsync(timeout, cancellationToken);
+        }
+        catch (TimeoutException ex)
+        {
+            var callDetail = !string.IsNullOrEmpty(call.CallId)
+                ? $"call '{call.Name}' ({call.CallId}) at index {index}"
+                : $"call '{call.Name}' at index {index}";
+
+            throw new TimeoutException(
+                $"Timed out waiting after {timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s for preceding {callDetail} to complete.",
+                ex);
+        }
     }
 
     private TaskCompletionSource Done(FunctionCallContent call)
@@ -137,7 +156,10 @@ public sealed class WriteSequencer
         }
 
         var start = messages.Count;
-        while (start > 0 && messages[start - 1].Role == ChatRole.Assistant) start--;
+        while (start > 0 && messages[start - 1].Role == ChatRole.Assistant)
+        {
+            start--;
+        }
 
         for (var i = start; i < messages.Count; i++)
         {
@@ -165,7 +187,7 @@ public sealed class WriteSequencer
             return functionCallIndex;
         }
 
-        // R4 fallback: the call's position in the assistant message.
+        // Fallback: the call's position in the assistant message.
         for (var i = 0; i < batch.Count; i++)
         {
             if (SameCall(batch[i], current))

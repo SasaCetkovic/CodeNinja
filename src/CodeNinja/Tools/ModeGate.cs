@@ -6,7 +6,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The mode gate (AD-7): decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
+///     The mode gate: decides each tool call from (mode, writeScope) using <c>cn.access</c>/<c>cn.pathArgs</c>.
 ///     <c>read</c> is allowed in every mode except that children cannot invoke <c>Agent</c>; <c>write</c> needs every path argument inside the mode's write scope (ask has
 ///     none, plan has <c>.agents/plans/**</c>, edit has <c>**</c> unless a scope is passed to the constructor). Supplied and inherited scopes also restrict plan writes; <c>exec</c> (including a
 ///     tool without <c>cn.access</c>, or a <c>write</c> tool without <c>cn.pathArgs</c>) is allowed in edit only, except that
@@ -24,9 +24,14 @@ public sealed class ModeGate
 
     private volatile AgentMode _mode = AgentMode.Ask;
 
-    public ModeGate(string projectRoot, IEnumerable<string>? readOnlyPrefixes = null, IEnumerable<string>? editScope = null,
-        int delegationDepth = 0, IEnumerable<IEnumerable<string>>? inheritedScopes = null,
-        IEnumerable<string>? allowedTools = null, IEnumerable<string>? powerShellReadOnlyPrefixes = null)
+    public ModeGate(
+        string projectRoot,
+        IEnumerable<string>? readOnlyPrefixes = null,
+        IEnumerable<string>? editScope = null,
+        int delegationDepth = 0,
+        IEnumerable<IEnumerable<string>>? inheritedScopes = null,
+        IEnumerable<string>? allowedTools = null,
+        IEnumerable<string>? powerShellReadOnlyPrefixes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         ProjectRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
@@ -67,7 +72,7 @@ public sealed class ModeGate
     public string ProjectRoot { get; }
 
     /// <summary>
-    ///     Decides one call; re-callable (Epic 3 re-runs it after a hook rewrites the input).
+    ///     Decides one call; re-callable (the invoker re-runs it after a hook rewrites the input).
     ///     Returns null when the call may run, otherwise a one-line <c>tool call blocked:</c> or <c>error:</c> result.
     /// </summary>
     public string? Check(AIFunction function, AIFunctionArguments arguments)
@@ -104,7 +109,7 @@ public sealed class ModeGate
     }
 
     /// <summary>
-    ///     The plan this call writes (FR17): the project-relative path (<c>/</c> separators) of its last path argument when the
+    ///     The plan this call writes: the project-relative path (<c>/</c> separators) of its last path argument when the
     ///     mode is plan, the tool's access is <c>write</c>, it is not <c>Delete</c> and every path argument is inside
     ///     <see cref="PlanScope" />; otherwise null.
     /// </summary>
@@ -246,11 +251,10 @@ public sealed class ModeGate
         var pattern = new StringBuilder("^");
         for (var i = 0; i < glob.Length; i++)
         {
-            var c = glob[i];
-            if (c == '*' && i + 1 < glob.Length && glob[i + 1] == '*')
+            if (glob[i] == '*' && IsAt(glob, i + 1, '*'))
             {
                 i++;
-                if (i + 1 < glob.Length && glob[i + 1] == '/')
+                if (IsAt(glob, i + 1, '/'))
                 {
                     // "**/" matches zero or more whole segments.
                     i++;
@@ -261,22 +265,31 @@ public sealed class ModeGate
                     pattern.Append(".*");
                 }
             }
-            else if (c == '*')
-            {
-                pattern.Append("[^/]*");
-            }
-            else if (c == '?')
-            {
-                pattern.Append("[^/]");
-            }
             else
             {
-                pattern.Append(Regex.Escape(c.ToString()));
+                pattern.Append(SegmentPattern(glob[i]));
             }
         }
 
         pattern.Append('$');
 
         return new Regex(pattern.ToString(), RegexOptions.CultureInvariant | RegexOptions.Singleline);
+    }
+
+    /// <summary>Whether <paramref name="glob" /> has <paramref name="c" /> at <paramref name="index" />.</summary>
+    private static bool IsAt(string glob, int index, char c)
+    {
+        return index < glob.Length && glob[index] == c;
+    }
+
+    /// <summary>The pattern for one glob character within a segment: <c>*</c>, <c>?</c> or a literal.</summary>
+    private static string SegmentPattern(char c)
+    {
+        return c switch
+        {
+            '*' => "[^/]*",
+            '?' => "[^/]",
+            _ => Regex.Escape(c.ToString())
+        };
     }
 }

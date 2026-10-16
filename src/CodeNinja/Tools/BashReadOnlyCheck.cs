@@ -3,7 +3,7 @@ using System.Text;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The ask/plan-mode <c>Bash</c> check (AD-7): a convenience, not a security boundary. A command is read-only when it
+///     The ask/plan-mode <c>Bash</c> check: a convenience, not a security boundary. A command is read-only when it
 ///     has no <c>$(</c> or backtick anywhere, no unquoted <c>;</c> <c>|</c> <c>&amp;</c> <c>&gt;</c> <c>&lt;</c>, newline or
 ///     carriage return, no unterminated quote, and its unquoted token list starts with the tokens of a read-only prefix.
 /// </summary>
@@ -27,26 +27,35 @@ public static class BashReadOnlyCheck
 
         foreach (var prefix in prefixes)
         {
-            var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-
-            if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
-            {
-                continue;
-            }
-
-            var match = true;
-            for (var i = 0; i < prefixTokens.Length && match; i++)
-            {
-                match = string.Equals(prefixTokens[i], tokens[i], StringComparison.Ordinal);
-            }
-
-            if (match)
+            if (StartsWith(tokens, prefix))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="tokens" /> start with the space- or tab-separated tokens of <paramref name="prefix" />,
+    ///     compared ordinally; never for a blank prefix.
+    /// </summary>
+    private static bool StartsWith(List<string> tokens, string prefix)
+    {
+        var prefixTokens = prefix.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+
+        if (prefixTokens.Length == 0 || prefixTokens.Length > tokens.Count)
+        {
+            return false;
+        }
+
+        var match = true;
+        for (var i = 0; i < prefixTokens.Length && match; i++)
+        {
+            match = string.Equals(prefixTokens[i], tokens[i], StringComparison.Ordinal);
+        }
+
+        return match;
     }
 
     /// <summary>
@@ -57,28 +66,52 @@ public static class BashReadOnlyCheck
     private static List<string>? Tokenize(string command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        var tokens = new List<string>();
-        var current = new StringBuilder();
-        var inToken = false;
-        var i = 0;
 
-        while (i < command.Length)
+        return new Tokenizer(command).Run();
+    }
+
+    /// <summary>
+    ///     One pass of <see cref="Tokenize" /> over a command, character by character from <c>_position</c>.
+    /// </summary>
+    private sealed class Tokenizer(string command)
+    {
+        private readonly StringBuilder _current = new();
+        private readonly List<string> _tokens = [];
+        private bool _inToken;
+        private int _position;
+
+        public List<string>? Run()
         {
-            var c = command[i];
+            while (_position < command.Length)
+            {
+                if (!ReadNext())
+                {
+                    return null;
+                }
+            }
+
+            if (_inToken)
+            {
+                _tokens.Add(_current.ToString());
+            }
+
+            return _tokens;
+        }
+
+        /// <summary>
+        ///     Reads the character at the position, and the escape or quoted text it starts; false when it rejects the
+        ///     command.
+        /// </summary>
+        private bool ReadNext()
+        {
+            var c = command[_position];
             switch (c)
             {
                 case ' ':
                 case '\t':
-                    if (inToken)
-                    {
-                        tokens.Add(current.ToString());
-                        current.Clear();
-                        inToken = false;
-                    }
+                    EndToken();
 
-                    i++;
-
-                    break;
+                    return true;
 
                 case ';':
                 case '|':
@@ -87,89 +120,102 @@ public static class BashReadOnlyCheck
                 case '<':
                 case '\n':
                 case '\r':
-                    return null;
+                    return false;
 
                 case '\\':
-                    inToken = true;
-                    if (i + 1 < command.Length)
-                    {
-                        current.Append(command[i + 1]);
-                        i += 2;
-                    }
-                    else
-                    {
-                        current.Append(c);
-                        i++;
-                    }
+                    ReadEscape();
 
-                    break;
+                    return true;
 
                 case '\'':
-                {
-                    inToken = true;
-                    var end = command.IndexOf('\'', i + 1);
-
-                    if (end < 0)
-                    {
-                        return null;
-                    }
-
-                    current.Append(command, i + 1, end - i - 1);
-                    i = end + 1;
-
-                    break;
-                }
+                    return ReadSingleQuoted();
 
                 case '"':
-                {
-                    inToken = true;
-                    i++;
-                    var closed = false;
-                    while (i < command.Length)
-                    {
-                        var d = command[i];
-                        if (d == '"')
-                        {
-                            closed = true;
-                            i++;
-
-                            break;
-                        }
-
-                        if (d == '\\' && i + 1 < command.Length)
-                        {
-                            current.Append(command[i + 1]);
-                            i += 2;
-
-                            continue;
-                        }
-
-                        current.Append(d);
-                        i++;
-                    }
-
-                    if (!closed)
-                    {
-                        return null;
-                    }
-
-                    break;
-                }
+                    return ReadDoubleQuoted();
 
                 default:
-                    inToken = true;
-                    current.Append(c);
-                    i++;
+                    _inToken = true;
+                    _current.Append(c);
+                    _position++;
 
-                    break;
+                    return true;
             }
         }
 
-        if (inToken)
+        /// <summary>A space or tab ends the current token.</summary>
+        private void EndToken()
         {
-            tokens.Add(current.ToString());
+            if (_inToken)
+            {
+                _tokens.Add(_current.ToString());
+                _current.Clear();
+                _inToken = false;
+            }
+
+            _position++;
         }
 
-        return tokens;
+        /// <summary>An unquoted backslash keeps the next character literally; a final one is kept itself.</summary>
+        private void ReadEscape()
+        {
+            _inToken = true;
+            if (_position + 1 < command.Length)
+            {
+                _current.Append(command[_position + 1]);
+                _position += 2;
+            }
+            else
+            {
+                _current.Append(command[_position]);
+                _position++;
+            }
+        }
+
+        /// <summary>Single-quoted text is literal; false when the quote is not closed.</summary>
+        private bool ReadSingleQuoted()
+        {
+            _inToken = true;
+            var end = command.IndexOf('\'', _position + 1);
+
+            if (end < 0)
+            {
+                return false;
+            }
+
+            _current.Append(command, _position + 1, end - _position - 1);
+            _position = end + 1;
+
+            return true;
+        }
+
+        /// <summary>Double-quoted text honours backslash escapes; false when the quote is not closed.</summary>
+        private bool ReadDoubleQuoted()
+        {
+            _inToken = true;
+            _position++;
+            while (_position < command.Length)
+            {
+                var d = command[_position];
+                if (d == '"')
+                {
+                    _position++;
+
+                    return true;
+                }
+
+                if (d == '\\' && _position + 1 < command.Length)
+                {
+                    _current.Append(command[_position + 1]);
+                    _position += 2;
+
+                    continue;
+                }
+
+                _current.Append(d);
+                _position++;
+            }
+
+            return false;
+        }
     }
 }

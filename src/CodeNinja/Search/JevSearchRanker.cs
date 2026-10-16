@@ -19,7 +19,7 @@ public sealed record SearchRerankInput(string Query, IReadOnlyList<SearchHit> Hi
 public sealed record SearchRerankChoice(IReadOnlyList<string> Order, bool NoRelevantHits);
 
 /// <summary>
-///     The <c>search.rerank</c> decision point (FR10): one request holding a <c>rank</c> choice over the shortlist and a
+///     The <c>search.rerank</c> decision point: one request holding a <c>rank</c> choice over the shortlist and a
 ///     <c>relevant</c> noul ("does at least one hit answer the query?"). The hits are listed in the state, because a noul
 ///     sees only the state.
 /// </summary>
@@ -89,7 +89,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
     public override SearchRerankChoice Fallback(SearchRerankInput input)
     {
-        return new SearchRerankChoice(Enumerable.Range(0, input.Hits.Count).Select(HitId).ToList(), false);
+        return new SearchRerankChoice(Enumerable.Range(0, input.Hits.Count).Select(HitId).ToList(), NoRelevantHits: false);
     }
 
     public override JevInterpretation<SearchRerankChoice>? Interpret(SearchRerankInput input, JevResult result)
@@ -120,9 +120,8 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
         // A noul probability and a choice confidence are combined on one comparable scale (see the spec's Design Notes).
         return p < 0.5
-            ? new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, true), 1 - p)
-            : new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, false),
-                Math.Min(choiceConfidence, p));
+            ? new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: true), 1 - p)
+            : new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: false), Math.Min(choiceConfidence, p));
     }
 
     private string BuildState(SearchRerankInput input, int snippetCap)
@@ -164,19 +163,9 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         return string.Concat(collapsed.AsSpan(0, length), Ellipsis);
     }
 
-    private sealed record State(
-        [property: JsonPropertyName("query")]
-        string Query,
-        [property: JsonPropertyName("hits")]
-        IReadOnlyList<StateHit> Hits);
+    private sealed record State([property: JsonPropertyName("query")] string Query, [property: JsonPropertyName("hits")] IReadOnlyList<StateHit> Hits);
 
-    private sealed record StateHit(
-        [property: JsonPropertyName("id")]
-        string Id,
-        [property: JsonPropertyName("at")]
-        string At,
-        [property: JsonPropertyName("text")]
-        string Text);
+    private sealed record StateHit([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("at")] string At, [property: JsonPropertyName("text")] string Text);
 }
 
 /// <summary>
@@ -195,10 +184,7 @@ public sealed class JevSearchRanker : ISearchRanker
         _point = new SearchRerankPoint(projectRoot);
     }
 
-    public async Task<SearchRankingResult> RankAsync(
-        string query,
-        IReadOnlyList<SearchHit> candidates,
-        CancellationToken cancellationToken)
+    public async Task<SearchRankingResult> RankAsync(string query, IReadOnlyList<SearchHit> candidates, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         var hits = FallbackSearchRanker.GrepOrder(candidates);
@@ -209,8 +195,7 @@ public sealed class JevSearchRanker : ISearchRanker
             return new SearchRankingResult(hits);
         }
 
-        var decision = await _decisions.RunAsync(_point, new SearchRerankInput(query ?? string.Empty, hits), cancellationToken)
-            ;
+        var decision = await _decisions.RunAsync(_point, new SearchRerankInput(query ?? string.Empty, hits), cancellationToken);
 
         return Map(hits, decision.Value);
     }

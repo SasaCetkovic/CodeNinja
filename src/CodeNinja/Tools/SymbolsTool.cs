@@ -57,59 +57,69 @@ public sealed class SymbolsTool
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (args.ContainsKey("file_path"))
-            {
-                if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
-                {
-                    return error;
-                }
 
-                path = Path.GetFullPath(path);
-
-                if (ToolArgs.ExistingFileError(path) is { } missing)
-                {
-                    return missing;
-                }
-
-                if (!_index.SupportsPath(path))
-                {
-                    return $"Unsupported source file: {path}";
-                }
-
-                var outline = await _index.ReadFileAsync(path, cancellationToken);
-
-                return outline.Count == 0
-                    ? $"No definitions found in {path}"
-                    : string.Join('\n', outline.Select(d => $"{d.FilePath}:{d.StartLine}-{d.EndLine}: {d.Kind} {d.Name}"));
-            }
-
-            var name = ToolArgs.GetString(args, "name");
-
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                return "error: name must not be blank";
-            }
-
-            List<string> files;
-            try
-            {
-                files = await RepositoryFiles.DiscoverAsync(_projectRoot, null, cancellationToken);
-            }
-            catch (SearchException ex)
-            {
-                return $"error: repository discovery failed: {ex.Message}";
-            }
-
-            var definitions = await _index.BuildAsync(files, cancellationToken);
-            var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
-
-            return matches.Length == 0
-                ? $"No definitions found for name '{name}'"
-                : string.Join('\n', matches.Select(d => $"{d.FilePath}:{d.NameLine}: {d.Kind} {d.Name}"));
+            return args.ContainsKey("file_path")
+                ? await OutlineAsync(args, cancellationToken)
+                : await FindDefinitionsAsync(args, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return $"error: Symbols failed: {ex.Message}";
         }
+    }
+
+    /// <summary>The definitions in <c>file_path</c>, with their declaration line ranges.</summary>
+    private async Task<string> OutlineAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    {
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
+        {
+            return error;
+        }
+
+        path = Path.GetFullPath(path);
+
+        if (ToolArgs.ExistingFileError(path) is { } missing)
+        {
+            return missing;
+        }
+
+        if (!_index.SupportsPath(path))
+        {
+            return $"Unsupported source file: {path}";
+        }
+
+        var outline = await _index.ReadFileAsync(path, cancellationToken);
+
+        return outline.Count == 0
+            ? $"No definitions found in {path}"
+            : string.Join('\n', outline.Select(d => $"{d.FilePath}:{d.StartLine}-{d.EndLine}: {d.Kind} {d.Name}"));
+    }
+
+    /// <summary>Every repository definition named exactly <c>name</c>, at its name line.</summary>
+    private async Task<string> FindDefinitionsAsync(AIFunctionArguments args, CancellationToken cancellationToken)
+    {
+        var name = ToolArgs.GetString(args, "name");
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "error: name must not be blank";
+        }
+
+        List<string> files;
+        try
+        {
+            files = await RepositoryFiles.DiscoverAsync(_projectRoot, null, cancellationToken);
+        }
+        catch (SearchException ex)
+        {
+            return $"error: repository discovery failed: {ex.Message}";
+        }
+
+        var definitions = await _index.BuildAsync(files, cancellationToken);
+        var matches = definitions.Where(d => string.Equals(d.Name, name, StringComparison.Ordinal)).ToArray();
+
+        return matches.Length == 0
+            ? $"No definitions found for name '{name}'"
+            : string.Join('\n', matches.Select(d => $"{d.FilePath}:{d.NameLine}: {d.Kind} {d.Name}"));
     }
 }

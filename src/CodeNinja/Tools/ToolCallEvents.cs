@@ -3,7 +3,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     How a call that passed through the choke point ended, as <see cref="ToolInvoker.CallCompleted" /> reports it (FR21).
+///     How a call that passed through the choke point ended, as <see cref="ToolInvoker.CallCompleted" /> reports it.
 /// </summary>
 public enum ToolCallOutcome
 {

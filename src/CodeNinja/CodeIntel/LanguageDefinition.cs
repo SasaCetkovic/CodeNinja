@@ -7,8 +7,12 @@ public sealed class LanguageDefinition
 {
     private readonly Lazy<string> _tagsQuery;
 
-    public LanguageDefinition(string name, string grammarName, IEnumerable<string> extensions,
-        string queryResourceName, Assembly? queryAssembly = null)
+    public LanguageDefinition(
+        string name,
+        string grammarName,
+        IEnumerable<string> extensions,
+        string queryResourceName,
+        Assembly? queryAssembly = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(grammarName);
@@ -34,7 +38,7 @@ public sealed class LanguageDefinition
         QueryResourceName = queryResourceName;
         QueryAssembly = queryAssembly ?? typeof(LanguageDefinition).Assembly;
 
-        // Read once (A1); a failed read is not cached, so every call reports it again.
+        // Read once; a failed read is not cached, so every call reports it again.
         _tagsQuery = new Lazy<string>(ReadTagsQuery, LazyThreadSafetyMode.PublicationOnly);
     }
 

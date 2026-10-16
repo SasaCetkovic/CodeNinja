@@ -4,37 +4,28 @@ namespace CodeNinja.Search;
 ///     Result of ranking search candidates. <c>Withheld</c> counts the deduplicated shortlist entries dropped because they
 ///     come from sensitive files; the search engine sets it after ranking, and rankers never set it.
 /// </summary>
-public sealed record SearchRankingResult(
-    IReadOnlyList<SearchHit> Hits,
-    bool NoRelevantHits = false,
-    int Withheld = 0);
+public sealed record SearchRankingResult(IReadOnlyList<SearchHit> Hits, bool NoRelevantHits = false, int Withheld = 0);
 
 /// <summary>
-///     Ranking seam for search candidate results (FR10).
+///     Ranking seam for search candidate results.
 /// </summary>
 public interface ISearchRanker
 {
     /// <summary>
     ///     Ranks candidate hits for the given query.
     /// </summary>
-    Task<SearchRankingResult> RankAsync(
-        string query,
-        IReadOnlyList<SearchHit> candidates,
-        CancellationToken cancellationToken);
+    Task<SearchRankingResult> RankAsync(string query, IReadOnlyList<SearchHit> candidates, CancellationToken cancellationToken);
 }
 
 /// <summary>
 ///     Default fallback ranker: returns candidates in Grep order (ordered by file path then line number)
-///     with no relevance flag (FR10 fallback).
+///     with no relevance flag.
 /// </summary>
 public sealed class FallbackSearchRanker : ISearchRanker
 {
     public static readonly FallbackSearchRanker Instance = new();
 
-    public Task<SearchRankingResult> RankAsync(
-        string query,
-        IReadOnlyList<SearchHit> candidates,
-        CancellationToken cancellationToken)
+    public Task<SearchRankingResult> RankAsync(string query, IReadOnlyList<SearchHit> candidates, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 

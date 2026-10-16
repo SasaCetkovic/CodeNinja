@@ -8,7 +8,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     Type-aware navigation through the user's language servers (AD-18): the nine read-only operations of Claude Code's
+///     Type-aware navigation through the user's language servers: the nine read-only operations of Claude Code's
 ///     <c>LSP</c> tool, with results as <c>path:line:col</c> lines that carry the source text.
 /// </summary>
 public sealed class LspTool
@@ -104,28 +104,16 @@ public sealed class LspTool
             return $"error: operation must be one of {string.Join(", ", _operations.Keys)}";
         }
 
-        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out var error))
+        if (!TryFindServer(args, out var file, out var error))
         {
             return error;
-        }
-
-        path = Path.GetFullPath(path);
-        var server = _manager.ServerFor(path);
-        if (server is null)
-        {
-            return $"error: LSP supports {LspServers.SupportedLanguages} files: {path}";
-        }
-
-        if (ToolArgs.ExistingFileError(path) is { } missing)
-        {
-            return missing;
         }
 
         Position? position = null;
         string? query = null;
         if (spec.TakesPosition)
         {
-            var resolved = await ResolvePositionAsync(args, operation, path, cancellationToken);
+            var resolved = await ResolvePositionAsync(args, operation, file.Path, cancellationToken);
             if (!resolved.Succeeded)
             {
                 return resolved.Error;
@@ -142,8 +130,45 @@ public sealed class LspTool
             }
         }
 
-        return await _manager.RunAsync(server, path, operation, spec.Capability,
-            (lsp, token) => RunAsync(lsp, operation, path, position, query, token), cancellationToken);
+        return await _manager.RunAsync(
+            file.Server,
+            file.Path,
+            operation,
+            spec.Capability,
+            (lsp, token) => RunAsync(lsp, operation, file.Path, position, query, token),
+            cancellationToken);
+    }
+
+    /// <summary>
+    ///     The call's absolute <c>file_path</c>, normalized, and the language server for it; false with the <c>error:</c>
+    ///     line when the path is not absolute, no server supports it, or it names no existing file.
+    /// </summary>
+    private bool TryFindServer(AIFunctionArguments args, [NotNullWhen(true)] out ServedFile? file, [NotNullWhen(false)] out string? error)
+    {
+        file = null;
+        if (!ToolArgs.TryGetAbsoluteFilePath(args, out var path, out error))
+        {
+            return false;
+        }
+
+        path = Path.GetFullPath(path);
+        var server = _manager.ServerFor(path);
+        if (server is null)
+        {
+            error = $"error: LSP supports {LspServers.SupportedLanguages} files: {path}";
+
+            return false;
+        }
+
+        error = ToolArgs.ExistingFileError(path);
+        if (error is not null)
+        {
+            return false;
+        }
+
+        file = new ServedFile(path, server);
+
+        return true;
     }
 
     /// <summary>
@@ -186,22 +211,32 @@ public sealed class LspTool
         }
 
         var lineText = lines[line.Value - 1];
-        if (hasCharacter)
+
+        return hasCharacter
+            ? CharacterPosition(args, line.Value, lineText, path)
+            : SymbolPosition(args, line.Value, lineText, path);
+    }
+
+    /// <summary>The position of the 1-based <c>character</c> on the 1-based <paramref name="line" />.</summary>
+    private static PositionResult CharacterPosition(AIFunctionArguments args, int line, string lineText, string path)
+    {
+        var character = ToolArgs.GetInt(args, "character");
+        if (character is not >= 1)
         {
-            var character = ToolArgs.GetInt(args, "character");
-            if (character is not >= 1)
-            {
-                return PositionResult.Failed("error: character must be a positive integer");
-            }
-
-            if (character > lineText.Length + 1)
-            {
-                return PositionResult.Failed($"error: character {character} is past the end of line {line} of {path} ({lineText.Length} characters)");
-            }
-
-            return PositionResult.Resolved(new Position(line.Value - 1, character.Value - 1));
+            return PositionResult.Failed("error: character must be a positive integer");
         }
 
+        if (character > lineText.Length + 1)
+        {
+            return PositionResult.Failed($"error: character {character} is past the end of line {line} of {path} ({lineText.Length} characters)");
+        }
+
+        return PositionResult.Resolved(new Position(line - 1, character.Value - 1));
+    }
+
+    /// <summary>The position of the <c>symbol</c> name on the 1-based <paramref name="line" /> (see <see cref="FindSymbol" />).</summary>
+    private static PositionResult SymbolPosition(AIFunctionArguments args, int line, string lineText, string path)
+    {
         var symbol = ToolArgs.GetString(args, "symbol");
         if (string.IsNullOrWhiteSpace(symbol))
         {
@@ -212,10 +247,15 @@ public sealed class LspTool
 
         return column < 0
             ? PositionResult.Failed($"error: symbol '{DisplayText.OneLine(symbol)}' is not on line {line} of {path}")
-            : PositionResult.Resolved(new Position(line.Value - 1, column));
+            : PositionResult.Resolved(new Position(line - 1, column));
     }
 
-    private static async Task<string> RunAsync(LspServer server, string operation, string path, Position? position, string? query,
+    private static async Task<string> RunAsync(
+        LspServer server,
+        string operation,
+        string path,
+        Position? position,
+        string? query,
         CancellationToken cancellationToken)
     {
         var uri = LspUri.FromPath(path);
@@ -240,8 +280,10 @@ public sealed class LspTool
                 return HoverText(await server.RequestAsync("textDocument/hover", PositionParams(), cancellationToken))
                        ?? $"No hover information found at {at}";
             case "documentSymbol":
-                var outline = await server.RequestAsync("textDocument/documentSymbol",
-                    new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = uri } }, cancellationToken);
+                var outline = await server.RequestAsync(
+                    "textDocument/documentSymbol",
+                    new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = uri } },
+                    cancellationToken);
 
                 return DocumentSymbolLines(outline, path) ?? $"No symbols found in {path}";
             case "workspaceSymbol":
@@ -308,7 +350,8 @@ public sealed class LspTool
         }
 
         // Sorted and deduplicated first, so only the lines shown read their source.
-        return Limit(locations.Distinct().OrderBy(l => l.Target, StringComparer.Ordinal).ThenBy(l => l.Line).ThenBy(l => l.Character).ToList(),
+        return Limit(
+            locations.Distinct().OrderBy(l => l.Target, StringComparer.Ordinal).ThenBy(l => l.Line).ThenBy(l => l.Character).ToList(),
             l => WithSource(l, sources));
     }
 
@@ -360,8 +403,8 @@ public sealed class LspTool
                 }
 
                 break;
-            case JsonValueKind.Object when String(contents, "value") is { } value:
-                parts.Add(!contents.TryGetProperty("kind", out _) && String(contents, "language") is { Length: > 0 } language
+            case JsonValueKind.Object when StringProperty(contents, "value") is { } value:
+                parts.Add(!contents.TryGetProperty("kind", out _) && StringProperty(contents, "language") is { Length: > 0 } language
                     ? $"```{language}\n{value}\n```"
                     : value);
 
@@ -381,22 +424,26 @@ public sealed class LspTool
         }
 
         var lines = new List<string>();
-        AddSymbols(result, 0);
+        AddSymbolLines(lines, result, 0, path);
 
         return lines.Count == 0 ? null : Limit(lines);
+    }
 
-        void AddSymbols(JsonElement symbols, int depth)
+    /// <summary>
+    ///     Adds a line for each symbol in source order, indented two spaces per <paramref name="depth" />, each followed by
+    ///     its children's lines; a symbol without a location is in <paramref name="path" />.
+    /// </summary>
+    private static void AddSymbolLines(List<string> lines, JsonElement symbols, int depth, string path)
+    {
+        foreach (var symbol in symbols.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object)
+                     .OrderBy(s => Start(SymbolRange(s)).Line).ThenBy(s => Start(SymbolRange(s)).Character))
         {
-            foreach (var symbol in symbols.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object)
-                         .OrderBy(s => Start(SymbolRange(s)).Line).ThenBy(s => Start(SymbolRange(s)).Character))
+            var target = symbol.TryGetProperty("location", out var location) ? Target(StringProperty(location, "uri")) : path;
+            var range = SymbolRange(symbol);
+            lines.Add($"{new string(' ', depth * 2)}{target}:{Start(range).Line + 1}-{EndLine(range)}: {Kind(symbol)} {SymbolName(symbol)}");
+            if (symbol.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
             {
-                var target = symbol.TryGetProperty("location", out var location) ? Target(String(location, "uri")) : path;
-                var range = SymbolRange(symbol);
-                lines.Add($"{new string(' ', depth * 2)}{target}:{Start(range).Line + 1}-{EndLine(range)}: {Kind(symbol)} {SymbolName(symbol)}");
-                if (symbol.TryGetProperty("children", out var children) && children.ValueKind == JsonValueKind.Array)
-                {
-                    AddSymbols(children, depth + 1);
-                }
+                AddSymbolLines(lines, children, depth + 1, path);
             }
         }
     }
@@ -413,11 +460,11 @@ public sealed class LspTool
         foreach (var symbol in result.EnumerateArray().Where(s => s.ValueKind == JsonValueKind.Object))
         {
             var location = Property(symbol, "location");
-            var target = Target(String(location, "uri"));
+            var target = Target(StringProperty(location, "uri"));
             var place = location.ValueKind == JsonValueKind.Object && location.TryGetProperty("range", out var range)
                 ? $"{target}:{Start(range).Line + 1}:{Start(range).Character + 1}"
                 : target;
-            lines.Add($"{place}: {Kind(symbol)} {SymbolName(symbol)}{Container(String(symbol, "containerName"))}");
+            lines.Add($"{place}: {Kind(symbol)} {SymbolName(symbol)}{Container(StringProperty(symbol, "containerName"))}");
         }
 
         return lines.Count == 0 ? null : Limit(lines.Distinct().ToList());
@@ -428,7 +475,7 @@ public sealed class LspTool
     {
         var start = Start(Property(item, "selectionRange"));
 
-        return $"{Target(String(item, "uri"))}:{start.Line + 1}:{start.Character + 1}: {Kind(item)} {SymbolName(item)}{Container(String(item, "detail"))}";
+        return $"{Target(StringProperty(item, "uri"))}:{start.Line + 1}:{start.Character + 1}: {Kind(item)} {SymbolName(item)}{Container(StringProperty(item, "detail"))}";
     }
 
     /// <summary>One line per call site: <c>path:line:col: kind caller: source</c>, sorted; null when there are none.</summary>
@@ -439,23 +486,10 @@ public sealed class LspTool
             return null;
         }
 
-        var calls = new List<(Location Site, string Caller)>();
+        var calls = new List<IncomingCall>();
         foreach (var call in result.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object))
         {
-            var from = Property(call, "from");
-            var uri = String(from, "uri");
-            var caller = $"{Kind(from)} {SymbolName(from)}";
-            if (call.TryGetProperty("fromRanges", out var ranges) && ranges.ValueKind == JsonValueKind.Array && ranges.GetArrayLength() > 0)
-            {
-                foreach (var range in ranges.EnumerateArray())
-                {
-                    calls.Add((LocationOf(uri, range), caller));
-                }
-            }
-            else
-            {
-                calls.Add((LocationOf(uri, Property(from, "selectionRange")), caller));
-            }
+            AddIncomingCalls(calls, call);
         }
 
         if (calls.Count == 0)
@@ -463,14 +497,36 @@ public sealed class LspTool
             return null;
         }
 
-        return Limit(calls.Distinct().OrderBy(c => c.Site.Target, StringComparer.Ordinal).ThenBy(c => c.Site.Line).ThenBy(c => c.Site.Character).ToList(),
-            c =>
-            {
-                var line = $"{Place(c.Site)}: {c.Caller}";
-                var source = c.Site.IsFile ? sources.Line(c.Site.Target, c.Site.Line) : null;
+        return Limit(
+            calls.Distinct().OrderBy(c => c.Site.Target, StringComparer.Ordinal).ThenBy(c => c.Site.Line).ThenBy(c => c.Site.Character).ToList(),
+            c => IncomingCallLine(c, sources));
+    }
 
-                return string.IsNullOrEmpty(source) ? line : $"{line}: {source}";
-            });
+    /// <summary>A <c>CallHierarchyIncomingCall</c>'s sites: each of its <c>fromRanges</c>, else the caller's selection range.</summary>
+    private static void AddIncomingCalls(List<IncomingCall> calls, JsonElement call)
+    {
+        var from = Property(call, "from");
+        var uri = StringProperty(from, "uri");
+        var caller = $"{Kind(from)} {SymbolName(from)}";
+        if (call.TryGetProperty("fromRanges", out var ranges) && ranges.ValueKind == JsonValueKind.Array && ranges.GetArrayLength() > 0)
+        {
+            foreach (var range in ranges.EnumerateArray())
+            {
+                calls.Add(new IncomingCall(LocationOf(uri, range), caller));
+            }
+        }
+        else
+        {
+            calls.Add(new IncomingCall(LocationOf(uri, Property(from, "selectionRange")), caller));
+        }
+    }
+
+    private static string IncomingCallLine(IncomingCall call, SourceLines sources)
+    {
+        var line = $"{Place(call.Site)}: {call.Caller}";
+        var source = call.Site.IsFile ? sources.Line(call.Site.Target, call.Site.Line) : null;
+
+        return string.IsNullOrEmpty(source) ? line : $"{line}: {source}";
     }
 
     /// <summary>The callees' definitions: <c>path:line:col: kind name</c>, sorted and deduplicated; null when there are none.</summary>
@@ -483,7 +539,7 @@ public sealed class LspTool
 
         var callees = result.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.Object)
             .Select(c => Property(c, "to"))
-            .Select(to => (Site: LocationOf(String(to, "uri"), Property(to, "selectionRange")), Callee: $"{Kind(to)} {SymbolName(to)}"))
+            .Select(to => (Site: LocationOf(StringProperty(to, "uri"), Property(to, "selectionRange")), Callee: $"{Kind(to)} {SymbolName(to)}"))
             .Distinct().ToList();
 
         if (callees.Count == 0)
@@ -559,19 +615,19 @@ public sealed class LspTool
 
     private static Position PositionOf(JsonElement position)
     {
-        return new Position(Int(position, "line"), Int(position, "character"));
+        return new Position(IntProperty(position, "line"), IntProperty(position, "character"));
     }
 
     private static string Kind(JsonElement symbol)
     {
-        var kind = Int(symbol, "kind");
+        var kind = IntProperty(symbol, "kind");
 
         return kind >= 1 && kind <= _kinds.Length ? _kinds[kind - 1] : "symbol";
     }
 
     private static string SymbolName(JsonElement symbol)
     {
-        return DisplayText.OneLine(String(symbol, "name") ?? "");
+        return DisplayText.OneLine(StringProperty(symbol, "name") ?? "");
     }
 
     private static string Container(string? container)
@@ -584,14 +640,14 @@ public sealed class LspTool
         return element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) ? value : default;
     }
 
-    private static string? String(JsonElement element, string name)
+    private static string? StringProperty(JsonElement element, string name)
     {
         var value = Property(element, name);
 
         return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    private static int Int(JsonElement element, string name)
+    private static int IntProperty(JsonElement element, string name)
     {
         var value = Property(element, name);
 
@@ -671,17 +727,23 @@ public sealed class LspTool
 
         public static PositionResult Resolved(Position position)
         {
-            return new PositionResult(true, position, null);
+            return new PositionResult(succeeded: true, position, error: null);
         }
 
         public static PositionResult Failed(string error)
         {
-            return new PositionResult(false, default, error);
+            return new PositionResult(succeeded: false, default, error);
         }
     }
 
     /// <summary>A location: a local path (<see cref="IsFile" />) or another URI, and a 0-based position.</summary>
     private readonly record struct Location(string Target, bool IsFile, int Line, int Character);
+
+    /// <summary>A call site of an incoming call, and the caller as <c>kind name</c>.</summary>
+    private readonly record struct IncomingCall(Location Site, string Caller);
+
+    /// <summary>An existing file's full path and the language server for it.</summary>
+    private sealed record ServedFile(string Path, LspServerDefinition Server);
 
     /// <summary>
     ///     Source lines for result locations, each file read once per call; trimmed and cut at 200 characters. A canceled

@@ -11,7 +11,7 @@ using Microsoft.Extensions.AI;
 namespace CodeNinja.Tools;
 
 /// <summary>
-///     The tool-call choke point, installed as FICC's <c>FunctionInvoker</c> (AD-7).
+///     The tool-call choke point, installed as FICC's <c>FunctionInvoker</c>.
 ///     Order: sequence write/exec calls → stop a call the model already made <c>loopLimit</c> times in a row
 ///     (<see cref="SetLoopLimit" />), which returns a <c>tool call blocked:</c> notice and writes a <c>loop</c> diagnostics
 ///     line, skipping validation, the gate, the hooks and the tool (its <see cref="ToolFunction.InvocationCompleted" /> and
@@ -33,7 +33,7 @@ namespace CodeNinja.Tools;
 /// </summary>
 public sealed class ToolInvoker
 {
-    // A tool's schema never changes, so each function's is built once, for every invoker (A16).
+    // A tool's schema never changes, so each function's is built once, for every invoker.
     private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
     private static readonly EvaluationOptions _listOutput = new() { OutputFormat = OutputFormat.List };
     private static readonly SearchValues<char> _invalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
@@ -95,7 +95,7 @@ public sealed class ToolInvoker
     public HookRunner? HookRunner { get; }
 
     /// <summary>
-    ///     Sub-agent hook identity (AD-8) used for PreToolUse/PostToolUse; null for a root session, whose tool hooks carry
+    ///     Sub-agent hook identity used for PreToolUse/PostToolUse; null for a root session, whose tool hooks carry
     ///     its own <c>session_id</c>/<c>transcript_path</c> and no <c>agent_*</c> fields.
     /// </summary>
     private HookAgentIdentity? AgentIdentity { get; }
@@ -108,7 +108,7 @@ public sealed class ToolInvoker
     private int TimeoutSeconds => _settings.EffectiveTimeoutSeconds;
 
     /// <summary>
-    ///     Sets the loop limit and the profile name its <c>loop</c> diagnostics lines carry (FR29): once the model has made
+    ///     Sets the loop limit and the profile name its <c>loop</c> diagnostics lines carry: once the model has made
     ///     the same call (same tool, same arguments) <paramref name="limit" /> times in a row, each further identical call is
     ///     not run. Null means no call is stopped.
     /// </summary>
@@ -127,13 +127,13 @@ public sealed class ToolInvoker
 
     /// <summary>
     ///     Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope" /> ran and its
-    ///     result does not start with <c>error:</c> (FR17). Write calls are sequenced, so raises are serial.
+    ///     result does not start with <c>error:</c>. Write calls are sequenced, so raises are serial.
     /// </summary>
     public event Action<string>? PlanWritten;
 
     /// <summary>
     ///     Raised for each call just before its tool is invoked: after validation, the mode gate and <c>PreToolUse</c>, so
-    ///     it carries the arguments the tool runs with, including a hook's <c>updatedInput</c> (FR21). A call that never
+    ///     it carries the arguments the tool runs with, including a hook's <c>updatedInput</c>. A call that never
     ///     starts (a stopped repeat, invalid arguments, a gate or <c>PreToolUse</c> block, conflicting <c>updatedInput</c>,
     ///     canceled while waiting for its turn) is not reported here. Concurrent calls raise it concurrently; exceptions
     ///     are swallowed.
@@ -142,7 +142,7 @@ public sealed class ToolInvoker
 
     /// <summary>
     ///     Raised once per call with its final result, after the tool's <see cref="ToolFunction.InvocationCompleted" />, on
-    ///     every path including cancellation (FR21). Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
+    ///     every path including cancellation. Only while this event has an observer is a <c>Write</c>/<c>Edit</c>
     ///     target's text read before and after the tool runs, within the <see cref="DisplayReadBudget" /> given to the
     ///     constructor. Concurrent calls raise it concurrently; exceptions are swallowed.
     /// </summary>
@@ -207,9 +207,15 @@ public sealed class ToolInvoker
                 ? report.Reason
                 : null;
 
-            Raise(observers, new ToolCallCompleted(context, context.Function,
+            Raise(observers, new ToolCallCompleted(
+                context,
+                context.Function,
                 report.Arguments ?? context.Arguments ?? new AIFunctionArguments(),
-                report.Started, outcome, reason, text, report.Change));
+                report.Started,
+                outcome,
+                reason,
+                text,
+                report.Change));
         }
         catch
         {
@@ -304,7 +310,7 @@ public sealed class ToolInvoker
 
     /// <summary>
     ///     Builds the PreToolUse/PostToolUse hook context. With a sub-agent identity the context carries the same five
-    ///     identity values as that child's SubagentStop (AD-8); without one it carries this session's id and transcript.
+    ///     identity values as that child's SubagentStop; without one it carries this session's id and transcript.
     /// </summary>
     private HookContext ToolHookContext(string toolName, AIFunctionArguments arguments)
     {
@@ -320,222 +326,15 @@ public sealed class ToolInvoker
             AgentType: AgentIdentity?.AgentType);
     }
 
-    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report,
-        CancellationToken cancellationToken)
+    private async ValueTask<object?> InvokeCoreAsync(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
     {
         IDisposable? turn = null;
         try
         {
-            // 0. Write/exec calls of one assistant message run one at a time, in call order (AD-6); read calls pass straight through.
+            // 0. Write/exec calls of one assistant message run one at a time, in call order; read calls pass straight through.
             turn = await Sequencer.EnterAsync(context, cancellationToken);
 
-            var function = context.Function;
-            var arguments = context.Arguments ?? new AIFunctionArguments();
-            if (report != null)
-            {
-                report.Arguments = arguments;
-            }
-
-            // 0a. A call the model already made loopLimit times in a row runs nothing below (FR29).
-            if (_repeats.Decide(context) is { Stopped: true } repeat)
-            {
-                MarkBlocked(report, ToolCallOutcome.StoppedRepeated,
-                    $"repeated {repeat.Limit.ToString(CultureInfo.InvariantCulture)} times");
-
-                WriteLoopDiagnostics(function.Name, repeat);
-
-                return RepeatedCallGuard.BlockText(repeat.Limit);
-            }
-
-            // 1. Validate arguments against the tool's JSON Schema.
-            var schemaError = Validate(function, arguments);
-
-            if (schemaError != null)
-            {
-                return $"error: invalid arguments for {function.Name}: {schemaError}";
-            }
-
-            // 2. Mode gate (AD-7): a block returns "tool call blocked:", never a turn failure.
-            var blocked = Gate?.Check(function, arguments);
-            if (blocked != null)
-            {
-                MarkBlocked(report, ToolCallOutcome.BlockedByGate, GateReason(blocked));
-
-                return blocked;
-            }
-
-            // 3. PreToolUse hook execution (AD-6).
-            MergedHookResult? preResult = null;
-            if (HookRunner != null)
-            {
-                var preContext = ToolHookContext(function.Name, arguments);
-
-                preResult = await HookRunner.RunHooksAsync("PreToolUse", preContext, cancellationToken);
-
-                if (preResult.IsBlocked)
-                {
-                    var reason = !string.IsNullOrWhiteSpace(preResult.Reason) ? preResult.Reason : "Hook execution blocked";
-                    MarkBlocked(report, ToolCallOutcome.BlockedByHook, reason);
-
-                    return $"tool call blocked: {reason}";
-                }
-
-                if (preResult.HasInputConflict)
-                {
-                    return "error: conflicting updatedInput from hooks";
-                }
-
-                if (preResult.UpdatedInput.HasValue)
-                {
-                    var updatedArgs = new AIFunctionArguments();
-                    foreach (var prop in preResult.UpdatedInput.Value.EnumerateObject())
-                    {
-                        updatedArgs[prop.Name] = ConvertJsonElement(prop.Value);
-                    }
-
-                    arguments = updatedArgs;
-                    context.Arguments = arguments;
-                    if (report != null)
-                    {
-                        report.Arguments = arguments;
-                    }
-
-                    var revalError = Validate(function, arguments);
-
-                    if (revalError != null)
-                    {
-                        return $"error: invalid arguments for {function.Name}: {revalError}";
-                    }
-
-                    var regateBlocked = Gate?.Check(function, arguments);
-                    if (regateBlocked != null)
-                    {
-                        MarkBlocked(report, ToolCallOutcome.BlockedByGate, GateReason(regateBlocked));
-
-                        return regateBlocked;
-                    }
-                }
-            }
-
-            // 3a. Report the call with the input that runs, and keep a Write/Edit/Delete target's text for its diff (FR21).
-            if (report != null)
-            {
-                report.Started = true;
-                Raise(CallStarted, new ToolCallStarted(context, function, arguments));
-
-                // Deleting a symbolic link removes the link, not the text a read would follow it to.
-                if (CallCompleted != null && EditTarget(function, arguments) is { } target && !(function.Name == DeleteTool.Name && IsLink(target)))
-                {
-                    var before = await _displayReads.ReadTextAsync(target, missingIsNull: true, cancellationToken);
-
-                    if (before.Succeeded)
-                    {
-                        report.TargetPath = target;
-                        report.Before = before.Text;
-                    }
-                }
-            }
-
-            // 4. Invoke with timeout.
-            var output = await InvokeWithTimeoutAsync(function, arguments, cancellationToken);
-            var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
-            if (succeeded && report?.TargetPath is { } changed)
-            {
-                // A deleted file reads as missing and diffs as all of its lines removed.
-                var deleted = function.Name == DeleteTool.Name;
-                var after = await _displayReads.ReadTextAsync(changed, deleted, cancellationToken);
-
-                if (after.Succeeded && (after.Text != null || (deleted && report.Before != null)))
-                {
-                    report.Change = new ToolFileChange(changed, report.Before, after.Text ?? string.Empty);
-                }
-            }
-
-            var syntaxFeedback = succeeded
-                ? await CheckSyntaxAsync(function, arguments, cancellationToken)
-                : string.Empty;
-
-            // 5. Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
-            var preserve = succeeded && function is ToolFunction { PreserveSuccessfulResult: true };
-            if (!preserve)
-            {
-                output = Truncate(output, context.CallContent?.CallId);
-            }
-
-            if (syntaxFeedback.Length > 0)
-            {
-                output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
-            }
-
-            // 6. PostToolUse hook execution (AD-6).
-            MergedHookResult? postResult = null;
-            if (HookRunner != null)
-            {
-                try
-                {
-                    var postContext = ToolHookContext(function.Name, arguments) with { ToolResponse = output };
-                    postResult = await HookRunner.RunHooksAsync("PostToolUse", postContext, cancellationToken);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch
-                {
-                    // Unexpected PostToolUse execution failure does not discard tool output.
-                }
-            }
-
-            // 6a. Report a completed plan write to the turn loop (FR17) only if PostToolUse did not block.
-            if (Gate != null && postResult?.IsBlocked != true &&
-                succeeded &&
-                Gate.PlanWritePath(function, arguments) is { } plan)
-            {
-                PlanWritten?.Invoke(Path.GetFullPath(plan, Gate.ProjectRoot));
-            }
-
-            if (postResult?.IsBlocked == true)
-            {
-                MarkBlocked(report, ToolCallOutcome.BlockedByHook,
-                    !string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
-            }
-
-            // 7. Result composition.
-            var hasAdditions = postResult?.IsBlocked == true ||
-                               !string.IsNullOrWhiteSpace(preResult?.AdditionalContext) ||
-                               !string.IsNullOrWhiteSpace(postResult?.AdditionalContext);
-
-            if (!hasAdditions)
-            {
-                return output;
-            }
-
-            var parts = new List<string>();
-            var trimmed = preserve ? output : output.TrimEnd('\r', '\n');
-            if (!string.IsNullOrEmpty(trimmed))
-            {
-                parts.Add(trimmed);
-            }
-
-            if (postResult?.IsBlocked == true)
-            {
-                parts.Add(!string.IsNullOrWhiteSpace(postResult.Reason) ? postResult.Reason : "Hook execution blocked");
-            }
-
-            if (!string.IsNullOrWhiteSpace(preResult?.AdditionalContext))
-            {
-                parts.Add(preResult.AdditionalContext);
-            }
-
-            if (!string.IsNullOrWhiteSpace(postResult?.AdditionalContext))
-            {
-                parts.Add(postResult.AdditionalContext);
-            }
-
-            var composed = string.Join('\n', parts);
-
-            // A rejected preserved result must not be mistaken for a successful transcript marker.
-            return preserve && postResult?.IsBlocked == true ? "tool call blocked: " + composed : composed;
+            return await RunPipelineAsync(new PipelineCall(context, report, cancellationToken));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -553,6 +352,317 @@ public sealed class ToolInvoker
         {
             turn?.Dispose();
         }
+    }
+
+    /// <summary>
+    ///     The pipeline once the call has its turn: each step either ends the call with its result or passes it on.
+    /// </summary>
+    private async Task<string> RunPipelineAsync(PipelineCall call)
+    {
+        // 0a. A call the model already made loopLimit times in a row runs nothing below.
+        if (StopRepeatedCall(call) is { } stopped)
+        {
+            return stopped;
+        }
+
+        // 1. Validate arguments against the tool's JSON Schema. 2. Mode gate.
+        if (CheckArguments(call) is { } rejected)
+        {
+            return rejected;
+        }
+
+        // 3. PreToolUse hook execution.
+        if (await RunPreToolUseAsync(call) is { } blocked)
+        {
+            return blocked;
+        }
+
+        // 3a. Report the call with the input that runs, and keep a Write/Edit/Delete target's text for its diff.
+        await ReportStartedAsync(call);
+
+        // 4. Invoke with timeout. 5. Check a written file's syntax and truncate/spill the output.
+        var output = await RunToolAsync(call);
+
+        // 6. PostToolUse hook execution.
+        var postResult = await RunPostToolUseAsync(call, output.Text);
+
+        // 6a. Report a completed plan write to the turn loop only if PostToolUse did not block.
+        ReportPlanWrite(call, output, postResult);
+
+        if (postResult?.IsBlocked == true)
+        {
+            MarkBlocked(call.Report, ToolCallOutcome.BlockedByHook, BlockReason(postResult));
+        }
+
+        // 7. Result composition.
+        return ComposeResult(output, call.PreToolUse, postResult);
+    }
+
+    /// <summary>
+    ///     Stops a call the model already made <c>loopLimit</c> times in a row, with a <c>loop</c> diagnostics line: the
+    ///     <c>tool call blocked:</c> notice it returns, or null when the call runs.
+    /// </summary>
+    private string? StopRepeatedCall(PipelineCall call)
+    {
+        if (_repeats.Decide(call.Context) is not { Stopped: true } repeat)
+        {
+            return null;
+        }
+
+        MarkBlocked(call.Report, ToolCallOutcome.StoppedRepeated, $"repeated {repeat.Limit.ToString(CultureInfo.InvariantCulture)} times");
+
+        WriteLoopDiagnostics(call.Function.Name, repeat);
+
+        return RepeatedCallGuard.BlockText(repeat.Limit);
+    }
+
+    /// <summary>
+    ///     Validates the call's arguments against the tool's JSON Schema, then asks the mode gate, whose block returns
+    ///     <c>tool call blocked:</c>, never a turn failure. Null when the call may run.
+    /// </summary>
+    private string? CheckArguments(PipelineCall call)
+    {
+        var schemaError = Validate(call.Function, call.Arguments);
+
+        if (schemaError != null)
+        {
+            return $"error: invalid arguments for {call.Function.Name}: {schemaError}";
+        }
+
+        var blocked = Gate?.Check(call.Function, call.Arguments);
+        if (blocked != null)
+        {
+            MarkBlocked(call.Report, ToolCallOutcome.BlockedByGate, GateReason(blocked));
+
+            return blocked;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     Runs the PreToolUse hooks: a block or conflicting <c>updatedInput</c> ends the call, and an <c>updatedInput</c>
+    ///     replaces the arguments, which are validated and gated again. Null when the call may run.
+    /// </summary>
+    private async Task<string?> RunPreToolUseAsync(PipelineCall call)
+    {
+        if (HookRunner == null)
+        {
+            return null;
+        }
+
+        var preContext = ToolHookContext(call.Function.Name, call.Arguments);
+
+        var preResult = await HookRunner.RunHooksAsync("PreToolUse", preContext, call.CancellationToken);
+        call.PreToolUse = preResult;
+
+        if (preResult.IsBlocked)
+        {
+            var reason = BlockReason(preResult);
+            MarkBlocked(call.Report, ToolCallOutcome.BlockedByHook, reason);
+
+            return $"tool call blocked: {reason}";
+        }
+
+        if (preResult.HasInputConflict)
+        {
+            return "error: conflicting updatedInput from hooks";
+        }
+
+        if (!preResult.UpdatedInput.HasValue)
+        {
+            return null;
+        }
+
+        call.ReplaceArguments(ToArguments(preResult.UpdatedInput.Value));
+
+        return CheckArguments(call);
+    }
+
+    /// <summary>
+    ///     Reports the call as it runs and, while <see cref="CallCompleted" /> has an observer, keeps a Write/Edit/Delete
+    ///     target's text for its diff.
+    /// </summary>
+    private async Task ReportStartedAsync(PipelineCall call)
+    {
+        if (call.Report is not { } report)
+        {
+            return;
+        }
+
+        report.Started = true;
+        Raise(CallStarted, new ToolCallStarted(call.Context, call.Function, call.Arguments));
+
+        // Deleting a symbolic link removes the link, not the text a read would follow it to.
+        if (CallCompleted != null && EditTarget(call.Function, call.Arguments) is { } target && !(call.Function.Name == DeleteTool.Name && IsLink(target)))
+        {
+            var before = await _displayReads.ReadTextAsync(target, missingIsNull: true, call.CancellationToken);
+
+            if (before.Succeeded)
+            {
+                report.TargetPath = target;
+                report.Before = before.Text;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Invokes the tool with its timeout. After a non-<c>error:</c> result the target is read again for its diff and a
+    ///     written file's syntax is checked; the feedback is appended to the output.
+    /// </summary>
+    private async Task<ToolOutput> RunToolAsync(PipelineCall call)
+    {
+        var output = await InvokeWithTimeoutAsync(call.Function, call.Arguments, call.CancellationToken);
+        var succeeded = !output.StartsWith("error:", StringComparison.Ordinal);
+        if (succeeded)
+        {
+            await ReadChangeAsync(call);
+        }
+
+        var syntaxFeedback = succeeded
+            ? await CheckSyntaxAsync(call.Function, call.Arguments, call.CancellationToken)
+            : string.Empty;
+
+        // Only ordinary output is truncated/spilled; syntax feedback stays complete for hooks and the model.
+        var preserve = succeeded && call.Function is ToolFunction { PreserveSuccessfulResult: true };
+        if (!preserve)
+        {
+            output = Truncate(output, call.Context.CallContent?.CallId);
+        }
+
+        if (syntaxFeedback.Length > 0)
+        {
+            output = output.TrimEnd('\r', '\n') + "\n" + syntaxFeedback;
+        }
+
+        return new ToolOutput(output, succeeded, preserve);
+    }
+
+    /// <summary>
+    ///     Reads the target kept by <see cref="ReportStartedAsync" /> again, so the report carries the file's change.
+    /// </summary>
+    private async Task ReadChangeAsync(PipelineCall call)
+    {
+        var report = call.Report;
+        if (report?.TargetPath is not { } changed)
+        {
+            return;
+        }
+
+        // A deleted file reads as missing and diffs as all of its lines removed.
+        var deleted = call.Function.Name == DeleteTool.Name;
+        var after = await _displayReads.ReadTextAsync(changed, deleted, call.CancellationToken);
+
+        if (after.Succeeded && (after.Text != null || (deleted && report.Before != null)))
+        {
+            report.Change = new ToolFileChange(changed, report.Before, after.Text ?? string.Empty);
+        }
+    }
+
+    /// <summary>
+    ///     Runs the PostToolUse hooks on the output; null without hooks or when they fail unexpectedly.
+    /// </summary>
+    private async Task<MergedHookResult?> RunPostToolUseAsync(PipelineCall call, string output)
+    {
+        if (HookRunner == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var postContext = ToolHookContext(call.Function.Name, call.Arguments) with { ToolResponse = output };
+
+            return await HookRunner.RunHooksAsync("PostToolUse", postContext, call.CancellationToken);
+        }
+        catch (OperationCanceledException) when (call.CancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Unexpected PostToolUse execution failure does not discard tool output.
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     Raises <see cref="PlanWritten" /> for a successful plan-mode write inside the plan scope that PostToolUse did not
+    ///     block.
+    /// </summary>
+    private void ReportPlanWrite(PipelineCall call, ToolOutput output, MergedHookResult? postResult)
+    {
+        if (Gate != null && postResult?.IsBlocked != true &&
+            output.Succeeded &&
+            Gate.PlanWritePath(call.Function, call.Arguments) is { } plan)
+        {
+            PlanWritten?.Invoke(Path.GetFullPath(plan, Gate.ProjectRoot));
+        }
+    }
+
+    /// <summary>
+    ///     The result the model sees: the output, then a PostToolUse block reason and each hook's <c>additionalContext</c>,
+    ///     one per line; the output alone when there is nothing to add.
+    /// </summary>
+    private static string ComposeResult(ToolOutput output, MergedHookResult? preResult, MergedHookResult? postResult)
+    {
+        var hasAdditions = postResult?.IsBlocked == true ||
+                           !string.IsNullOrWhiteSpace(preResult?.AdditionalContext) ||
+                           !string.IsNullOrWhiteSpace(postResult?.AdditionalContext);
+
+        if (!hasAdditions)
+        {
+            return output.Text;
+        }
+
+        var parts = new List<string>();
+        var trimmed = output.Preserved ? output.Text : output.Text.TrimEnd('\r', '\n');
+        if (!string.IsNullOrEmpty(trimmed))
+        {
+            parts.Add(trimmed);
+        }
+
+        if (postResult?.IsBlocked == true)
+        {
+            parts.Add(BlockReason(postResult));
+        }
+
+        if (!string.IsNullOrWhiteSpace(preResult?.AdditionalContext))
+        {
+            parts.Add(preResult.AdditionalContext);
+        }
+
+        if (!string.IsNullOrWhiteSpace(postResult?.AdditionalContext))
+        {
+            parts.Add(postResult.AdditionalContext);
+        }
+
+        var composed = string.Join('\n', parts);
+
+        // A rejected preserved result must not be mistaken for a successful transcript marker.
+        return output.Preserved && postResult?.IsBlocked == true ? "tool call blocked: " + composed : composed;
+    }
+
+    /// <summary>
+    ///     A blocking hook's reason, or a generic one when it gave none.
+    /// </summary>
+    private static string BlockReason(MergedHookResult result)
+    {
+        return !string.IsNullOrWhiteSpace(result.Reason) ? result.Reason : "Hook execution blocked";
+    }
+
+    /// <summary>
+    ///     A hook's <c>updatedInput</c> object as the arguments the tool runs with.
+    /// </summary>
+    private static AIFunctionArguments ToArguments(JsonElement updatedInput)
+    {
+        var arguments = new AIFunctionArguments();
+        foreach (var property in updatedInput.EnumerateObject())
+        {
+            arguments[property.Name] = ConvertJsonElement(property.Value);
+        }
+
+        return arguments;
     }
 
     private void WriteLoopDiagnostics(string tool, RepeatedCallGuard.Decision repeat)
@@ -731,8 +841,7 @@ public sealed class ToolInvoker
         // Ancestors match by path and location, because items/contains repeat a path per item.
         foreach (var ancestor in all)
         {
-            if (!path.StartsWith(ancestor.Path + "/", StringComparison.Ordinal) ||
-                !(location == ancestor.Location || location.StartsWith(ancestor.Location + "/", StringComparison.Ordinal)))
+            if (!IsAncestor(ancestor, path, location))
             {
                 continue;
             }
@@ -745,9 +854,7 @@ public sealed class ToolInvoker
                 return false;
             }
 
-            if (keyword is "anyOf" or "oneOf" &&
-                all.Any(sibling => sibling.Node.IsValid && sibling.Location == ancestor.Location &&
-                                   ChildEdge(ancestor.Path, sibling.Path) == keyword))
+            if (keyword is "anyOf" or "oneOf" && HasValidBranch(ancestor, keyword, all))
             {
                 return false;
             }
@@ -757,12 +864,32 @@ public sealed class ToolInvoker
     }
 
     /// <summary>
+    ///     Whether <paramref name="ancestor" /> lies above the node at <paramref name="path" />, at or above its
+    ///     <paramref name="location" />.
+    /// </summary>
+    private static bool IsAncestor(SchemaNode ancestor, string path, string location)
+    {
+        return path.StartsWith(ancestor.Path + "/", StringComparison.Ordinal) &&
+               (location == ancestor.Location || location.StartsWith(ancestor.Location + "/", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    ///     Whether the <c>anyOf</c>/<c>oneOf</c> (<paramref name="keyword" />) at <paramref name="ancestor" /> has a valid
+    ///     branch at the ancestor's location.
+    /// </summary>
+    private static bool HasValidBranch(SchemaNode ancestor, string keyword, IReadOnlyList<SchemaNode> all)
+    {
+        return all.Any(sibling => sibling.Node.IsValid && sibling.Location == ancestor.Location &&
+                                  ChildEdge(ancestor.Path, sibling.Path) == keyword);
+    }
+
+    /// <summary>
     ///     Finds the <c>enum</c> error of <paramref name="node" />, or of a subschema whose failure made it fail, at the same
     ///     instance location; null when there is none.
     /// </summary>
     private static string? EnumError(EvaluationResults node, IReadOnlyList<EvaluationResults> all)
     {
-        // The enum message names the allowed values (DW-108), so it beats a sibling keyword's message ("type") or an
+        // The enum message names the allowed values, so it beats a sibling keyword's message ("type") or an
         // applicator summary ("anyOf"). The list output also keeps errors of subschemas that did not decide the result
         // (a failing branch of a passing anyOf, a not/if subschema), so only edges where a failing child always fails
         // the parent are followed: $ref, allOf/<i>, and anyOf/<i> or oneOf/<i> when every branch failed.
@@ -940,4 +1067,54 @@ public sealed class ToolInvoker
         public bool Started;
         public string? TargetPath;
     }
+
+    /// <summary>
+    ///     One call on its way through the pipeline: the arguments it runs with, which a hook's <c>updatedInput</c> replaces,
+    ///     and the PreToolUse result whose <c>additionalContext</c> its result carries.
+    /// </summary>
+    private sealed class PipelineCall
+    {
+        public PipelineCall(FunctionInvocationContext context, CallReport? report, CancellationToken cancellationToken)
+        {
+            Context = context;
+            Report = report;
+            CancellationToken = cancellationToken;
+            Function = context.Function;
+            Arguments = context.Arguments ?? new AIFunctionArguments();
+            if (report != null)
+            {
+                report.Arguments = Arguments;
+            }
+        }
+
+        public FunctionInvocationContext Context { get; }
+
+        public CallReport? Report { get; }
+
+        public CancellationToken CancellationToken { get; }
+
+        public AIFunction Function { get; }
+
+        public AIFunctionArguments Arguments { get; private set; }
+
+        public MergedHookResult? PreToolUse { get; set; }
+
+        /// <summary>
+        ///     Runs the call with a hook's <c>updatedInput</c> from here on, and reports it with those arguments.
+        /// </summary>
+        public void ReplaceArguments(AIFunctionArguments arguments)
+        {
+            Arguments = arguments;
+            Context.Arguments = arguments;
+            if (Report != null)
+            {
+                Report.Arguments = arguments;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The tool's output as hooks and the model see it, whether the tool succeeded, and whether the output was kept whole.
+    /// </summary>
+    private sealed record ToolOutput(string Text, bool Succeeded, bool Preserved);
 }

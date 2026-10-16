@@ -83,7 +83,11 @@ public sealed class GlobTool
     ///     (ignore-respecting) listing of the same path.
     /// </summary>
     internal static async Task<RipgrepResult> RunAsync(
-        List<string> argv, bool respectIgnore, string projectRoot, CancellationToken cancellationToken, string? type = null)
+        List<string> argv,
+        bool respectIgnore,
+        string projectRoot,
+        CancellationToken cancellationToken,
+        string? type = null)
     {
         var result = await RipgrepRunner.RunAsync(argv, projectRoot, cancellationToken);
 
