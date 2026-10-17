@@ -1,12 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Providers.ChatGpt;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -40,7 +40,9 @@ public sealed class ResponsesClient : ProtocolChatClient
 
     private const string _ParallelToolCallsExtra = "parallel_tool_calls";
 
-    private static readonly string _userAgent = "codeninja/" + ProductVersion();
+    /// <summary>The <c>User-Agent</c> header: <c>codeninja/</c> and the csproj <c>Version</c>.</summary>
+    private const string _UserAgent = "codeninja/" + BuildInfo.Version;
+
     private readonly Func<CancellationToken, Task<ChatGptAccess>>? _access;
     private readonly bool _chatGptAuth;
     private readonly Profile _profile;
@@ -127,7 +129,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
 
         request.Headers.TryAddWithoutValidation(_OriginatorHeader, ChatGptOAuth.Originator);
-        request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+        request.Headers.TryAddWithoutValidation("User-Agent", _UserAgent);
         request.Headers.TryAddWithoutValidation(_SessionIdHeader, SessionId);
 
         // Header extras last, so a profile can replace any of the headers above.
@@ -420,21 +422,6 @@ public sealed class ResponsesClient : ProtocolChatClient
         return trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
             ? new Uri(trimmed, UriKind.RelativeOrAbsolute)
             : new Uri(trimmed + "/responses", UriKind.RelativeOrAbsolute);
-    }
-
-    private static string ProductVersion()
-    {
-        var assembly = typeof(ResponsesClient).Assembly;
-        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        if (!string.IsNullOrWhiteSpace(informational))
-        {
-            // The build appends "+<commit>"; the release version is the part before it.
-            var plus = informational.IndexOf('+');
-
-            return plus < 0 ? informational : informational[..plus];
-        }
-
-        return assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     }
 
     /// <summary>

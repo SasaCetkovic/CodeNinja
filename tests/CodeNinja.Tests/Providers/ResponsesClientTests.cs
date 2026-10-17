@@ -100,7 +100,7 @@ public sealed class ResponsesClientTests
         Assert.Equal(chatGpt ? 1 : 0, signIn.Calls);
         Assert.Equal(chatGpt, request.Headers.TryGetValue("ChatGPT-Account-ID", out string? account) && account == "acct-fixture");
         Assert.Equal("codex_cli_rs", request.Headers["originator"]);
-        Assert.Matches(@"^codeninja/\d+\.\d+\.\d+", request.Headers["User-Agent"]);
+        Assert.Equal("codeninja/" + ProductVersion.Current, request.Headers["User-Agent"]);
         Assert.True(Guid.TryParse(request.Headers["session-id"], out _));
 
         var body = request.Json();

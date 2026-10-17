@@ -37,12 +37,15 @@ public sealed class McpConnectionsTests
             var list = Assert.Single(current.Messages, m => IsMethod(m, "tools/list"));
             Assert.Equal("2026-07-28", list.GetProperty("params").GetProperty("_meta").GetProperty("io.modelcontextprotocol/protocolVersion").GetString());
 
-            // A server without server/discover is initialized at 2025-11-25 with no capabilities, and the requests the
-            // client does not support are rejected.
+            // A server without server/discover is initialized at 2025-11-25 with no capabilities and the csproj version
+            // in clientInfo, and the requests the client does not support are rejected.
             Assert.Contains(fallback.Messages, m => IsMethod(m, "server/discover"));
             var initialize = Assert.Single(fallback.Messages, m => IsMethod(m, "initialize"));
             Assert.Equal("2025-11-25", initialize.GetProperty("params").GetProperty("protocolVersion").GetString());
             Assert.Empty(initialize.GetProperty("params").GetProperty("capabilities").EnumerateObject());
+            var clientInfo = initialize.GetProperty("params").GetProperty("clientInfo");
+            Assert.Equal("CodeNinja", clientInfo.GetProperty("name").GetString());
+            Assert.Equal(ProductVersion.Current, clientInfo.GetProperty("version").GetString());
             await WaitForAsync(() => fallback.Messages.Count(m => m.TryGetProperty("error", out _)) == 3);
             Assert.All(fallback.Messages.Where(m => m.TryGetProperty("error", out _)),
                 m => Assert.Equal(-32601, m.GetProperty("error").GetProperty("code").GetInt32()));

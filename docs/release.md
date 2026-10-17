@@ -69,9 +69,11 @@ falls back to `/tmp` when it does not. The nuspec must show `<authors>` with the
 nuget.org never accepts the same ID and version twice, and a pushed version cannot be deleted, only unlisted. Check
 everything before pushing. For any later fix, raise `Version` in the csproj and in the other places that hard-code
 0.1.0, which `git grep -nF 0.1.0` lists: the verifier's nupkg path in `.github/workflows/tree-sitter-contract.yml` and
-in the "Reproduce verification" block of `docs/tree-sitter-grammars.md`, the MCP `ClientInfo` version in
-`src/CodeNinja/Mcp/McpConnections.cs`, the fixed-version comment in `tests/run-all.sh`, the "The package version stays
-0.1.0" sentence in `README.md` (packed as the package readme), and this checklist's file names and version mentions. Set
+in the "Reproduce verification" block of `docs/tree-sitter-grammars.md`, the fixed-version comment in
+`tests/run-all.sh`, the "The package version stays 0.1.0" sentence in `README.md` (packed as the package readme), and
+this checklist's file names and version mentions. The code itself hard-codes no version: the csproj's
+`GenerateBuildInfo` target writes `Version` into the constant `BuildInfo.Version` (a generated file in `obj/`), which
+the Responses `User-Agent` and the MCP `clientInfo` send. Set
 `NUGET_API_KEY` to the step 3 key, then push:
 
 ```bash

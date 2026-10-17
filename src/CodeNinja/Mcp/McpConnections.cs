@@ -324,7 +324,7 @@ public sealed partial class McpConnections : IAsyncDisposable
     {
         return new McpClientOptions
         {
-            ClientInfo = new Implementation { Name = "CodeNinja", Version = "0.1.0" },
+            ClientInfo = new Implementation { Name = "CodeNinja", Version = BuildInfo.Version },
             Capabilities = new ClientCapabilities(), InitializationTimeout = timeout
 
             // ProtocolVersion stays unset to preserve the SDK discovery/initialize fallback.

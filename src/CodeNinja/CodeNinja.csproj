@@ -43,4 +43,18 @@
     <None Update="CodeIntel/NativeLicenses/*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- BuildInfo.Version: the csproj Version as a compile-time constant, so CodeNinja's own code never reads it back through reflection.
+       %3B is an escaped ';' inside Lines; the file is rewritten only when the version changes. -->
+  <Target Name="GenerateBuildInfo" BeforeTargets="CoreCompile" DependsOnTargets="PrepareForBuild">
+    <PropertyGroup>
+      <BuildInfoFile>$(IntermediateOutputPath)BuildInfo.g.cs</BuildInfoFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(BuildInfoFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="// &lt;auto-generated/&gt;;namespace CodeNinja.Utilities%3B;internal static class BuildInfo { public const string Version = &quot;$(Version)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(BuildInfoFile)" />
+      <FileWrites Include="$(BuildInfoFile)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
