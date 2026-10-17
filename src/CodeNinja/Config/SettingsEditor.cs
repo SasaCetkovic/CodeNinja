@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Exceptions;
 using CodeNinja.Utilities;
 
@@ -676,9 +677,48 @@ public sealed partial class SettingsEditor
         return keys;
     }
 
-    private static string Json<T>(T value)
+    // One overload per default type, each naming a generated metadata property, which fixes T at compile time: a default
+    // of a type no overload takes and no implicit conversion reaches does not compile. Implicit numeric conversions still
+    // bind a float, long, short, byte or char default to Json(double) or Json(int). The metadata actually used is looked
+    // up at run time from JsonText.Relaxed for that T, for its escaping; CommonJsonContext backs both, so it is there.
+    private static string Json(int value)
     {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed.TypeInfo<T>());
+        return Json(value, CommonJsonContext.Default.Int32);
+    }
+
+    private static string Json(int? value)
+    {
+        return Json(value, CommonJsonContext.Default.NullableInt32);
+    }
+
+    private static string Json(bool value)
+    {
+        return Json(value, CommonJsonContext.Default.Boolean);
+    }
+
+    private static string Json(bool? value)
+    {
+        return Json(value, CommonJsonContext.Default.NullableBoolean);
+    }
+
+    private static string Json(double value)
+    {
+        return Json(value, CommonJsonContext.Default.Double);
+    }
+
+    private static string Json(string? value)
+    {
+        return Json(value, CommonJsonContext.Default.String);
+    }
+
+    private static string Json(IReadOnlyList<string> value)
+    {
+        return Json(value, CommonJsonContext.Default.IReadOnlyListString);
+    }
+
+    private static string Json<T>(T value, JsonTypeInfo<T> metadata)
+    {
+        return JsonSerializer.Serialize(value, (JsonTypeInfo<T>)JsonText.Relaxed.GetTypeInfo(metadata.Type));
     }
 
     private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);

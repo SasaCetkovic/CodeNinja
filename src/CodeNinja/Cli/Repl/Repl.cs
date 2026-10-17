@@ -177,7 +177,7 @@ public partial class Repl : IAsyncDisposable
             : JevDecisions.Create(_settings, _mcpDiagnostics, services.JevHttpClient);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
-        _childRouter = new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
+        _childRouter = options.ChildRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
         _skillHinter = new JevSkillHinter(_jevDecisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
         _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
@@ -720,6 +720,7 @@ public partial class Repl : IAsyncDisposable
 
     public async Task<int> RunAsync(CancellationToken cancellationToken = default)
     {
+        using var fallbacks = ObserveSerializationFallbacks();
         ShowLogo();
 
         // Handoffs written by unattended runs come first.
@@ -1885,7 +1886,20 @@ public partial class Repl : IAsyncDisposable
         // Records buffered before the first bind drain into that log, so the buffer's set carries over.
         private readonly Dictionary<object, HashSet<string>> _stderrServersByLog = [];
         private HashSet<string> _stderrServers = new(StringComparer.Ordinal);
+        private int _stderrRecordsSeen;
         private IHookDiagnostics? _target;
+
+        /// <summary>Every stderr record written to this router, logged or de-duplicated (a test seam).</summary>
+        internal int StderrRecordsSeen
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _stderrRecordsSeen;
+                }
+            }
+        }
 
         public void Write(string kind, JsonObject fields)
         {
@@ -1899,9 +1913,13 @@ public partial class Repl : IAsyncDisposable
         {
             lock (_lock)
             {
-                if (fields is McpStderrDiagnostic stderr && !_stderrServers.Add(stderr.Server))
+                if (fields is McpStderrDiagnostic stderr)
                 {
-                    return;
+                    _stderrRecordsSeen++;
+                    if (!_stderrServers.Add(stderr.Server))
+                    {
+                        return;
+                    }
                 }
 
                 (_target ?? buffer).Write(kind, fields);

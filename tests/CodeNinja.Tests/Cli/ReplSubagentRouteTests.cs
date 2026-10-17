@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Agents;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Jev;
@@ -55,7 +56,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         },
         Jev: jev);
 
-    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IJevClient jevClient)
+    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IJevClient jevClient, IChildRouter? router = null)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
@@ -65,7 +66,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
                 lock (handlers)
                     return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, JevClient = jevClient });
+            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, JevClient = jevClient, ChildRouter = router });
     }
 
     /// <summary>The <paramref name="kind"/> events of a session's diagnostics log; <paramref name="child"/> 1 is its first child's.</summary>
@@ -148,5 +149,36 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.Equal(0.8, jev.GetProperty("confidence").GetDouble());
         Assert.Equal("cheap", jev.GetProperty("chosen").GetProperty("model").GetString());
         Assert.Equal("low", jev.GetProperty("chosen").GetProperty("effort").GetString());
+    }
+
+    /// <summary>A router that throws <paramref name="fault"/>, or else answers <paramref name="opinion"/>.</summary>
+    private sealed class FixedRouter(ChildRouteOpinion opinion, Exception? fault = null) : IChildRouter
+    {
+        public ValueTask<ChildRouteOpinion> RouteAsync(ChildRouteRequest request, CancellationToken cancellationToken) =>
+            fault is null ? ValueTask.FromResult(opinion) : ValueTask.FromException<ChildRouteOpinion>(fault);
+    }
+
+    [Theory]
+    [InlineData("router-fault")]
+    [InlineData("unknown-model")]
+    public async Task ARouterFaultOrAnUnknownModel_LogsOneAgentRouteLine_WithItsFieldsInOrder_AndTheChildUsesTheParentProfile(string outcome)
+    {
+        var router = outcome == "router-fault"
+            ? new FixedRouter(new ChildRouteOpinion(), new InvalidOperationException("router broke"))
+            : new FixedRouter(new ChildRouteOpinion(Model: "missing", Effort: "low"));
+        var parent = new Handler(Spawn(), Text("parent done"));
+        var child = new Handler(Text("child done"));
+        await using var repl = await CreateAsync(Settings(new JevSettings()), parent, child, CheapRoute(), router);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("delegate it"));
+
+        Assert.Equal("parent-model", Assert.Single(child.Requests).GetProperty("model").GetString());
+        string session = SessionFiles.IdOf(SessionFiles.Single(Sessions));
+        string line = Assert.Single(File.ReadLines(Path.Combine(Sessions, session + ".log.jsonl")), l => l.Contains("\"kind\":\"agent-route\"", StringComparison.Ordinal));
+        Assert.StartsWith("{\"ts\":\"", line);
+        Assert.EndsWith(outcome == "router-fault"
+                ? $$""","session":"{{session}}","kind":"agent-route","outcome":"router-fault","error":"InvalidOperationException: router broke"}"""
+                : $$""","session":"{{session}}","kind":"agent-route","outcome":"unknown-model","model":"missing"}""",
+            line);
     }
 }

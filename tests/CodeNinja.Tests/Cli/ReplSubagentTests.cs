@@ -1084,6 +1084,40 @@ public sealed class ReplSubagentTests : IDisposable
     }
 
     [Fact]
+    public async Task ExternalRunner_ChildLogStartsWithTheAgentRunnerLine_WithItsFieldsInOrder()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var resolve = FakeRunner("claude", ClaudeAnswer);
+        var parent = new Handler(Agent(new { description = "d", prompt = "p", subagent_type = "claude", effort = "low", model = "sonnet" }));
+        await using var repl = await CreateAsync(parent, [], mode: AgentMode.Ask, resolveExecutable: resolve);
+
+        Assert.Equal(0, await repl.RunOneShotAsync("go"));
+
+        string line = File.ReadLines(ChildLog(ChildPath())).First();
+        Assert.StartsWith("{\"ts\":\"", line);
+        var root = JsonDocument.Parse(line).RootElement;
+        Assert.Equal(["ts", "session", "kind", "runner", "executable", "mode", "model", "effort"], root.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(resolve("claude"), root.GetProperty("executable").GetString());
+        Assert.EndsWith(""","kind":"agent-runner","runner":"claude",""", line[..(line.IndexOf(",\"executable\"", StringComparison.Ordinal) + 1)]);
+        Assert.EndsWith(""","mode":"ask","model":"sonnet","effort":"low"}""", line);
+    }
+
+    [Fact]
+    public void WriteScope_NotAnArrayOfStrings_IsATypeError_AndABlankGlobKeepsItsOwnError()
+    {
+        static AIFunctionArguments Scope(object value) => new(new Dictionary<string, object?> { ["writeScope"] = value });
+
+        Assert.Equal("error: Agent writeScope must be an array of strings",
+            Repl.ReadWriteScope(Scope(new object?[] { "src/**", new TestJson.Opaque() }), null, out _));
+        Assert.Equal("error: Agent writeScope must be an array of strings", Repl.ReadWriteScope(Scope("src/**"), null, out _));
+        Assert.Equal("error: Agent writeScope must be an array of strings",
+            Repl.ReadWriteScope(Scope(new object?[] { "src/**", 3 }), null, out _));
+        Assert.Equal("error: Agent writeScope globs must be nonempty", Repl.ReadWriteScope(Scope(new[] { "src/**", " " }), null, out _));
+        Assert.Null(Repl.ReadWriteScope(Scope(new[] { "src/**" }), null, out var scope));
+        Assert.Equal(["src/**"], scope!);
+    }
+
+    [Fact]
     public async Task ClaudeRunnerInAskMode_IsReadOnly_AndPassesModelEffortAndTheTypeBody()
     {
         if (OperatingSystem.IsWindows()) return;

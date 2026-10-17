@@ -1,0 +1,23 @@
+using System.Text.Json;
+using CodeNinja.Config;
+
+namespace CodeNinja.Tests.Config;
+
+/// <summary>The configurable keys' defaults, which the catalog writes through generated metadata, are JSON.</summary>
+public sealed class SettingsCatalogTests
+{
+    [Fact]
+    public void EveryCatalogDefault_ParsesAsJson_UnlessTheKeyHasNone()
+    {
+        var defaults = SettingsEditor.Catalog.Where(key => key.Default != "(none)").ToList();
+
+        Assert.NotEmpty(defaults);
+        Assert.All(defaults, key =>
+        {
+            using var parsed = JsonDocument.Parse(key.Default);
+        });
+        Assert.Equal("\"allow\"", SettingsEditor.Find("hooks.askDefault")!.Default);
+        Assert.Equal("[\"dotnet test\",\"npm test\",\"pytest\",\"go test\",\"cargo test\"]", SettingsEditor.Find("handoff.testCommands")!.Default);
+        Assert.Equal("0.7", SettingsEditor.Find("jev.search.rerank.threshold")!.Default);
+    }
+}

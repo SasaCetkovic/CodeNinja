@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 
@@ -88,5 +89,17 @@ public sealed class DiagnosticsLogTests : IDisposable
         Assert.EndsWith(
             ""","session":"s1","kind":"retry","messageId":"msg_1","attempt":1,"reason":"unknown tool \u0027Nope\u0027","finishReason":"tool_calls","text":"text","reasoning":"thought","calls":[{"callId":"call_0","name":"Nope","arguments":"{\u0022x\u0022:1}"}]}""",
             line);
+    }
+
+    [Fact]
+    public void NullRecord_IsSwallowed_AndWritesNoLine()
+    {
+        using var log = new DiagnosticsLog(_folder, "s1");
+
+        log.Write("provider", (IDiagnosticFields)null!);
+        log.Write("loop", new JsonObject { ["after"] = true });
+
+        var line = Assert.Single(File.ReadAllLines(log.FilePath));
+        Assert.EndsWith(""","kind":"loop","after":true}""", line);
     }
 }

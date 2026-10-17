@@ -158,7 +158,7 @@ public class HookRunner
 
             return node.ToJsonString();
         }
-        catch
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
         {
             // Malformed parameters omitted or serialized safely
             var safePayload = new HookStdinPayload(
@@ -190,7 +190,7 @@ public class HookRunner
         {
             return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
-        catch
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
         {
             return JsonValue.Create(obj.ToString());
         }
@@ -212,7 +212,7 @@ public class HookRunner
         {
             return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
-        catch
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
         {
             return obj.ToString();
         }

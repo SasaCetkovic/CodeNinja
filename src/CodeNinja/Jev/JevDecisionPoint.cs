@@ -91,9 +91,9 @@ public abstract class JevDecisionPoint<TInput, TResult>
     /// <summary>
     ///     The metadata the <c>jev</c> diagnostics event writes a chosen value with: for a value of the point's own type, its
     ///     component's metadata under <see cref="DiagnosticFields.OptionsWith" />. Null for a BCL value (a string or a
-    ///     boolean), which needs none.
+    ///     boolean), which needs none. Abstract, so a new point states which it is.
     /// </summary>
-    public virtual JsonTypeInfo<TResult>? ChosenTypeInfo => null;
+    public abstract JsonTypeInfo<TResult>? ChosenTypeInfo { get; }
 
     /// <summary>The deterministic state filter: same input, same request.</summary>
     public abstract JevRequest BuildRequest(TInput input);

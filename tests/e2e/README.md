@@ -245,9 +245,13 @@ answers HTTP 500 once the script is exhausted. They cover the MCP server, the ho
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
 (no plan offer, a hanging turn, a process that exits immediately), and `--state-home`: a full `run` on a state
 folder that already holds a dummy `auth.json` and an older session folder, neither of which may reach `--out`.
-`test_cli.py` runs `codeninja` directly in isolated folders: `--version`, `prompt list` and `profiles`, and a one-shot
-`Write` of broken `.py` and `.cs` files whose next request must carry the syntax-check report, with the repo map in
-the first request's system prompt. Set
+`test_cli.py` runs `codeninja` directly in isolated folders: `--version`, `--help`, `prompt list` and `profiles`, and a
+one-shot `Write` of broken `.py` and `.cs` files whose next request must carry the syntax-check report, with the repo
+map in the first request's system prompt. With `E2E_REFERENCE_CMD` set to a second command (split with shlex, like
+`CODENINJA_CMD`), each of the four CLI basics also runs it, in fresh isolated folders of its own, and requires the same
+exit code, stdout and stderr and the same files, by relative path and contents, written under `HOME` and the XDG
+folders (each run's folder path is masked first); unset, nothing is compared. `tests/run-all.sh --aot` sets it to the
+installed tool while it checks the Native AOT binary. Set
 `E2E_KEEP_OUT=1` to keep their output folders. The tests that need the tool fail (they are not skipped) when
 `codeninja` is not on `PATH` and `CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even
 `0`) skips them whether or not the tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).

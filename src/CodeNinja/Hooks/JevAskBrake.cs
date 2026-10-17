@@ -2,6 +2,7 @@ using System.Collections;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 using CodeNinja.Utilities;
@@ -57,6 +58,9 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
     {
         _sensitiveFiles = sensitiveFiles ?? new SensitiveFiles(Environment.CurrentDirectory);
     }
+
+    /// <summary>None: a boolean is written as it is.</summary>
+    public override JsonTypeInfo<bool>? ChosenTypeInfo => null;
 
     /// <summary>
     ///     The deny reason for a confident "risky": Jev's verdict against <see cref="TrueCriteria" />, plus the trimmed hook

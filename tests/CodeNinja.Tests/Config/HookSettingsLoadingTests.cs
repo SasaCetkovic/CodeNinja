@@ -271,5 +271,10 @@ public class HookSettingsLoadingTests
         {
             Entries.Add((kind, fields));
         }
+
+        public void Write(string kind, IDiagnosticFields fields)
+        {
+            Write(kind, fields.ToJsonObject());
+        }
     }
 }

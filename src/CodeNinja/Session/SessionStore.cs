@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
@@ -70,6 +71,11 @@ public sealed class SessionStore : IDisposable
 
     // MEAI's own source-generated metadata for ChatMessage and its contents.
     private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.TypeInfo<ChatMessage>();
+
+    // The same metadata with every object-typed value (a tool result, a call argument, an additional property of the
+    // message or of a content) written by JsonFreeForm, so a value of a type MEAI has no metadata for becomes its text.
+    private static readonly JsonTypeInfo<ChatMessage> _freeFormMessageType =
+        new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { Converters = { new FreeFormValueConverter() } }.TypeInfo<ChatMessage>();
 
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
     private static readonly DateTime _missingFileTime = DateTime.FromFileTimeUtc(0);
@@ -252,7 +258,12 @@ public sealed class SessionStore : IDisposable
     }
 
     /// <summary>
-    ///     Writes every message of <paramref name="unit" /> as one buffered write, then flushes.
+    ///     Writes every message of <paramref name="unit" /> as one buffered write, then flushes. A message holding a value
+    ///     MEAI has no metadata for (reflection-based serialization is off, <c>docs/native-aot.md</c>) is written again
+    ///     with its tool result, call arguments and additional properties converted by <see cref="JsonFreeForm" />, a value
+    ///     of an unknown type as its text, so the turn goes on. A value with no metadata nested inside one MEAI has
+    ///     metadata for (an <see cref="AIContent" /> used as a tool result, say, whose additional properties hold one) is
+    ///     written by that metadata, so it still fails the retry, and the turn with it.
     /// </summary>
     public void AppendUnit(ExchangeUnit unit)
     {
@@ -261,14 +272,31 @@ public sealed class SessionStore : IDisposable
         var buffer = new MemoryStream();
         foreach (var message in unit.Messages)
         {
-            WriteLine(buffer, "msg", w =>
+            // Each line goes to its own buffer first: a failed write leaves a partial line in it, never in the unit.
+            var line = new MemoryStream();
+            try
             {
-                w.WritePropertyName("msg");
-                JsonSerializer.Serialize(w, message, _messageType);
-            });
+                WriteMessageLine(line, message, _messageType);
+            }
+            catch (NotSupportedException)
+            {
+                line = new MemoryStream();
+                WriteMessageLine(line, message, _freeFormMessageType);
+            }
+
+            line.WriteTo(buffer);
         }
 
         Append(buffer);
+    }
+
+    private static void WriteMessageLine(MemoryStream buffer, ChatMessage message, JsonTypeInfo<ChatMessage> typeInfo)
+    {
+        WriteLine(buffer, "msg", w =>
+        {
+            w.WritePropertyName("msg");
+            JsonSerializer.Serialize(w, message, typeInfo);
+        });
     }
 
     /// <summary>Reserve a new child file immediately, refusing to overwrite existing transcripts.</summary>
@@ -690,6 +718,23 @@ public sealed class SessionStore : IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    ///     Writes an object-typed value as <see cref="JsonFreeForm.WriteTo" /> does with MEAI's options, a value of an
+    ///     unknown type as its text. Write-only: a session file reads back through <see cref="_messageType" />.
+    /// </summary>
+    private sealed class FreeFormValueConverter : JsonConverter<object>
+    {
+        public override object Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            throw new NotSupportedException("Session lines are read through MEAI's own metadata.");
+        }
+
+        public override void Write(Utf8JsonWriter writer, object value, JsonSerializerOptions options)
+        {
+            JsonFreeForm.WriteTo(writer, value, AIJsonUtilities.DefaultOptions, unknownAsText: true);
+        }
     }
 
     /// <summary>

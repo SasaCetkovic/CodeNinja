@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Session;
 using CodeNinja.Tools;
 
 namespace CodeNinja.Tests.Hooks;
@@ -339,6 +340,54 @@ public class HookRunnerTests
         Assert.Equal("agent-99", root.GetProperty("agent_id").GetString());
         Assert.Equal("/agent/transcript.jsonl", root.GetProperty("agent_transcript_path").GetString());
         Assert.Equal("reviewer", root.GetProperty("agent_type").GetString());
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_LogsOneHookLinePerCommand_WithItsFieldsInOrder()
+    {
+        var folder = Directory.CreateTempSubdirectory("cn-hook-log-").FullName;
+        try
+        {
+            using (var log = new DiagnosticsLog(folder, "s1"))
+            {
+                var settings = new HookSettings(PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "check.sh")])]);
+                var context = new HookContext(SessionId: "s1", TranscriptPath: "/t.jsonl", Cwd: "/app", ToolName: "Bash",
+                    ToolInput: new Dictionary<string, object?> { ["command"] = "ls" });
+
+                await new HookRunner(settings, Answering(2, "", "denied"), log).RunHooksAsync("PostToolUse", context);
+            }
+
+            string line = Assert.Single(File.ReadAllLines(Path.Combine(folder, "s1.log.jsonl")));
+            Assert.StartsWith("{\"ts\":\"", line);
+            Assert.EndsWith(
+                ""","session":"s1","kind":"hook","event":"PostToolUse","command":"check.sh","durationMs":10,"outcome":"blocked","exitCode":2,"reason":"denied","stderr":"denied"}""",
+                line);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_StdinToolInputAndResponse_OfATypeWithNoMetadata_AreTheirTextInTheirPlace()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        var context = new HookContext(
+            SessionId: "session-1",
+            TranscriptPath: "/transcript.jsonl",
+            Cwd: "/app",
+            ToolName: "Bash",
+            ToolInput: new Dictionary<string, object?> { ["command"] = "git status", ["custom"] = new TestJson.Opaque() },
+            ToolResponse: new TestJson.Opaque());
+        var executor = new MockHookProcessExecutor();
+        var settings = new HookSettings(PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "check.sh")])]);
+
+        await new HookRunner(settings, executor).RunHooksAsync("PostToolUse", context);
+
+        using var doc = JsonDocument.Parse(Assert.Single(executor.Invocations).StdinPayload);
+        Assert.Equal("""{"command":"git status","custom":"opaque value"}""", doc.RootElement.GetProperty("tool_input").GetRawText());
+        Assert.Equal("\"opaque value\"", doc.RootElement.GetProperty("tool_response").GetRawText());
     }
 
     [Fact]

@@ -388,6 +388,36 @@ public class ChatCompletionsClientTests
     }
 
     [Fact]
+    public async Task ToolResultAndCallArgument_OfATypeWithNoMetadata_GoAsTheirTextInTheirPlace()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        var transcript = new List<ChatMessage>
+        {
+            new(ChatRole.User, "Do tasks"),
+            new(ChatRole.Assistant,
+            [
+                new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["path"] = "file.cs", ["custom"] = new TestJson.Opaque() }),
+                new FunctionCallContent("call_2", "Read", new Dictionary<string, object?> { ["path"] = "other.cs" })
+            ]),
+            new(ChatRole.Tool,
+            [
+                new FunctionResultContent("call_1", new TestJson.Opaque()),
+                new FunctionResultContent("call_2", new Dictionary<string, object?> { ["status"] = new TestJson.Opaque(), ["count"] = 42 })
+            ])
+        };
+        var handler = ResponsesHandler.Streams(Answer(Content("Final answer")));
+        using var client = Client(handler);
+
+        await Collect(client, transcript);
+
+        var messages = handler.Requests[0].Json().GetProperty("messages");
+        Assert.Equal("""{"path":"file.cs","custom":"opaque value"}""",
+            messages[1].GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
+        Assert.Equal("\"opaque value\"", messages[2].GetProperty("content").GetString());
+        Assert.Equal("""{"status":"opaque value","count":42}""", messages[3].GetProperty("content").GetString());
+    }
+
+    [Fact]
     public async Task MultiTurn_AssistantToolCallsAndToolResults_SerializedCorrectlyOnWire()
     {
         var transcript = new List<ChatMessage>

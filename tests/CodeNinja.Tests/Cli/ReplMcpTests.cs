@@ -330,8 +330,8 @@ public sealed class ReplMcpTests : IDisposable
             // The fixture wrote one stderr line at startup; each signal makes it write another.
             await stdio.EmitChangedAsync();
             await stdio.EmitChangedAsync();
-            // The fixture has written them; give the client's stderr reader a moment to pass them on.
-            await Task.Delay(500);
+            // Wait until the client's stderr reader has passed on all three lines, so de-duplication had something to drop.
+            await McpConnectionsTests.WaitForAsync(() => repl.McpStderrRecordsSeen >= 3);
         }
 
         string log = Path.Combine(Sessions, SessionFiles.IdOf(SessionFiles.Single(Sessions)) + ".log.jsonl");

@@ -4,7 +4,7 @@
 # (tests/e2e/fixture/TextStats.slnx) are not run here; they run in the e2e image build (--docker). The harness tests
 # that start codeninja use the tool packed from the current source into e2e-out/tools (gitignored; not /tmp: /tmp can
 # be a small tmpfs and the install is ~700 MB). With --aot they run once more against the Native AOT binary published
-# into e2e-out/aot (docs/native-aot.md). Works from any directory; see --help.
+# into e2e-out/aot, whose CLI output must equal the tool's (docs/native-aot.md). Works from any directory; see --help.
 set -euo pipefail
 
 usage() {
@@ -15,20 +15,28 @@ Runs from the repository root and stops at the first failing step:
   build    dotnet build CodeNinja.slnx -warnaserror
   test     dotnet test CodeNinja.slnx; without pwsh on PATH, the PowerShell tests that run the real pwsh are
            skipped, with a note on stderr (pwsh is not a prerequisite)
-  tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only)
+  tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); fails unless
+           the installed tool's CodeNinja.runtimeconfig.json turns reflection-based System.Text.Json off
   harness  python3 -m unittest discover -s tests/e2e/harness, with CODENINJA_CMD set to the installed tool;
            any skipped test fails this step (except with --no-tool)
   aot      publish src/CodeNinja with Native AOT for the host RID into e2e-out/aot (emptied first; the publish
            output goes to e2e-out/aot/publish.log), then run the harness again with CODENINJA_CMD set to the native
-           binary; any IL warning other than TreeSitter's known MarshalArrayItem ones, or any skipped test, fails
-           this step (only with --aot; needs a C toolchain, clang or gcc, to link; see docs/native-aot.md)
+           binary and, when the tool step ran, E2E_REFERENCE_CMD set to the tool, so test_cli.py requires the same
+           exit code, stdout, stderr and written files from both for --version, --help, prompt list and profiles
+           (with --no-tool, a note says nothing is compared). Fails unless the IL warnings are exactly TreeSitter's
+           known IL3050 and IL2091 on MarshalArrayItem, when the output holds a managed CodeNinja.dll or
+           CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped test (only with --aot; needs a
+           C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy to strip the symbols; see
+           docs/native-aot.md)
   docker   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .   (only with --docker; this image build
            also runs the fixture's tests, tests/e2e/fixture/TextStats.slnx)
 
 Options:
   --no-tool   skip the tool step; the harness tests that need codeninja are skipped (E2E_SKIP_CODENINJA=1)
-              in the harness step (the aot step still runs them all against the native binary)
-  --aot       also run the aot step; fails when neither clang nor gcc is on PATH
+              in the harness step (the aot step still runs them all against the native binary, but has no tool
+              to compare its CLI output with)
+  --aot       also run the aot step; fails when neither clang nor gcc is on PATH, or on Linux when neither objcopy
+              nor llvm-objcopy is
   --docker    also build the e2e image, tagged codeninja-e2e; fails when docker is not on PATH
   -h, --help  show this help
 EOF
@@ -46,6 +54,9 @@ for arg in "$@"; do
     *) echo "run-all: unknown argument: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# Only the aot step sets it, to the tool it has just installed
+unset E2E_REFERENCE_CMD
 
 # Prerequisites, all checked before anything is built
 missing=0
@@ -66,6 +77,10 @@ if command -v rg >/dev/null 2>&1; then
 fi
 if [[ $aot -eq 1 ]] && ! command -v clang >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1; then
   echo "missing prerequisite: clang or gcc (--aot links the native binary)" >&2
+  missing=1
+fi
+if [[ $aot -eq 1 && $(uname -s) == Linux ]] && ! command -v objcopy >/dev/null 2>&1 && ! command -v llvm-objcopy >/dev/null 2>&1; then
+  echo "missing prerequisite: objcopy or llvm-objcopy (--aot on Linux strips the binary's symbols into CodeNinja.dbg)" >&2
   missing=1
 fi
 if [[ $docker -eq 1 ]] && ! command -v docker >/dev/null 2>&1; then
@@ -113,6 +128,14 @@ else
 <configuration><packageSources><clear /><add key="local" value="$TOOLS/nupkg" /></packageSources></configuration>
 EOF
   dotnet tool install codeninja --tool-path "$TOOLS/bin" --configfile "$TOOLS/nuget.config"
+  # The tool runs with reflection-based System.Text.Json off, as the native binary does (docs/native-aot.md)
+  runtimeconfig=("$TOOLS"/bin/.store/codeninja/*/codeninja/*/tools/net10.0/any/CodeNinja.runtimeconfig.json)
+  reflection_switch='.runtimeOptions.configProperties["System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault"]'
+  if [[ ${#runtimeconfig[@]} -ne 1 || ! -f ${runtimeconfig[0]} ]] ||
+    [[ "$(jq "$reflection_switch" "${runtimeconfig[0]}")" != false ]]; then
+    echo "run-all: the installed tool's CodeNinja.runtimeconfig.json does not set System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault to false (${runtimeconfig[*]})" >&2
+    exit 1
+  fi
   # The harness splits CODENINJA_CMD with shlex; quoting leaves an ordinary absolute path unchanged
   CODENINJA_CMD="$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$TOOLS/bin/codeninja")"
   export CODENINJA_CMD
@@ -148,11 +171,32 @@ if [[ $aot -eq 1 ]]; then
   # may remain (docs/native-aot.md)
   dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -p:TrimmerSingleWarn=false \
     --artifacts-path "$AOT/build" -o "$AOT/bin" 2>&1 | tee "$aot_log"
-  unexpected="$(grep "warning IL" "$aot_log" | grep -v MarshalArrayItem | sort -u || true)"
-  if [[ -n $unexpected ]]; then
-    echo "run-all: the Native AOT publish has IL warnings other than TreeSitter's MarshalArrayItem ones (see $aot_log):" >&2
-    printf '%s\n' "$unexpected" >&2
+  # Exactly the known pair, so a new warning fails and so does a change to the pair, which the doc describes
+  warnings="$(grep "warning IL" "$aot_log" | sort -u || true)"
+  if [[ $(grep -c . <<<"$warnings") -ne 2 ]] ||
+    [[ $(grep -c 'warning IL3050: TreeSitter\.Native\.MarshalArrayItem<T>' <<<"$warnings") -ne 1 ]] ||
+    [[ $(grep -c 'warning IL2091: TreeSitter\.Native\.MarshalArrayItem<T>' <<<"$warnings") -ne 1 ]]; then
+    echo "run-all: the Native AOT publish's IL warnings are not exactly TreeSitter's IL3050 and IL2091 on MarshalArrayItem (see $aot_log; when the set changes, update docs/native-aot.md#treesitter-warning):" >&2
+    printf '%s\n' "${warnings:-(no IL warnings: did the AOT compiler run?)}" >&2
     exit 1
+  fi
+  # A native build: no managed entry assembly or runtimeconfig, and an executable binary
+  for managed in "$AOT/bin/CodeNinja.dll" "$AOT/bin/CodeNinja.runtimeconfig.json"; do
+    if [[ -e $managed ]]; then
+      echo "run-all: $managed exists: the publish is not a Native AOT build" >&2
+      exit 1
+    fi
+  done
+  if [[ ! -f $AOT/bin/CodeNinja || ! -x $AOT/bin/CodeNinja ]]; then
+    echo "run-all: $AOT/bin/CodeNinja is not an executable file: the publish produced no native binary" >&2
+    exit 1
+  fi
+  # test_cli.py compares the binary's CLI output with the tool's
+  if [[ $no_tool -eq 0 ]]; then
+    E2E_REFERENCE_CMD="$CODENINJA_CMD"
+    export E2E_REFERENCE_CMD
+  else
+    echo "run-all: --no-tool: no tool to compare with, so the binary's CLI output is not compared (E2E_REFERENCE_CMD unset)"
   fi
   CODENINJA_CMD="$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$AOT/bin/CodeNinja")"
   export CODENINJA_CMD

@@ -113,4 +113,10 @@ public sealed record ReplOptions
 
     /// <summary>Finds an external runner's binary by name; the injected <see cref="IExecutableResolver" /> when null.</summary>
     public Func<string, string?>? ResolveExecutable { get; init; }
+
+    /// <summary>
+    ///     The router open-ended children are routed with (test seam); the <c>subagent.route</c> Jev decision
+    ///     (<see cref="JevChildRouter" />) when null.
+    /// </summary>
+    public IChildRouter? ChildRouter { get; init; }
 }

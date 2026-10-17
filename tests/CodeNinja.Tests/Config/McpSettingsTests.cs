@@ -142,5 +142,6 @@ public sealed class McpSettingsTests : IDisposable
         public List<string> Kinds { get; } = [];
         public string Text { get; private set; } = "";
         public void Write(string kind, JsonObject fields) { Kinds.Add(kind); Text += JsonSerializer.Serialize(fields, TestJson.Options); }
+        public void Write(string kind, IDiagnosticFields fields) => Write(kind, fields.ToJsonObject());
     }
 }

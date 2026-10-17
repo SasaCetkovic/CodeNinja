@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using CodeNinja.Config;
@@ -45,10 +46,16 @@ public class ChatCompletionsClient : ProtocolChatClient
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
         // The payload holds strings, numbers, booleans, JSON elements, lists and dictionaries, which convert without
-        // metadata; an extras value of any other type goes as its text.
-        var payload = JsonFreeForm.ToNode(BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true), unknownAsText: true);
+        // metadata; an extras value of any other type goes as its text. It is written straight to the body, with the
+        // writer's default escaping, without a node tree in between.
+        var payload = BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true);
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            JsonFreeForm.WriteTo(writer, payload, unknownAsText: true);
+        }
 
-        return JsonSerializer.SerializeToUtf8Bytes(payload, CommonJsonContext.Default.JsonNode);
+        return buffer.WrittenSpan.ToArray();
     }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)

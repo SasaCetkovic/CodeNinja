@@ -42,14 +42,32 @@ Building needs:
   `microsoft.netcore.app.runtime.nativeaot.<rid>`, 10.0.12 here);
 - a native toolchain for the build OS:
   - Linux: `clang`, or `gcc`, which the ILCompiler falls back to when `clang` is missing (this machine linked with gcc
-    15.2). No zlib development package is needed: the ILCompiler links the `libz.a` that the Native AOT runtime
-    package ships, and links the system zlib only when that file is missing;
+    15.2), and `objcopy` (binutils) or `llvm-objcopy`, which the publish uses to strip the symbols into `CodeNinja.dbg`
+    (not needed with `-p:StripSymbols=false`, see [Debug symbols](#debug-symbols)). No zlib development package is
+    needed: the ILCompiler links the `libz.a` that the Native AOT runtime package ships, and links the system zlib
+    only when that file is missing;
   - macOS: the Xcode command line tools;
   - Windows: Visual Studio with the Desktop development with C++ workload.
 
 `tests/run-all.sh --aot` publishes for the host RID into `e2e-out/aot` and runs the e2e harness against the binary
-([Running the tests](../README.md#running-the-tests)). It fails on any IL warning other than the known TreeSitter
-ones. To check that by hand:
+([Running the tests](../README.md#running-the-tests)). The step fails:
+
+- unless the publish's IL warnings are exactly the known pair, one IL3050 and one IL2091 on
+  `TreeSitter.Native.MarshalArrayItem<T>` (see [TreeSitter warning](#treesitter-warning)). A new warning fails it,
+  and so does a pair that changes or disappears, which also catches a publish that never reached the AOT compiler;
+- when the output holds a managed `CodeNinja.dll` or a `CodeNinja.runtimeconfig.json`, or `CodeNinja` is not an
+  executable file, that is, when the publish is not a native build;
+- on any skipped harness test.
+
+When the tool step ran too (no `--no-tool`), the step sets `E2E_REFERENCE_CMD` to the installed tool, and the
+harness's `CliBasicsTests` (`tests/e2e/harness/test_cli.py`) then run `--version`, `--help`, `prompt list` and
+`profiles` with both, each in fresh isolated folders of its own, and require the same exit code, stdout and stderr and
+the same files, by relative path and contents, written under `HOME` and the XDG folders. With `--no-tool` there is no
+tool to compare with, so nothing is compared (and nothing is skipped); the step says so. The tool step itself
+fails unless the installed tool's `CodeNinja.runtimeconfig.json` sets
+`System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault` to `false` (see [What changed](#what-changed)).
+
+To check the warnings by hand:
 
 ```bash
 log="$(mktemp)"
@@ -60,7 +78,8 @@ dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true
 
 When the publish succeeds, the command prints nothing. A failed publish prints `publish failed` instead, because an
 empty grep says nothing about a publish that stopped before the AOT compiler ran. The `MarshalArrayItem` warnings
-come from TreeSitter.DotNet (see [TreeSitter warning](#treesitter-warning)).
+come from TreeSitter.DotNet (see [TreeSitter warning](#treesitter-warning)); `tests/run-all.sh --aot` also requires
+both of them to be there.
 
 ## What changed
 
@@ -69,13 +88,19 @@ System.Text.Json. Its reflection-based serializer is disabled in a native binary
 failed at run time. Before this branch, `prompt list` threw `Reflection-based serialization has been disabled`.
 
 - **Analyzers in every build.** `src/CodeNinja/CodeNinja.csproj` sets `IsAotCompatible=true`, so the trim and AOT
-  analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, a call site that needs
-  reflection (IL2026, IL3050, IL2091) is an error. `PublishAot` is not set in the project, because it would change
-  what `dotnet pack` produces (see [Tool packaging](#tool-packaging-is-not-converted)).
+  analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, a call site the
+  analyzers see needing reflection (IL2026, IL3050, IL2091), such as a serializer overload without metadata, is an
+  error. They do not see a type missing from a context's metadata: `JsonOptionsExtensions.TypeInfo<T>()`
+  (`options.GetTypeInfo(typeof(T))`) and the `object`-typed `JsonFreeForm` calls compile for any type, and an
+  unregistered one fails only at run time. Where the type is fixed, a call names the generated property instead
+  (for example `CommonJsonContext.Default.Int32` for the `codeninja config` defaults), which does not compile
+  without the metadata. `PublishAot` is not set in the project, because it would change what `dotnet pack` produces
+  (see [Tool packaging](#tool-packaging-is-not-converted)).
 - **Reflection-based JSON off at run time.** The product and the test project set
   `JsonSerializerIsReflectionEnabledByDefault=false`. The framework-dependent tool and the xunit test host therefore
   have the native binary's JSON behaviour. This catches what the analyzers cannot see, such as a third-party library
-  that serializes an `object` whose runtime type it has no metadata for.
+  that serializes an `object` whose runtime type it has no metadata for. `ReflectionSwitchTests` checks the switch in
+  the product's runtimeconfig, and the tool step of `tests/run-all.sh` in the installed tool's.
 - **Source-generated metadata per component.** Each component declares a `JsonSerializerContext` for its own types,
   following the dependency rules of the architecture spine:
   - `Utilities/CommonJsonContext`: the BCL types every component serializes (primitives, strings and string lists,
@@ -89,20 +114,41 @@ failed at run time. Before this branch, `prompt list` threw `Reflection-based se
     the chosen values the `jev` diagnostics event logs.
 
   Session files keep using Microsoft.Extensions.AI's own source-generated metadata for `ChatMessage`
-  (`AIJsonUtilities.DefaultOptions`). Options still decide naming and escaping. For example, `JsonText.Relaxed` now
-  carries the BCL metadata, and `JsonText.RelaxedWith` and `JevWire.OptionsWith` add a component's own.
+  (`AIJsonUtilities.DefaultOptions`); a message holding a value that metadata does not cover falls back (see
+  [Free-form values](#free-form-values-of-an-unknown-type)). Options still decide naming and escaping. For example,
+  `JsonText.Relaxed` now carries the BCL metadata, and `JsonText.RelaxedWith` and `JevWire.OptionsWith` add a
+  component's own.
 - **Free-form values.** Tool arguments and results, hook payload members, profile `extras` and diagnostics values are
-  converted by `Utilities/JsonFreeForm`. Strings, numbers, booleans, JSON elements and nodes, dictionaries, sequences
-  and byte arrays become the JSON the serializer writes for them with its default converters. It does not apply the
-  converters the caller's options add, and it always writes an enum as its number. For example, MEAI's options write
-  enums as strings when reflection is on, but no free-form value CodeNinja produces holds one. Any other type goes
-  through metadata when a context has some. Otherwise it is written as its text, in most places in its place, so the
-  rest of the value survives (see [Free-form values](#free-form-values-of-an-unknown-type)).
+  converted by `Utilities/JsonFreeForm`, which handles exactly these shapes as the serializer's default converters
+  write them:
+  - null, strings, booleans and numbers as they are, and a character as a one-character string;
+  - JSON nodes and elements unchanged, and a `JsonDocument` as its root element;
+  - a byte array as base64;
+  - a non-generic `IDictionary` as an object keyed by each key's invariant text, and an
+    `IDictionary<string, object?>` or `IReadOnlyDictionary<string, object?>` as an object with its keys as they are;
+  - a `KeyValuePair<string, object?>` as `{"Key":…,"Value":…}`, the two names through the options' naming policy,
+    so a `List<KeyValuePair<string, object?>>` is an array of such objects, as the serializer writes it;
+  - any other sequence as an array, item by item;
+  - an enum always as its number.
+
+  Every other type goes through the metadata of the caller's options, then of the BCL context. The converters the
+  caller's options add, and a polymorphic `$type` discriminator, therefore apply only there: MEAI's options write
+  enums as strings when reflection is on, and a `List<AIContent>` is written item by item with each item's own
+  metadata, without `$type`. No free-form value CodeNinja produces holds either. A type with no metadata is written
+  as its text, in its place, so the rest of the value survives (see
+  [Free-form values](#free-form-values-of-an-unknown-type)).
 - **Diagnostics fields.** `IHookDiagnostics.Write` takes a `JsonObject`, with the fields in the order they are
   written, or an `IDiagnosticFields` record, such as a Jev decision, a provider call or MCP stderr, that serializes
-  itself. Anonymous objects, which no context can describe, no longer compile there.
+  itself. Anonymous objects, which no context can describe, no longer compile there. The record overload has no
+  default body, so every sink implements both and sees the record's type (the REPL's MCP router de-duplicates
+  stderr records by it); most forward `ToJsonObject()`. Field names are spelled by hand in the `JsonObject`
+  initializers, so `DiagnosticsKeyTests` checks against camelCase, in the source, every key of a `JsonObject`
+  initializer passed straight to `Write`, of a `DiagnosticsFields:` initializer and of a `ToJsonObject()` block body.
+  A `JsonObject` built elsewhere and passed in later is not scanned.
 - **Request bodies.** The Chat Completions body is built from dictionaries in place of anonymous objects and written
-  as a JSON node. A `JsonArray.Add` call passes a `JsonNode`, because the generic `Add<T>` needs reflection.
+  by `JsonFreeForm.WriteTo` straight into the request bytes, with the writer's default escaping and no node tree in
+  between, so a long transcript is not copied into nodes first. A `JsonArray.Add` call passes a `JsonNode`, because
+  the generic `Add<T>` needs reflection.
 
 None of this changes what CodeNinja writes. With the same scripted session (a repair retry, a `Write` with a syntax
 error, a `Read`, hooks on four events, non-ASCII text and characters such as `<`, `&` and `'`) the baseline build
@@ -110,7 +156,8 @@ error, a `Read`, hooks on four events, non-ASCII text and characters such as `<`
 `--output-format jsonl` stdout, session file, diagnostics log, hook stdin and stderr. Identical here means after
 masking session ids and timestamps. The commands `profiles`, `prompt list`, `prompt show` and `mcp add`/`list`
 produced identical stdout and wrote byte-identical settings files, prompt copies and `.written.json`.
-`--version`, `--help`, `prompt list` and `profiles` printed the same output from the tool build and the native binary.
+`--version`, `--help`, `prompt list` and `profiles` printed the same output from the tool build and the native binary;
+every `tests/run-all.sh --aot` run now checks that (see [Build](#build)).
 
 ## Measured comparison
 
@@ -190,9 +237,12 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 
 - **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's context and a call
   through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are a `JsonObject` or an
-  `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A missed call site fails the `-warnaserror`
-  build. A missed runtime type, which the analyzers cannot see, makes the affected test fail, or the value falls back
-  to its text.
+  `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A serializer call without metadata fails the
+  `-warnaserror` build. A type missing from a context does not: `TypeInfo<T>()`, a `JsonFreeForm` call or a runtime
+  type the analyzers cannot see compiles, and fails only at run time, where the affected test fails or the value
+  falls back to its text, which the test host also turns into a failure (see
+  [Free-form values](#free-form-values-of-an-unknown-type)). A call whose type is fixed can name the generated
+  property (`CommonJsonContext.Default.Int32`), which the build does check.
 - **When it applies:** to every change that serializes a new type, on this branch and in the tool build alike, since
   both run with reflection-based JSON off.
 
@@ -208,7 +258,8 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 - **Cost:** TreeSitter.DotNet 1.3.0's `TreeSitter.Native.MarshalArrayItem<T>` raises IL3050 (`Marshal.SizeOf(Type)`)
   and IL2091 (`Marshal.PtrToStructure<T>`) at publish with `-p:TrimmerSingleWarn=false`; a default publish shows
   them as one IL2104 and one IL3053 summary for the assembly. The warnings are not suppressed, and the package is not
-  edited. The publish succeeds with them.
+  edited. The publish succeeds with them. `tests/run-all.sh --aot` requires exactly this pair, so when a package
+  bump or another RID changes it, the step fails and points here; update this section with the new set.
 - **Runtime result:** the native binary built the same repo map as the tool build for a project with Python and C#
   files. Its syntax check reported the same nodes for a broken `.py` file (`MISSING ())`) and a broken `.cs` file
   (`ERROR (ERROR)`), and the request bodies were byte-identical to the tool build's. No marshalling fault showed up. The
@@ -230,19 +281,55 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 
 - **Cost:** a free-form value whose runtime type has no metadata and no supported shape, such as an anonymous object
   or an arbitrary class, is no longer serialized through reflection:
-  - in provider request bodies (tool results, call arguments, `extras`), a tool's result text, the argument check
-    against the tool's schema, the repeat check, the jsonl `input`, the hook payload and `/context`, it is written as
-    a JSON string of its text in its place, so a dictionary with one such value keeps its other entries;
+  - in provider request bodies (tool results, call arguments, `extras`), a tool's result text, the jsonl `input`, the
+    hook payload and `/context`, it is written as a JSON string of its text in its place, so a dictionary with one
+    such value keeps its other entries;
+  - in a session file, a message that holds one is written again with every `object`-typed value in it (its tool
+    result, its call arguments and the additional properties of the message and of its contents) converted by
+    `JsonFreeForm` with MEAI's options: a value the BCL metadata covers (a `Guid`, say) as its JSON, any other as its
+    text, in its place. Every other member, and every message without such a value, is written byte for byte as
+    before; the line is built in a buffer of its own, so a failed first attempt leaves nothing behind, and the turn
+    goes on. One exception: a value with no metadata nested inside one MEAI has metadata for (an `AIContent` used as a
+    tool result, say, whose additional properties hold one) is written by that metadata, so the retry fails too, and
+    so does the turn;
+  - the argument check against the tool's schema does not run the tool: the call's result is
+    `error: invalid arguments for <tool>: argument '<name>' has no JSON form (<type>)`, because as its text the value
+    could pass a `"string"` schema it does not meet;
+  - the repeat check never counts such a call as a repeat: two values with the same text may differ, so each starts a
+    new run;
+  - an `Agent` call's `writeScope` with such an item is refused with `error: Agent writeScope must be an array of
+    strings` (the argument check refuses it first in a session; this covers a direct call), as is one that is not an
+    array or holds an item that is not a string;
   - the activity line writes such an argument as its text, and so does the `hook.askBrake` state for a value that is
     not a dictionary;
-  - a `jev` event's `chosen` value of a type its decision point gives no metadata for is logged as its text;
-  - a session file cannot store a message that holds such a value, because Microsoft.Extensions.AI's metadata for
-    `ChatMessage` has no fallback. The write fails, and so does the turn.
+  - a `jev` event's `chosen` value of a type its decision point gives no metadata for is logged as its text. Every
+    decision point states its `ChosenTypeInfo`, which is abstract: null for a string or boolean, else its
+    component's metadata, so a new point cannot leave it out by accident.
+
+  Each `JsonFreeForm` text fallback in a REPL or one-shot run (provider request bodies, a tool's result text, the
+  session file, the jsonl `input`, the hook payload and `/context`) is logged as a `serialization-fallback` line in the
+  session diagnostics log (`<sessionId>.log.jsonl`), `{"ts":…,"session":…,"kind":"serialization-fallback","type":"<full
+  type name>"}`, once per type per session log in a run: a session resumed in a new process logs the type again. Only
+  the run's own flow is observed (`JsonFreeForm.ObserveTextFallbacks`), so two REPLs in one process never log each
+  other's types. A CodeNinja sub-agent runs in its parent's flow, so its fallbacks are logged in the parent session's
+  log, not the child's. The activity line, the `hook.askBrake` state and a `jev` event's `chosen` value fall back
+  through their own catches, not `JsonFreeForm`'s text fallback, so they are not logged.
+
+  In the xunit host, a module initializer sets `JsonFreeForm.UnknownTypeObserved` (internal) to throw
+  `TestJson.UnexpectedTextFallbackException`, naming the type, for any `JsonFreeForm` text fallback outside a
+  `TestJson.ExpectTextFallback()` scope. The exception derives from neither `InvalidOperationException` nor
+  `NotSupportedException`, which the product catches to fall back on its own, so no product catch swallows it: a
+  test that reaches the fallback without meaning to fails, and the tests that pin it say so. The three fallbacks
+  above that go through their own catches are not seen by it.
 - **When it applies:** only to values CodeNinja itself never produces. Provider-parsed arguments are JSON elements,
   tool results are text, and settings values are JSON elements or primitives. The output comparison above found no
   difference. Four tests passed anonymous objects as such values: a tool result in three provider-client tests and a
   hook `ToolInput` in one `HookRunner` test. They now pass a dictionary, the shape the product produces, and their
-  expected output is unchanged.
+  expected output is unchanged. These `JsonFreeForm` fallbacks have a test with a value of a type no metadata covers:
+  a tool result in each protocol client, a Chat Completions call argument, the hook `tool_input` and `tool_response`,
+  a tool's result text, `/context`, the jsonl `input` and the session file. Profile `extras` and the `responses` and
+  `anthropic` call arguments (which go through the same `ProtocolClientSupport.ArgumentsJson` as Chat Completions)
+  have none, and neither do the activity line, the `hook.askBrake` state and the `chosen` value.
 
 ### Features the native binary was not run with
 

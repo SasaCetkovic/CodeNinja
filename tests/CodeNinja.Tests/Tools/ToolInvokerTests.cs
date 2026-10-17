@@ -719,6 +719,56 @@ public sealed class ToolInvokerTests : IDisposable
         AssertStopped(await InvokeOne(invoker, lower, JsonArgs("""{"a":[1,2]}""")));
     }
 
+    [Fact]
+    public async Task SchemaCheck_ArgumentWithNoJsonForm_FailsTheCall_NamingTheArgumentAndItsType()
+    {
+        bool invoked = false;
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, ToolAccess.Read, (_, _) => { invoked = true; return Task.FromResult("ok"); });
+
+        var result = await InvokeOne(CreateInvoker(), probe, new Dictionary<string, object?> { ["path"] = new TestJson.Opaque() });
+
+        Assert.Equal($"error: invalid arguments for Probe: argument 'path' has no JSON form ({typeof(TestJson.Opaque)})", result);
+        Assert.False(invoked);
+    }
+
+    [Fact]
+    public async Task LoopLimit_ArgumentsWithNoJsonForm_NeverCountAsARepeat_EvenWithTheSameText()
+    {
+        // In the scope, a text fallback in the repeat check would not throw, and the same text would count as a repeat.
+        using var fallback = TestJson.ExpectTextFallback();
+        var probe = new ToolFunction("Probe", "d", ProbeSchema, ToolAccess.Read, (_, _) => Task.FromResult("ok"));
+        var invoker = CreateInvoker();
+        invoker.SetLoopLimit(1, "p");
+
+        // Each opaque value starts a new run, so neither call is stopped; the schema check then fails both.
+        var first = await InvokeOne(invoker, probe, new Dictionary<string, object?> { ["path"] = new TestJson.Opaque() });
+        var second = await InvokeOne(invoker, probe, new Dictionary<string, object?> { ["path"] = new TestJson.Opaque() });
+
+        Assert.All([first, second], result => Assert.StartsWith("error: invalid arguments for Probe: argument 'path' has no JSON form", Assert.IsType<string>(result)));
+        Assert.Equal("ok", await InvokeOne(invoker, probe, PathArgs("a.txt")));
+        AssertStopped(await InvokeOne(invoker, probe, PathArgs("a.txt")));
+    }
+
+    [Fact]
+    public async Task Result_OfATypeWithNoMetadata_IsItsTextInItsPlace()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        var probe = new AnyResultFunction("Probe", new Dictionary<string, object?> { ["custom"] = new TestJson.Opaque(), ["n"] = 2 });
+
+        var result = await CreateInvoker().InvokeAsync(Context(probe, "c1"), CancellationToken.None);
+
+        Assert.Equal(JsonSerializer.Serialize(new Dictionary<string, object?> { ["custom"] = "opaque value", ["n"] = 2 }, AIJsonUtilities.DefaultOptions), result);
+    }
+
+    /// <summary>A function with no schema whose result is <paramref name="result" /> as it is, not text.</summary>
+    private sealed class AnyResultFunction(string name, object? result) : AIFunction
+    {
+        public override string Name => name;
+
+        protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(result);
+    }
+
     // ---- Skills and preserved results ----
 
     private (SkillActivation Activation, FunctionInvocationContext[] Contexts) SkillBatch(string[] names,

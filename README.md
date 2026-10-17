@@ -57,11 +57,15 @@ dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true
 ```
 
 `--use-current-runtime` builds for the machine you build on; `-r <rid>` (for example `-r linux-x64`) names a runtime
-identifier of the build machine's OS instead. The build needs a native toolchain, and the binary is named `CodeNinja`
-(`CodeNinja.exe` on Windows). The tool package's layout and the release flow above are unchanged, but on this branch
-the tool runs with the native binary's JSON behaviour: reflection-based System.Text.Json is off in both. Only
-`linux-arm64` has been built and verified. See [docs/native-aot.md](docs/native-aot.md) for the prerequisites, the
-measured comparison and the compromises.
+identifier of the build machine's OS instead. The build needs a native toolchain (on Linux also `objcopy` or
+`llvm-objcopy`, unless `-p:StripSymbols=false`), and the binary is named `CodeNinja` (`CodeNinja.exe` on Windows). The
+tool package's layout and the release flow above are unchanged, but on this branch the tool runs with the native
+binary's JSON behaviour: reflection-based System.Text.Json is off in both. A free-form value of a type no
+serialization metadata covers, such as a tool result or argument in a provider request or the session file, is
+written as its text, and the session diagnostics log (`<sessionId>.log.jsonl`) records the type in a
+`serialization-fallback` line, once per type per session log in a run; a sub-agent's fallbacks go to its parent's log.
+A few fallbacks are not logged (see the doc). Only `linux-arm64` has been built and verified. See [docs/native-aot.md](docs/native-aot.md) for the prerequisites, the measured comparison and the
+compromises.
 
 ## Usage
 
@@ -1894,7 +1898,8 @@ tests/run-all.sh
 
 The script works from any directory. It runs, from the repository root and stopping at the first failing step:
 `dotnet build CodeNinja.slnx -warnaserror`, `dotnet test CodeNinja.slnx`, a pack and install of the current source
-into `e2e-out/tools/` (from the local package only), and the e2e harness self-tests
+into `e2e-out/tools/` (from the local package only), which fails unless the installed tool's runtimeconfig turns
+reflection-based System.Text.Json off ([docs/native-aot.md](docs/native-aot.md)), and the e2e harness self-tests
 (`python3 -m unittest discover -s tests/e2e/harness`) with `CODENINJA_CMD` set to the installed tool, where any
 skipped harness test fails the run. The install (~700 MB) goes to the gitignored, per-checkout `e2e-out/tools/` rather
 than a `mktemp` folder because `/tmp` can be a small tmpfs; it is emptied before each pack, since the package version
@@ -1904,10 +1909,14 @@ is fixed.
   (`E2E_SKIP_CODENINJA=1`) and the others still run.
 - `--aot`: after the harness, publishes the [Native AOT binary](docs/native-aot.md) for the host RID into the
   gitignored `e2e-out/aot/` (emptied first; the publish output is kept in `e2e-out/aot/publish.log`) and runs the
-  harness again with `CODENINJA_CMD` set to it. The publish lists every trim and AOT warning by call site
-  (`-p:TrimmerSingleWarn=false`), and any `warning IL` line other than TreeSitter.DotNet's known `MarshalArrayItem`
-  ones fails the run, as does any skipped harness test. With `--no-tool` too, this step still runs every harness test.
-  Fails when neither `clang` nor `gcc` is on `PATH`.
+  harness again with `CODENINJA_CMD` set to it and `E2E_REFERENCE_CMD` set to the installed tool, so the binary's
+  `--version`, `--help`, `prompt list` and `profiles` must give the tool's exit code, stdout and stderr and write the
+  same files. The publish lists every trim and
+  AOT warning by call site (`-p:TrimmerSingleWarn=false`). The run fails when those warnings are not exactly
+  TreeSitter.DotNet's known IL3050 and IL2091 on `MarshalArrayItem`, when the output is not a native binary (a managed
+  `CodeNinja.dll` or `CodeNinja.runtimeconfig.json`, or no executable `CodeNinja`), or when a harness test is skipped.
+  With `--no-tool` too, this step still runs every harness test, with no tool to compare the CLI output with. Fails
+  when neither `clang` nor `gcc` is on `PATH`, or on Linux when neither `objcopy` nor `llvm-objcopy` is.
 - `--docker`: also builds the e2e image, tagged `codeninja-e2e`
   (`docker build -f tests/e2e/Dockerfile -t codeninja-e2e .`). That build also runs the fixture's own tests
   (`tests/e2e/fixture/TextStats.slnx`), which the script does not run otherwise. Fails when `docker` is not on `PATH`.

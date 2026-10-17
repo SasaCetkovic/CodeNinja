@@ -17,11 +17,12 @@ public interface IHookDiagnostics
     /// </summary>
     void Write(string kind, JsonObject fields);
 
-    /// <summary>Records a typed event, such as a Jev decision or a provider call, with the fields it writes itself.</summary>
-    void Write(string kind, IDiagnosticFields fields)
-    {
-        Write(kind, fields.ToJsonObject());
-    }
+    /// <summary>
+    ///     Records a typed event, such as a Jev decision or a provider call, with the fields it writes itself. No default
+    ///     body: a sink that routes on the record's type (MCP stderr de-duplication does) must see it, so every implementer
+    ///     chooses, usually forwarding <see cref="IDiagnosticFields.ToJsonObject" />.
+    /// </summary>
+    void Write(string kind, IDiagnosticFields fields);
 }
 
 /// <summary>

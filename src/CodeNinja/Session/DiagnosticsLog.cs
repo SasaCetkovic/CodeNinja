@@ -71,7 +71,8 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
 
     public void Write(string kind, IDiagnosticFields fields)
     {
-        Write(kind, fields.ToJsonObject);
+        // A lambda, not the method group: a null record then fails inside the swallowing write, not here.
+        Write(kind, () => fields.ToJsonObject());
     }
 
     private void Write(string kind, Func<JsonObject> fields)

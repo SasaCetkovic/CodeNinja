@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Jev;
 using CodeNinja.Utilities;
 
@@ -38,6 +39,9 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     public SkillHintPoint() : base(JevPoint.SkillHint)
     {
     }
+
+    /// <summary>None: a skill name is written as it is.</summary>
+    public override JsonTypeInfo<string?>? ChosenTypeInfo => null;
 
     /// <summary>The candidate skills: catalog order, distinct by name, at most <see cref="JevLimits.MaxChoiceOptions" />.</summary>
     public static IReadOnlyList<SkillMetadata> Candidates(IReadOnlyList<SkillMetadata> skills)

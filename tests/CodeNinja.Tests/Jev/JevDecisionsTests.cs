@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 using CodeNinja.Session;
@@ -52,6 +53,8 @@ public class JevDecisionsTests
         public Func<string, JevRequest>? BuildOverride { get; init; }
         public bool ThrowInInterpret { get; init; }
         public bool InterpretNull { get; init; }
+
+        public override JsonTypeInfo<string>? ChosenTypeInfo => null;
 
         public override JevRequest BuildRequest(string input) =>
             BuildOverride?.Invoke(input) ?? new JevRequest(

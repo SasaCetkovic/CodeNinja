@@ -23,6 +23,7 @@ public partial class Repl
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+        using var fallbacks = ObserveSerializationFallbacks();
         var trimmedPrompt = prompt.Trim();
 
         // /goal is the only command a one-shot prompt can be; every other prompt is sent as typed.

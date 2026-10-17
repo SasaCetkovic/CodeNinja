@@ -136,13 +136,14 @@ internal sealed class RepeatedCallGuard
 
     /// <summary>
     ///     The arguments as JSON with every object's keys sorted (ordinal) at every depth and no whitespace; null when they
-    ///     cannot be serialized.
+    ///     cannot be serialized, a value with no JSON form included: two such values with the same text are not the same
+    ///     arguments.
     /// </summary>
     private static string? CanonicalJson(IDictionary<string, object?>? arguments)
     {
         try
         {
-            var node = JsonFreeForm.ToNode(arguments ?? new Dictionary<string, object?>(), AIJsonUtilities.DefaultOptions, unknownAsText: true);
+            var node = JsonFreeForm.ToNode(arguments ?? new Dictionary<string, object?>(), AIJsonUtilities.DefaultOptions);
 
             return Sorted(node)?.ToJsonString() ?? "null";
         }

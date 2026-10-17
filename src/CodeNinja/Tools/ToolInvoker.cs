@@ -806,10 +806,16 @@ public sealed class ToolInvoker
 
         var schema = _schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
 
-        var instance = JsonFreeForm.ToElement(
-            new Dictionary<string, object?>(arguments, StringComparer.Ordinal),
-            AIJsonUtilities.DefaultOptions,
-            unknownAsText: true);
+        // An argument with no JSON form fails the check: as its text it could pass a "string" schema it does not meet.
+        JsonElement instance;
+        try
+        {
+            instance = JsonFreeForm.ToElement(new Dictionary<string, object?>(arguments, StringComparer.Ordinal), AIJsonUtilities.DefaultOptions);
+        }
+        catch (NotSupportedException)
+        {
+            return NoJsonForm(arguments);
+        }
 
         var results = schema.Evaluate(instance, _listOutput);
 
@@ -819,6 +825,24 @@ public sealed class ToolInvoker
         }
 
         return DisplayText.OneLine(FirstError(results) ?? "arguments do not match the schema");
+    }
+
+    /// <summary>The schema error for the first argument that has no JSON form, naming its type.</summary>
+    private static string NoJsonForm(AIFunctionArguments arguments)
+    {
+        foreach (var (name, value) in arguments)
+        {
+            try
+            {
+                JsonFreeForm.ToNode(value, AIJsonUtilities.DefaultOptions);
+            }
+            catch (NotSupportedException)
+            {
+                return $"argument '{name}' has no JSON form ({value?.GetType()})";
+            }
+        }
+
+        return "arguments have no JSON form";
     }
 
     private static string? FirstError(EvaluationResults results)

@@ -119,9 +119,9 @@ public partial class Repl
             return "error: " + signInProblem.Message;
         }
 
-        if (!TryReadWriteScope(arguments, call.Type, out var scope))
+        if (ReadWriteScope(arguments, call.Type, out var scope) is { } scopeError)
         {
-            return "error: Agent writeScope globs must be nonempty";
+            return scopeError;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -208,27 +208,29 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The child's write scope: the call's <c>writeScope</c>, else its type's; false when a glob in the call's is
-    ///     blank, or when the call's value is of a type that cannot be read as JSON.
+    ///     The child's write scope: the call's <c>writeScope</c>, else its type's. Null when it is usable, else the call's
+    ///     <c>error:</c> result: the call's value is not an array of strings (an item that is not a string, or of a type
+    ///     that cannot be read as JSON), or it holds a blank glob.
     /// </summary>
-    private static bool TryReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
+    internal static string? ReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
     {
         scope = type?.WriteScope?.ToArray();
         if (!arguments.TryGetValue("writeScope", out var value))
         {
-            return true;
+            return null;
         }
 
         try
         {
             scope = JsonFreeForm.ToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
         }
-        catch (NotSupportedException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
         {
-            return false;
+            // An item of a type with no JSON form, a value that is not an array, or an item that is not a string.
+            return "error: Agent writeScope must be an array of strings";
         }
 
-        return !scope.Any(string.IsNullOrWhiteSpace);
+        return scope.Any(string.IsNullOrWhiteSpace) ? "error: Agent writeScope globs must be nonempty" : null;
     }
 
     /// <summary>The parent's state a CodeNinja child starts from, captured before the call first yields.</summary>

@@ -9,6 +9,9 @@ namespace CodeNinja.Cli;
 /// </summary>
 public partial class Repl
 {
+    /// <summary>How many MCP stderr records the session's diagnostics router has seen, logged or not (a test seam).</summary>
+    internal int McpStderrRecordsSeen => _mcpDiagnostics.StderrRecordsSeen;
+
     /// <returns>False: the session goes on.</returns>
     private async Task<bool> McpServersCommandAsync(string input, CancellationToken cancellationToken)
     {

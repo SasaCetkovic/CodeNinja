@@ -97,6 +97,51 @@ public sealed class SessionStoreTests : IDisposable
         }
     }
 
+    [Fact]
+    public void AppendUnit_ValueWithoutMetadata_IsWrittenAsItsJsonOrText_WithNoPartialLine_AndTheSessionOpens()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+        ChatMessage Assistant(object guid, object custom) => new(ChatRole.Assistant,
+        [
+            new TextContent("let me look") { AdditionalProperties = new AdditionalPropertiesDictionary { ["seen"] = guid } },
+            new FunctionCallContent("call_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/repo/a.cs", ["id"] = guid, ["custom"] = custom })
+            {
+                AdditionalProperties = new AdditionalPropertiesDictionary { ["stamp"] = guid }
+            }
+        ])
+        {
+            MessageId = "msg_1",
+            AdditionalProperties = new AdditionalPropertiesDictionary { ["cn.origin"] = "o", ["id"] = guid }
+        };
+        ChatMessage Tool(object result) => new(ChatRole.Tool, [new FunctionResultContent("call_1", result)]);
+
+        string path;
+        using (var store = NewStore())
+        {
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "hi")));
+            store.AppendUnit(new AssistantExchangeUnit(Assistant(id, new TestJson.Opaque()), [Tool(new TestJson.Opaque())]));
+            store.AppendUnit(new UserExchangeUnit(new ChatMessage(ChatRole.User, "next")));
+            path = store.FilePath;
+        }
+
+        // The Guid as its JSON string, the opaque values as their text; every other member as it is.
+        var lines = File.ReadAllLines(path);
+        Assert.Equal(["header", "msg", "msg", "msg", "msg"], lines.Select(Kind));
+        string Msg(string line) => JsonDocument.Parse(line).RootElement.GetProperty("msg").GetRawText();
+        string Compact(ChatMessage m) => JsonSerializer.Serialize(m, new JsonSerializerOptions(AIJsonUtilities.DefaultOptions) { WriteIndented = false });
+        Assert.Equal(Compact(Assistant(id.ToString(), "opaque value")), Msg(lines[2]));
+        Assert.Equal(Compact(Tool("opaque value")), Msg(lines[3]));
+
+        var (opened, loaded) = SessionStore.Open(path);
+        using (opened)
+        {
+            Assert.Equal(3, loaded.Units.Count);
+            var result = Assert.IsType<FunctionResultContent>(loaded.Units[1].Messages[1].Contents[0]);
+            Assert.Equal("opaque value", ((JsonElement)result.Result!).GetString());
+        }
+    }
+
     [Theory]
     [InlineData("partial-line")]
     [InlineData("unanswered-call")]

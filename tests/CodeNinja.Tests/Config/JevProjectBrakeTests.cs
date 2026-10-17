@@ -36,6 +36,8 @@ public sealed class JevProjectBrakeTests : IDisposable
 
         public void Write(string kind, JsonObject fields) =>
             Records.Add((kind, JsonSerializer.SerializeToElement(fields, fields.GetType(), TestJson.Options)));
+
+        public void Write(string kind, IDiagnosticFields fields) => Write(kind, fields.ToJsonObject());
     }
 
     private sealed record Loaded(Settings Settings, string[] Lines, string Stderr, Sink Sink)
