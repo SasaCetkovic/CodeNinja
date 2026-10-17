@@ -36,7 +36,7 @@ public sealed class CodeParser
         }
         catch (Exception ex) when (ex is not CodeParserException)
         {
-            throw new CodeParserException(language, stage, ex);
+            throw new CodeParserException(language: language.Name, grammar: language.GrammarName, stage, ex);
         }
         finally
         {
@@ -80,7 +80,7 @@ public sealed class CodeParser
         }
         catch (Exception ex) when (ex is not CodeParserException)
         {
-            throw new CodeParserException(language, stage, ex);
+            throw new CodeParserException(language: language.Name, grammar: language.GrammarName, stage, ex);
         }
         finally
         {

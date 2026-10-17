@@ -81,8 +81,17 @@ public class LanguageRegistryTests
     {
         var error = Assert.Throws<CodeParserException>(() => new CodeParser().Parse(Fixture("Python", "python", resource), ""));
         Assert.Contains(stage, error.Message);
-        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for ", error.Message);
+        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for Python (grammar python) on ", error.Message);
         Assert.NotNull(error.InnerException);
+    }
+
+    [Fact]
+    public void SyntaxParseOfAnUnloadableGrammarNamesTheLanguageAndGrammarInOrder()
+    {
+        var error = Assert.Throws<CodeParserException>(() =>
+            new CodeParser().ParseSyntax(Fixture("Fixture language", "no-such-grammar", "missing.scm"), ""));
+        Assert.StartsWith("TreeSitter.DotNet 1.3.0 contract failed for Fixture language (grammar no-such-grammar) on ", error.Message);
+        Assert.Contains("native grammar loading", error.Message);
     }
 
     [Fact]

@@ -16,31 +16,40 @@ public class NamespaceDependencyTests
 
     // Every component of the spine. Per the spine, Root (Program) and Cli form the composition root and may reference all of them.
     private static readonly string[] AllComponents =
-        [Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Lsp", "Config", "Prompts"];
+    [
+        Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Lsp", "Config",
+        "Prompts", "Exceptions", "Utilities"
+    ];
+
+    // The shared leaves of the spine: every component may reference them, Config and Prompts included.
+    private static readonly string[] SharedLeaves = ["Exceptions", "Utilities"];
 
     /// <summary>
     /// The spine diagram and its rule bullets as data (ARCHITECTURE-SPINE.md is the source of truth). Arrows are
-    /// non-transitive. Per the spine, Config is a leaf every component except Prompts may reference, and Prompts
-    /// (prompt files, shipped defaults embedded) is owned by Session, may be referenced only by Session and the
-    /// composition root, and references nothing.
+    /// non-transitive. Per the spine, Exceptions and Utilities are shared leaves every component may reference:
+    /// Exceptions references only Utilities, and Utilities references nothing. Config is a leaf every component except
+    /// Prompts may reference, and Prompts (prompt files, shipped defaults embedded) is owned by Session, may be
+    /// referenced only by Session and the composition root, and references only the shared leaves.
     /// </summary>
     private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
     {
         [Root] = AllComponents,
         ["Cli"] = AllComponents,
-        ["Agents"] = ["Session", "Jev", "Config"],
-        ["Session"] = ["Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Prompts", "Config"],
-        ["Tools"] = ["CodeIntel", "Search", "Hooks", "Mcp", "Lsp", "Config"],
-        ["Search"] = ["Jev", "CodeIntel", "Config"],
-        ["Hooks"] = ["Jev", "Config"],
-        ["Skills"] = ["Jev", "Config"],
-        ["Providers"] = ["Config"],
-        ["Jev"] = ["Config"],
-        ["CodeIntel"] = ["Config"],
-        ["Mcp"] = ["Config"],
-        ["Lsp"] = ["Search", "Config"],
-        ["Config"] = [],
-        ["Prompts"] = [],
+        ["Agents"] = ["Session", "Jev", "Config", .. SharedLeaves],
+        ["Session"] = ["Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Prompts", "Config", .. SharedLeaves],
+        ["Tools"] = ["CodeIntel", "Search", "Hooks", "Mcp", "Lsp", "Config", .. SharedLeaves],
+        ["Search"] = ["Jev", "CodeIntel", "Config", .. SharedLeaves],
+        ["Hooks"] = ["Jev", "Config", .. SharedLeaves],
+        ["Skills"] = ["Jev", "Config", .. SharedLeaves],
+        ["Providers"] = ["Config", .. SharedLeaves],
+        ["Jev"] = ["Config", .. SharedLeaves],
+        ["CodeIntel"] = ["Config", .. SharedLeaves],
+        ["Mcp"] = ["Config", .. SharedLeaves],
+        ["Lsp"] = ["Search", "Config", .. SharedLeaves],
+        ["Config"] = SharedLeaves,
+        ["Prompts"] = SharedLeaves,
+        ["Exceptions"] = ["Utilities"],
+        ["Utilities"] = [],
     };
 
     private static readonly Assembly Product = typeof(Program).Assembly;
@@ -72,11 +81,18 @@ public class NamespaceDependencyTests
             new TypeReference(typeof(TurnLoop), typeof(global::CodeNinja.Cli.ITerminal), "field"),
             new TypeReference(typeof(global::CodeNinja.Hooks.HookRunner), typeof(DiagnosticsLog), "field"),
             new TypeReference(typeof(RipgrepRunner), typeof(ToolFunction), "body"),
+            // The shared leaves reference no component but Utilities; the Exceptions -> CodeIntel edge stays cut.
+            new TypeReference(typeof(global::CodeNinja.Utilities.DisplayText), typeof(global::CodeNinja.Config.Settings), "body"),
+            new TypeReference(typeof(global::CodeNinja.Exceptions.CodeParserException), typeof(global::CodeNinja.CodeIntel.LanguageDefinition), "signature"),
+            new TypeReference(typeof(global::CodeNinja.Exceptions.CodeParserException), typeof(global::CodeNinja.Utilities.DisplayText), "body"),
+            new TypeReference(typeof(global::CodeNinja.Config.Settings), typeof(global::CodeNinja.Exceptions.SettingsValidationException), "body"),
         };
 
         var violations = Violations(references);
 
-        Assert.Equal(5, violations.Count);
+        Assert.Equal(7, violations.Count);
+        Assert.Contains(violations, v => v.StartsWith("Utilities -> Config (", StringComparison.Ordinal));
+        Assert.Contains(violations, v => v.StartsWith("Exceptions -> CodeIntel (", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("Session -> Cli (", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("Hooks -> Session (", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("Search -> Tools (", StringComparison.Ordinal));
@@ -84,19 +100,16 @@ public class NamespaceDependencyTests
         Assert.Contains(violations, v => v.StartsWith("Providers -> Tools (", StringComparison.Ordinal));
     }
 
-    // DW-54: the Prompts rules of the spine (Prompts references no component, not even Config; only Session and the
-    // composition root may reference Prompts) are pinned with synthetic edges, so a widened Allowed entry fails even
-    // while the product code happens not to contain that edge.
+    // DW-54: the Prompts rules of the spine (Prompts references no component but the shared leaves, not even Config;
+    // only Session and the composition root may reference Prompts) are pinned with synthetic edges, so a widened Allowed
+    // entry fails even while the product code happens not to contain that edge.
     [Fact]
     public void Violations_FlagsPromptsToAnyComponent_AndNonOwnersToPrompts()
     {
         var prompts = typeof(global::CodeNinja.Prompts.PromptVariants);
-        var representatives = DependencyScanner.ProductTypes(Product)
-            .Where(t => t.DeclaringType is null)
-            .GroupBy(ComponentOf)
-            .ToDictionary(g => g.Key, g => g.OrderBy(t => t.FullName, StringComparer.Ordinal).First(), StringComparer.Ordinal);
+        var representatives = Representatives();
 
-        var allOthers = AllComponents.Where(c => c != "Prompts").ToList();
+        var allOthers = AllComponents.Except(["Prompts", .. SharedLeaves], StringComparer.Ordinal).ToList();
         var allNonOwners = AllComponents.Except([Root, "Cli", "Session", "Prompts"], StringComparer.Ordinal).ToList();
 
         // A component with no product type yet (e.g. an empty Jev folder) cannot be an edge endpoint, so its rule is
@@ -118,6 +131,37 @@ public class NamespaceDependencyTests
         Assert.Equal(others.Count, outgoing.Count);
         Assert.All(nonOwners, c => Assert.Contains(incoming, v => v.StartsWith($"{c} -> Prompts (", StringComparison.Ordinal)));
         Assert.Equal(nonOwners.Count, incoming.Count);
+
+        // Prompts may reference the shared leaves (its exceptions live in Exceptions).
+        Assert.Empty(Violations(SharedLeaves.Select(c => new TypeReference(prompts, representatives[c], "body"))));
+    }
+
+    // The shared-leaf rules of the spine (Utilities references no component, Exceptions references only Utilities) are
+    // pinned with synthetic edges, like DW-54's, so a widened Allowed entry fails even without such an edge in the product.
+    [Theory]
+    [InlineData("Utilities")]
+    [InlineData("Exceptions", "Utilities")]
+    public void Violations_FlagsSharedLeavesToAnyComponentButTheirOwnTargets(string leaf, params string[] allowedTargets)
+    {
+        var representatives = Representatives();
+        var forbidden = AllComponents.Except([leaf, .. allowedTargets], StringComparer.Ordinal).ToList();
+        Assert.All(forbidden, c => Assert.False(IsAllowed(leaf, c), $"{leaf} -> {c} must be forbidden"));
+
+        var present = forbidden.Where(representatives.ContainsKey).ToList();
+        Assert.Contains(Root, present);
+        var violations = Violations(present.Select(c => new TypeReference(representatives[leaf], representatives[c], "body")));
+
+        Assert.All(present, c => Assert.Contains(violations, v => v.StartsWith($"{leaf} -> {c} (", StringComparison.Ordinal)));
+        Assert.Equal(present.Count, violations.Count);
+        Assert.Empty(Violations(allowedTargets.Select(c => new TypeReference(representatives[leaf], representatives[c], "body"))));
+    }
+
+    [Fact]
+    public void Allowed_LetsEveryOtherComponentReferenceBothSharedLeaves()
+    {
+        var others = AllComponents.Except(SharedLeaves, StringComparer.Ordinal).ToList();
+
+        Assert.All(others, c => Assert.All(SharedLeaves, leaf => Assert.True(IsAllowed(c, leaf), $"{c} -> {leaf} must be allowed")));
     }
 
     [Fact]
@@ -243,6 +287,13 @@ public class NamespaceDependencyTests
         public TreeSitter.Node? Echo(TreeSitter.Node? node) => node;
         public void BodyOnly() { using var parser = new TreeSitter.Parser(); }
     }
+
+    // One top-level product type per component, the first by full name, as the endpoint of synthetic edges.
+    private static Dictionary<string, Type> Representatives() =>
+        DependencyScanner.ProductTypes(Product)
+            .Where(t => t.DeclaringType is null)
+            .GroupBy(ComponentOf)
+            .ToDictionary(g => g.Key, g => g.OrderBy(t => t.FullName, StringComparer.Ordinal).First(), StringComparer.Ordinal);
 
     private static bool IsAllowed(string source, string target) =>
         Allowed.TryGetValue(source, out var targets) && targets.Contains(target, StringComparer.Ordinal);
