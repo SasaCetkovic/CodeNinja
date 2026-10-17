@@ -12,7 +12,7 @@ public sealed class BuiltInToolSetTests
         PromptAssembler.BuildToolsParameter(BuiltInTools.Create("/tmp/repo", new Settings(Tools: new ToolSettings(Shell: shell)), editFormat));
 
     private static string CanonicalJson(IEnumerable<AITool> tools) =>
-        JsonSerializer.Serialize(tools.Cast<AIFunction>().Select(t => new { t.Name, t.Description, Schema = t.JsonSchema }));
+        JsonSerializer.Serialize(tools.Cast<AIFunction>().Select(t => new { t.Name, t.Description, Schema = t.JsonSchema }), TestJson.Options);
 
     /// <summary>
     /// The metadata the mode gate decides by: each tool's access, the path arguments a write tool's scope check reads, and

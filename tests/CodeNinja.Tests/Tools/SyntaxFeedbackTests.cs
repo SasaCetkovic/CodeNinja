@@ -65,7 +65,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
         var tool = Tool(toolName);
         var args = Args(toolName, path, initial, malformed);
         // Wire values arrive as JsonElements and must still identify the actual mutation target.
-        args = args.ToDictionary(p => p.Key, p => (object?)JsonSerializer.SerializeToElement(p.Value));
+        args = args.ToDictionary(p => p.Key, p => (object?)JsonSerializer.SerializeToElement(p.Value, TestJson.Options));
         var fake = new ScriptedChatClient();
         int request = 0;
         fake.OnGetStreamingResponse = (_, _) =>
@@ -199,7 +199,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
     }
 
     private static HookProcessOutput HookOutput(object value) =>
-        new(0, JsonSerializer.Serialize(value), "", false, TimeSpan.Zero);
+        new(0, JsonSerializer.Serialize(value, TestJson.Options), "", false, TimeSpan.Zero);
 
     private static HookRunner Hooks(IHookProcessExecutor executor, string tool, bool post = true) => new(
         new HookSettings(

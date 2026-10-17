@@ -1,6 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json.Nodes;
+using CodeNinja.Config;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -20,7 +23,13 @@ public sealed record DiscardedAttempt(
     string? FinishReason,
     string Text,
     string Reasoning,
-    IReadOnlyList<DiscardedCall> Calls);
+    IReadOnlyList<DiscardedCall> Calls) : IDiagnosticFields
+{
+    public JsonObject ToJsonObject()
+    {
+        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.TypeInfo<DiscardedAttempt>());
+    }
+}
 
 /// <summary>
 ///     Repair decorator between FICC and the protocol client: streams text and reasoning live, holds an

@@ -140,7 +140,7 @@ public sealed class ResponsesClientTests
             new(ChatRole.System, "Second system text."),
             new(ChatRole.User, "read it"),
             new(ChatRole.Assistant, [new TextContent("Reading."), call]),
-            new(ChatRole.Tool, [new FunctionResultContent("call_1", "alpha"), new FunctionResultContent("call_2", new { lines = 3 })]),
+            new(ChatRole.Tool, [new FunctionResultContent("call_1", "alpha"), new FunctionResultContent("call_2", new Dictionary<string, object?> { ["lines"] = 3 })]),
             new(ChatRole.System, "A later system note."),
             new(ChatRole.User, "thanks")
         ];
@@ -414,7 +414,7 @@ public sealed class ResponsesClientTests
     {
         string protectedData = "[" + ResponsesFixtures.ReasoningItems("tool-loop-1")[0].GetRawText() + "]";
         var reasoning = new TextReasoningContent("readable thought") { ProtectedData = protectedData };
-        using var stamp = JsonDocument.Parse(JsonSerializer.Serialize(origin));
+        using var stamp = JsonDocument.Parse(JsonSerializer.Serialize(origin, TestJson.Options));
         var assistant = origin is null
             ? new ChatMessage(ChatRole.Assistant, [reasoning, new TextContent("answer")])
             : Assistant(restored ? stamp.RootElement.Clone() : origin, reasoning, new TextContent("answer"));

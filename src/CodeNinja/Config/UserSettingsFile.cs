@@ -94,7 +94,7 @@ public static class UserSettingsFile
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands)
         };
 
-        return JsonSerializer.Serialize(settings, _writeOptions) + "\n";
+        return JsonSerializer.Serialize(settings, _writeOptions.TypeInfo<Settings>()) + "\n";
     }
 
     /// <summary>

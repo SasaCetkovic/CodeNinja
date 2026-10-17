@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -93,7 +94,7 @@ public sealed class ToolFunction : AIFunction
     {
         var node = JsonNode.Parse(schemaJson);
 
-        return JsonSerializer.SerializeToElement(SortKeys(node));
+        return JsonSerializer.SerializeToElement(SortKeys(node), CommonJsonContext.Default.JsonNode);
     }
 
     private static JsonNode? SortKeys(JsonNode? node)

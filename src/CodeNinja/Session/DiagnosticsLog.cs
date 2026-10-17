@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 
 namespace CodeNinja.Session;
@@ -19,7 +20,6 @@ namespace CodeNinja.Session;
 /// </remarks>
 public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
 {
-    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly ConcurrentDictionary<string, Lock> _fileLocks = new(ProjectPaths.Comparer);
 
     private readonly Lock _lock;
@@ -64,11 +64,21 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
         }
     }
 
-    public void Write(string kind, object fields)
+    public void Write(string kind, JsonObject fields)
+    {
+        Write(kind, () => fields);
+    }
+
+    public void Write(string kind, IDiagnosticFields fields)
+    {
+        Write(kind, fields.ToJsonObject);
+    }
+
+    private void Write(string kind, Func<JsonObject> fields)
     {
         try
         {
-            var line = Line(kind, fields);
+            var line = Line(kind, fields());
             lock (_lock)
             {
                 if (_disposed)
@@ -107,7 +117,7 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
         }
     }
 
-    private ArrayBufferWriter<byte> Line(string kind, object fields)
+    private ArrayBufferWriter<byte> Line(string kind, JsonObject fields)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer))
@@ -117,14 +127,18 @@ public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
             writer.WriteString("session", _sessionId);
             writer.WriteString("kind", kind);
 
-            using var extra = JsonSerializer.SerializeToDocument(fields, fields?.GetType() ?? typeof(object), _jsonOptions);
-            if (extra.RootElement.ValueKind == JsonValueKind.Object)
+            foreach (var (name, value) in fields)
             {
-                foreach (var property in extra.RootElement.EnumerateObject())
+                if (name is not ("ts" or "session" or "kind"))
                 {
-                    if (!property.NameEquals("ts") && !property.NameEquals("session") && !property.NameEquals("kind"))
+                    writer.WritePropertyName(name);
+                    if (value is null)
                     {
-                        property.WriteTo(writer);
+                        writer.WriteNullValue();
+                    }
+                    else
+                    {
+                        value.WriteTo(writer);
                     }
                 }
             }

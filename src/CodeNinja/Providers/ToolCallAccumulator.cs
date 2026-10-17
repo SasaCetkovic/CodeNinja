@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -15,7 +16,8 @@ public sealed class ToolCallAccumulator
 {
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
-        AllowTrailingCommas = true
+        AllowTrailingCommas = true,
+        TypeInfoResolver = CommonJsonContext.Default
     };
 
     private readonly Dictionary<int, ToolCallState> _callsByIndex = new();
@@ -142,7 +144,7 @@ public sealed class ToolCallAccumulator
         {
             try
             {
-                arguments = JsonSerializer.Deserialize<Dictionary<string, object?>>(rawArguments, _jsonOptions);
+                arguments = JsonSerializer.Deserialize(rawArguments, _jsonOptions.TypeInfo<Dictionary<string, object?>>());
                 if (arguments == null)
                 {
                     parseError = new JsonException("Tool call arguments are not a JSON object.");

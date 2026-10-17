@@ -117,20 +117,20 @@ public sealed class ReplAutoHandoffTests : IDisposable
                 block = payload.GetProperty("hook_event_name").GetString() == "Stop" &&
                         Payloads.Count(p => p.GetProperty("hook_event_name").GetString() == "Stop") == 1;
             }
-            string output = block ? JsonSerializer.Serialize(new { decision = "block", reason = "Read the notes too." }) : "{}";
+            string output = block ? JsonSerializer.Serialize(new { decision = "block", reason = "Read the notes too." }, TestJson.Options) : "{}";
             return Task.FromResult(new HookProcessOutput(0, output, "", false, TimeSpan.FromMilliseconds(1)));
         }
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string Usage(long promptTokens) =>
         JsonSerializer.Serialize(new
         {
             choices = Array.Empty<object>(),
             usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 }
-        });
+        }, TestJson.Options);
 
     private static string ToolCall(string id, string name, object arguments) =>
         JsonSerializer.Serialize(new
@@ -143,13 +143,13 @@ public sealed class ReplAutoHandoffTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private string[] ReadNotes(string id, long promptTokens) =>
         [ToolCall(id, "Read", new { file_path = Path.Combine(Project, "notes.txt") }), Usage(promptTokens)];

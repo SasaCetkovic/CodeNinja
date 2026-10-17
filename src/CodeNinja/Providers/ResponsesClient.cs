@@ -171,7 +171,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             AddBodyExtra(body, key, value);
         }
 
-        return JsonSerializer.SerializeToUtf8Bytes(body);
+        return JsonSerializer.SerializeToUtf8Bytes(body, CommonJsonContext.Default.JsonObject);
     }
 
     private JsonObject BuildReasoning()
@@ -223,7 +223,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
         else if (ProtocolClientSupport.IsSupportedJsonType(value))
         {
-            body[key] = JsonSerializer.SerializeToNode(value);
+            body[key] = JsonFreeForm.ToNode(value, unknownAsText: true);
         }
     }
 
@@ -251,7 +251,7 @@ public sealed class ResponsesClient : ProtocolChatClient
             else
             {
                 // A system message later in the transcript cannot change the instructions; it is a developer message.
-                input.Add(MessageItem("developer", "input_text", ProtocolClientSupport.ExtractText(message)));
+                input.Add((JsonNode)MessageItem("developer", "input_text", ProtocolClientSupport.ExtractText(message)));
             }
         }
 
@@ -263,7 +263,7 @@ public sealed class ResponsesClient : ProtocolChatClient
     {
         if (message.Role == ChatRole.User)
         {
-            input.Add(MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(message)));
+            input.Add((JsonNode)MessageItem("user", "input_text", ProtocolClientSupport.ExtractText(message)));
         }
         else if (message.Role == ChatRole.Assistant)
         {
@@ -275,7 +275,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         }
         else
         {
-            input.Add(MessageItem(message.Role.Value, "input_text", ProtocolClientSupport.ExtractText(message)));
+            input.Add((JsonNode)MessageItem(message.Role.Value, "input_text", ProtocolClientSupport.ExtractText(message)));
         }
     }
 
@@ -294,12 +294,12 @@ public sealed class ResponsesClient : ProtocolChatClient
         var text = ProtocolClientSupport.ExtractText(message);
         if (!string.IsNullOrEmpty(text))
         {
-            input.Add(MessageItem("assistant", "output_text", text));
+            input.Add((JsonNode)MessageItem("assistant", "output_text", text));
         }
 
         foreach (var call in message.Contents.OfType<FunctionCallContent>())
         {
-            input.Add(new JsonObject
+            input.Add((JsonNode)new JsonObject
             {
                 ["type"] = "function_call",
                 ["call_id"] = call.CallId,
@@ -314,7 +314,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         var results = message.Contents.OfType<FunctionResultContent>().ToList();
         foreach (var result in results)
         {
-            input.Add(new JsonObject
+            input.Add((JsonNode)new JsonObject
             {
                 ["type"] = "function_call_output",
                 ["call_id"] = result.CallId,
@@ -325,7 +325,7 @@ public sealed class ResponsesClient : ProtocolChatClient
         // A tool message without results has no call to answer; its text still reaches the model.
         if (results.Count == 0 && ProtocolClientSupport.ExtractText(message) is { Length: > 0 } toolText)
         {
-            input.Add(MessageItem("user", "input_text", toolText));
+            input.Add((JsonNode)MessageItem("user", "input_text", toolText));
         }
     }
 
@@ -387,13 +387,13 @@ public sealed class ResponsesClient : ProtocolChatClient
         {
             if (tool is AIFunction function)
             {
-                tools.Add(new JsonObject
+                tools.Add((JsonNode)new JsonObject
                 {
                     ["type"] = "function",
                     ["name"] = function.Name,
                     ["description"] = function.Description,
                     ["strict"] = false,
-                    ["parameters"] = JsonSerializer.SerializeToNode(function.JsonSchema)
+                    ["parameters"] = JsonSerializer.SerializeToNode(function.JsonSchema, CommonJsonContext.Default.JsonElement)
                 });
             }
         }

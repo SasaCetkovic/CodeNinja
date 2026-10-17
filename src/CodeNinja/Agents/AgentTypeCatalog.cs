@@ -59,7 +59,7 @@ public sealed class AgentTypeCatalog
         Entries = Array.AsReadOnly(entries.OrderBy(e => e.Name, StringComparer.Ordinal).ToArray());
         DefaultRunner = defaultRunner;
         Text = "Available agent types\n" + string.Join("\n", Entries.Select(e =>
-            $"- {JsonSerializer.Serialize(e.Name, JsonText.Relaxed)}: {JsonSerializer.Serialize(e.Description, JsonText.Relaxed)}" +
+            $"- {JsonText.Quote(e.Name)}: {JsonText.Quote(e.Description)}" +
             (e.Runner is null ? "" : $" (runner {e.Runner}: model and effort are {e.Runner}'s own values, not profile names)")));
 
         if (defaultRunner is not null)

@@ -57,15 +57,15 @@ public sealed class ReplChatGptSignInCheckTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     /// <summary>An Agent call that names the ChatGPT profile as the child's model.</summary>
     private static string Spawn() =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
             new { index = 0, id = "spawn", type = "function", function = new { name = "Agent",
-                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README", model = ChatGpt }) } }
-        } } } } });
+                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README", model = ChatGpt }, TestJson.Options) } }
+        } } } } }, TestJson.Options);
 
     /// <summary>A key-signed parent, plus the built-in ChatGPT profile under its own name.</summary>
     private static Settings Settings() => new(

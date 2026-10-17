@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;
@@ -141,7 +142,7 @@ internal sealed class RepeatedCallGuard
     {
         try
         {
-            var node = JsonSerializer.SerializeToNode(arguments ?? new Dictionary<string, object?>(), AIJsonUtilities.DefaultOptions);
+            var node = JsonFreeForm.ToNode(arguments ?? new Dictionary<string, object?>(), AIJsonUtilities.DefaultOptions, unknownAsText: true);
 
             return Sorted(node)?.ToJsonString() ?? "null";
         }

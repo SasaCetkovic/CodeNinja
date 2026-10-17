@@ -1,0 +1,264 @@
+# Native AOT build (experimental)
+
+CodeNinja ships as a framework-dependent .NET tool (`dotnet pack`, see [release.md](release.md)). On the
+experimental `native-aot` branch, which is not merged into `master`, the same source also publishes as a Native AOT
+binary: one self-contained executable per platform that needs no .NET runtime. The tool package's layout and the
+release flow are unchanged, and AOT is chosen only at publish time. On this branch, though, the tool runs with the
+native binary's JSON behaviour: reflection-based System.Text.Json is off in both (see [What changed](#what-changed)).
+This page covers how to build the binary, what the code does differently so the binary works, what it costs and
+gains measured on one machine, and every compromise found.
+
+Only `linux-arm64` was built and verified (see [Measured comparison](#measured-comparison)). What this page says
+about other platforms comes from the .NET documentation and was not tried.
+
+## Build
+
+```bash
+dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -o out/aot
+```
+
+`--use-current-runtime` builds for the machine you build on. To name the platform instead, pass `-r <rid>` with a
+runtime identifier (RID) of the build machine's OS (`linux-x64`, `linux-arm64`, `osx-arm64`, `osx-x64`, `win-x64`,
+`win-arm64`). The output folder holds:
+
+- the binary, named after the assembly: `CodeNinja` on Linux and macOS, `CodeNinja.exe` on Windows. The tool's
+  `codeninja` command name does not apply here; link or rename the binary to put it on `PATH` as `codeninja`;
+- the tree-sitter native libraries of that RID (`libtree-sitter-*.so` on Linux, `.dylib` on macOS, `.dll` on Windows);
+- `CodeIntel/`, the query licenses and provenance and the native-library notices that the tool package also carries;
+- the native debug symbols: `CodeNinja.dbg` on Linux, a `CodeNinja.dSYM` folder on macOS, `CodeNinja.pdb` on Windows
+  (see [Debug symbols](#debug-symbols)).
+
+Keep these files in one folder. The binary loads the tree-sitter libraries from its own directory. At run time it
+needs `git`, `bash` and `rg` >= 15, as the tool does ([Prerequisites](../README.md#prerequisites)), but no .NET
+runtime. A Linux binary still loads two system libraries the .NET runtime also needs there:
+
+- ICU (`libicu`), for globalization, since the project does not set `InvariantGlobalization`;
+- OpenSSL (`libssl`), for every HTTPS request to a provider, Jev or an HTTP MCP server.
+
+Building needs:
+
+- the .NET 10 SDK. The first publish downloads the ILCompiler and Native AOT runtime packages from NuGet
+  (`microsoft.dotnet.ilcompiler`, `runtime.<rid>.microsoft.dotnet.ilcompiler` and
+  `microsoft.netcore.app.runtime.nativeaot.<rid>`, 10.0.12 here);
+- a native toolchain for the build OS:
+  - Linux: `clang`, or `gcc`, which the ILCompiler falls back to when `clang` is missing (this machine linked with gcc
+    15.2). No zlib development package is needed: the ILCompiler links the `libz.a` that the Native AOT runtime
+    package ships, and links the system zlib only when that file is missing;
+  - macOS: the Xcode command line tools;
+  - Windows: Visual Studio with the Desktop development with C++ workload.
+
+`tests/run-all.sh --aot` publishes for the host RID into `e2e-out/aot` and runs the e2e harness against the binary
+([Running the tests](../README.md#running-the-tests)). It fails on any IL warning other than the known TreeSitter
+ones. To check that by hand:
+
+```bash
+log="$(mktemp)"
+dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -p:TrimmerSingleWarn=false \
+  --artifacts-path "$(mktemp -d)" > "$log" 2>&1 || { echo "publish failed (see $log)"; false; } &&
+  grep "warning IL" "$log" | grep -v MarshalArrayItem
+```
+
+When the publish succeeds, the command prints nothing. A failed publish prints `publish failed` instead, because an
+empty grep says nothing about a publish that stopped before the AOT compiler ran. The `MarshalArrayItem` warnings
+come from TreeSitter.DotNet (see [TreeSitter warning](#treesitter-warning)).
+
+## What changed
+
+Native AOT has no runtime code generation and keeps only the code it can see is used. In this codebase that affects
+System.Text.Json. Its reflection-based serializer is disabled in a native binary, so about 70 product call sites
+failed at run time. Before this branch, `prompt list` threw `Reflection-based serialization has been disabled`.
+
+- **Analyzers in every build.** `src/CodeNinja/CodeNinja.csproj` sets `IsAotCompatible=true`, so the trim and AOT
+  analyzers run in the normal build. Under the `-warnaserror` build of `tests/run-all.sh`, a call site that needs
+  reflection (IL2026, IL3050, IL2091) is an error. `PublishAot` is not set in the project, because it would change
+  what `dotnet pack` produces (see [Tool packaging](#tool-packaging-is-not-converted)).
+- **Reflection-based JSON off at run time.** The product and the test project set
+  `JsonSerializerIsReflectionEnabledByDefault=false`. The framework-dependent tool and the xunit test host therefore
+  have the native binary's JSON behaviour. This catches what the analyzers cannot see, such as a third-party library
+  that serializes an `object` whose runtime type it has no metadata for.
+- **Source-generated metadata per component.** Each component declares a `JsonSerializerContext` for its own types,
+  following the dependency rules of the architecture spine:
+  - `Utilities/CommonJsonContext`: the BCL types every component serializes (primitives, strings and string lists,
+    string-keyed dictionaries, `JsonElement` and `JsonNode`);
+  - `Config/SettingsJsonContext`: the settings records, now combined with the BCL metadata instead of a reflection
+    fallback;
+  - `Hooks/HookJsonContext`: the hook stdin payload, whose free-form `tool_input` and `tool_response` members are now
+    JSON nodes;
+  - `Providers/ProvidersJsonContext`: the `provider` and `retry` diagnostics records;
+  - `Search/SearchJsonContext`, `Agents/AgentsJsonContext` and `Skills/SkillsJsonContext`: the Jev decision states and
+    the chosen values the `jev` diagnostics event logs.
+
+  Session files keep using Microsoft.Extensions.AI's own source-generated metadata for `ChatMessage`
+  (`AIJsonUtilities.DefaultOptions`). Options still decide naming and escaping. For example, `JsonText.Relaxed` now
+  carries the BCL metadata, and `JsonText.RelaxedWith` and `JevWire.OptionsWith` add a component's own.
+- **Free-form values.** Tool arguments and results, hook payload members, profile `extras` and diagnostics values are
+  converted by `Utilities/JsonFreeForm`. Strings, numbers, booleans, JSON elements and nodes, dictionaries, sequences
+  and byte arrays become the JSON the serializer writes for them with its default converters. It does not apply the
+  converters the caller's options add, and it always writes an enum as its number. For example, MEAI's options write
+  enums as strings when reflection is on, but no free-form value CodeNinja produces holds one. Any other type goes
+  through metadata when a context has some. Otherwise it is written as its text, in most places in its place, so the
+  rest of the value survives (see [Free-form values](#free-form-values-of-an-unknown-type)).
+- **Diagnostics fields.** `IHookDiagnostics.Write` takes a `JsonObject`, with the fields in the order they are
+  written, or an `IDiagnosticFields` record, such as a Jev decision, a provider call or MCP stderr, that serializes
+  itself. Anonymous objects, which no context can describe, no longer compile there.
+- **Request bodies.** The Chat Completions body is built from dictionaries in place of anonymous objects and written
+  as a JSON node. A `JsonArray.Add` call passes a `JsonNode`, because the generic `Add<T>` needs reflection.
+
+None of this changes what CodeNinja writes. With the same scripted session (a repair retry, a `Write` with a syntax
+error, a `Read`, hooks on four events, non-ASCII text and characters such as `<`, `&` and `'`) the baseline build
+(`ee7846c`), the tool build of this branch and the native binary wrote identical provider request bodies,
+`--output-format jsonl` stdout, session file, diagnostics log, hook stdin and stderr. Identical here means after
+masking session ids and timestamps. The commands `profiles`, `prompt list`, `prompt show` and `mcp add`/`list`
+produced identical stdout and wrote byte-identical settings files, prompt copies and `.written.json`.
+`--version`, `--help`, `prompt list` and `profiles` printed the same output from the tool build and the native binary.
+
+## Measured comparison
+
+Measured on 2026-10-17 on one machine: an OrbStack Linux VM (Ubuntu 26.04.1, kernel 7.2.9) on Apple silicon,
+`linux-arm64`, 12 vCPUs, 11 GiB RAM, .NET SDK 10.0.112, runtime and ILCompiler 10.0.12, gcc 15.2. "Tool" is the
+package `tests/run-all.sh` packs and installs into `e2e-out/tools`, started through its `codeninja` shim. "AOT" is
+the binary `tests/run-all.sh --aot` publishes into `e2e-out/aot`. Sizes are in MB (10^6 bytes), memory in MiB.
+
+| | Tool | AOT |
+| --- | --- | --- |
+| Package or publish folder | `codeninja.0.1.0.nupkg`: 54.9 MB | publish folder: 170.0 MB, 92.4 MB without `CodeNinja.dbg` |
+| Installed size | 734.9 MB (`e2e-out/tools/bin`), of which 616.9 MB is tree-sitter natives for 9 RIDs | the publish folder |
+| .NET runtime needed | yes: `Microsoft.NETCore.App` 10.0.12 is 83.0 MB | no |
+| Program | 24 managed assemblies, 7.1 MB, of which `CodeNinja.dll` is 1.9 MB | `CodeNinja` 23.6 MB, plus `CodeNinja.dbg` 77.6 MB |
+| Tree-sitter natives | every RID: 616.9 MB | the host RID only: 29 grammars, 68.7 MB |
+| Build time (median of 3, warm NuGet cache, fresh artifacts folder) | `dotnet pack`: 9.6 s | `dotnet publish -p:PublishAot=true`: 27.7 s |
+| `--version`, median wall time of 21 runs | 42.4 ms | 8.2 ms |
+| One-shot against the fake provider, median wall time of 21 runs | 314.7 ms | 24.8 ms |
+| `--version`, peak RSS (median of 21) | 55.3 MiB | 36.2 MiB |
+| One-shot against the fake provider, peak RSS (median of 21) | 114.8 MiB | 66.9 MiB |
+
+How it was measured:
+
+- The one-shot is `-p "Reply with OK"` with a profile pointing at the harness's `fake_provider.py`. It runs in a git
+  repository with one Python file and an isolated `HOME`, XDG folders and `CODENINJA_PROJECT_ROOT`. Each run does the
+  startup checks (`git`, `bash`, `rg`), loads the settings, builds the repo map, sends one request and writes the
+  session file.
+- Each figure comes after two warm-up runs, from `python3 -I` timing every child process and reading its
+  `ru_maxrss` from `os.wait4`.
+- A second pass, AOT first, gave 39.8 ms and 309.1 ms for the tool and 9.2 ms and 27.1 ms for AOT, with peak RSS
+  within 2 MiB of the first pass.
+- The build times were 9.1, 9.6 and 10.1 s for the pack and 27.6, 27.7 and 28.6 s for the AOT publish. The tool's
+  `dotnet tool install` comes on top of its pack and is not included.
+
+One bounded live run of the native binary also worked: `--profile fireworks/deepseek-v4.1-flash -p "Reply with OK"`
+with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
+
+## Compromises
+
+### One build per platform, no cross-OS compile
+
+- **Cost:** a native binary runs only on the OS and architecture it was built for. The SDK can cross-compile between
+  x64 and arm64 when the toolchain for the other architecture is installed, but it cannot compile across operating
+  systems. A Linux binary also needs the glibc version it was built against, or a newer one, so Linux binaries are
+  built on the oldest distribution they must support.
+- **When it applies:** to anyone who distributes binaries, which needs a build per RID on matching machines, CI
+  runners or the `mcr.microsoft.com/dotnet/sdk:10.0-noble-aot` container for Linux. The tool package is one build
+  for every platform with the .NET runtime.
+
+### A native toolchain to build
+
+- **Cost:** the build machine needs a C toolchain, plus a NuGet download of the ILCompiler and the Native AOT runtime
+  pack on the first publish (see [Build](#build)). A publish takes about three times as long as a pack (27.7 s
+  against 9.6 s).
+- **When it applies:** to building only. People running the binary need neither the toolchain nor the .NET runtime;
+  on Linux they still need ICU and OpenSSL (see [Build](#build)).
+
+### Tool packaging is not converted
+
+- **Cost:** the release stays the framework-dependent `dotnet pack` package ([release.md](release.md)), so `dotnet
+  tool install` still installs the 735 MB, all-RID tool and needs the .NET runtime. None of the startup or size gains
+  reach tool users.
+- **When it applies:** until releases change. .NET 10 can ship native binaries as a tool through RID-specific tool
+  packages. That would need:
+  - `ToolPackageRuntimeIdentifiers` (for example `linux-x64;linux-arm64;osx-x64;osx-arm64;win-x64;win-arm64;any`)
+    and `PublishAot=true` in the project;
+  - `dotnet pack` once for the top-level pointer package;
+  - `dotnet pack -r <rid>` on a machine of each RID's OS for its AOT package;
+  - `dotnet pack -r any -p:PublishAot=false` for a framework-dependent fallback on other platforms;
+  - every RID package pushed before the pointer package.
+
+  Each RID package would carry only its own tree-sitter libraries. The release checklist, the README install section
+  and a CI matrix across operating systems would change with it. With `PublishAot=true` in the project, a plain
+  `dotnet pack` produces only the pointer package. That is why this branch does not set it.
+
+### Keeping the metadata up to date
+
+- **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's context and a call
+  through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are a `JsonObject` or an
+  `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A missed call site fails the `-warnaserror`
+  build. A missed runtime type, which the analyzers cannot see, makes the affected test fail, or the value falls back
+  to its text.
+- **When it applies:** to every change that serializes a new type, on this branch and in the tool build alike, since
+  both run with reflection-based JSON off.
+
+### Test JSON options
+
+- **Cost:** the test host also runs with reflection-based JSON off, so every test-side `JsonSerializer` call passes
+  `TestJson.Options` (reflection-based options; tests may use reflection). That meant about 146 calls in 66 test
+  files. A call without it throws `Reflection-based serialization has been disabled`.
+- **When it applies:** when writing tests.
+
+### TreeSitter warning
+
+- **Cost:** TreeSitter.DotNet 1.3.0's `TreeSitter.Native.MarshalArrayItem<T>` raises IL3050 (`Marshal.SizeOf(Type)`)
+  and IL2091 (`Marshal.PtrToStructure<T>`) at publish with `-p:TrimmerSingleWarn=false`; a default publish shows
+  them as one IL2104 and one IL3053 summary for the assembly. The warnings are not suppressed, and the package is not
+  edited. The publish succeeds with them.
+- **Runtime result:** the native binary built the same repo map as the tool build for a project with Python and C#
+  files. Its syntax check reported the same nodes for a broken `.py` file (`MISSING ())`) and a broken `.cs` file
+  (`ERROR (ERROR)`), and the request bodies were byte-identical to the tool build's. No marshalling fault showed up. The
+  harness's `CodeParsingTests` (`tests/e2e/harness/test_cli.py`) checks the repo map and both reports on every
+  `tests/run-all.sh --aot` run, against the tool and the binary.
+- **When it applies:** if a later TreeSitter.DotNet version, or another RID, reaches marshalling code the AOT
+  compiler did not generate. The failure would surface as the syntax-check warning a parse failure already gives, and
+  the harness would show it.
+
+### Debug symbols
+
+- **Cost:** the publish writes the native debug symbols next to the binary: `CodeNinja.dbg` on Linux (77.6 MB here),
+  a `CodeNinja.dSYM` folder on macOS and `CodeNinja.pdb` on Windows (neither built here). The binary does not need them
+  to run, but debugging and reading crash dumps do.
+- **When it applies:** when distributing. Ship the folder without them (92.4 MB here) and archive them per build. On
+  Linux and macOS, `StripSymbols=false` keeps the symbols inside a larger binary instead.
+
+### Free-form values of an unknown type
+
+- **Cost:** a free-form value whose runtime type has no metadata and no supported shape, such as an anonymous object
+  or an arbitrary class, is no longer serialized through reflection:
+  - in provider request bodies (tool results, call arguments, `extras`), a tool's result text, the argument check
+    against the tool's schema, the repeat check, the jsonl `input`, the hook payload and `/context`, it is written as
+    a JSON string of its text in its place, so a dictionary with one such value keeps its other entries;
+  - the activity line writes such an argument as its text, and so does the `hook.askBrake` state for a value that is
+    not a dictionary;
+  - a `jev` event's `chosen` value of a type its decision point gives no metadata for is logged as its text;
+  - a session file cannot store a message that holds such a value, because Microsoft.Extensions.AI's metadata for
+    `ChatMessage` has no fallback. The write fails, and so does the turn.
+- **When it applies:** only to values CodeNinja itself never produces. Provider-parsed arguments are JSON elements,
+  tool results are text, and settings values are JSON elements or primitives. The output comparison above found no
+  difference. Four tests passed anonymous objects as such values: a tool result in three provider-client tests and a
+  hook `ToolInput` in one `HookRunner` test. They now pass a dictionary, the shape the product produces, and their
+  expected output is unchanged.
+
+### Features the native binary was not run with
+
+- **Cost:** the output comparison, the harness and the live run all use the Chat Completions protocol. The harness
+  also covers stdio MCP servers, skills, hooks, a sub-agent, plan mode and resume. These never ran in the native
+  binary:
+  - the `responses` and `anthropic` protocol clients;
+  - the Jev HTTP client;
+  - the `LSP` tool's language-server client;
+  - HTTP MCP servers;
+  - ChatGPT sign-in (`codeninja login chatgpt` and token refresh);
+  - the external `claude` and `agy` runners.
+
+  Their xunit tests run with reflection-based JSON off, which covers serialization metadata, but not trimming or
+  native interop in a native binary. `tests/run-all.sh --aot` is opt-in, so a change can break the binary while
+  `tests/run-all.sh` passes.
+- **When it applies:** run `tests/run-all.sh --aot` for any change that adds or changes serialization (a new
+  serialized type, options or a JSON call), touches native interop (P/Invoke, TreeSitter, process or socket
+  handling), or bumps or adds a package. Check one of the features above in the binary by hand before relying on it.

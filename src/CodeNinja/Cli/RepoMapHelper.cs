@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CodeNinja.CodeIntel;
 using CodeNinja.Search;
 using CodeNinja.Session;
@@ -82,6 +83,6 @@ public static class RepoMapHelper
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
         ArgumentNullException.ThrowIfNull(failure);
-        diagnostics.Write("repoMapFailed", new { exception = failure.GetType().FullName, message = failure.Message });
+        diagnostics.Write("repoMapFailed", new JsonObject { ["exception"] = failure.GetType().FullName, ["message"] = failure.Message });
     }
 }

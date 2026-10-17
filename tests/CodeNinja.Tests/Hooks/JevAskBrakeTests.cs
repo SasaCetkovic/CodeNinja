@@ -19,7 +19,7 @@ public sealed class JevAskBrakeTests
     {
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
         if (include) answers["risky"] = new JevAnswer("noul", Noul: risky);
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, new JsonSerializerOptions
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, new JsonSerializerOptions(TestJson.Options)
         {
             NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
         }));
@@ -28,7 +28,7 @@ public sealed class JevAskBrakeTests
 
     /// <summary>Tool arguments shaped as <c>ToolInvoker</c> passes them: a dictionary of <see cref="JsonElement"/> values.</summary>
     private static Dictionary<string, object?> Args(params (string Key, object? Value)[] values) =>
-        values.ToDictionary(v => v.Key, v => (object?)JsonSerializer.SerializeToElement(v.Value));
+        values.ToDictionary(v => v.Key, v => (object?)JsonSerializer.SerializeToElement(v.Value, TestJson.Options));
 
     private static (JevDecisions Decisions, CapturingJevDiagnostics Diagnostics) Runner(IJevClient client, double? threshold = null)
     {

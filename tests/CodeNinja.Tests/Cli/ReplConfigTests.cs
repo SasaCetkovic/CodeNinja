@@ -46,7 +46,7 @@ public sealed class ReplConfigTests : IDisposable
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
-            string[] chunks = [JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = "done" } } } })];
+            string[] chunks = [JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = "done" } } } }, TestJson.Options)];
             if (promptTokens.Length > 0)
             {
                 long tokens = promptTokens[Math.Min(Bodies.Count - 1, promptTokens.Length - 1)];
@@ -54,7 +54,7 @@ public sealed class ReplConfigTests : IDisposable
                 {
                     choices = Array.Empty<object>(),
                     usage = new { prompt_tokens = tokens, completion_tokens = 1, total_tokens = tokens + 1 }
-                })];
+                }, TestJson.Options)];
             }
             string sse = string.Concat(chunks.Select(c => $"data: {c}\n\n")) + "data: [DONE]\n\n";
             return new HttpResponseMessage(HttpStatusCode.OK)

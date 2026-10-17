@@ -58,10 +58,10 @@ public sealed class ReplResumeTests : IDisposable
     }
 
     private static string Reasoning(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } }, TestJson.Options);
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string ReadCall(string id, string filePath) =>
         JsonSerializer.Serialize(new
@@ -79,14 +79,14 @@ public sealed class ReplResumeTests : IDisposable
                                 index = 0,
                                 id,
                                 type = "function",
-                                function = new { name = "Read", arguments = JsonSerializer.Serialize(new { file_path = filePath }) }
+                                function = new { name = "Read", arguments = JsonSerializer.Serialize(new { file_path = filePath }, TestJson.Options) }
                             }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "ds",

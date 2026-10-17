@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Tools;
@@ -67,7 +68,8 @@ public sealed class SessionStore : IDisposable
     public const string Schema = "codeninja.session";
     public const int Version = 1;
 
-    private static readonly JsonSerializerOptions _messageOptions = AIJsonUtilities.DefaultOptions;
+    // MEAI's own source-generated metadata for ChatMessage and its contents.
+    private static readonly JsonTypeInfo<ChatMessage> _messageType = AIJsonUtilities.DefaultOptions.TypeInfo<ChatMessage>();
 
     // What File.GetLastWriteTimeUtc reports for a file that does not exist.
     private static readonly DateTime _missingFileTime = DateTime.FromFileTimeUtc(0);
@@ -262,7 +264,7 @@ public sealed class SessionStore : IDisposable
             WriteLine(buffer, "msg", w =>
             {
                 w.WritePropertyName("msg");
-                JsonSerializer.Serialize(w, message, _messageOptions);
+                JsonSerializer.Serialize(w, message, _messageType);
             });
         }
 
@@ -940,7 +942,7 @@ public sealed class SessionStore : IDisposable
 
                 var json = bytes.AsSpan(line.Start, line.Length).Slice(shape.MessageStart, shape.MessageLength);
 
-                return JsonSerializer.Deserialize<ChatMessage>(json, _messageOptions) ?? throw new JsonException("null message");
+                return JsonSerializer.Deserialize(json, _messageType) ?? throw new JsonException("null message");
             }
             catch (Exception ex) when (ex is JsonException or KeyNotFoundException or NotSupportedException or InvalidOperationException or ArgumentException or FormatException)
             {

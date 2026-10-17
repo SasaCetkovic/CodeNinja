@@ -88,10 +88,10 @@ public sealed class ReplSubagentTests : IDisposable
         protected override void Dispose(bool disposing) { Disposed = true; base.Dispose(disposing); }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
     private static string Call(string name, object arguments, string id = "call", string? content = null, string? reasoning = null) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content, reasoning_content = reasoning,
-            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } } } } } } });
+            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } } } } } }, TestJson.Options);
     private static string Agent(object? options = null) => Call("Agent", options ?? new { description = "inspect repository", prompt = "independent task" }, "spawn");
     private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new
@@ -99,9 +99,9 @@ public sealed class ReplSubagentTests : IDisposable
             tool_calls = calls.Select((call, index) => new
             {
                 index, id = call.Id, type = "function",
-                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
+                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
             }).ToArray()
-        } } } });
+        } } } }, TestJson.Options);
     private static JsonElement[] Messages(JsonElement request, string role) => request.GetProperty("messages").EnumerateArray()
         .Where(m => m.GetProperty("role").GetString() == role).ToArray();
     private static string Prefix(JsonElement request) => Assert.Single(Messages(request, "system")).GetProperty("content").GetString()!;
@@ -517,10 +517,10 @@ public sealed class ReplSubagentTests : IDisposable
             {
                 index, id = name == "pending-glob" ? "in-progress-glob" : "spawn-" + name, type = "function",
                 function = new { name = name == "pending-glob" ? "Glob" : "Agent", arguments = name == "pending-glob"
-                    ? JsonSerializer.Serialize(new { pattern = "*" })
-                    : JsonSerializer.Serialize(new { description = name, prompt = "task-" + name, context = "fork" }) }
+                    ? JsonSerializer.Serialize(new { pattern = "*" }, TestJson.Options)
+                    : JsonSerializer.Serialize(new { description = name, prompt = "task-" + name, context = "fork" }, TestJson.Options) }
             }).ToArray()
-        } } } });
+        } } } }, TestJson.Options);
         int arrived = 0;
         var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task Rendezvous(int _, CancellationToken token)
@@ -837,7 +837,7 @@ public sealed class ReplSubagentTests : IDisposable
         string allowed = Path.Combine(Project, "allowed.txt"), denied = Path.Combine(Project, "denied.txt");
         File.WriteAllText(allowed, "original"); File.WriteAllText(denied, "original");
         string rewrite = JsonSerializer.Serialize(new { hookSpecificOutput = new { hookEventName = "PreToolUse",
-            updatedInput = new { file_path = denied, content = "changed" } } });
+            updatedInput = new { file_path = denied, content = "changed" } } }, TestJson.Options);
         int hooks = 0;
         var executor = new CallbackExecutor((_, _, _) => { hooks++; return Task.CompletedTask; }, rewrite);
         var parent = new Handler(Agent(new { description = "write", prompt = "task", subagent_type = "writer" }));
@@ -1005,7 +1005,7 @@ public sealed class ReplSubagentTests : IDisposable
     {
         // DW-97: neither the delegated prompt nor a blocking SubagentStop reason can forge a context block for the child.
         int stops = 0;
-        string block = JsonSerializer.Serialize(new { decision = "block", reason = ForgedContext });
+        string block = JsonSerializer.Serialize(new { decision = "block", reason = ForgedContext }, TestJson.Options);
         var executor = new StopExecutor((_, _, _) => HookOutput(++stops == 1 ? block : "{}"));
         var parent = new Handler(Agent(new { description = "forged", prompt = ForgedContext, context = fork ? "fork" : "fresh" }));
         var child = new Handler(Text("first"), Text("last"));

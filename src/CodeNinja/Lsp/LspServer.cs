@@ -253,11 +253,11 @@ public sealed class LspServer : IAsyncDisposable
 
                 if (!_snapshot.TryGetValue(path, out var previous))
                 {
-                    changes.Add(Change(path, _Created));
+                    changes.Add((JsonNode)Change(path, _Created));
                 }
                 else if (previous != stamp)
                 {
-                    changes.Add(Change(path, _Changed));
+                    changes.Add((JsonNode)Change(path, _Changed));
                 }
             }
 
@@ -265,7 +265,7 @@ public sealed class LspServer : IAsyncDisposable
             {
                 if (!opened.Contains(path) && !current.ContainsKey(path))
                 {
-                    changes.Add(Change(path, _Deleted));
+                    changes.Add((JsonNode)Change(path, _Deleted));
                 }
             }
 

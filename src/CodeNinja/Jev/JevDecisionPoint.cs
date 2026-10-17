@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
@@ -86,6 +87,13 @@ public abstract class JevDecisionPoint<TInput, TResult>
 
     /// <summary>Threshold used when <c>jev.&lt;point&gt;.threshold</c> is unset.</summary>
     public virtual double DefaultThreshold => 0.7;
+
+    /// <summary>
+    ///     The metadata the <c>jev</c> diagnostics event writes a chosen value with: for a value of the point's own type, its
+    ///     component's metadata under <see cref="DiagnosticFields.OptionsWith" />. Null for a BCL value (a string or a
+    ///     boolean), which needs none.
+    /// </summary>
+    public virtual JsonTypeInfo<TResult>? ChosenTypeInfo => null;
 
     /// <summary>The deterministic state filter: same input, same request.</summary>
     public abstract JevRequest BuildRequest(TInput input);

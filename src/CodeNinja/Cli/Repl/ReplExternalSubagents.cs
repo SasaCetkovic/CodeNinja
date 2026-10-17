@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
@@ -67,7 +68,7 @@ public partial class Repl
             Mode: mode,
             AgentType: type.Name,
             DiagnosticsKind: "agent-runner",
-            DiagnosticsFields: new { runner, executable, mode = mode.ToWire(), model, effort });
+            DiagnosticsFields: new JsonObject { ["runner"] = runner, ["executable"] = executable, ["mode"] = mode.ToWire(), ["model"] = model, ["effort"] = effort });
 
         using var childScope = BeginChild(start, cancellationToken);
         var request = new ExternalRunRequest(

@@ -45,10 +45,10 @@ public sealed class ReplRepairPipelineTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string Reasoning(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { reasoning_content = text } } } }, TestJson.Options);
 
     private static string FooCall(string id) =>
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"" + id +
@@ -65,13 +65,13 @@ public sealed class ReplRepairPipelineTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private static IEnumerable<string> Keys(JsonElement element) =>
         element.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal);

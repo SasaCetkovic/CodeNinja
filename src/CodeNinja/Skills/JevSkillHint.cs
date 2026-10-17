@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodeNinja.Jev;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Skills;
 
@@ -171,10 +172,10 @@ public sealed class SkillHintPoint : JevDecisionPoint<SkillHintInput, string?>
     {
         return JsonSerializer.Serialize(
             new State(request, candidates.Select(s => new StateSkill(s.Name, Description(s.Description, descriptionCap))).ToList()),
-            JevWire.Options);
+            SkillsJsonContext.Wire.TypeInfo<State>());
     }
 
-    private sealed record State([property: JsonPropertyName("request")] string Request, [property: JsonPropertyName("skills")] IReadOnlyList<StateSkill> Skills);
+    internal sealed record State([property: JsonPropertyName("request")] string Request, [property: JsonPropertyName("skills")] IReadOnlyList<StateSkill> Skills);
 
-    private sealed record StateSkill([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("description")] string Description);
+    internal sealed record StateSkill([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("description")] string Description);
 }

@@ -91,7 +91,7 @@ public sealed class ToolInvokerTests : IDisposable
     private static MockHookProcessExecutor HookOutput(Func<string, object> stdout) => new()
     {
         Handler = (command, _, _, _, _) =>
-            Task.FromResult(new HookProcessOutput(0, JsonSerializer.Serialize(stdout(command)), string.Empty, false, TimeSpan.Zero))
+            Task.FromResult(new HookProcessOutput(0, JsonSerializer.Serialize(stdout(command), TestJson.Options), string.Empty, false, TimeSpan.Zero))
     };
 
     [Fact]
@@ -380,7 +380,7 @@ public sealed class ToolInvokerTests : IDisposable
                     : new HookProcessOutput(0, JsonSerializer.Serialize(new
                     {
                         hookSpecificOutput = new { permissionDecision = decision, permissionDecisionReason = $"Reason from {cmd}" }
-                    }), string.Empty, false, TimeSpan.Zero));
+                    }, TestJson.Options), string.Empty, false, TimeSpan.Zero));
             }
         };
         var settings = new HookSettings(AskDefault: askDefault,
@@ -461,10 +461,10 @@ public sealed class ToolInvokerTests : IDisposable
         var mock = new MockHookProcessExecutor
         {
             Handler = (cmd, _, _, _, _) => Task.FromResult(cmd == "pre.sh"
-                ? new HookProcessOutput(0, JsonSerializer.Serialize(new { additionalContext = "context A" }), string.Empty, false, TimeSpan.Zero)
+                ? new HookProcessOutput(0, JsonSerializer.Serialize(new { additionalContext = "context A" }, TestJson.Options), string.Empty, false, TimeSpan.Zero)
                 : exit2
                     ? new HookProcessOutput(2, string.Empty, "Audit failure", false, TimeSpan.Zero)
-                    : new HookProcessOutput(0, JsonSerializer.Serialize(new { decision = "block", reason = "Audit failure", additionalContext = "context B" }),
+                    : new HookProcessOutput(0, JsonSerializer.Serialize(new { decision = "block", reason = "Audit failure", additionalContext = "context B" }, TestJson.Options),
                         string.Empty, false, TimeSpan.Zero))
         };
         var invoker = HookedInvoker(new HookSettings(

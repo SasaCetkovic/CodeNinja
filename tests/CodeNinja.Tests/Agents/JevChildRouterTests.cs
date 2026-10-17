@@ -31,7 +31,7 @@ public sealed class JevChildRouterTests
         if (includeProfile) answers["profile"] = new JevAnswer("choice", Choice: choice, Confidence: choiceConfidence);
         if (includeEffort) answers["effort"] = new JevAnswer("score", Score: score, Confidence: scoreConfidence);
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers,
-            new JsonSerializerOptions { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+            new JsonSerializerOptions(TestJson.Options) { NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
         return new JevResult("jev-1.13.0", answers, raw.RootElement.Clone());
     }
 

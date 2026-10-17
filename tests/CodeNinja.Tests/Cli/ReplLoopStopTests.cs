@@ -59,7 +59,7 @@ public sealed class ReplLoopStopTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string ToolCall(string id, string name, object arguments) => Batch((id, name, arguments));
 
@@ -75,13 +75,13 @@ public sealed class ReplLoopStopTests : IDisposable
                         tool_calls = calls.Select((call, index) => new
                         {
                             index, id = call.Id, type = "function",
-                            function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
+                            function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
                         }).ToArray()
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private string[] ReadCall(string id) => [ToolCall(id, "Read", new { file_path = FilePath })];
 

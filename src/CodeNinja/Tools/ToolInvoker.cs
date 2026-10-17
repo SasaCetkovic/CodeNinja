@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
@@ -684,7 +685,7 @@ public sealed class ToolInvoker
     {
         try
         {
-            _diagnostics?.Write("loop", new { tool, count = repeat.Count, limit = repeat.Limit, profile = repeat.Profile });
+            _diagnostics?.Write("loop", new JsonObject { ["tool"] = tool, ["count"] = repeat.Count, ["limit"] = repeat.Limit, ["profile"] = repeat.Profile });
         }
         catch
         {
@@ -780,13 +781,18 @@ public sealed class ToolInvoker
 
     private static string ResultToString(object? result)
     {
-        return result switch
+        switch (result)
         {
-            null => string.Empty,
-            string s => s,
-            JsonElement { ValueKind: JsonValueKind.String } je => je.GetString() ?? string.Empty,
-            _ => JsonSerializer.Serialize(result, AIJsonUtilities.DefaultOptions)
-        };
+            case null:
+                return string.Empty;
+            case string s:
+                return s;
+            case JsonElement { ValueKind: JsonValueKind.String } je:
+                return je.GetString() ?? string.Empty;
+        }
+
+        // A value of a type no metadata covers (reflection-based serialization is off) becomes its text in its place.
+        return JsonFreeForm.ToJsonString(result, AIJsonUtilities.DefaultOptions, unknownAsText: true);
     }
 
     private string? Validate(AIFunction function, AIFunctionArguments arguments)
@@ -800,9 +806,10 @@ public sealed class ToolInvoker
 
         var schema = _schemas.GetValue(function, static f => JsonSchema.Build(f.JsonSchema));
 
-        var instance = JsonSerializer.SerializeToElement(
+        var instance = JsonFreeForm.ToElement(
             new Dictionary<string, object?>(arguments, StringComparer.Ordinal),
-            AIJsonUtilities.DefaultOptions);
+            AIJsonUtilities.DefaultOptions,
+            unknownAsText: true);
 
         var results = schema.Evaluate(instance, _listOutput);
 

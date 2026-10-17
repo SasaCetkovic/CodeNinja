@@ -40,13 +40,13 @@ public sealed class ReplSensitiveFilenameTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     private static string Call(string name, Dictionary<string, object> arguments) =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
-            new { index = 0, id = "call", type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
-        } } } } });
+            new { index = 0, id = "call", type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
+        } } } } }, TestJson.Options);
 
     /// <summary>The call of one row, and the lines of its result after the withheld notice.</summary>
     private (string Tool, Dictionary<string, object> Args, string[] Kept) Case(string name) => name switch

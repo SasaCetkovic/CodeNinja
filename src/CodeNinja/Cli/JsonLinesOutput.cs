@@ -6,6 +6,7 @@ using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
@@ -314,7 +315,7 @@ public sealed class JsonLinesOutput
             JsonNode? node;
             try
             {
-                node = value is null ? null : JsonSerializer.SerializeToNode(value, value.GetType(), _inputOptions);
+                node = JsonFreeForm.ToNode(value, _inputOptions, unknownAsText: true);
             }
             catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
             {

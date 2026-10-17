@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Exceptions;
 using CodeNinja.Utilities;
 
@@ -286,7 +287,7 @@ public static class SettingsLoader
         WriteDisplayLine(stderr, $"warning: ignoring '{key}' in '{file}': only user settings can {action}");
         try
         {
-            diagnostics?.Write(_SettingsWarningKind, new { file, key, reason = _UserSettingsOnlyReason });
+            diagnostics?.Write(_SettingsWarningKind, new JsonObject { ["file"] = file, ["key"] = key, ["reason"] = _UserSettingsOnlyReason });
         }
         catch
         {
@@ -385,7 +386,7 @@ public static class SettingsLoader
                 var file = DisplayText.Safe(filePath);
                 (stderr ?? Console.Error).WriteLine($"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
 
-                diagnostics?.Write("mcp", new { server = name, reason = "unknown-key", key = field, file });
+                diagnostics?.Write("mcp", new JsonObject { ["server"] = name, ["reason"] = "unknown-key", ["key"] = field, ["file"] = file });
                 servers.Remove(server.Name);
                 skipped.Add(server.Name);
 
@@ -405,7 +406,7 @@ public static class SettingsLoader
         ValidateObject(filePath, key, server, _mcpServerRules, safeNames: true);
         try
         {
-            return server.Deserialize<McpServerSettings>(_jsonOptions)!;
+            return server.Deserialize(_jsonOptions.TypeInfo<McpServerSettings>())!;
         }
         catch (JsonException ex)
         {
@@ -533,7 +534,7 @@ public static class SettingsLoader
             Settings settings;
             try
             {
-                settings = JsonSerializer.Deserialize<Settings>(utf8, _jsonOptions) ?? new Settings();
+                settings = JsonSerializer.Deserialize(utf8, _jsonOptions.TypeInfo<Settings>()) ?? new Settings();
             }
             catch (JsonException ex)
             {
@@ -1691,7 +1692,7 @@ public static class SettingsLoader
                 throw new JsonException("Property 'hooks' must be a JSON object.");
             }
 
-            var hooks = JsonSerializer.Deserialize<HookSettings>(property.Value.GetRawText(), _jsonOptions);
+            var hooks = JsonSerializer.Deserialize(property.Value.GetRawText(), _jsonOptions.TypeInfo<HookSettings>());
 
             if (hooks != null)
             {
@@ -1709,11 +1710,11 @@ public static class SettingsLoader
             var fullPath = Path.GetFullPath(claudeSettingsPath);
             var writer = stderr ?? Console.Error;
             writer.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
-            diagnostics?.Write("hook", new
+            diagnostics?.Write("hook", new JsonObject
             {
-                file = DisplayText.Safe(fullPath),
-                key = "hooks",
-                error = DisplayText.Safe(ex.Message)
+                ["file"] = DisplayText.Safe(fullPath),
+                ["key"] = "hooks",
+                ["error"] = DisplayText.Safe(ex.Message)
             });
         }
         catch

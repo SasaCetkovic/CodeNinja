@@ -76,7 +76,8 @@ public sealed partial class SettingsEditor
     {
         WriteIndented = true,
         IndentSize = 2,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        TypeInfoResolver = CommonJsonContext.Default
     };
 
     private readonly string _projectRoot;
@@ -552,7 +553,7 @@ public sealed partial class SettingsEditor
     /// <summary>The settings as JSON with their camelCase names, without the profiles.</summary>
     private static JsonElement Merged(Settings settings)
     {
-        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions);
+        return JsonSerializer.SerializeToElement(settings with { Profiles = null }, _mergedOptions.TypeInfo<Settings>());
     }
 
     private static string EffectiveText(JsonElement merged, SettingsKey key)
@@ -615,7 +616,7 @@ public sealed partial class SettingsEditor
 
     private static string Text(JsonElement value)
     {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed);
+        return JsonSerializer.Serialize(value, JsonText.Relaxed.TypeInfo<JsonElement>());
     }
 
     private static string Text(JsonNode value)
@@ -677,7 +678,7 @@ public sealed partial class SettingsEditor
 
     private static string Json<T>(T value)
     {
-        return JsonSerializer.Serialize(value, JsonText.Relaxed);
+        return JsonSerializer.Serialize(value, JsonText.Relaxed.TypeInfo<T>());
     }
 
     private sealed record Layer(SettingsLayer Kind, string Path, Settings Settings, JsonElement Raw);

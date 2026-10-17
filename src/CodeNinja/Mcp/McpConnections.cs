@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
@@ -22,9 +23,14 @@ public sealed record McpToolDescriptor(
 ///     Records that a stdio server wrote to stderr. The payload is never captured because it may hold secrets.
 ///     <see cref="Server" /> is the server's display label (see <c>DisplayText</c>), not its stored name.
 /// </summary>
-public sealed record McpStderrDiagnostic(string Server)
+public sealed record McpStderrDiagnostic(string Server) : IDiagnosticFields
 {
     public string Reason => "server-stderr";
+
+    public JsonObject ToJsonObject()
+    {
+        return new JsonObject { ["server"] = Server, ["reason"] = Reason };
+    }
 }
 
 /// <summary>Owns startup connections for exactly one frozen catalog lifetime.</summary>
@@ -256,7 +262,7 @@ public sealed partial class McpConnections : IAsyncDisposable
     private static Connected? Omit(Startup startup, string label, string reason)
     {
         startup.Warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
-        startup.Diagnostics?.Write("mcp", new { server = label, reason });
+        startup.Diagnostics?.Write("mcp", new JsonObject { ["server"] = label, ["reason"] = reason });
 
         return null;
     }

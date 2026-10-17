@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using Xunit;
 
@@ -251,7 +252,7 @@ public class HookSettingsLoadingTests
             var entry = Assert.Single(diagnostics.Entries);
             Assert.Equal("hook", entry.Kind);
 
-            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields));
+            var doc = JsonDocument.Parse(JsonSerializer.Serialize(entry.Fields, TestJson.Options));
             Assert.Equal(Path.GetFullPath(claudeFile), doc.RootElement.GetProperty("file").GetString());
             Assert.Equal("hooks", doc.RootElement.GetProperty("key").GetString());
             Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("error").GetString()));
@@ -266,7 +267,7 @@ public class HookSettingsLoadingTests
     {
         public List<(string Kind, object Fields)> Entries { get; } = new();
 
-        public void Write(string kind, object fields)
+        public void Write(string kind, JsonObject fields)
         {
             Entries.Add((kind, fields));
         }

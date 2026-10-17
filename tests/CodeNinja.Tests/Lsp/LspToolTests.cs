@@ -290,7 +290,7 @@ public sealed class LspToolTests : IDisposable
     public async Task BadArguments_NameTheArgument_AndStartNoServer(string json, string expected)
     {
         string greet = _fake.PathOf("greet.go"), missing = _fake.PathOf("missing.go");
-        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", greet).Replace("<missing>", missing))!;
+        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", greet).Replace("<missing>", missing), TestJson.Options)!;
 
         string result = await RunAsync(args);
 
@@ -542,7 +542,7 @@ public sealed class LspToolTests : IDisposable
     /// <summary>Calls the tool through the choke point with arguments as they arrive from the model (JSON elements).</summary>
     private async Task<string> InvokeThroughChokePointAsync(AIFunction tool, Dictionary<string, object?> args)
     {
-        var wire = args.ToDictionary(a => a.Key, a => (object?)JsonSerializer.SerializeToElement(a.Value));
+        var wire = args.ToDictionary(a => a.Key, a => (object?)JsonSerializer.SerializeToElement(a.Value, TestJson.Options));
         var context = new FunctionInvocationContext
         {
             Function = tool, Arguments = new AIFunctionArguments(wire), CallContent = new FunctionCallContent("lsp", tool.Name, wire)
@@ -578,7 +578,7 @@ public sealed class LspToolTests : IDisposable
     [InlineData("""{"operation":"workspaceSymbol","file_path":"<greet>","query":"  "}""")]
     public async Task ThroughTheChokePoint_TheSchemaRejectsAnUnknownOperationAndABlankQuery(string json)
     {
-        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", _fake.PathOf("greet.go")))!;
+        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(json.Replace("<greet>", _fake.PathOf("greet.go")), TestJson.Options)!;
         await using var manager = _fake.Manager();
 
         string result = await InvokeThroughChokePointAsync(Tool(manager), args);
@@ -592,7 +592,7 @@ public sealed class LspToolTests : IDisposable
     {
         Results(new() { ["textDocument/hover"] = new { contents = "from the fake" } });
         var server = _fake.ServerSettings;
-        _fake.Write(".codeninja/settings.json", JsonSerializer.Serialize(new { lsp = new { servers = new { go = new { command = server.Command, args = server.Args } } } }));
+        _fake.Write(".codeninja/settings.json", JsonSerializer.Serialize(new { lsp = new { servers = new { go = new { command = server.Command, args = server.Args } } } }, TestJson.Options));
         string home = Directory.CreateTempSubdirectory("cn-lsp-home-").FullName;
         try
         {

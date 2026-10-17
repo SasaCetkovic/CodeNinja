@@ -56,10 +56,10 @@ public sealed class ReplSkillActivationTests : IDisposable
                 tool_calls = calls.Select((call, index) => new
                 {
                     index, id = $"c{Requests.Count}-{index}", type = "function",
-                    function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
+                    function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
                 }).ToArray()
             };
-            string chunk = JsonSerializer.Serialize(new { choices = new[] { new { delta } } });
+            string chunk = JsonSerializer.Serialize(new { choices = new[] { new { delta } } }, TestJson.Options);
             return new(HttpStatusCode.OK) { Content = new StringContent("data: " + chunk + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream") };
         }
     }

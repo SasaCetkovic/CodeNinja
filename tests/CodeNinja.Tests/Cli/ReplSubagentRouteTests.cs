@@ -35,14 +35,14 @@ public sealed class ReplSubagentRouteTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     private static string Spawn() =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
             new { index = 0, id = "spawn", type = "function", function = new { name = "Agent",
-                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" }) } }
-        } } } } });
+                arguments = JsonSerializer.Serialize(new { description = "fix typo", prompt = "fix the typo in README" }, TestJson.Options) } }
+        } } } } }, TestJson.Options);
 
     private static Settings Settings(JevSettings jev) => new(
         DefaultProfile: "parent",
@@ -86,7 +86,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
             ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
             ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
         };
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     }
 
@@ -109,6 +109,8 @@ public sealed class ReplSubagentRouteTests : IDisposable
         Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
+        // The fallback is an empty opinion (docs/jev.md).
+        Assert.Equal("""{"model":null,"effort":null}""", jev.GetProperty("chosen").GetRawText());
 
         var resolution = Assert.Single(Events("agent-resolution", child: 1));
         Assert.Equal("parent", resolution.GetProperty("profileSource").GetString());

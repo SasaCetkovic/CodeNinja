@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -126,10 +127,10 @@ public record HookStdinPayload(
     string? ToolName = null,
     [property: JsonPropertyName("tool_input")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    object? ToolInput = null,
+    JsonNode? ToolInput = null,
     [property: JsonPropertyName("tool_response")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    object? ToolResponse = null,
+    JsonNode? ToolResponse = null,
     [property: JsonPropertyName("prompt")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     string? Prompt = null,
@@ -150,8 +151,8 @@ public record HookStdinPayload(
     string? AgentType = null);
 
 /// <summary>
-///     Source-generated serialization metadata for <see cref="HookStdinPayload" />. Its <c>object?</c> members hold
-///     runtime types (JSON elements and nodes, strings) that a reflection resolver combined with this context handles.
+///     Source-generated serialization metadata for <see cref="HookStdinPayload" />; its free-form members are JSON nodes
+///     already, so it needs no other metadata.
 /// </summary>
 [JsonSerializable(typeof(HookStdinPayload))]
 internal sealed partial class HookJsonContext : JsonSerializerContext;

@@ -45,7 +45,7 @@ public class ChatCompletionsClientTests
     /// <summary>A complete stream: the chunks, then <c>[DONE]</c>.</summary>
     private static string Answer(params string[] chunks) => Events([.. chunks, "[DONE]"]);
 
-    private static string Content(string text) => $$$"""{"choices":[{"delta":{"content":{{{JsonSerializer.Serialize(text)}}}}}]}""";
+    private static string Content(string text) => $$$"""{"choices":[{"delta":{"content":{{{JsonSerializer.Serialize(text, TestJson.Options)}}}}}]}""";
 
     private static string Text(IEnumerable<ChatResponseUpdate> updates) =>
         string.Concat(updates.SelectMany(u => u.Contents.OfType<TextContent>()).Select(t => t.Text));
@@ -110,8 +110,8 @@ public class ChatCompletionsClientTests
             Content("The result "),
             Content("is: "),
             // The call's arguments arrive in fragments.
-            Call($$$"""{"index":0,"id":{{{JsonSerializer.Serialize(id)}}},"type":"function","function":{"name":"Calculate","arguments":{{{JsonSerializer.Serialize(arguments[..half])}}}}}"""),
-            Call($$$"""{"index":0,"function":{"arguments":{{{JsonSerializer.Serialize(arguments[half..])}}}}}""")));
+            Call($$$"""{"index":0,"id":{{{JsonSerializer.Serialize(id, TestJson.Options)}}},"type":"function","function":{"name":"Calculate","arguments":{{{JsonSerializer.Serialize(arguments[..half], TestJson.Options)}}}}}"""),
+            Call($$$"""{"index":0,"function":{"arguments":{{{JsonSerializer.Serialize(arguments[half..], TestJson.Options)}}}}}""")));
         var sessionCallIds = new HashSet<string>(StringComparer.Ordinal) { "call_reused" };
         using var client = Client(handler, sessionCallIds: sessionCallIds);
 
@@ -406,7 +406,7 @@ public class ChatCompletionsClientTests
             new(ChatRole.Tool,
             [
                 new FunctionResultContent("call_1", "class Sample {}"),
-                new FunctionResultContent("call_2", new { status = "ok", count = 42 })
+                new FunctionResultContent("call_2", new Dictionary<string, object?> { ["status"] = "ok", ["count"] = 42 })
             ]),
             new(new ChatRole("custom-role"), "Custom role text"),
             new(ChatRole.User, "Continue")

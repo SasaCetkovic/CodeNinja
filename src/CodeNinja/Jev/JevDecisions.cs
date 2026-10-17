@@ -1,7 +1,12 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Jev;
 
@@ -26,7 +31,43 @@ public sealed record JevDecisionLogEntry(
     double? Confidence,
     object? Chosen,
     bool FallbackUsed,
-    string? FallbackReason);
+    string? FallbackReason) : IDiagnosticFields
+{
+    /// <summary>
+    ///     The metadata <see cref="Chosen" /> is written with, the point's <see cref="JevDecisionPoint{TInput,TResult}.ChosenTypeInfo" />;
+    ///     without it a BCL value is written as it is and any other value as its text.
+    /// </summary>
+    [JsonIgnore]
+    public JsonTypeInfo? ChosenTypeInfo { get; init; }
+
+    public JsonObject ToJsonObject()
+    {
+        return new JsonObject
+        {
+            ["point"] = Point,
+            ["model"] = Model,
+            ["answers"] = JsonFreeForm.ToNode(Answers),
+            ["confidence"] = Confidence,
+            ["chosen"] = ChosenNode(),
+            ["fallbackUsed"] = FallbackUsed,
+            ["fallbackReason"] = FallbackReason
+        };
+    }
+
+    private JsonNode? ChosenNode()
+    {
+        try
+        {
+            return Chosen is not null && ChosenTypeInfo is { } typeInfo
+                ? JsonSerializer.SerializeToNode(Chosen, typeInfo)
+                : JsonFreeForm.ToNode(Chosen, DiagnosticFields.Options);
+        }
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or InvalidCastException)
+        {
+            return Convert.ToString(Chosen, CultureInfo.InvariantCulture);
+        }
+    }
+}
 
 /// <summary>
 ///     The <c>fallbackReason</c> values a decision can log.
@@ -309,7 +350,7 @@ public sealed class JevDecisions
             interpretation.Confidence,
             interpretation.Value,
             FallbackUsed: false,
-            FallbackReason: null));
+            FallbackReason: null) { ChosenTypeInfo = point.ChosenTypeInfo });
 
         return new JevDecision<TResult>(interpretation.Value, FallbackUsed: false, FallbackReason: null, interpretation.Confidence, result.Model);
     }
@@ -323,7 +364,7 @@ public sealed class JevDecisions
         double? confidence = null)
     {
         var value = point.Fallback(input);
-        Log(new JevDecisionLogEntry(name, result?.Model, result?.RawAnswers, confidence, value, FallbackUsed: true, reason));
+        Log(new JevDecisionLogEntry(name, result?.Model, result?.RawAnswers, confidence, value, FallbackUsed: true, reason) { ChosenTypeInfo = point.ChosenTypeInfo });
 
         return new JevDecision<TResult>(value, FallbackUsed: true, reason, confidence, result?.Model);
     }

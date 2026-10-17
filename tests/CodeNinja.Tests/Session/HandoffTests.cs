@@ -25,7 +25,7 @@ public sealed class HandoffTests : IDisposable
     private IEnumerable<ChatMessage> Call(string tool, object arguments, string result)
     {
         string id = $"call_{_nextCall++}";
-        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments))!;
+        var args = JsonSerializer.Deserialize<Dictionary<string, object?>>(JsonSerializer.Serialize(arguments, TestJson.Options), TestJson.Options)!;
         yield return new ChatMessage(ChatRole.Assistant, [new FunctionCallContent(id, tool, args)]);
         yield return new ChatMessage(ChatRole.Tool, [new FunctionResultContent(id, result)]);
     }

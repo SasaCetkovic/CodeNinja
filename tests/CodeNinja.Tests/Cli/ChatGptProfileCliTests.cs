@@ -71,7 +71,7 @@ public sealed class ChatGptProfileCliTests : IDisposable
             }
         };
         if (defaultProfile != null) settings["defaultProfile"] = defaultProfile;
-        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
     }
 
     private async Task<ProgramHarness.Result> RunAsync(string[] args, IReadOnlyList<string>? typedLines = null) =>

@@ -39,13 +39,13 @@ public sealed class ReplSearchRerankTests : IDisposable
         }
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     private static string Call(string name, object arguments, string id = "call") =>
         JsonSerializer.Serialize(new { choices = new[] { new { delta = new { tool_calls = new[]
         {
-            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
-        } } } } });
+            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
+        } } } } }, TestJson.Options);
 
     /// <summary>Two profiles, so a parent's <c>Agent</c> call makes its <c>subagent.route</c> decision before the child exists.</summary>
     private static Settings CreateSettings(JevSettings jev, SearchSettings? search = null) => new(
@@ -110,6 +110,8 @@ public sealed class ReplSearchRerankTests : IDisposable
         Assert.Equal("search.rerank", jev.GetProperty("point").GetString());
         Assert.True(jev.GetProperty("fallbackUsed").GetBoolean());
         Assert.Equal("disabled", jev.GetProperty("fallbackReason").GetString());
+        // The fallback logs Grep order (docs/jev.md).
+        Assert.Equal("""{"order":["h1","h2"],"noRelevantHits":false}""", jev.GetProperty("chosen").GetRawText());
     }
 
     [Theory]
@@ -157,7 +159,10 @@ public sealed class ReplSearchRerankTests : IDisposable
         Assert.Contains("withheld", result[0]);
         Assert.Equal([Path.Combine(Project, "b.txt") + ":1:rerankTarget b", Path.Combine(Project, "a.txt") + ":1:rerankTarget a"],
             result[1..]);
-        Assert.Contains(JevEvents(), e => e.GetProperty("point").GetString() == "search.rerank" && !e.GetProperty("fallbackUsed").GetBoolean());
+        var rerank = Assert.Single(JevEvents(), e => e.GetProperty("point").GetString() == "search.rerank");
+        Assert.False(rerank.GetProperty("fallbackUsed").GetBoolean());
+        Assert.Equal(["h2", "h1"], rerank.GetProperty("chosen").GetProperty("order").EnumerateArray().Select(id => id.GetString()));
+        Assert.False(rerank.GetProperty("chosen").GetProperty("noRelevantHits").GetBoolean());
 
         // No secret reached a request, the session files or the logs.
         foreach (string text in search.Requests.Select(r => r.GetRawText())

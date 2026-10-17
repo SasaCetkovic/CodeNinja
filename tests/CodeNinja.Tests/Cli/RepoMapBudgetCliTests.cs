@@ -72,7 +72,7 @@ public sealed partial class RepoMapBudgetCliTests : IDisposable
             },
             ["codeIntel"] = new { repoMapTokens }
         };
-        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
     }
 
     /// <summary>Runs <c>codeninja -p hi</c> and returns the one system message sent.</summary>

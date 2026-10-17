@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using Xunit;
 
@@ -33,8 +34,8 @@ public sealed class JevProjectBrakeTests : IDisposable
     {
         public List<(string Kind, JsonElement Fields)> Records { get; } = [];
 
-        public void Write(string kind, object fields) =>
-            Records.Add((kind, JsonSerializer.SerializeToElement(fields, fields.GetType())));
+        public void Write(string kind, JsonObject fields) =>
+            Records.Add((kind, JsonSerializer.SerializeToElement(fields, fields.GetType(), TestJson.Options)));
     }
 
     private sealed record Loaded(Settings Settings, string[] Lines, string Stderr, Sink Sink)

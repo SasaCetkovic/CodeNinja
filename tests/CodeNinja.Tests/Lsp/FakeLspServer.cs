@@ -60,7 +60,7 @@ internal sealed class FakeLspServer : IDisposable
             ["hoverProvider"] = true, ["documentSymbolProvider"] = true, ["workspaceSymbolProvider"] = true,
             ["callHierarchyProvider"] = true
         });
-        File.WriteAllText(OptionsFile, JsonSerializer.Serialize(options));
+        File.WriteAllText(OptionsFile, JsonSerializer.Serialize(options, TestJson.Options));
     }
 
     public string PathOf(string relative) => Path.Combine(Root, relative);

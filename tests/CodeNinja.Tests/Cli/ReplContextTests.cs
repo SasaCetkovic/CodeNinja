@@ -74,10 +74,10 @@ public sealed class ReplContextTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string Usage(long promptTokens) =>
-        JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } });
+        JsonSerializer.Serialize(new { choices = Array.Empty<object>(), usage = new { prompt_tokens = promptTokens, completion_tokens = 3, total_tokens = promptTokens + 3 } }, TestJson.Options);
 
     private static string[] Answer(string text, long? promptTokens = null) =>
         promptTokens is long tokens ? [Content(text), Usage(tokens)] : [Content(text)];
@@ -93,13 +93,13 @@ public sealed class ReplContextTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     /// <summary>
     /// Profile <c>p</c> (the default, with <paramref name="window"/>), plus each of <paramref name="extraProfiles"/>
@@ -255,6 +255,13 @@ public sealed class ReplContextTests : IDisposable
         Assert.Equal(7, rows.Length);
         Assert.Contains("'fixture-srv'", rows[5].Line);
         Assert.All(new[] { 0, 4, 5, 6 }, i => Assert.True(rows[i].Tokens > 0, rows[i].Line));
+        // The tool rows estimate the function objects the request sent: built-in tools, then the MCP server's.
+        var functions = JsonDocument.Parse(handler.Bodies[0]).RootElement.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("function")).ToArray();
+        long Estimate(bool mcp) => functions.Where(f => f.GetProperty("name").GetString()!.StartsWith("mcp__") == mcp)
+            .Sum(f => TokenEstimator.Estimate(f.GetRawText()));
+        Assert.Equal(Estimate(mcp: false), rows[4].Tokens);
+        Assert.Equal(Estimate(mcp: true), rows[5].Tokens);
         // The total row is the provider-reported prompt tokens, not an estimate.
         string total = Assert.Single(listing, line => line.Contains("54,321", StringComparison.Ordinal));
         Assert.DoesNotContain("~", total);
@@ -284,7 +291,7 @@ public sealed class ReplContextTests : IDisposable
         string sessionFile = LockedFile.Read(session);
         string log = LockedFile.Read(Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl"));
         string transcript = string.Join("\n", SessionFiles.Transcript(session).Select(m => m.Text));
-        foreach (string marker in printed.Concat(listings).SelectMany(m => new[] { m, JsonSerializer.Serialize(m)[1..^1] }))
+        foreach (string marker in printed.Concat(listings).SelectMany(m => new[] { m, JsonSerializer.Serialize(m, TestJson.Options)[1..^1] }))
         {
             Assert.DoesNotContain(marker, sessionFile);
             Assert.DoesNotContain(marker, log);

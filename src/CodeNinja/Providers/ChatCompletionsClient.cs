@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -17,11 +18,6 @@ public class ChatCompletionsClient : ProtocolChatClient
 {
     /// <summary>Profile extras flag: <c>false</c> stops the client from sending <c>stream_options.include_usage</c>.</summary>
     public const string StreamUsageExtra = "streamUsage";
-
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-    };
 
     private readonly Profile _profile;
 
@@ -48,7 +44,11 @@ public class ChatCompletionsClient : ProtocolChatClient
 
     private protected override byte[] BuildRequestBody(IEnumerable<ChatMessage> chatMessages, ChatOptions? options, string effectiveModelId, string origin)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true), _jsonOptions);
+        // The payload holds strings, numbers, booleans, JSON elements, lists and dictionaries, which convert without
+        // metadata; an extras value of any other type goes as its text.
+        var payload = JsonFreeForm.ToNode(BuildRequestPayload(chatMessages, options, effectiveModelId, isStreaming: true), unknownAsText: true);
+
+        return JsonSerializer.SerializeToUtf8Bytes(payload, CommonJsonContext.Default.JsonNode);
     }
 
     private protected override ValueTask<PreparedRequest> PrepareRequestAsync(byte[] body, CancellationToken cancellationToken)
@@ -208,14 +208,14 @@ public class ChatCompletionsClient : ProtocolChatClient
         {
             if (tool is AIFunction aiFunction)
             {
-                toolsList.Add(new
+                toolsList.Add(new Dictionary<string, object?>
                 {
-                    type = "function",
-                    function = new
+                    ["type"] = "function",
+                    ["function"] = new Dictionary<string, object?>
                     {
-                        name = aiFunction.Name,
-                        description = aiFunction.Description,
-                        parameters = aiFunction.JsonSchema
+                        ["name"] = aiFunction.Name,
+                        ["description"] = aiFunction.Description,
+                        ["parameters"] = aiFunction.JsonSchema
                     }
                 });
             }
@@ -240,10 +240,10 @@ public class ChatCompletionsClient : ProtocolChatClient
         {
             AutoChatToolMode => "auto",
             NoneChatToolMode => "none",
-            RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new
+            RequiredChatToolMode { RequiredFunctionName: { Length: > 0 } name } => new Dictionary<string, object?>
             {
-                type = "function",
-                function = new { name }
+                ["type"] = "function",
+                ["function"] = new Dictionary<string, object?> { ["name"] = name }
             },
             RequiredChatToolMode => "required",
             _ => null
@@ -360,16 +360,16 @@ public class ChatCompletionsClient : ProtocolChatClient
         return assistantEntry;
     }
 
-    private static object WireToolCall(FunctionCallContent call)
+    private static Dictionary<string, object?> WireToolCall(FunctionCallContent call)
     {
-        return new
+        return new Dictionary<string, object?>
         {
-            id = call.CallId,
-            type = "function",
-            function = new
+            ["id"] = call.CallId,
+            ["type"] = "function",
+            ["function"] = new Dictionary<string, object?>
             {
-                name = call.Name,
-                arguments = ProtocolClientSupport.ArgumentsJson(call)
+                ["name"] = call.Name,
+                ["arguments"] = ProtocolClientSupport.ArgumentsJson(call)
             }
         };
     }

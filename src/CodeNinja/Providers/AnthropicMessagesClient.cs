@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -149,11 +150,11 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         {
             if (ProtocolClientSupport.IsSupportedJsonType(value))
             {
-                body[key] = JsonSerializer.SerializeToNode(value);
+                body[key] = JsonFreeForm.ToNode(value, unknownAsText: true);
             }
         }
 
-        return JsonSerializer.SerializeToUtf8Bytes(body);
+        return JsonSerializer.SerializeToUtf8Bytes(body, CommonJsonContext.Default.JsonObject);
     }
 
     /// <summary>The function tools and, when there are any, the tool choice of the tool mode.</summary>
@@ -358,10 +359,10 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         var content = new JsonArray();
         foreach (var block in blocks.Where(IsToolResult).Concat(blocks.Where(b => !IsToolResult(b))))
         {
-            content.Add(block);
+            content.Add((JsonNode)block);
         }
 
-        messages.Add(new JsonObject { ["role"] = role, ["content"] = content });
+        messages.Add((JsonNode)new JsonObject { ["role"] = role, ["content"] = content });
     }
 
     /// <summary>
@@ -465,7 +466,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
         {
             if (tool is AIFunction function)
             {
-                tools.Add(new JsonObject
+                tools.Add((JsonNode)new JsonObject
                 {
                     ["name"] = function.Name,
                     ["description"] = function.Description,
@@ -484,7 +485,7 @@ public sealed class AnthropicMessagesClient : ProtocolChatClient
     /// </summary>
     private static JsonNode? InputSchema(JsonElement schema)
     {
-        var node = JsonSerializer.SerializeToNode(schema);
+        var node = JsonSerializer.SerializeToNode(schema, CommonJsonContext.Default.JsonElement);
         if (node is JsonObject root)
         {
             foreach (var combinator in _topLevelCombinators)

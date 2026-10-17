@@ -1,9 +1,9 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Hooks;
 
@@ -16,15 +16,6 @@ public class HookRunner
     private const RegexOptions _MatcherOptions = RegexOptions.IgnoreCase | RegexOptions.Singleline;
 
     private static readonly TimeSpan _matcherTimeout = TimeSpan.FromSeconds(1);
-
-    /// <summary>
-    ///     The stdin payload's options: source-generated metadata for <see cref="HookStdinPayload" />, and reflection for
-    ///     the runtime types its <c>object?</c> members hold.
-    /// </summary>
-    private static readonly JsonSerializerOptions _stdinOptions = new()
-    {
-        TypeInfoResolver = JsonTypeInfoResolver.Combine(HookJsonContext.Default, new DefaultJsonTypeInfoResolver())
-    };
 
     /// <summary>Each configured matcher compiled once; null when the pattern is not a valid regex.</summary>
     private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> _matchers = new();
@@ -153,7 +144,7 @@ public class HookRunner
 
         try
         {
-            var node = JsonSerializer.SerializeToNode(payload, _stdinOptions) as JsonObject ?? new JsonObject();
+            var node = JsonSerializer.SerializeToNode(payload, HookJsonContext.Default.HookStdinPayload) as JsonObject ?? new JsonObject();
             if (context.ExtraFields != null)
             {
                 foreach (var (key, value) in context.ExtraFields)
@@ -184,7 +175,7 @@ public class HookRunner
                 AgentTranscriptPath: context.AgentTranscriptPath,
                 AgentType: context.AgentType);
 
-            return JsonSerializer.Serialize(safePayload, _stdinOptions);
+            return JsonSerializer.Serialize(safePayload, HookJsonContext.Default.HookStdinPayload);
         }
     }
 
@@ -197,7 +188,7 @@ public class HookRunner
 
         try
         {
-            return JsonSerializer.SerializeToNode(obj);
+            return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
         catch
         {
@@ -205,7 +196,7 @@ public class HookRunner
         }
     }
 
-    private static object? SafeConvertObject(object? obj)
+    private static JsonNode? SafeConvertObject(object? obj)
     {
         if (obj == null)
         {
@@ -217,14 +208,9 @@ public class HookRunner
             return ParsedJsonOrText(text);
         }
 
-        if (obj is JsonElement or JsonNode)
-        {
-            return obj;
-        }
-
         try
         {
-            return JsonSerializer.SerializeToNode(obj);
+            return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
         catch
         {
@@ -233,7 +219,7 @@ public class HookRunner
     }
 
     /// <summary>A string holding a JSON object or array is parsed; any other string, or one that does not parse, is kept.</summary>
-    private static object ParsedJsonOrText(string text)
+    private static JsonNode? ParsedJsonOrText(string text)
     {
         var trimmed = text.Trim();
         if ((trimmed.StartsWith("{") && trimmed.EndsWith("}")) ||
@@ -241,7 +227,7 @@ public class HookRunner
         {
             try
             {
-                return JsonSerializer.Deserialize<JsonElement>(trimmed);
+                return JsonFreeForm.ToNode(JsonSerializer.Deserialize(trimmed, CommonJsonContext.Default.JsonElement));
             }
             catch
             {
@@ -453,15 +439,15 @@ public class HookRunner
 
     private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, HookProcessOutput? output)
     {
-        _diagnostics?.Write("hook", new
+        _diagnostics?.Write("hook", new JsonObject
         {
-            @event = eventName,
-            command = hook.Command,
-            durationMs = (long)result.Duration.TotalMilliseconds,
-            outcome = result.Outcome,
-            exitCode = result.ExitCode,
-            reason = result.Reason,
-            stderr = result.Stderr
+            ["event"] = eventName,
+            ["command"] = hook.Command,
+            ["durationMs"] = (long)result.Duration.TotalMilliseconds,
+            ["outcome"] = result.Outcome,
+            ["exitCode"] = result.ExitCode,
+            ["reason"] = result.Reason,
+            ["stderr"] = result.Stderr
         });
     }
 

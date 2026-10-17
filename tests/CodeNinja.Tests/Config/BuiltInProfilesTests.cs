@@ -8,7 +8,7 @@ namespace CodeNinja.Tests.Config;
 /// <summary>The built-in profiles are valid settings profiles: written into a user settings file, each loads unchanged.</summary>
 public class BuiltInProfilesTests
 {
-    private static readonly JsonSerializerOptions Options = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions Options = new(TestJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     [Fact]
     public void EveryBuiltInProfile_PassesSettingsValidation_AndLoadsUnchanged_WhenWrittenAsASettingsProfile()

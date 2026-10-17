@@ -69,7 +69,7 @@ public sealed class CommandLineAutoHandoffTests : IDisposable
             defaultProfile = "mock",
             profiles = new Dictionary<string, object> { ["mock"] = profile },
             context
-        }));
+        }, TestJson.Options));
     }
 
     private Task<ProgramHarness.Result> RunAsync(params string[] args) =>

@@ -147,7 +147,7 @@ public sealed record PrefixHashes(
                 ? JsonNode.Parse(function.JsonSchema.GetRawText())
                 : null;
 
-            array.Add(new JsonObject
+            array.Add((JsonNode)new JsonObject
             {
                 ["name"] = tool.Name,
                 ["description"] = tool.Description,

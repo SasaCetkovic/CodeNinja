@@ -47,7 +47,7 @@ public sealed class ProgramSessionLifetimeTests : IDisposable
             {
                 ["fixture"] = new { command = _mcp.Settings.Command, args = _mcp.Settings.Args }
             }
-        }));
+        }, TestJson.Options));
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
     }
 

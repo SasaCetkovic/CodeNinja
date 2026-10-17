@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 namespace CodeNinja.Config;
 
 /// <summary>
@@ -12,11 +14,22 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
     /// <summary>
     ///     Records a diagnostic event into the buffer.
     /// </summary>
-    public void Write(string kind, object fields)
+    public void Write(string kind, JsonObject fields)
     {
         lock (_lock)
         {
-            _entries.Add(new Entry(kind, fields));
+            _entries.Add(new Entry(kind, fields, null));
+        }
+    }
+
+    /// <summary>
+    ///     Records a typed diagnostic event into the buffer; it drains as the same record.
+    /// </summary>
+    public void Write(string kind, IDiagnosticFields fields)
+    {
+        lock (_lock)
+        {
+            _entries.Add(new Entry(kind, null, fields));
         }
     }
 
@@ -40,11 +53,18 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
             _entries.Clear();
         }
 
-        foreach (var (kind, fields) in toDrain)
+        foreach (var (kind, fields, record) in toDrain)
         {
-            target.Write(kind, fields);
+            if (record is not null)
+            {
+                target.Write(kind, record);
+            }
+            else
+            {
+                target.Write(kind, fields!);
+            }
         }
     }
 
-    private readonly record struct Entry(string Kind, object Fields);
+    private readonly record struct Entry(string Kind, JsonObject? Fields, IDiagnosticFields? Record);
 }

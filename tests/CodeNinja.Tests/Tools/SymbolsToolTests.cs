@@ -74,7 +74,7 @@ public sealed class SymbolsToolTests : IDisposable
     {
         var path = Write("source" + extension, source);
         // Exercise values as they arrive from the model as well as plain CLR arguments.
-        var outline = await Invoke(Args("file_path", JsonSerializer.SerializeToElement(path)));
+        var outline = await Invoke(Args("file_path", JsonSerializer.SerializeToElement(path, TestJson.Options)));
         var lines = outline.Split('\n');
         Assert.Equal($"{path}:{firstRange}: {first}", lines[0]);
         Assert.Contains($"{path}:{targetRange}: {target}", lines);
@@ -130,7 +130,7 @@ public sealed class SymbolsToolTests : IDisposable
                 {
                     1 => new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("before", "Symbols", Args("name", "Old"))]),
                     2 => new ChatResponseUpdate(ChatRole.Assistant, [new FunctionCallContent("mutation", mutation,
-                        mutationArgs.ToDictionary(p => p.Key, p => (object?)JsonSerializer.SerializeToElement(p.Value)))]),
+                        mutationArgs.ToDictionary(p => p.Key, p => (object?)JsonSerializer.SerializeToElement(p.Value, TestJson.Options)))]),
                     3 => new ChatResponseUpdate(ChatRole.Assistant,
                     [
                         new FunctionCallContent("outline", "Symbols", Args("file_path", path)),

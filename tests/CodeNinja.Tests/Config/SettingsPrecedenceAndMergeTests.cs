@@ -140,7 +140,7 @@ public class SettingsPrecedenceAndMergeTests
         Assert.Equal("higher", merged.Profiles["Kimi K3"].ModelId);
     }
 
-    private static readonly JsonSerializerOptions WithoutNulls = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    private static readonly JsonSerializerOptions WithoutNulls = new(TestJson.Options) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     // A user file (lower) and a project file (higher); the merged value at a dotted path of the loaded settings, unset
     // keys left out.

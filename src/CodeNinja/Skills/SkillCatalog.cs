@@ -22,7 +22,7 @@ public sealed partial class SkillCatalog
         // JSON quoting preserves multiline descriptions and prevents metadata from introducing sections.
         Text = Entries.Count == 0
             ? string.Empty
-            : "Available skills\n" + string.Join("\n", Entries.Select(s => $"- {s.Name}: {JsonSerializer.Serialize(s.Description, JsonText.Relaxed)}"));
+            : "Available skills\n" + string.Join("\n", Entries.Select(s => $"- {s.Name}: {JsonText.Quote(s.Description)}"));
     }
 
     public static SkillCatalog Empty { get; } = new([]);

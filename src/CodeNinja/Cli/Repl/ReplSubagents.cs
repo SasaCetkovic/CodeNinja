@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
@@ -61,7 +62,7 @@ public partial class Repl
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            diagnostics?.Write("agent-route", new { outcome = "router-fault", error = $"{ex.GetType().Name}: {ex.Message}" });
+            diagnostics?.Write("agent-route", new JsonObject { ["outcome"] = "router-fault", ["error"] = $"{ex.GetType().Name}: {ex.Message}" });
 
             return new ChildRouteOpinion();
         }
@@ -69,7 +70,7 @@ public partial class Repl
         if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
                 string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
         {
-            diagnostics?.Write("agent-route", new { outcome = "unknown-model", model = route.Model });
+            diagnostics?.Write("agent-route", new JsonObject { ["outcome"] = "unknown-model", ["model"] = route.Model });
 
             return new ChildRouteOpinion();
         }
@@ -186,7 +187,15 @@ public partial class Repl
             return true;
         }
 
-        var effortElement = JsonSerializer.SerializeToElement(effortValue);
+        JsonElement effortElement;
+        try
+        {
+            effortElement = JsonFreeForm.ToElement(effortValue);
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
 
         if (effortElement.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(effortElement.GetString()))
         {
@@ -200,7 +209,7 @@ public partial class Repl
 
     /// <summary>
     ///     The child's write scope: the call's <c>writeScope</c>, else its type's; false when a glob in the call's is
-    ///     blank.
+    ///     blank, or when the call's value is of a type that cannot be read as JSON.
     /// </summary>
     private static bool TryReadWriteScope(AIFunctionArguments arguments, AgentTypeDefinition? type, out string[]? scope)
     {
@@ -210,7 +219,14 @@ public partial class Repl
             return true;
         }
 
-        scope = JsonSerializer.SerializeToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
+        try
+        {
+            scope = JsonFreeForm.ToElement(value).EnumerateArray().Select(v => v.GetString()!).ToArray();
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
 
         return !scope.Any(string.IsNullOrWhiteSpace);
     }
@@ -302,12 +318,12 @@ public partial class Repl
             Mode: plan.Gate.Mode,
             AgentType: plan.Call.Type?.Name ?? "",
             DiagnosticsKind: "agent-resolution",
-            DiagnosticsFields: new
+            DiagnosticsFields: new JsonObject
             {
-                profile = profileName,
-                effort = profile.ReasoningEffort,
-                profileSource = plan.Resolution.ProfileSource,
-                effortSource = plan.Resolution.EffortSource
+                ["profile"] = profileName,
+                ["effort"] = profile.ReasoningEffort,
+                ["profileSource"] = plan.Resolution.ProfileSource,
+                ["effortSource"] = plan.Resolution.EffortSource
             });
 
         using var childScope = BeginChild(start, cancellationToken);
@@ -374,7 +390,7 @@ public partial class Repl
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.EffectiveMaxResultChars,
-            message => diagnostics.Write("skill-warning", new { message }),
+            message => diagnostics.Write("skill-warning", new JsonObject { ["message"] = message }),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
 
@@ -452,7 +468,7 @@ public partial class Repl
         blocks.Add(await GitContextAsync(cancellationToken));
         if (plan.WriteScope is not null)
         {
-            blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(plan.WriteScope) + "</cn-context>");
+            blocks.Add("<cn-context kind=\"writeScope\">" + JsonSerializer.Serialize(plan.WriteScope, CommonJsonContext.Default.StringArray) + "</cn-context>");
         }
 
         return blocks;
@@ -548,7 +564,7 @@ public partial class Repl
 
         return gate.Mode.ContextBlock(_shellTool)[..^closingTag.Length] +
                " Effective writeScope: writes must satisfy every scope array (intersection): " +
-               JsonSerializer.Serialize(scopes) + ". The mode gate remains authoritative." + closingTag;
+               JsonSerializer.Serialize(scopes, CommonJsonContext.Default.ListIReadOnlyListString) + ". The mode gate remains authoritative." + closingTag;
     }
 
     private SessionStore AllocateChild(string parentId, string profileName, PrefixParts parts, string spawnCallId)

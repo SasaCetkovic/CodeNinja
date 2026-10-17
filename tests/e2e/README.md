@@ -223,7 +223,8 @@ docker run --rm -e FIREWORKS_API_KEY -v "$PWD/$OUT:/out" codeninja-e2e bash -c '
 ## Offline self-test
 
 Without a model or container: from the repository root, pack and install the tool from the local package only, then
-run the harness tests. [`tests/run-all.sh`](../run-all.sh) does the same (after the build and the xunit tests).
+run the harness tests. [`tests/run-all.sh`](../run-all.sh) does the same (after the build and the xunit tests), and
+with `--aot` runs them once more against the Native AOT binary ([docs/native-aot.md](../../docs/native-aot.md)).
 
 ```sh
 T="$PWD/e2e-out/tools"; rm -rf "$T"   # gitignored; not /tmp: /tmp can be a small tmpfs and the install is ~700 MB
@@ -243,7 +244,10 @@ answers HTTP 500 once the script is exhausted. They cover the MCP server, the ho
 `Write`, `Skill changelog`, both MCP tools, a blocked `git commit`, a review sub-agent, resume; `success_signal.py`
 must pass on it), the verifier's matrix on synthetic run folders (`test_success_signal.py`) and the failure rows
 (no plan offer, a hanging turn, a process that exits immediately), and `--state-home`: a full `run` on a state
-folder that already holds a dummy `auth.json` and an older session folder, neither of which may reach `--out`. Set
+folder that already holds a dummy `auth.json` and an older session folder, neither of which may reach `--out`.
+`test_cli.py` runs `codeninja` directly in isolated folders: `--version`, `prompt list` and `profiles`, and a one-shot
+`Write` of broken `.py` and `.cs` files whose next request must carry the syntax-check report, with the repo map in
+the first request's system prompt. Set
 `E2E_KEEP_OUT=1` to keep their output folders. The tests that need the tool fail (they are not skipped) when
 `codeninja` is not on `PATH` and `CODENINJA_CMD` is unset. Setting `E2E_SKIP_CODENINJA` to any nonblank value (even
 `0`) skips them whether or not the tool is available; the others still run (`tests/run-all.sh --no-tool` sets it).

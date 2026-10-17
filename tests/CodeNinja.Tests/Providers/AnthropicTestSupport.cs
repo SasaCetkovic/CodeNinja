@@ -76,13 +76,13 @@ internal static class AnthropicFixtures
 
     /// <summary>A <c>message_delta</c> with <paramref name="stopReason"/> (a JSON value, so <c>null</c> works) and <paramref name="usage"/>.</summary>
     public static string MessageDelta(string stopReason, string usage = """{"output_tokens":2}""") =>
-        $$"""{"type":"message_delta","delta":{"stop_reason":{{(stopReason == "null" ? "null" : JsonSerializer.Serialize(stopReason))}},"stop_sequence":null},"usage":{{usage}}}""";
+        $$"""{"type":"message_delta","delta":{"stop_reason":{{(stopReason == "null" ? "null" : JsonSerializer.Serialize(stopReason, TestJson.Options))}},"stop_sequence":null},"usage":{{usage}}}""";
 
     /// <summary>A whole stream with one text block and <paramref name="stopReason"/>.</summary>
     public static string TextStream(string text, string stopReason = "end_turn") => Events(
         Start,
         """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""",
-        $$$"""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":{{{JsonSerializer.Serialize(text)}}}}}""",
+        $$$"""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":{{{JsonSerializer.Serialize(text, TestJson.Options)}}}}}""",
         """{"type":"content_block_stop","index":0}""",
         MessageDelta(stopReason),
         Stop);

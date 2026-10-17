@@ -25,7 +25,7 @@ public sealed class ReplLspLifecycleTests : IDisposable
             defaultProfile = "mock",
             profiles = new { mock = new { modelId = "mock-model", provider = new { endpoint = "https://mock.example.com", apiKey = "mock-key" } } },
             lsp = new { servers = new { go = new { command = server.Command, args = server.Args } } }
-        }));
+        }, TestJson.Options));
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", _fake.Root);
     }
 

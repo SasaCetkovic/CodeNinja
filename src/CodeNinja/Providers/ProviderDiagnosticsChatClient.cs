@@ -1,5 +1,8 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using CodeNinja.Config;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -18,7 +21,13 @@ public sealed record ProviderCallRecord(
     long? OutputTokens,
     long? ReasoningTokens,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Error = null);
+    string? Error = null) : IDiagnosticFields
+{
+    public JsonObject ToJsonObject()
+    {
+        return DiagnosticFields.From(this, ProvidersJsonContext.Diagnostics.TypeInfo<ProviderCallRecord>());
+    }
+}
 
 /// <summary>
 ///     Innermost decorator over the protocol client: reports one <see cref="ProviderCallRecord" /> per streaming request

@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Jev;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Search;
 
@@ -50,6 +52,8 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
     }
+
+    public override JsonTypeInfo<SearchRerankChoice> ChosenTypeInfo => SearchJsonContext.Diagnostics.TypeInfo<SearchRerankChoice>();
 
     /// <summary>The id of the hit at zero-based Grep-order <paramref name="index" />.</summary>
     private static string HitId(int index)
@@ -129,7 +133,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     {
         var hits = input.Hits.Select((hit, index) => new StateHit(HitId(index), Location(hit), Snippet(hit.LineContent, snippetCap)));
 
-        return JsonSerializer.Serialize(new State(input.Query, hits.ToList()), JevWire.Options);
+        return JsonSerializer.Serialize(new State(input.Query, hits.ToList()), SearchJsonContext.Wire.TypeInfo<State>());
     }
 
     private string Location(SearchHit hit)
@@ -164,9 +168,9 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         return string.Concat(collapsed.AsSpan(0, length), Ellipsis);
     }
 
-    private sealed record State([property: JsonPropertyName("query")] string Query, [property: JsonPropertyName("hits")] IReadOnlyList<StateHit> Hits);
+    internal sealed record State([property: JsonPropertyName("query")] string Query, [property: JsonPropertyName("hits")] IReadOnlyList<StateHit> Hits);
 
-    private sealed record StateHit([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("at")] string At, [property: JsonPropertyName("text")] string Text);
+    internal sealed record StateHit([property: JsonPropertyName("id")] string Id, [property: JsonPropertyName("at")] string At, [property: JsonPropertyName("text")] string Text);
 }
 
 /// <summary>

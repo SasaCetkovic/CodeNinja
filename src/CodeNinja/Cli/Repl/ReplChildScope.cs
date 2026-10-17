@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
@@ -153,7 +154,7 @@ public partial class Repl
         AgentMode Mode,
         string AgentType,
         string DiagnosticsKind,
-        object DiagnosticsFields);
+        JsonObject DiagnosticsFields);
 
     /// <summary>One child from spawn to finish; disposing it closes its log, then its session file.</summary>
     private sealed class ChildScope(

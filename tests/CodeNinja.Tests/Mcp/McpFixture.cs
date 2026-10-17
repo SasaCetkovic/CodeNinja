@@ -18,10 +18,10 @@ internal sealed class StdioMcpFixture : IDisposable
         bool currentDiscovery = false, string[][]? pages = null, double laterPageDelay = 0, bool malformedSchema = false,
         Dictionary<string, bool>? annotations = null, Dictionary<string, object>? results = null, double callDelay = 0)
     {
-        File.WriteAllText(ToolFile, JsonSerializer.Serialize(tools ?? ["echo"]));
+        File.WriteAllText(ToolFile, JsonSerializer.Serialize(tools ?? ["echo"], TestJson.Options));
         string options = Path.Combine(Root, "options.json");
         File.WriteAllText(options, JsonSerializer.Serialize(new { currentDiscovery, pages, laterPageDelay, malformedSchema,
-            signal = Signal, annotations, results, callDelay }));
+            signal = Signal, annotations, results, callDelay }, TestJson.Options));
         File.WriteAllText(Script, """
 import sys, json, os, time, threading
 log, toolfile, pidfile, delay, fail, unsupported, optionsfile = sys.argv[1:]
@@ -234,7 +234,7 @@ internal sealed class HttpMcpFixture : IAsyncDisposable
             };
             if (method == "initialize") response.Headers["Mcp-Session-Id"] = "fixture-session";
             response.ContentType = "application/json";
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(envelope));
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(envelope, TestJson.Options));
             await response.OutputStream.WriteAsync(bytes, _stop.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or HttpListenerException or IOException or ObjectDisposedException) { }

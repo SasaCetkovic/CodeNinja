@@ -1,7 +1,9 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Jev;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Agents;
 
@@ -33,6 +35,8 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
     {
     }
+
+    public override JsonTypeInfo<ChildRouteOpinion> ChosenTypeInfo => AgentsJsonContext.Diagnostics.TypeInfo<ChildRouteOpinion>();
 
     /// <summary>
     ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in enumeration order: aliases of an
@@ -157,7 +161,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
         string Serialize(string t)
         {
-            return JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile), JevWire.Options);
+            return JsonSerializer.Serialize(new State(t, request.AgentType, request.ParentProfile), AgentsJsonContext.Wire.TypeInfo<State>());
         }
 
         bool Fits(string state)
@@ -201,5 +205,5 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         return best;
     }
 
-    private sealed record State([property: JsonPropertyName("task")] string Task, [property: JsonPropertyName("agentType")] string? AgentType, [property: JsonPropertyName("parentProfile")] string ParentProfile);
+    internal sealed record State([property: JsonPropertyName("task")] string Task, [property: JsonPropertyName("agentType")] string? AgentType, [property: JsonPropertyName("parentProfile")] string ParentProfile);
 }

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Jev;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Hooks;
 
@@ -176,7 +177,7 @@ public sealed class AskBrakePoint : JevDecisionPoint<AskBrakeInput, bool>
                 case IDictionary dictionary:
                     return FromDictionary(dictionary);
                 default:
-                    return JsonSerializer.SerializeToNode(value, value.GetType());
+                    return JsonFreeForm.ToNode(value);
             }
         }
         catch (Exception)

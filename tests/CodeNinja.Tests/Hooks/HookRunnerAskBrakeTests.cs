@@ -32,7 +32,7 @@ public sealed class HookRunnerAskBrakeTests
         TranscriptPath: "/tmp/s.jsonl",
         Cwd: Path.GetTempPath(),
         ToolName: "Bash",
-        ToolInput: new Dictionary<string, object?> { ["command"] = JsonSerializer.SerializeToElement("./deploy.sh --prod") });
+        ToolInput: new Dictionary<string, object?> { ["command"] = JsonSerializer.SerializeToElement("./deploy.sh --prod", TestJson.Options) });
 
     private static (HookRunner Runner, RecordingJevClient Client, CapturingJevDiagnostics Diagnostics) Create(
         HookSettings settings, Func<string, string> stdout, RecordingJevClient? client = null)

@@ -57,7 +57,7 @@ public sealed class McpCommandTests : IDisposable
     private string MarkerServerJson() => JsonSerializer.Serialize(new
     {
         type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{Marker}'" }
-    });
+    }, TestJson.Options);
 
     [Fact]
     public async Task Add_WritesHttpAndStdioServers_ToTheUserProjectOrLocalFile_SeedingTheUserFileFirst()

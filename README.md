@@ -47,6 +47,22 @@ could be installed instead of the local build. `--source ./nupkg` installs from 
 The package version stays 0.1.0, so run `dotnet tool uninstall -g codeninja` before packing and installing a newer
 checkout; installing over an existing install keeps the old build.
 
+### Native AOT build (experimental)
+
+On the experimental `native-aot` branch, the same source also publishes as a Native AOT binary for one platform. The
+binary needs no .NET runtime, starts in a fraction of the tool's time and installs at a fraction of its size:
+
+```bash
+dotnet publish src/CodeNinja -c Release --use-current-runtime -p:PublishAot=true -o out/aot
+```
+
+`--use-current-runtime` builds for the machine you build on; `-r <rid>` (for example `-r linux-x64`) names a runtime
+identifier of the build machine's OS instead. The build needs a native toolchain, and the binary is named `CodeNinja`
+(`CodeNinja.exe` on Windows). The tool package's layout and the release flow above are unchanged, but on this branch
+the tool runs with the native binary's JSON behaviour: reflection-based System.Text.Json is off in both. Only
+`linux-arm64` has been built and verified. See [docs/native-aot.md](docs/native-aot.md) for the prerequisites, the
+measured comparison and the compromises.
+
 ## Usage
 
 Check version:
@@ -1886,6 +1902,12 @@ is fixed.
 
 - `--no-tool`: skips the pack and install; the harness tests that start `codeninja` are reported as skipped
   (`E2E_SKIP_CODENINJA=1`) and the others still run.
+- `--aot`: after the harness, publishes the [Native AOT binary](docs/native-aot.md) for the host RID into the
+  gitignored `e2e-out/aot/` (emptied first; the publish output is kept in `e2e-out/aot/publish.log`) and runs the
+  harness again with `CODENINJA_CMD` set to it. The publish lists every trim and AOT warning by call site
+  (`-p:TrimmerSingleWarn=false`), and any `warning IL` line other than TreeSitter.DotNet's known `MarshalArrayItem`
+  ones fails the run, as does any skipped harness test. With `--no-tool` too, this step still runs every harness test.
+  Fails when neither `clang` nor `gcc` is on `PATH`.
 - `--docker`: also builds the e2e image, tagged `codeninja-e2e`
   (`docker build -f tests/e2e/Dockerfile -t codeninja-e2e .`). That build also runs the fixture's own tests
   (`tests/e2e/fixture/TextStats.slnx`), which the script does not run otherwise. Fails when `docker` is not on `PATH`.

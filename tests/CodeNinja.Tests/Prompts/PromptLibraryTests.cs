@@ -37,12 +37,12 @@ public sealed class PromptLibraryTests : IDisposable
     private static string Hash(string text) => Hash(Encoding.UTF8.GetBytes(text));
 
     private Dictionary<string, string> Manifest() =>
-        JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllBytes(ManifestPath))!;
+        JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllBytes(ManifestPath), TestJson.Options)!;
 
     private void WriteManifest(object entries)
     {
         Directory.CreateDirectory(UserDir);
-        File.WriteAllText(ManifestPath, JsonSerializer.Serialize(entries));
+        File.WriteAllText(ManifestPath, JsonSerializer.Serialize(entries, TestJson.Options));
     }
 
     private string User(string name) => Path.Combine(UserDir, name + ".md");

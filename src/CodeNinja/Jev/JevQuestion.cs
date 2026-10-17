@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 
 namespace CodeNinja.Jev;
@@ -96,7 +97,7 @@ public sealed record ScoreQuestion(string Id, string Instructions, IReadOnlyList
         var criteria = new JsonArray();
         foreach (var level in Levels)
         {
-            criteria.Add(level);
+            criteria.Add((JsonNode?)level);
         }
 
         return criteria;
@@ -117,10 +118,16 @@ internal static class JevWire
 {
     internal static readonly JsonSerializerOptions Options = JsonText.Relaxed;
 
+    /// <summary>The wire options with <paramref name="resolver" />'s metadata, for a decision point's own state records.</summary>
+    internal static JsonSerializerOptions OptionsWith(IJsonTypeInfoResolver resolver)
+    {
+        return JsonText.RelaxedWith(resolver);
+    }
+
     /// <summary>The serialized <c>"id":{...}</c> member of one question.</summary>
     internal static string QuestionMember(JevQuestion question)
     {
-        return JsonSerializer.Serialize(question.Id, Options) + ":" + question.ToWire().ToJsonString(Options);
+        return JsonText.Quote(question.Id) + ":" + question.ToWire().ToJsonString(Options);
     }
 
     internal static string Body(string model, string state, IReadOnlyList<JevQuestion> questions)

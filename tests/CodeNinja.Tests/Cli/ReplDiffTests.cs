@@ -71,7 +71,7 @@ public sealed class ReplDiffTests : IDisposable
     }
 
     internal static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     internal static string ToolCall(string id, string name, object arguments) =>
         JsonSerializer.Serialize(new
@@ -84,13 +84,13 @@ public sealed class ReplDiffTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private static Settings CreateSettings() => new(
         DefaultProfile: "p",

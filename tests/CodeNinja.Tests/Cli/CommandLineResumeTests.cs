@@ -46,7 +46,7 @@ public sealed class CommandLineResumeTests : IDisposable
             [defaultProfile] = new { modelId = "dm", provider = new { endpoint = "https://d.example.com", apiKey = "k" } }
         };
         File.WriteAllText(Path.Combine(_projectRoot, ".codeninja", "settings.json"),
-            JsonSerializer.Serialize(new { defaultProfile, profiles }));
+            JsonSerializer.Serialize(new { defaultProfile, profiles }, TestJson.Options));
     }
 
     private Task<ProgramHarness.Result> RunAsync(params string[] args) =>

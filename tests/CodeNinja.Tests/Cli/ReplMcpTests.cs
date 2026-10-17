@@ -60,10 +60,10 @@ public sealed class ReplMcpTests : IDisposable
                 tool_calls = calls.Select((call, index) => new
                 {
                     index, id = $"mcp-call-{Bodies.Count}-{index}", type = "function",
-                    function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments) }
+                    function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
                 }).ToArray()
             } : new { content = "done" };
-            string chunk = JsonSerializer.Serialize(new { choices = new[] { new { delta } } });
+            string chunk = JsonSerializer.Serialize(new { choices = new[] { new { delta } } }, TestJson.Options);
             return new(HttpStatusCode.OK)
             {
                 Content = new StringContent("data: " + chunk + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream")
@@ -318,6 +318,25 @@ public sealed class ReplMcpTests : IDisposable
             Assert.DoesNotContain(secret, log);
         }
         await McpConnectionsTests.WaitForAsync(() => !bad.Running);
+    }
+
+    [Fact]
+    public async Task StdioServerStderr_IsLoggedOncePerServerAndSessionLog_HoweverManyLinesItWrites()
+    {
+        using var stdio = new StdioMcpFixture();
+        await using (var repl = await CreateAsync(Settings(new() { ["stdio"] = stdio.Settings }), new Handler()))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("hello"));
+            // The fixture wrote one stderr line at startup; each signal makes it write another.
+            await stdio.EmitChangedAsync();
+            await stdio.EmitChangedAsync();
+            // The fixture has written them; give the client's stderr reader a moment to pass them on.
+            await Task.Delay(500);
+        }
+
+        string log = Path.Combine(Sessions, SessionFiles.IdOf(SessionFiles.Single(Sessions)) + ".log.jsonl");
+        var record = Assert.Single(File.ReadLines(log), line => line.Contains("\"reason\":\"server-stderr\"", StringComparison.Ordinal));
+        Assert.EndsWith("\"kind\":\"mcp\",\"server\":\"stdio\",\"reason\":\"server-stderr\"}", record);
     }
 
     [Fact]

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Prompts;
 
@@ -706,7 +707,7 @@ public sealed partial class PromptLibrary
 
         try
         {
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, string?>>(File.ReadAllBytes(path));
+            var parsed = JsonSerializer.Deserialize(File.ReadAllBytes(path), CommonJsonContext.Default.DictionaryStringString);
             foreach (var (name, hash) in parsed ?? [])
             {
                 if (hash is not null)
@@ -727,7 +728,7 @@ public sealed partial class PromptLibrary
     {
         AtomicWrite(
             ManifestPath!,
-            JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal)),
+            JsonSerializer.SerializeToUtf8Bytes(new SortedDictionary<string, string>(entries, StringComparer.Ordinal), CommonJsonContext.Default.SortedDictionaryStringString),
             Publication.Replace);
     }
 

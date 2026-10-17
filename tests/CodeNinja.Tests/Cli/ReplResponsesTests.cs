@@ -90,7 +90,7 @@ public sealed class ReplResponsesTests : IDisposable
 
     /// <summary>A Chat Completions stream with one text chunk, for the profile that speaks that protocol.</summary>
     private static string ChatCompletionsAnswer(string text) =>
-        "data: " + JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }) + "\n\ndata: [DONE]\n\n";
+        "data: " + JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options) + "\n\ndata: [DONE]\n\n";
 
     private List<JsonElement> ProviderLines(string sessionId) =>
         File.ReadLines(Path.Combine(Sessions, sessionId + ".log.jsonl"))
@@ -330,7 +330,7 @@ public sealed class ReplResponsesTests : IDisposable
         {
             var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
             if (questions.Any(q => q.Id == "risky")) answers["risky"] = new JevAnswer("noul", Noul: 0.05);
-            using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+            using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
             return Task.FromResult(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
         });
         var settings = CreateSettings(
@@ -361,7 +361,7 @@ public sealed class ReplResponsesTests : IDisposable
         var secrets = _secrets.All.ToList();
         Assert.Equal(6, secrets.Count);
         Assert.Contains(AccessToken, secrets);
-        string jevText = string.Join("\n", jev.Requests.Select(r => r.State + "\n" + JsonSerializer.Serialize(r.Questions)));
+        string jevText = string.Join("\n", jev.Requests.Select(r => r.State + "\n" + JsonSerializer.Serialize(r.Questions, TestJson.Options)));
         string terminal = stdout.ToString() + "\n" + stderr;
         foreach (string secret in secrets)
         {

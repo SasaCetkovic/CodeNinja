@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Mcp;
 
@@ -49,7 +50,7 @@ public static class McpToolNames
             return name;
         }
 
-        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { identity.Server, identity.Tool }))));
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { identity.Server, identity.Tool }, CommonJsonContext.Default.StringArray))));
 
         return name[..Math.Min(name.Length, 64 - hashLength - 2)] + "__" + hash[..hashLength];
     }

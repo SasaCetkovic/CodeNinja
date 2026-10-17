@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 using CodeNinja.Session;
@@ -19,7 +20,11 @@ public class JevDecisionsTests
     {
         public List<(string Kind, object Fields)> Events { get; } = [];
 
-        public void Write(string kind, object fields)
+        public void Write(string kind, JsonObject fields) => Record(kind, fields);
+
+        public void Write(string kind, IDiagnosticFields fields) => Record(kind, fields);
+
+        private void Record(string kind, object fields)
         {
             lock (Events)
             {

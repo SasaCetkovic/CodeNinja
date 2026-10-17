@@ -76,7 +76,7 @@ public sealed class ToolActivityRendererTests : IDisposable
         Assert.Equal("Edit " + sibling, Line("Edit", new Dictionary<string, object?> { ["file_path"] = sibling }));
         // Arguments from the wire are JSON elements.
         var wire = JsonSerializer.Deserialize<Dictionary<string, object?>>(
-            JsonSerializer.Serialize(new { file_path = Path.Combine(Project, "dir", "b.txt") }))!;
+            JsonSerializer.Serialize(new { file_path = Path.Combine(Project, "dir", "b.txt") }, TestJson.Options), TestJson.Options)!;
         Assert.Equal("Edit dir/b.txt", Line("Edit", wire));
 
         // Each tool's main argument, whatever else the call has; a command's first non-blank line.
@@ -107,7 +107,7 @@ public sealed class ToolActivityRendererTests : IDisposable
 
         // MCP and other tools show their first argument, a JSON value as compact JSON, or just their name.
         Assert.Equal("mcp__fs__read x", Line("mcp__fs__read", new Dictionary<string, object?> { ["path"] = "x", ["n"] = 2 }));
-        var query = JsonSerializer.Deserialize<Dictionary<string, object?>>("""{ "filter": { "a": [1, 2] }, "path": "x" }""")!;
+        var query = JsonSerializer.Deserialize<Dictionary<string, object?>>("""{ "filter": { "a": [1, 2] }, "path": "x" }""", TestJson.Options)!;
         Assert.Equal("""mcp__db__query {"a":[1,2]}""", Line("mcp__db__query", query));
         Assert.Equal("mcp__x__ping", Line("mcp__x__ping", new Dictionary<string, object?>()));
     }

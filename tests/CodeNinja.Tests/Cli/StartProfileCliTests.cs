@@ -62,7 +62,7 @@ public sealed class StartProfileCliTests : IDisposable
             }
         };
         foreach (var (key, value) in extra ?? []) settings[key] = value;
-        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
     }
 
     private async Task<ProgramHarness.Result> RunAsync(string[] args, IReadOnlyList<string>? typedLines = null) =>

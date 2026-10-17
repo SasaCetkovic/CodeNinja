@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
 using CodeNinja.Tools;
@@ -222,11 +223,13 @@ public sealed class McpConnectionsTests
         private readonly List<(string Kind, object Fields)> _records = [];
         public string Text { get { lock (_events) return string.Join("\n", _events); } }
         public (string Kind, object Fields)[] Records { get { lock (_events) return [.. _records]; } }
-        public void Write(string kind, object fields)
+        public void Write(string kind, JsonObject fields) => Record(kind, fields, fields);
+        public void Write(string kind, IDiagnosticFields fields) => Record(kind, fields.ToJsonObject(), fields);
+        private void Record(string kind, JsonObject json, object fields)
         {
             lock (_events)
             {
-                _events.Add(kind + JsonSerializer.Serialize(fields));
+                _events.Add(kind + JsonSerializer.Serialize(json, TestJson.Options));
                 _records.Add((kind, fields));
             }
         }

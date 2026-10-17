@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
 using CodeNinja.Session;
@@ -32,11 +33,12 @@ public static class ContextUsage
     private const string _EstimateNote = "(estimate: no request has reported prompt tokens yet)";
     private const string _Footer = "~ marks CodeNinja's estimate: one token per four UTF-8 bytes, not the model's tokenizer.";
 
-    // The options ChatCompletionsClient serializes the request with, so a tool or an argument object estimates the
-    // same compact JSON that is sent.
+    // The options the protocol clients write tool results and arguments with (ProtocolClientSupport), so a tool or an
+    // argument object estimates the same compact JSON that is sent.
     private static readonly JsonSerializerOptions _wireJsonOptions = new()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        TypeInfoResolver = CommonJsonContext.Default
     };
 
     /// <summary>The <c>/context</c> label of an MCP server's row; the name is shown through <c>DisplayText.Safe</c>.</summary>
@@ -103,14 +105,12 @@ public static class ContextUsage
         ArgumentNullException.ThrowIfNull(tool);
 
         return tool is AIFunction function
-            ? TokenEstimator.Estimate(JsonSerializer.Serialize(
-                new
-                {
-                    name = function.Name,
-                    description = function.Description,
-                    parameters = function.JsonSchema
-                },
-                _wireJsonOptions))
+            ? TokenEstimator.Estimate(new JsonObject
+            {
+                ["name"] = function.Name,
+                ["description"] = function.Description,
+                ["parameters"] = JsonFreeForm.ToNode(function.JsonSchema)
+            }.ToJsonString(_wireJsonOptions))
             : 0;
     }
 
@@ -164,7 +164,7 @@ public static class ContextUsage
     {
         try
         {
-            return JsonSerializer.Serialize(value, _wireJsonOptions);
+            return JsonFreeForm.ToJsonString(value, _wireJsonOptions, unknownAsText: true);
         }
         catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
         {

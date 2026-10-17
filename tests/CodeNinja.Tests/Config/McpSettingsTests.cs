@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 
@@ -140,6 +141,6 @@ public sealed class McpSettingsTests : IDisposable
     {
         public List<string> Kinds { get; } = [];
         public string Text { get; private set; } = "";
-        public void Write(string kind, object fields) { Kinds.Add(kind); Text += JsonSerializer.Serialize(fields); }
+        public void Write(string kind, JsonObject fields) { Kinds.Add(kind); Text += JsonSerializer.Serialize(fields, TestJson.Options); }
     }
 }

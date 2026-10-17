@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 using ModelContextProtocol.Protocol;
 
 namespace CodeNinja.Mcp;
@@ -22,7 +23,7 @@ internal static class McpResultFormatter
 
         if (result.StructuredContent is { } structured)
         {
-            parts.Add(JsonSerializer.Serialize(structured, JsonText.Relaxed));
+            parts.Add(JsonSerializer.Serialize(structured, JsonText.Relaxed.TypeInfo<JsonElement>()));
         }
 
         var output = string.Join('\n', parts);

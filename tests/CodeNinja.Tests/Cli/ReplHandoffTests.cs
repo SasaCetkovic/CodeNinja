@@ -93,7 +93,7 @@ public sealed class ReplHandoffTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string ToolCall(string id, string name, object arguments) =>
         JsonSerializer.Serialize(new
@@ -106,13 +106,13 @@ public sealed class ReplHandoffTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, TextReader input, AgentMode mode = AgentMode.Edit,
         HookSettings? hooks = null, IHookProcessExecutor? hookExecutor = null, Action<ConsoleTerminal>? terminalCreated = null)

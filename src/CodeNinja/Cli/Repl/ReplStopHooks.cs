@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 
@@ -36,13 +37,13 @@ public partial class Repl
                           ?? (continuations >= maxStopContinuations ? new StopRefusal("cap_reached", "Max stop continuations reached") : null);
             if (refusal is { } stop)
             {
-                loop.Diagnostics?.Write("hook", new
+                loop.Diagnostics?.Write("hook", new JsonObject
                 {
-                    @event = loop.HookEvent,
-                    outcome = stop.Outcome,
-                    reason = stop.Reason,
-                    continuations,
-                    maxStopContinuations
+                    ["event"] = loop.HookEvent,
+                    ["outcome"] = stop.Outcome,
+                    ["reason"] = stop.Reason,
+                    ["continuations"] = continuations,
+                    ["maxStopContinuations"] = maxStopContinuations
                 });
 
                 break;

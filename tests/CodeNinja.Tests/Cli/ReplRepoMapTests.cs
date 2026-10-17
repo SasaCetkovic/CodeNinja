@@ -121,9 +121,9 @@ public sealed class ReplRepoMapTests : IDisposable
     private static string Call(string id, string name, object arguments) => JsonSerializer.Serialize(new
     {
         choices = new[] { new { delta = new { tool_calls = new[] { new { index = 0, id, type = "function",
-            function = new { name, arguments = JsonSerializer.Serialize(arguments) } } } },
+            function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } } },
             finish_reason = "tool_calls" } }
-    });
+    }, TestJson.Options);
 
     private static List<JsonElement> Messages(string body)
     {

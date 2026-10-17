@@ -271,7 +271,7 @@ public sealed class ToolActivityRenderer
                 default:
                     try
                     {
-                        return JsonSerializer.Serialize(value, _compactJson);
+                        return JsonFreeForm.ToJsonString(value, _compactJson);
                     }
                     catch
                     {

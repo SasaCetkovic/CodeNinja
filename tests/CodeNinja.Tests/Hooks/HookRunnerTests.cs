@@ -155,7 +155,7 @@ public class HookRunnerTests
                 await allStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 return new HookProcessOutput(
                     ExitCode: 0,
-                    Stdout: JsonSerializer.Serialize(new { additionalContext = $"Context from {cmd}" }),
+                    Stdout: JsonSerializer.Serialize(new { additionalContext = $"Context from {cmd}" }, TestJson.Options),
                     Stderr: "",
                     TimedOut: false,
                     Duration: TimeSpan.FromMilliseconds(50)
@@ -204,7 +204,7 @@ public class HookRunnerTests
         {
             Handler = (cmd, _, _, _, _) => Task.FromResult(new HookProcessOutput(
                 ExitCode: 0,
-                Stdout: JsonSerializer.Serialize(new { decision = cmd[..^".sh".Length], reason = $"Reason from {cmd}" }),
+                Stdout: JsonSerializer.Serialize(new { decision = cmd[..^".sh".Length], reason = $"Reason from {cmd}" }, TestJson.Options),
                 Stderr: "",
                 TimedOut: false,
                 Duration: TimeSpan.FromMilliseconds(5)
@@ -307,7 +307,7 @@ public class HookRunnerTests
             Cwd: "/app",
             PermissionMode: mode?.ToPermissionMode(),
             ToolName: "Bash",
-            ToolInput: new { command = "git status" },
+            ToolInput: new Dictionary<string, object?> { ["command"] = "git status" },
             ToolResponse: "On branch main",
             Prompt: "Please run tests",
             Source: "startup",
@@ -339,6 +339,29 @@ public class HookRunnerTests
         Assert.Equal("agent-99", root.GetProperty("agent_id").GetString());
         Assert.Equal("/agent/transcript.jsonl", root.GetProperty("agent_transcript_path").GetString());
         Assert.Equal("reviewer", root.GetProperty("agent_type").GetString());
+    }
+
+    [Fact]
+    public async Task RunHooksAsync_StdinToolResponse_IsJsonWhenTheTextIsAJsonObjectOrArray_AndTextOtherwise()
+    {
+        async Task<JsonElement> ToolResponse(string text)
+        {
+            var executor = new MockHookProcessExecutor();
+            var settings = new HookSettings(PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "check.sh")])]);
+            var context = new HookContext("session-1", "/transcript.jsonl", "/app", ToolName: "Bash",
+                ToolInput: new Dictionary<string, object?> { ["command"] = "ls" }, ToolResponse: text);
+
+            await new HookRunner(settings, executor).RunHooksAsync("PostToolUse", context);
+
+            using var doc = JsonDocument.Parse(Assert.Single(executor.Invocations).StdinPayload);
+            return doc.RootElement.GetProperty("tool_response").Clone();
+        }
+
+        var json = await ToolResponse("{\"a\":[1]}");
+        Assert.Equal(1, json.GetProperty("a")[0].GetInt32());
+        var text = await ToolResponse("{not json}");
+        Assert.Equal(JsonValueKind.String, text.ValueKind);
+        Assert.Equal("{not json}", text.GetString());
     }
 
     [Fact]

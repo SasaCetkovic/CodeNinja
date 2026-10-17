@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
@@ -65,7 +66,7 @@ internal sealed class SessionCommand(
 
         if (choice.Note is { } message)
         {
-            request.DiagnosticsBuffer?.Write("startup-note", new { message });
+            request.DiagnosticsBuffer?.Write("startup-note", new JsonObject { ["message"] = message });
         }
 
         profileName = choice.Name;

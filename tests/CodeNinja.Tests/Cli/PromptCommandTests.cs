@@ -70,7 +70,7 @@ public sealed class PromptCommandTests : IDisposable
                 servers = new { marker = new { type = "stdio", command = "/bin/sh", args = new[] { "-c", $"touch '{marker}'" } } }
             };
         }
-        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings));
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), JsonSerializer.Serialize(settings, TestJson.Options));
     }
 
     private async Task<ProgramHarness.Result> RunAsync(params string[] args) => await ProgramHarness.RunAsync(args, userRoot: UserRoot);
@@ -141,7 +141,7 @@ public sealed class PromptCommandTests : IDisposable
             Assert.Equal(ShippedBytes(name), File.ReadAllBytes(Path.Combine(UserPrompts, name + ".md")));
         }
         // The manifest records every seeded copy.
-        var manifest = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(UserPrompts, ".written.json")))!;
+        var manifest = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(Path.Combine(UserPrompts, ".written.json")), TestJson.Options)!;
         Assert.Equal(Shipped, manifest.Keys.Order(StringComparer.Ordinal));
         Assert.StartsWith(Encoding.UTF8.GetString(ShippedBytes("default")).Trim() + "\n\n", Assert.Single(systemMessages));
         Assert.DoesNotContain("warning:", result.Stderr);

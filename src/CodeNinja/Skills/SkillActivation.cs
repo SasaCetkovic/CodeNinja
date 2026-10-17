@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Skills;
@@ -39,14 +40,14 @@ public sealed class SkillActivation
 
             if (identityState?.Loaded == true || LoadedIdentities(history).Contains(name))
             {
-                return $"Skill already loaded: {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
+                return $"Skill already loaded: {JsonText.Quote(name)}";
             }
 
             var skill = _catalog().Entries.FirstOrDefault(entry => entry.Name == name);
 
             if (skill is null)
             {
-                return $"error: unknown skill {JsonSerializer.Serialize(name, JsonText.Relaxed)}";
+                return $"error: unknown skill {JsonText.Quote(name)}";
             }
 
             var text = await File.ReadAllTextAsync(skill.FilePath, _utf8, cancellationToken);
@@ -54,8 +55,8 @@ public sealed class SkillActivation
             cancellationToken.ThrowIfCancellationRequested();
             WarnIfOverLimit(name, body);
 
-            return _SuccessPrefix + JsonSerializer.Serialize(skill.Name, JsonText.Relaxed) + "\nBase directory: " +
-                   JsonSerializer.Serialize(Path.GetDirectoryName(skill.FilePath), JsonText.Relaxed) + "\n\n" + body;
+            return _SuccessPrefix + JsonText.Quote(skill.Name) + "\nBase directory: " +
+                   JsonText.Quote(Path.GetDirectoryName(skill.FilePath)) + "\n\n" + body;
         }
         catch (OperationCanceledException)
         {
@@ -207,7 +208,7 @@ public sealed class SkillActivation
         // Decoding accepts both relaxed markers and legacy default-escaped markers from resumed transcripts.
         try
         {
-            return JsonSerializer.Deserialize<string>(text[_SuccessPrefix.Length..end]);
+            return JsonSerializer.Deserialize(text[_SuccessPrefix.Length..end], CommonJsonContext.Default.String);
         }
         catch (JsonException)
         {

@@ -55,7 +55,7 @@ public sealed class ReplAskBrakeTests : IDisposable
             Task.FromResult(new HookProcessOutput(0, AskOutput, string.Empty, false, TimeSpan.FromMilliseconds(1)));
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     private static string ToolCall(string id, string name, object arguments) => JsonSerializer.Serialize(new
     {
@@ -67,13 +67,13 @@ public sealed class ReplAskBrakeTests : IDisposable
                 {
                     tool_calls = new[]
                     {
-                        new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                        new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                     }
                 },
                 finish_reason = "tool_calls"
             }
         }
-    });
+    }, TestJson.Options);
 
     private string Deploy(string id = "deploy") => ToolCall(id, "Bash", new { command = "touch '" + Marker + "'" });
 
@@ -99,7 +99,7 @@ public sealed class ReplAskBrakeTests : IDisposable
         Assert.DoesNotContain("TOKEN", state);
         using var doc = JsonDocument.Parse(state);
         Assert.Equal("Write", doc.RootElement.GetProperty("tool").GetString());
-        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(Creds) + ",\"content\":\"[withheld: sensitive file]\"}",
+        Assert.Equal("{\"file_path\":" + JsonSerializer.Serialize(Creds, TestJson.Options) + ",\"content\":\"[withheld: sensitive file]\"}",
             doc.RootElement.GetProperty("input").GetRawText());
     }
 
@@ -122,7 +122,7 @@ public sealed class ReplAskBrakeTests : IDisposable
     {
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
         if (questions.Any(q => q.Id == Risky)) answers[Risky] = new JevAnswer("noul", Noul: risky);
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return Task.FromResult(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     });
 

@@ -120,7 +120,7 @@ public class UserSettingsFileTests : IDisposable
                 MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands)
         };
-        Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(seeded));
+        Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());
 
         // The file alone passes strict validation, choosing no profile and leaving the shell to the platform.

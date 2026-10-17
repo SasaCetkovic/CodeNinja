@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security;
 using System.Text;
+using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
@@ -995,7 +996,7 @@ public partial class Repl : IAsyncDisposable
                 LogDeferredWarnings(parts);
                 if (baseline.Status == SnapshotStatus.Failed)
                 {
-                    _diagnostics.Write("baseline-warning", new { message = $"/diff baseline not recorded: {baseline.Text}" });
+                    _diagnostics.Write("baseline-warning", new JsonObject { ["message"] = $"/diff baseline not recorded: {baseline.Text}" });
                 }
             }
         }
@@ -1008,7 +1009,7 @@ public partial class Repl : IAsyncDisposable
             {
                 if (!_disposed)
                 {
-                    _diagnostics.Write("startupLoadFailed", new { exception = ex.GetType().FullName, message = ex.Message });
+                    _diagnostics.Write("startupLoadFailed", new JsonObject { ["exception"] = ex.GetType().FullName, ["message"] = ex.Message });
                 }
             }
         }
@@ -1179,7 +1180,7 @@ public partial class Repl : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _diagnostics?.Write("hook", new { @event = "SessionStart", error = ex.Message });
+            _diagnostics?.Write("hook", new JsonObject { ["event"] = "SessionStart", ["error"] = ex.Message });
         }
     }
 
@@ -1740,12 +1741,12 @@ public partial class Repl : IAsyncDisposable
     // Discovery and reference warnings are written to the session log only, never to the terminal.
     private static Action<string> AgentWarningLog(IHookDiagnostics? diagnostics)
     {
-        return message => diagnostics?.Write("agent-warning", new { message });
+        return message => diagnostics?.Write("agent-warning", new JsonObject { ["message"] = message });
     }
 
     private static Action<string> SkillWarningLog(IHookDiagnostics? diagnostics)
     {
-        return message => diagnostics?.Write("skill-warning", new { message });
+        return message => diagnostics?.Write("skill-warning", new JsonObject { ["message"] = message });
     }
 
     private SkillCatalog DiscoverSkills(Action<string> warning)
@@ -1760,7 +1761,7 @@ public partial class Repl : IAsyncDisposable
         return message =>
         {
             _toolActivity.WriteStatus(message);
-            diagnostics?.Write("skill-warning", new { message });
+            diagnostics?.Write("skill-warning", new JsonObject { ["message"] = message });
         };
     }
 
@@ -1886,7 +1887,15 @@ public partial class Repl : IAsyncDisposable
         private HashSet<string> _stderrServers = new(StringComparer.Ordinal);
         private IHookDiagnostics? _target;
 
-        public void Write(string kind, object fields)
+        public void Write(string kind, JsonObject fields)
+        {
+            lock (_lock)
+            {
+                (_target ?? buffer).Write(kind, fields);
+            }
+        }
+
+        public void Write(string kind, IDiagnosticFields fields)
         {
             lock (_lock)
             {

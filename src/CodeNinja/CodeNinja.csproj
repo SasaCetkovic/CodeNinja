@@ -13,6 +13,10 @@
     <Version>0.1.0</Version>
     <Description>CodeNinja CLI coding agent</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Native AOT (experimental, docs/native-aot.md): the AOT and trim analyzers run in every build, and reflection-based
+         System.Text.Json is off in the tool build too, so it behaves like the native binary. PublishAot stays a publish-time choice. -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
   <ItemGroup>

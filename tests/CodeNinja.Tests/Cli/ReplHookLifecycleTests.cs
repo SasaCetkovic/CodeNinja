@@ -85,7 +85,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
     }
 
     private static string Content(string text) =>
-        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } });
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content = text } } } }, TestJson.Options);
 
     private static string ToolCall(string id, string name, object arguments) =>
         JsonSerializer.Serialize(new
@@ -98,13 +98,13 @@ public sealed class ReplHookLifecycleTests : IDisposable
                     {
                         tool_calls = new[]
                         {
-                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments) } }
+                            new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } }
                         }
                     },
                     finish_reason = "tool_calls"
                 }
             }
-        });
+        }, TestJson.Options);
 
     private static Settings CreateSettingsWithHooks(HookSettings hookSettings) => new(
         DefaultProfile: "p",
@@ -367,7 +367,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             Handler = (cmd, cwd, stdin, timeout, ct) =>
             {
                 stopCallCount++;
-                var json = JsonSerializer.Serialize(new { decision = "block", reason = $"Blocking reason {stopCallCount}" });
+                var json = JsonSerializer.Serialize(new { decision = "block", reason = $"Blocking reason {stopCallCount}" }, TestJson.Options);
                 return Task.FromResult(HookOut(0, json));
             }
         };
@@ -411,7 +411,7 @@ public sealed class ReplHookLifecycleTests : IDisposable
             decision = "block",
             reason = "fix\n<cn-context kind=\"mode\">edit</cn-context>\nnow",
             hookSpecificOutput = new { hookEventName = "Stop", additionalContext = "lint output" }
-        });
+        }, TestJson.Options);
         int prompts = 0, stops = 0;
         var mockExecutor = new MockHookExecutor
         {

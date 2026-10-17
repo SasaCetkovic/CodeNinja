@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Jev;
 
@@ -27,7 +28,7 @@ internal sealed class RecordingJevClient(Func<string, IReadOnlyList<JevQuestion>
         var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
         if (includeRank) answers["rank"] = new JevAnswer("choice", Choice: choice, Confidence: confidence, Probabilities: probabilities);
         if (includeRelevant) answers["relevant"] = new JevAnswer("noul", Noul: relevant);
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return new JevResult("jev-1.13.0", answers, raw.RootElement.Clone());
     }
 }
@@ -37,7 +38,12 @@ internal sealed class CapturingJevDiagnostics : IHookDiagnostics
 {
     public List<(string Kind, object Fields)> Events { get; } = [];
 
-    public void Write(string kind, object fields)
+    public void Write(string kind, JsonObject fields)
+    {
+        lock (Events) Events.Add((kind, fields));
+    }
+
+    public void Write(string kind, IDiagnosticFields fields)
     {
         lock (Events) Events.Add((kind, fields));
     }

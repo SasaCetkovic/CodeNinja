@@ -39,7 +39,7 @@ public class PromptAssemblerTests
         // The hashes survive the session file's JSON.
         var json = hashes.ToJson();
         Assert.Equal(["tools", "variant", "projectRoot", "typePrompt", "instructions", "catalog", "repoMap"], json.Select(p => p.Key));
-        Assert.Equal(hashes, PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(json)));
+        Assert.Equal(hashes, PrefixHashes.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(json, TestJson.Options)));
     }
 
     [Fact]

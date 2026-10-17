@@ -102,7 +102,7 @@ public sealed class AnthropicMessagesClientTests
             new(ChatRole.Tool,
             [
                 new FunctionResultContent("functions.Read:0", "alpha"),
-                new FunctionResultContent("toolu_ok-1", new { lines = 3 }),
+                new FunctionResultContent("toolu_ok-1", new Dictionary<string, object?> { ["lines"] = 3 }),
                 new FunctionResultContent("call_bad_1", "x"),
                 new FunctionResultContent("call_bad_2", "y")
             ]),
@@ -338,7 +338,7 @@ public sealed class AnthropicMessagesClientTests
             $$$"""{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_a","name":"Read","input":{{{startInput}}}}}"""
         };
         if (partialJson.Length > 0)
-            events.Add($$$"""{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":{{{JsonSerializer.Serialize(partialJson)}}}}}""");
+            events.Add($$$"""{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":{{{JsonSerializer.Serialize(partialJson, TestJson.Options)}}}}}""");
         events.AddRange(
         [
             """{"type":"content_block_stop","index":1}""",
@@ -481,7 +481,7 @@ public sealed class AnthropicMessagesClientTests
             { } k when k.StartsWith("model:", StringComparison.Ordinal) => WithModel(k["model:".Length..]),
             _ => kind
         };
-        using var stamp = JsonDocument.Parse(JsonSerializer.Serialize(origin));
+        using var stamp = JsonDocument.Parse(JsonSerializer.Serialize(origin, TestJson.Options));
         var call = new FunctionCallContent("toolu_1", "Read", new Dictionary<string, object?> { ["file_path"] = "/p/a.txt" });
 
         var updates = await Collect(client,

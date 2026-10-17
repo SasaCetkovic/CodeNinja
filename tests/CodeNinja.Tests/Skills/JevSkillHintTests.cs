@@ -23,7 +23,7 @@ public sealed class JevSkillHintTests : IDisposable
             ["skill"] = new("choice", Choice: choice, Confidence: confidence),
             ["fits"] = new("noul", Noul: fits)
         };
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return new JevResult("jev-1.13.0", answers, raw.RootElement.Clone());
     }
 

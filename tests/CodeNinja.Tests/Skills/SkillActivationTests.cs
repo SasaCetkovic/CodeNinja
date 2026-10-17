@@ -13,7 +13,7 @@ public sealed class SkillActivationTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("cn-activate-").FullName;
     public void Dispose() => Directory.Delete(_root, true);
 
-    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly JsonSerializerOptions Relaxed = new(TestJson.Options) { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private string Write(string name, string body, string newline = "\n")
     {

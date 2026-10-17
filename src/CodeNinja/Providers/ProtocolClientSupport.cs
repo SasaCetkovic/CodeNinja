@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;
@@ -36,7 +37,8 @@ internal static class ProtocolClientSupport
 
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        TypeInfoResolver = CommonJsonContext.Default
     };
 
     /// <summary>The extras keys that set the session-affinity headers, matched ignoring case.</summary>
@@ -712,7 +714,8 @@ internal static class ProtocolClientSupport
 
         if (result.Result != null)
         {
-            return JsonSerializer.Serialize(result.Result, _jsonOptions);
+            // A value of a type no metadata covers (reflection-based serialization is off) goes as its text in its place.
+            return JsonFreeForm.ToJsonString(result.Result, _jsonOptions, unknownAsText: true);
         }
 
         return string.Empty;
@@ -723,7 +726,7 @@ internal static class ProtocolClientSupport
     {
         if (call.Arguments != null)
         {
-            return JsonSerializer.Serialize(call.Arguments, _jsonOptions);
+            return JsonFreeForm.ToJsonString(call.Arguments, _jsonOptions, unknownAsText: true);
         }
 
         if (call.RawRepresentation is string rawArguments && !string.IsNullOrWhiteSpace(rawArguments))

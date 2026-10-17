@@ -49,7 +49,7 @@ public sealed class ReplSkillHintTests : IDisposable
             CancellationToken cancellationToken = default) => Task.FromResult(respond(command));
     }
 
-    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } });
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
 
     private static Settings Settings(JevSettings? jev = null, HookSettings? hooks = null) => new(
         DefaultProfile: "p",
@@ -87,7 +87,7 @@ public sealed class ReplSkillHintTests : IDisposable
             ["skill"] = new("choice", Choice: "pdf", Confidence: choiceConfidence),
             ["fits"] = new("noul", Noul: fits)
         };
-        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers));
+        using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
         return RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     }
 
