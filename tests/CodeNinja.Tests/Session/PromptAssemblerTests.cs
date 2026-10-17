@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;

@@ -5,6 +5,7 @@ using System.Text.Json;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Utilities;
 using Json.Schema;
 using Microsoft.Extensions.AI;
 

@@ -1,6 +1,8 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Exceptions;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Config;
 
@@ -50,9 +52,6 @@ public sealed record SettingsChange(
     string? Value,
     string? OverriddenBy,
     Settings? Effective);
-
-/// <summary>A <c>/config</c> failure; its message is one display-safe line naming the key and the reason.</summary>
-public sealed class SettingsEditException(string message) : Exception(message);
 
 /// <summary>
 ///     Reads and changes the keys of <see cref="Catalog" /> in the CodeNinja settings files (<c>/config</c>): the user file

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers.ChatGpt;
 
 namespace CodeNinja.Tests.Providers.ChatGpt;

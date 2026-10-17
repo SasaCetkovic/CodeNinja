@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Exceptions;
 using CodeNinja.Jev;
 
 namespace CodeNinja.Tests.Jev;

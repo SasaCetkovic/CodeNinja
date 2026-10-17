@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Jev;
 

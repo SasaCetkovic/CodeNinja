@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -198,6 +199,12 @@ public sealed partial class McpConnections : IAsyncDisposable
     private static async Task<Connected?> ConnectServerAsync(string server, McpServerSettings settings, Startup startup, CancellationToken cancellationToken)
     {
         var label = DisplayText.Safe(server);
+
+        if (UnsetVariable(settings) is { } unset)
+        {
+            return Omit(startup, label, $"missing environment variable '{DisplayText.Safe(unset)}'");
+        }
+
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(startup.Timeout);
         McpClient? client = null;
@@ -224,7 +231,7 @@ public sealed partial class McpConnections : IAsyncDisposable
 
             return new Connected(server, client, ownedTransport, tools, settings.Access);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
             if (client is not null)
             {
@@ -236,12 +243,8 @@ public sealed partial class McpConnections : IAsyncDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var reason = FailureReason(ex, budget.IsCancellationRequested);
 
-            startup.Warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
-            startup.Diagnostics?.Write("mcp", new { server = label, reason });
-
-            return null;
+            return Omit(startup, label, budget.IsCancellationRequested ? "startup timed out" : "connection or tool discovery failed");
         }
         finally
         {
@@ -249,12 +252,24 @@ public sealed partial class McpConnections : IAsyncDisposable
         }
     }
 
-    /// <summary>The transport a server's settings define: <c>stdio</c> without a URL, else <c>http</c>, unless set.</summary>
+    /// <summary>Reports why the server is left out of the catalog as a warning and a diagnostic, and yields no connection.</summary>
+    private static Connected? Omit(Startup startup, string label, string reason)
+    {
+        startup.Warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
+        startup.Diagnostics?.Write("mcp", new { server = label, reason });
+
+        return null;
+    }
+
+    /// <summary>The transport type a server's settings define: <c>stdio</c> without a URL, else <c>http</c>, unless set.</summary>
+    private static string TransportType(McpServerSettings settings)
+    {
+        return settings.Type ?? (settings.Url is null ? "stdio" : "http");
+    }
+
     private static IClientTransport CreateTransport(string server, McpServerSettings settings, string label, Startup startup)
     {
-        var type = settings.Type ?? (settings.Url is null ? "stdio" : "http");
-
-        return type switch
+        return TransportType(settings) switch
         {
             "stdio" => CreateStdioTransport(server, settings, label, startup),
             "http" => CreateHttpTransport(server, settings, startup.Timeout),
@@ -338,20 +353,27 @@ public sealed partial class McpConnections : IAsyncDisposable
         return filtered;
     }
 
-    private static string FailureReason(Exception exception, bool timedOut)
+    /// <summary>
+    ///     The first variable that a <c>${NAME}</c> reference names, in the values the server's transport expands, and that is
+    ///     unset; null when there is none.
+    /// </summary>
+    private static string? UnsetVariable(McpServerSettings settings)
     {
-        return exception switch
+        string?[] values = TransportType(settings) switch
         {
-            MissingVariableException variable => $"missing environment variable '{variable.Variable}'",
-            _ when timedOut => "startup timed out",
-            _ => "connection or tool discovery failed"
+            "stdio" => [settings.Command, .. settings.Args ?? [], .. settings.Env?.Select(p => p.Value) ?? []],
+            "http" => [settings.Url, .. settings.Headers?.Select(p => p.Value) ?? []],
+            _ => []
         };
+
+        return values.OfType<string>().SelectMany(v => EnvironmentReference().Matches(v)).Select(m => m.Groups[1].Value)
+            .FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is null);
     }
 
+    /// <summary>Replaces each <c>${NAME}</c> reference with the variable's value; <see cref="UnsetVariable" /> has found every one set.</summary>
     private static string Expand(string value)
     {
-        return EnvironmentReference().Replace(value, match =>
-            Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? throw new MissingVariableException(DisplayText.Safe(match.Groups[1].Value)));
+        return EnvironmentReference().Replace(value, match => Environment.GetEnvironmentVariable(match.Groups[1].Value) ?? "");
     }
 
     [GeneratedRegex(@"\$\{([^}]+)\}")]
@@ -448,9 +470,4 @@ public sealed partial class McpConnections : IAsyncDisposable
 
     /// <summary>What every server's startup shares: the project root stdio servers run in, the timeout and the reporting.</summary>
     private sealed record Startup(string ProjectRoot, TimeSpan Timeout, Action<string>? Warning, IHookDiagnostics? Diagnostics);
-
-    private sealed class MissingVariableException(string variable) : Exception
-    {
-        public string Variable { get; } = variable;
-    }
 }

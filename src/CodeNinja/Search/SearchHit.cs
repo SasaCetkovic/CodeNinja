@@ -13,8 +13,3 @@ public sealed record SearchHit(string FilePath, int LineNumber, string LineConte
         return $"{FilePath}:{LineNumber}:{LineContent}";
     }
 }
-
-/// <summary>
-///     Exception thrown when search backend operations fail.
-/// </summary>
-public sealed class SearchException(string message) : Exception(message);

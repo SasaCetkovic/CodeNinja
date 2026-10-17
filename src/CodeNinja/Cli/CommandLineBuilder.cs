@@ -6,8 +6,10 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

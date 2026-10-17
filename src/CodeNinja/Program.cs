@@ -1,5 +1,6 @@
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace CodeNinja;

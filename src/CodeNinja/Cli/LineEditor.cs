@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 
@@ -234,7 +235,7 @@ public sealed class LineEditor
     /// <summary>Starts a read: an empty line after <paramref name="prompt" />, no list, no paste and no history navigation.</summary>
     private void Reset(string prompt)
     {
-        _prompt = prompt ?? string.Empty;
+        _prompt = prompt;
         Text = string.Empty;
         Cursor = 0;
         _scroll = 0;

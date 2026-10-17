@@ -1,6 +1,7 @@
 using System.Net;
 using System.Runtime.CompilerServices;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Providers.ChatGpt;
 
@@ -11,16 +12,6 @@ public sealed record ChatGptStoreLoad(ChatGptCredentials? Credentials, string? W
     {
         return $"ChatGptStoreLoad {{ Credentials = {Credentials?.ToString() ?? "null"}, Warning = {Warning} }}";
     }
-}
-
-/// <summary>
-///     A credentials file that cannot be written or deleted, or a lock that cannot be taken; the message names the path and
-///     the reason. <see cref="LockBusy" /> marks a lock another process held for the whole wait.
-/// </summary>
-public sealed class ChatGptStoreException(string message, Exception? inner = null, bool lockBusy = false)
-    : Exception(message, inner)
-{
-    public bool LockBusy { get; } = lockBusy;
 }
 
 /// <summary>

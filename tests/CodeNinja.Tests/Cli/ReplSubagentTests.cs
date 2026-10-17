@@ -664,8 +664,7 @@ public sealed class ReplSubagentTests : IDisposable
         });
         var hooks = new HookSettings(PreToolUse: [new("Write", [new(Command: "pre")])]);
         using var terminal = new OneShotTerminal(_stdout, _stderr);
-        await using var repl = await CreateAsync(parent, [first, second, waiting], AgentMode.Edit, Settings(hooks: hooks), executor,
-            terminalOverride: terminal);
+        await using var repl = await CreateAsync(parent, [first, second, waiting], AgentMode.Edit, Settings(hooks: hooks), executor, terminalOverride: terminal);
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var cleanup = new CancellationTokenSource();
         var running = repl.RunOneShotAsync("go", cleanup.Token);

@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Exceptions;
 using CodeNinja.Lsp;
 
 namespace CodeNinja.Tests.Lsp;

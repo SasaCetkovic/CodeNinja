@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using CodeNinja.CodeIntel;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Tests.CodeIntel;
 

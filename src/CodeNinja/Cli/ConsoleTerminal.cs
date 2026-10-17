@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Cli;
 

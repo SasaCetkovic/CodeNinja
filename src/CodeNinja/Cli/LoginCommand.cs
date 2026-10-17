@@ -1,6 +1,8 @@
 using System.CommandLine;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers.ChatGpt;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

@@ -1,4 +1,5 @@
 using CodeNinja.Cli;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Tests.Cli;
 

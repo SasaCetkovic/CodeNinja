@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers;
 using Microsoft.Extensions.AI;
 

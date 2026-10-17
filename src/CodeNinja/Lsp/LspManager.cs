@@ -1,5 +1,7 @@
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Search;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Lsp;
 

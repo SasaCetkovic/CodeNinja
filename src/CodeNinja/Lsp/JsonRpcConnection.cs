@@ -3,22 +3,9 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Lsp;
-
-/// <summary>A JSON-RPC error the peer answered one of our requests with.</summary>
-public sealed class JsonRpcException(int code, string message) : Exception(message)
-{
-    public const int MethodNotFound = -32601;
-    public const int InternalError = -32603;
-    public const int ContentModified = -32801;
-    public const int ServerCancelled = -32802;
-
-    public int Code { get; } = code;
-}
-
-/// <summary>The connection closed (the peer exited or ended its stream) before an answer came.</summary>
-public sealed class JsonRpcClosedException(string message) : IOException(message);
 
 /// <summary>Our answer to a request the peer sent: a result (null is a valid result), or an error code and message.</summary>
 public readonly record struct JsonRpcReply(JsonNode? Result, int? ErrorCode = null, string? ErrorMessage = null)

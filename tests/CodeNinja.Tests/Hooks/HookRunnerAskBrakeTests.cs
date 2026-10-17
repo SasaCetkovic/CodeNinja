@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Tests.Search;

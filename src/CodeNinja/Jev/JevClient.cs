@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Jev;
 
@@ -32,21 +33,6 @@ public sealed record JevAnswer(
 ///     The responding model id, the parsed answers by question id, and the raw <c>answers</c> object for logging.
 /// </summary>
 public sealed record JevResult(string Model, IReadOnlyDictionary<string, JevAnswer> Answers, JsonElement RawAnswers);
-
-/// <summary>
-///     A failed Jev call. <see cref="StatusCode" /> is set for a non-2xx response and null for a malformed one.
-///     Messages never carry the API key.
-/// </summary>
-public class JevException : Exception
-{
-    public JevException(string message, int? statusCode = null, Exception? inner = null)
-        : base(message, inner)
-    {
-        StatusCode = statusCode;
-    }
-
-    public int? StatusCode { get; }
-}
 
 /// <summary>
 ///     <see cref="HttpClient" /> + System.Text.Json implementation of <see cref="IJevClient" />.

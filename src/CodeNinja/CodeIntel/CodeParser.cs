@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using CodeNinja.Exceptions;
 using TreeSitter;
 
 namespace CodeNinja.CodeIntel;

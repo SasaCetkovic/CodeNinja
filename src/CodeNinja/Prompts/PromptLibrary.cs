@@ -4,6 +4,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Prompts;
 
@@ -973,48 +974,5 @@ public sealed partial class PromptLibrary
 
         /// <summary>Renames over the target only while it still holds the bytes that were read (an upgrade).</summary>
         ReplaceIfUnchanged
-    }
-}
-
-/// <summary>
-///     A prompt that cannot be read or written, or a prompt folder that cannot be locked; the message names the path and the
-///     reason.
-/// </summary>
-public class PromptException : Exception
-{
-    public PromptException(string message) : base(message)
-    {
-    }
-
-    public PromptException(string message, Exception? innerException) : base(message, innerException)
-    {
-    }
-}
-
-/// <summary>
-///     A prompt name that resolves in no tier (an invalid name is always unknown):
-///     <c>
-///         Unknown prompt variant '&lt;name&gt;': no &lt;name&gt;.md in &lt;project folder&gt; or &lt;user folder&gt;, and no shipped
-///         prompt of that name (shipped: claude, deepseek, default, glm, kimi, openai, qwen)
-///     </c>
-///     . Only the known folders are listed.
-/// </summary>
-public sealed class UnknownPromptException : PromptException
-{
-    public UnknownPromptException(string name, string? projectDirectory, string? userDirectory)
-        : base(BuildMessage(name, projectDirectory, userDirectory))
-    {
-        Name = name;
-    }
-
-    /// <summary>The normalized name.</summary>
-    public string Name { get; }
-
-    private static string BuildMessage(string name, string? projectDirectory, string? userDirectory)
-    {
-        var folders = new[] { projectDirectory, userDirectory }.OfType<string>().ToArray();
-        var where = folders.Length == 0 ? string.Empty : $"no {name}.md in {string.Join(" or ", folders)}, and ";
-
-        return $"Unknown prompt variant '{name}': {where}no shipped prompt of that name (shipped: {string.Join(", ", PromptVariants.ShippedNames)})";
     }
 }

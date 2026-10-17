@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using CodeNinja.Config;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

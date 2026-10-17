@@ -3,12 +3,11 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Search;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Lsp;
-
-/// <summary>A failure the <c>LSP</c> tool reports as one <c>error:</c> line; the message is that line without the prefix.</summary>
-public sealed class LspException(string message) : Exception(message);
 
 /// <summary>
 ///     How long the readiness wait holds a request back: <paramref name="QuietPeriod" /> after the last work-done progress

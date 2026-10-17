@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using CodeNinja.Config;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

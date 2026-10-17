@@ -1,15 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Providers.ChatGpt;
-
-/// <summary>Every callback port is taken by another process.</summary>
-public sealed class CallbackPortsBusyException(IReadOnlyList<int> ports, Exception? inner = null)
-    : Exception($"ports {string.Join(" and ", ports)} on 127.0.0.1 are in use", inner)
-{
-    public IReadOnlyList<int> Ports { get; } = ports;
-}
 
 /// <summary>
 ///     What the browser sent to <c>/auth/callback</c> with the right state: an authorization code, or the issuer's

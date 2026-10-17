@@ -1,5 +1,6 @@
 using System.Globalization;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Search;
 using CodeNinja.Session;
 using CodeNinja.Skills;
@@ -29,8 +30,7 @@ public sealed class ReplSuggestions : ISuggestionSource
     // The most file matches offered, which bounds sorting and rendering in a large repository.
     private const int _MaxFileSuggestions = 200;
 
-    private static readonly IReadOnlyList<Suggestion> _reasoningValues =
-        [new("on", "show reasoning"), new("off", "hide reasoning")];
+    private static readonly IReadOnlyList<Suggestion> _reasoningValues = [new("on", "show reasoning"), new("off", "hide reasoning")];
 
     private static readonly IReadOnlyList<Suggestion> _mcpSubcommands =
     [

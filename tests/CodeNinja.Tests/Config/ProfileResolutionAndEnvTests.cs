@@ -1,4 +1,5 @@
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using Xunit;
 
 namespace CodeNinja.Tests.Config;

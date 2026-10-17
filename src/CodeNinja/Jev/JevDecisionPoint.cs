@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 
 namespace CodeNinja.Jev;
 
@@ -94,16 +95,6 @@ public abstract class JevDecisionPoint<TInput, TResult>
 
     /// <summary>Maps Jev's answers to a value and confidence; null means fall back.</summary>
     public abstract JevInterpretation<TResult>? Interpret(TInput input, JevResult result);
-}
-
-/// <summary>
-///     A request that breaks Jev's limits and cannot be repaired by truncation.
-/// </summary>
-public sealed class JevInvalidRequestException : Exception
-{
-    public JevInvalidRequestException(string message) : base(message)
-    {
-    }
 }
 
 /// <summary>

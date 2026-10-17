@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Jev;
 using CodeNinja.Tests.Search;
 

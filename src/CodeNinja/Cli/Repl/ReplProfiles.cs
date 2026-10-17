@@ -1,5 +1,6 @@
 using CodeNinja.Config;
 using CodeNinja.Session;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;

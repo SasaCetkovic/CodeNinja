@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodeNinja.Exceptions;
 using CodeNinja.Session;
 using Microsoft.Extensions.AI;
 

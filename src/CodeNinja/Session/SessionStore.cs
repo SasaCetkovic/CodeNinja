@@ -2,7 +2,9 @@ using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using CodeNinja.Tools;
+using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;
@@ -50,16 +52,6 @@ public sealed class SessionInUseException(string path, Exception inner)
     : IOException($"session in use: {path}", inner)
 {
     public string FilePath { get; } = path;
-}
-
-/// <summary>
-///     The session file cannot be loaded (an unparseable or inconsistent line before the tail).
-/// </summary>
-public sealed class SessionCorruptException(string path, int lineNumber, string reason)
-    : Exception($"session file corrupt: {path}: line {lineNumber}: {reason}")
-{
-    public string FilePath { get; } = path;
-    public int LineNumber { get; } = lineNumber;
 }
 
 /// <summary>

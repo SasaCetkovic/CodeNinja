@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Exceptions;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;

@@ -1,5 +1,6 @@
 using CodeNinja.Config;
 using CodeNinja.Providers.ChatGpt;
+using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

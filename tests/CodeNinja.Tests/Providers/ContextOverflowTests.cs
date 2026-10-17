@@ -1,4 +1,5 @@
 using System.Net;
+using CodeNinja.Exceptions;
 using CodeNinja.Providers;
 
 namespace CodeNinja.Tests.Providers;
