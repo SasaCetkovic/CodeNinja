@@ -39,14 +39,36 @@ public sealed record CliRequest(
 ///     runs in its own scope (<see cref="CommandScopes" />): the root action on the <see cref="SessionCommand" /> it
 ///     resolves, the subcommands on their own command classes.
 /// </summary>
-internal sealed partial class CommandLineBuilder(
-    CommandScopes scopes,
-    IStandardStreams streams,
-    ProjectRootResolver projectRoots,
-    SettingsLoader settingsLoader,
-    FileLogOptions fileLog,
-    ILogger<CommandLineBuilder> logger)
+internal sealed partial class CommandLineBuilder
 {
+    private readonly CommandScopes _scopes;
+    private readonly IStandardStreams _streams;
+    private readonly ProjectRootResolver _projectRoots;
+    private readonly SettingsLoader _settingsLoader;
+    private readonly FileLogOptions _fileLog;
+    private readonly ILogger<CommandLineBuilder> _logger;
+
+    /// <summary>
+    ///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
+    ///     runs in its own scope (<see cref="CommandScopes" />): the root action on the <see cref="SessionCommand" /> it
+    ///     resolves, the subcommands on their own command classes.
+    /// </summary>
+    public CommandLineBuilder(
+        CommandScopes scopes,
+        IStandardStreams streams,
+        ProjectRootResolver projectRoots,
+        SettingsLoader settingsLoader,
+        FileLogOptions fileLog,
+        ILogger<CommandLineBuilder> logger)
+    {
+        _scopes = scopes;
+        _streams = streams;
+        _projectRoots = projectRoots;
+        _settingsLoader = settingsLoader;
+        _fileLog = fileLog;
+        _logger = logger;
+    }
+
     private const string _RedactedPlaceholder = "[redacted]";
     private static readonly string[] _secretKeyFragments = ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
 
@@ -70,22 +92,22 @@ internal sealed partial class CommandLineBuilder(
         rootCommand.Add(BuildProfilesCommand());
 
         // Subcommand: prompt (list, show, edit, reset). It loads no settings.
-        rootCommand.Add(PromptCommand.Create(scopes));
+        rootCommand.Add(PromptCommand.Create(_scopes));
 
         // Subcommand: mcp (list, add, remove). It seeds the user settings file like profiles list, and starts no session.
-        rootCommand.Add(McpCommand.Create(scopes));
+        rootCommand.Add(McpCommand.Create(_scopes));
 
         // Subcommands: login (chatgpt, status) and logout (chatgpt). They load no settings.
-        var (loginCommand, logoutCommand) = LoginCommand.Create(scopes);
+        var (loginCommand, logoutCommand) = LoginCommand.Create(_scopes);
 
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
         // The session runs on the SessionCommand of the action's scope.
-        rootCommand.SetAction((parseResult, cancellationToken) => scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
+        rootCommand.SetAction((parseResult, cancellationToken) => _scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
             () => RunRootAsync(parseResult, options, session, cancellationToken),
             ex => SettingsFailure(ex, sessionStart: true),
-            streams.Error.WriteLine)));
+            _streams.Error.WriteLine)));
 
         return rootCommand;
     }
@@ -120,21 +142,21 @@ internal sealed partial class CommandLineBuilder(
         // The checks that need nothing but the arguments run before a worktree is entered.
         if (!options.TryRead(parseResult, out var arguments, out var error))
         {
-            await streams.Error.WriteLineAsync(error);
+            await _streams.Error.WriteLineAsync(error);
 
             return 2;
         }
 
-        var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
+        var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         if (arguments.WorktreeName == null)
         {
             return await StartSessionAsync(session, arguments, projectRoot, cancellationToken);
         }
 
-        var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, projectRoots, streams.Error, cancellationToken);
+        var entry = await WorktreeSession.EnterAsync(projectRoot, arguments.WorktreeName, _projectRoots, _streams.Error, cancellationToken);
         if (!entry.Succeeded)
         {
-            await streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
+            await _streams.Error.WriteLineAsync(DisplayText.Safe(entry.Error));
 
             return 2;
         }
@@ -151,11 +173,11 @@ internal sealed partial class CommandLineBuilder(
             return await CommandFailures.RunAsync(
                 () => StartSessionAsync(session, arguments, worktree.ProjectRoot, cancellationToken),
                 ex => SettingsFailure(ex, sessionStart: true),
-                streams.Error.WriteLine);
+                _streams.Error.WriteLine);
         }
         finally
         {
-            await worktree.LeaveAsync(streams.Error);
+            await worktree.LeaveAsync(_streams.Error);
         }
     }
 
@@ -167,7 +189,7 @@ internal sealed partial class CommandLineBuilder(
     private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, CancellationToken cancellationToken)
     {
         using var logContext = new SessionLogContext();
-        using var logScope = logger.BeginScope(logContext);
+        using var logScope = _logger.BeginScope(logContext);
         var profileName = arguments.ProfileName;
         Settings? cliOverrides = null;
         if (!string.IsNullOrEmpty(profileName))
@@ -175,7 +197,7 @@ internal sealed partial class CommandLineBuilder(
             cliOverrides = new Settings(profileName);
         }
 
-        UserSettingsFile.Seed(streams.Error);
+        UserSettingsFile.Seed(_streams.Error);
         var settings = LoadSettings(sessionRoot, cliOverrides);
 
         Profile? resolvedProfile = null;
@@ -209,14 +231,14 @@ internal sealed partial class CommandLineBuilder(
     /// </summary>
     private Settings LoadSettings(string projectRoot, Settings? cliOverrides)
     {
-        var settings = settingsLoader.Load(projectRoot, cliOverrides);
-        if (fileLog.Configure(settings.Logging, out var warning) is { } problem)
+        var settings = _settingsLoader.Load(projectRoot, cliOverrides);
+        if (_fileLog.Configure(settings.Logging, out var warning) is { } problem)
         {
-            streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
+            _streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
         }
         else if (warning is not null)
         {
-            streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{fileLog.FilePath}': {warning}"));
+            _streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{_fileLog.FilePath}': {warning}"));
         }
 
         return settings;
@@ -231,15 +253,15 @@ internal sealed partial class CommandLineBuilder(
                 return 0;
             },
             ex => SettingsFailure(ex, sessionStart: false),
-            streams.Error.WriteLine);
+            _streams.Error.WriteLine);
     }
 
     private async Task ExecuteListProfilesAsync(CancellationToken cancellationToken)
     {
-        var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
-        UserSettingsFile.Seed(streams.Error);
+        var projectRoot = await _projectRoots.ResolveProjectRootAsync(null, cancellationToken);
+        UserSettingsFile.Seed(_streams.Error);
         var settings = LoadSettings(projectRoot, null);
-        PrintProfiles(settings, streams.Out);
+        PrintProfiles(settings, _streams.Out);
     }
 
     /// <summary>
@@ -278,7 +300,7 @@ internal sealed partial class CommandLineBuilder(
         {
             foreach (var error in parseResult.Errors)
             {
-                streams.Error.WriteLine(error.Message);
+                _streams.Error.WriteLine(error.Message);
             }
 
             return Task.FromResult(2);
