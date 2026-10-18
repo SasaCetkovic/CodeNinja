@@ -117,14 +117,15 @@ public sealed class ReplBackgroundStartupTests : IDisposable
 
     private async Task<Repl> CreateReplAsync(Handler handler, TextReader input, bool backgroundLoad,
         Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? factory = null,
-        TextWriter? stdout = null, TextWriter? stderr = null)
+        TextWriter? stdout = null, TextWriter? stderr = null, Func<string, string?>? resolveExecutable = null)
     {
         var settings = CreateSettings();
         var terminal = new ConsoleTerminal(input, stdout ?? _stdout, stderr ?? _stderr, width: 200);
         return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["first"], terminal,
             new ReplOptions { ClientFactory = p => new ChatCompletionsClient(new HttpClient(handler), p), SessionFolder = Sessions,
             ProfileName = "first", InitialMode = AgentMode.Edit, RepoMapFactory = factory,
-            UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad });
+            UserHomeOverride = Home, XdgConfigHomeOverride = Path.Combine(_root, "config"), BackgroundLoad = backgroundLoad,
+            ResolveExecutable = resolveExecutable });
     }
 
     private string WriteFile(string relative, string text)
@@ -318,6 +319,30 @@ public sealed class ReplBackgroundStartupTests : IDisposable
         }
 
         static IEnumerable<string> NonEmpty(StringWriter w) => Lines(w.ToString()).Where(line => line.Length > 0);
+    }
+
+    /// <summary>
+    /// A load step that throws outside the map's own fallback (here the agent discovery's runner lookup) ends the load with
+    /// one <c>startupLoadFailed</c> line, its exception type and message in that order, in the session's log and nothing on
+    /// the terminal; the turn runs with the placeholders.
+    /// </summary>
+    [Fact]
+    public async Task ALoadStepThatThrows_LogsOneStartupLoadFailedLine_AndTheSessionContinuesWithThePlaceholders()
+    {
+        var handler = new Handler();
+        await using var repl = await CreateReplAsync(handler, new ScriptedInput("hello", "/exit"), backgroundLoad: true,
+            resolveExecutable: _ => throw new InvalidOperationException("boom"));
+        Assert.Equal(0, await repl.RunAsync());
+
+        Assert.Single(handler.Bodies);
+        Assert.DoesNotContain("boom", _stdout.ToString() + _stderr.ToString());
+        string session = SessionFiles.Single(Sessions);
+        string[] log = File.ReadAllLines(Path.Combine(Sessions, SessionFiles.IdOf(session) + ".log.jsonl"));
+        string line = Assert.Single(log, l => l.Contains("\"kind\":\"startupLoadFailed\"", StringComparison.Ordinal));
+        Assert.StartsWith("{\"ts\":\"", line);
+        Assert.EndsWith(
+            $$""","session":"{{SessionFiles.IdOf(session)}}","kind":"startupLoadFailed","exception":"System.InvalidOperationException","message":"boom"}""",
+            line);
     }
 
     [Fact]

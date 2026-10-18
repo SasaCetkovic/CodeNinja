@@ -8,6 +8,7 @@ using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace CodeNinja.Tests.Cli;
@@ -243,6 +244,66 @@ public sealed class ReplHookLifecycleTests : IDisposable
             var systemMessage = doc.RootElement.GetProperty("messages").EnumerateArray().First(m => m.GetProperty("role").GetString() == "system");
             Assert.DoesNotContain("<cn-context kind=\"hook\">", MessageText(systemMessage));
         }
+    }
+
+    /// <summary>
+    /// A hook process that throws instead of exiting is one hook run that failed: the runner's own <c>hook</c> line, with
+    /// the exception's message as the reason, and the session starts.
+    /// </summary>
+    [Fact]
+    public async Task SessionStart_OnFreshLaunch_ExecutorThrows_LogsTheHookRunAsAnErrorAndContinues()
+    {
+        var mockExecutor = new MockHookExecutor
+        {
+            Handler = (_, _, _, _, _) => throw new InvalidOperationException("runner exploded")
+        };
+
+        var handler = new ScriptedHandler([Content("hello answer")]);
+        await using var repl = await CreateReplAsync(handler, "hello\n",
+            settings: CreateSettingsWithHooks(Hooks(sessionStart: "failing-cmd")), hookExecutor: mockExecutor);
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        string session = SessionFile();
+        Assert.Single(Messages(session, ChatRole.User));
+        Assert.Single(handler.Bodies);
+        string line = Assert.Single(LogLines(session), l => l.Contains("\"kind\":\"hook\"", StringComparison.Ordinal));
+        Assert.StartsWith("{\"ts\":\"", line);
+        Assert.EndsWith(
+            $$""","session":"{{SessionFiles.IdOf(session)}}","kind":"hook","event":"SessionStart","command":"failing-cmd","durationMs":0,"outcome":"error","exitCode":-1,"reason":"runner exploded","stderr":"runner exploded"}""",
+            line);
+    }
+
+    /// <summary>
+    /// The REPL's last-resort net: the hook runner itself throwing for <c>SessionStart</c> is one <c>hook</c> line with the
+    /// event and the error, in that order, in the session's log, and the session starts.
+    /// </summary>
+    [Fact]
+    public async Task SessionStart_WhenTheHookRunnerThrows_LogsOneHookLineWithTheErrorAndTheSessionStarts()
+    {
+        var handler = new ScriptedHandler([Content("hello answer")]);
+        await using var repl = await CreateReplAsync(handler, "hello\n");
+        repl.UseHookRunner(new ThrowingHookRunner(new MockHookExecutor()));
+
+        Assert.Equal(0, await repl.RunAsync());
+
+        string session = SessionFile();
+        Assert.Single(Messages(session, ChatRole.User));
+        Assert.Single(handler.Bodies);
+        string line = Assert.Single(LogLines(session), l => l.Contains("\"kind\":\"hook\"", StringComparison.Ordinal));
+        Assert.StartsWith("{\"ts\":\"", line);
+        Assert.EndsWith($$""","session":"{{SessionFiles.IdOf(session)}}","kind":"hook","event":"SessionStart","error":"boom"}""", line);
+    }
+
+    private string[] LogLines(string sessionFile) => LogContent(sessionFile).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>A runner that throws for <c>SessionStart</c> and runs every other event as usual.</summary>
+    private sealed class ThrowingHookRunner(IHookProcessExecutor executor) : HookRunner(new HookSettings(), executor, NullLogger<HookRunner>.Instance)
+    {
+        public override Task<MergedHookResult> RunHooksAsync(string eventName, HookContext context, CancellationToken cancellationToken = default) =>
+            eventName == "SessionStart"
+                ? throw new InvalidOperationException("boom")
+                : base.RunHooksAsync(eventName, context, cancellationToken);
     }
 
     [Fact]
