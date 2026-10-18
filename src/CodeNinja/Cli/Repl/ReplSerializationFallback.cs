@@ -1,6 +1,4 @@
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;

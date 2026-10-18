@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Agents;

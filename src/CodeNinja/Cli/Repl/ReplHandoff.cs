@@ -1,10 +1,8 @@
 using System.Security;
 using System.Text;
-using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 

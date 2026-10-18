@@ -1,6 +1,5 @@
 using System.Text.Json;
 using CodeNinja.Cli;
-using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 

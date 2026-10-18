@@ -6,16 +6,6 @@ using System.Text.RegularExpressions;
 namespace CodeNinja.Hooks;
 
 /// <summary>
-///     Possible decisions returned by Claude Code hooks.
-/// </summary>
-public enum HookDecision
-{
-    Allow,
-    Deny,
-    Ask
-}
-
-/// <summary>
 ///     Context provided to hook execution.
 /// </summary>
 public record HookContext(

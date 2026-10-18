@@ -1,10 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
 using CodeNinja.Mcp;
 using CodeNinja.Session;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;

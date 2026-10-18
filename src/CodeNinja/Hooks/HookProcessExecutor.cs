@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using CodeNinja.Config;
 
 namespace CodeNinja.Hooks;
 

@@ -1,6 +1,4 @@
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;

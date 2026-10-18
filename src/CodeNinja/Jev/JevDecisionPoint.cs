@@ -1,21 +1,8 @@
 using System.Text;
 using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 
 namespace CodeNinja.Jev;
-
-/// <summary>
-///     The fixed, named set of Jev decision points. Adding a point means adding a member here, its name and its settings key.
-/// </summary>
-public enum JevPoint
-{
-    SearchRerank,
-    SubagentRoute,
-    SkillHint,
-    HookAskBrake
-}
 
 public static class JevPointExtensions
 {

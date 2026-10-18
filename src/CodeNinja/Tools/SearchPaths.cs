@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using CodeNinja.Search;
 
 namespace CodeNinja.Tools;

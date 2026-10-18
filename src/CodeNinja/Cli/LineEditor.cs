@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Text;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 
@@ -23,19 +21,6 @@ public interface ISuggestionSource
 
     /// <summary>The suggestions for the token at <paramref name="cursor" />, or null when there are none.</summary>
     SuggestionList? Suggest(string line, int cursor);
-}
-
-/// <summary>How <see cref="LineEditor.ReadLine" /> ended.</summary>
-public enum LineEditorOutcome
-{
-    /// <summary>Enter submitted the line.</summary>
-    Submitted,
-
-    /// <summary>Ctrl+D on an empty line.</summary>
-    EndOfInput,
-
-    /// <summary>Ctrl+C on an empty line.</summary>
-    Interrupted
 }
 
 /// <summary>What <see cref="LineEditor.ReadLine" /> read: how it ended, and the line when it was submitted.</summary>

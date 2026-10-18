@@ -4,7 +4,6 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
-using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;

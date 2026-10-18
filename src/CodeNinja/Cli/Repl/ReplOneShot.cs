@@ -1,5 +1,4 @@
 using System.Globalization;
-using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;

@@ -4,31 +4,8 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using CodeNinja.Exceptions;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Prompts;
-
-/// <summary>Where an effective prompt text comes from.</summary>
-public enum PromptSource
-{
-    BuiltIn,
-    User,
-    Project
-}
-
-/// <summary>
-///     The state of a prompt's user copy: missing; unedited (its bytes equal the shipped text); edited; edited while the
-///     shipped default has changed since CodeNinja last wrote the copy; or added (a user file whose name is not shipped).
-/// </summary>
-public enum UserCopyState
-{
-    Missing,
-    Unedited,
-    Edited,
-    EditedDefaultChanged,
-    Added
-}
 
 /// <summary>
 ///     An effective prompt: its normalized name, its text (UTF-8, a leading BOM dropped), the exact bytes it was read from

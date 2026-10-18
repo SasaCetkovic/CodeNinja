@@ -4,14 +4,6 @@ using CodeNinja.Hooks;
 
 namespace CodeNinja.Cli;
 
-/// <summary>What a goal check judged: the condition holds, does not hold yet, or cannot be met.</summary>
-internal enum GoalVerdictKind
-{
-    Met,
-    NotMet,
-    Impossible
-}
-
 /// <summary>A goal check's verdict and its reason (empty when the model gave none).</summary>
 internal sealed record GoalVerdict(GoalVerdictKind Kind, string Reason)
 {

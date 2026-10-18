@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using CodeNinja.Hooks;
 using Microsoft.Extensions.Logging;
 

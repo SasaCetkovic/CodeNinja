@@ -1,8 +1,6 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
-using CodeNinja.Exceptions;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Config;

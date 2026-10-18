@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 
 namespace CodeNinja.Providers.ChatGpt;
 

@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="CodeNinja.Enums" />
     <EmbeddedResource Include="CodeIntel/Fixtures/*.scm" />
     <None Update="Providers/ChatGpt/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Providers/Fixtures/responses/*.sse" CopyToOutputDirectory="PreserveNewest" />

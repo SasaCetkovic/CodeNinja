@@ -4,8 +4,6 @@ using System.Text;
 using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Lsp;
@@ -17,7 +15,6 @@ using CodeNinja.Search;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 

@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using CodeNinja.Session;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;

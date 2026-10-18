@@ -4,9 +4,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Jev;

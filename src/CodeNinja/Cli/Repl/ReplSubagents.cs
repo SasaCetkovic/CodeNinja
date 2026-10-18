@@ -4,15 +4,12 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using CodeNinja.Agents;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Search;
 using CodeNinja.Session;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 

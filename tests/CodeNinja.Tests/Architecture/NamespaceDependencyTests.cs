@@ -18,17 +18,17 @@ public class NamespaceDependencyTests
     private static readonly string[] AllComponents =
     [
         Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Lsp", "Config",
-        "Prompts", "Exceptions", "Utilities"
+        "Prompts", "Enums", "Exceptions", "Utilities"
     ];
 
     // The shared leaves of the spine: every component may reference them, Config and Prompts included.
-    private static readonly string[] SharedLeaves = ["Exceptions", "Utilities"];
+    private static readonly string[] SharedLeaves = ["Enums", "Exceptions", "Utilities"];
 
     /// <summary>
     /// The spine diagram and its rule bullets as data (ARCHITECTURE-SPINE.md is the source of truth). Arrows are
-    /// non-transitive. Per the spine, Exceptions and Utilities are shared leaves every component may reference:
-    /// Exceptions references only Utilities, and Utilities references nothing. Config is a leaf every component except
-    /// Prompts may reference, and Prompts (prompt files, shipped defaults embedded) is owned by Session, may be
+    /// non-transitive. Per the spine, Enums, Exceptions and Utilities are shared leaves every component may reference:
+    /// Exceptions references only Utilities, and Enums and Utilities reference nothing. Config is a leaf every component
+    /// except Prompts may reference, and Prompts (prompt files, shipped defaults embedded) is owned by Session, may be
     /// referenced only by Session and the composition root, and references only the shared leaves.
     /// </summary>
     private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
@@ -48,6 +48,7 @@ public class NamespaceDependencyTests
         ["Lsp"] = ["Search", "Config", .. SharedLeaves],
         ["Config"] = SharedLeaves,
         ["Prompts"] = SharedLeaves,
+        ["Enums"] = [],
         ["Exceptions"] = ["Utilities"],
         ["Utilities"] = [],
     };
@@ -136,9 +137,11 @@ public class NamespaceDependencyTests
         Assert.Empty(Violations(SharedLeaves.Select(c => new TypeReference(prompts, representatives[c], "body"))));
     }
 
-    // The shared-leaf rules of the spine (Utilities references no component, Exceptions references only Utilities) are
-    // pinned with synthetic edges, like DW-54's, so a widened Allowed entry fails even without such an edge in the product.
+    // The shared-leaf rules of the spine (Enums and Utilities reference no component, Exceptions references only
+    // Utilities) are pinned with synthetic edges, like DW-54's, so a widened Allowed entry fails even without such an edge
+    // in the product.
     [Theory]
+    [InlineData("Enums")]
     [InlineData("Utilities")]
     [InlineData("Exceptions", "Utilities")]
     public void Violations_FlagsSharedLeavesToAnyComponentButTheirOwnTargets(string leaf, params string[] allowedTargets)
@@ -157,7 +160,7 @@ public class NamespaceDependencyTests
     }
 
     [Fact]
-    public void Allowed_LetsEveryOtherComponentReferenceBothSharedLeaves()
+    public void Allowed_LetsEveryOtherComponentReferenceEverySharedLeaf()
     {
         var others = AllComponents.Except(SharedLeaves, StringComparer.Ordinal).ToList();
 

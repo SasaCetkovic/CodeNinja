@@ -1,5 +1,4 @@
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Session;

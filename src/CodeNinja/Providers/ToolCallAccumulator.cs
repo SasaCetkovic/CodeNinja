@@ -3,7 +3,6 @@
 
 using System.Text;
 using System.Text.Json;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Providers;

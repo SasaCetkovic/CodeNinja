@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using CodeNinja.Config;
 
 namespace CodeNinja.Cli;
 

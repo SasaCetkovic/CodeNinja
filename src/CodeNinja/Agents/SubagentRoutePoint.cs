@@ -1,9 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using CodeNinja.Config;
 using CodeNinja.Jev;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Agents;
 

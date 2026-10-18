@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;

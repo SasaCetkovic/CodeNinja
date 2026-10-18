@@ -1,4 +1,4 @@
-namespace CodeNinja.Config;
+namespace CodeNinja.Enums;
 
 /// <summary>
 ///     What a tool may do: anything (run commands), only read, or write the files its path arguments name. The default is

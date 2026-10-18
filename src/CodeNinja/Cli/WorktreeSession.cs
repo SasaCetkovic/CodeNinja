@@ -2,8 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

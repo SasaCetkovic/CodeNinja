@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using CodeNinja.Exceptions;
 
 namespace CodeNinja.Providers.ChatGpt;
 

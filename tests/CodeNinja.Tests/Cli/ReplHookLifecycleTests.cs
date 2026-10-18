@@ -6,7 +6,6 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Session;
-using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;

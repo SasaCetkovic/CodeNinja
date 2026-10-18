@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using CodeNinja.Config;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 

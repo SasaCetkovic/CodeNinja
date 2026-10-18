@@ -1,5 +1,4 @@
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
 using CodeNinja.Search;
 
 namespace CodeNinja.Cli;

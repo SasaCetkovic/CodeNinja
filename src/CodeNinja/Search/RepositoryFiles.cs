@@ -1,6 +1,3 @@
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
-
 namespace CodeNinja.Search;
 
 /// <summary>

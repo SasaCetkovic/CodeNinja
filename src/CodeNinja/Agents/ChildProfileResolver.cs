@@ -1,5 +1,3 @@
-using CodeNinja.Config;
-
 namespace CodeNinja.Agents;
 
 /// <summary>

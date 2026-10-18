@@ -365,13 +365,29 @@ in 1.5 s. It was not repeated for this table, which uses the fake provider only.
   (`tests/e2e/harness/test_cli.py`), the operator log (`logging.file`, [Logging](../README.md#logging)): every
   `tests/run-all.sh --aot` run has the binary create the log's folder (`0700`) and file (`0600`), take the `fcntl`
   file lock, expand the path through the generated `${VAR}` regex and write the `provider` and `tool-call-finished`
-  entries with the session id, and the same entries as the tool. These never ran in the native binary:
-  - the `responses` and `anthropic` protocol clients;
+  entries with the session id, and the same entries as the tool. The `anthropic` protocol client ran once, by hand
+  (below). These never ran in the native binary:
+  - the `responses` protocol client;
   - the Jev HTTP client;
   - the `LSP` tool's language-server client;
   - HTTP MCP servers;
   - ChatGPT sign-in (`codeninja login chatgpt` and token refresh);
   - the external `claude` and `agy` runners.
+
+  On 2026-10-18 the binary built at `bb6211e` ran three bounded `claude-haiku-5-5` one-shots with
+  `ANTHROPIC_API_KEY`, in a temporary git project with `HOME`, the XDG folders and `CODENINJA_PROJECT_ROOT` pointing
+  into it, and `logging.file` at `Debug`. Each exited 0:
+  - `-p "Read a.txt and tell me the word in it"`: one `Read` call and the word; the second request read 5929 of its
+    6017 input tokens from the prompt cache.
+  - a prompt asking the model to think about `calc.py` before reading it: one `Read` call, a one-sentence answer, and
+    a signed `thinking` block in the session file.
+  - `--resume -p "…" --output-format jsonl` of that session: the model thought (44 reasoning tokens), then called
+    `Read`. The next request carried that signed `thinking` block back, and the API accepted it. The jsonl events
+    were `start`, `usage`, `assistant` with `reasoning`, `toolCall`, `toolResult`, `usage`, `assistant` and `result`.
+  - The operator log was `0600` and held all 6 `provider` entries, 3 `tool-call-finished`, 3 `session-log-bound` and
+    3 `settings-file-loaded` entries, each in-session entry with its session id.
+
+  This is not part of `tests/run-all.sh --aot`.
 
   Their xunit tests run with reflection-based JSON off, which covers serialization metadata, but not trimming or
   native interop in a native binary. `tests/run-all.sh --aot` is opt-in, so a change can break the binary while

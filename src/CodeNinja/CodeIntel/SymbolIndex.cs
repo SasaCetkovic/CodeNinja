@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using CodeNinja.Config;
 
 namespace CodeNinja.CodeIntel;
 

@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 

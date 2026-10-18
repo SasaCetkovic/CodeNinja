@@ -24,6 +24,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The leaves (nearly) every component may reference (ARCHITECTURE-SPINE.md). A global using makes no dependency edge:
+         NamespaceDependencyTests still fails one that the spine forbids, such as Prompts -> Config. -->
+    <Using Include="CodeNinja.Config" />
+    <Using Include="CodeNinja.Enums" />
+    <Using Include="CodeNinja.Exceptions" />
+    <Using Include="CodeNinja.Utilities" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Internal test seams, such as ReplSuggestions.FileListing. -->
     <InternalsVisibleTo Include="CodeNinja.Tests" />
   </ItemGroup>

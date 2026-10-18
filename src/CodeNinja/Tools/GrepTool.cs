@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using CodeNinja.Config;
 using CodeNinja.Search;
 using Microsoft.Extensions.AI;
 

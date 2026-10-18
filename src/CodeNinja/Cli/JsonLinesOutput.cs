@@ -2,24 +2,12 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Cli;
-
-/// <summary>
-///     The value of <c>--output-format</c>: <see cref="Text" /> prints only a one-shot run's final answer on stdout,
-///     <see cref="Jsonl" /> writes the run's events there as JSON Lines (<see cref="JsonLinesOutput" />).
-/// </summary>
-public enum OutputFormat
-{
-    Text,
-    Jsonl
-}
 
 /// <summary>
 ///     The stdout event stream of a one-shot run with <c>--output-format jsonl</c> (docs/jsonl-output.md): one compact

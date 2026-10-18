@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
-using CodeNinja.Config;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;

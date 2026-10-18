@@ -5,12 +5,9 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Session;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;

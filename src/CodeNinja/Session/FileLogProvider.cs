@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
-using CodeNinja.Config;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Session;

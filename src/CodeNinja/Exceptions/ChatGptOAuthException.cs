@@ -1,5 +1,3 @@
-using CodeNinja.Utilities;
-
 namespace CodeNinja.Exceptions;
 
 /// <summary>

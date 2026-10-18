@@ -2,8 +2,6 @@ using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 

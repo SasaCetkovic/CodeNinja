@@ -1,4 +1,3 @@
-using CodeNinja.Exceptions;
 using CodeNinja.Session;
 
 namespace CodeNinja.Cli;

@@ -7,7 +7,6 @@ using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Skills;
-using CodeNinja.Tools;
 
 namespace CodeNinja.Tests.Cli;
 

@@ -1,6 +1,4 @@
 using System.Text;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
 

@@ -1,5 +1,3 @@
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
 

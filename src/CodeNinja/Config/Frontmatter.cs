@@ -6,19 +6,6 @@ using YamlDotNet.RepresentationModel;
 
 namespace CodeNinja.Config;
 
-/// <summary>Whether a text starts with a complete frontmatter block.</summary>
-public enum FrontmatterStatus
-{
-    /// <summary>The block opens and closes.</summary>
-    Found,
-
-    /// <summary>The first line is not <c>---</c>.</summary>
-    Missing,
-
-    /// <summary>The block opens, but no line closes it.</summary>
-    Unclosed
-}
-
 /// <summary>
 ///     A split text: the header lines joined by <c>\n</c>, and where the body starts (a character offset for
 ///     <see cref="Frontmatter.Split" />, a byte offset for <see cref="Frontmatter.ReadHeader" />). Only

@@ -1,5 +1,3 @@
-using CodeNinja.Config;
-
 namespace CodeNinja.Cli;
 
 /// <summary>Finds an external runner's binary, such as <c>claude</c> or <c>agy</c>.</summary>

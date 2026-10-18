@@ -8,7 +8,6 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Mcp;
-using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tests.Cli;

@@ -2,10 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Search;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Lsp;
 

@@ -1,5 +1,3 @@
-using CodeNinja.Config;
-
 namespace CodeNinja.CodeIntel;
 
 /// <summary>A rendered definition and its graph rank. Locations use SymbolDefinition's UTF-16 ranges.</summary>

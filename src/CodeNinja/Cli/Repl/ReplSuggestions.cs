@@ -1,6 +1,4 @@
 using System.Globalization;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Search;
 using CodeNinja.Session;
 using CodeNinja.Skills;

@@ -1,5 +1,4 @@
 using CodeNinja.Agents;
-using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Mcp;

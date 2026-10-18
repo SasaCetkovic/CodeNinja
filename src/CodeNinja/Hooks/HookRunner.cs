@@ -2,8 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Hooks;

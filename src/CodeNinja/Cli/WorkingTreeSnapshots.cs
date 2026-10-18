@@ -2,18 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
-using CodeNinja.Config;
 using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
-
-/// <summary>What a working tree operation found: a result, a project outside any git work tree, or a failure.</summary>
-public enum SnapshotStatus
-{
-    Ok,
-    NotGit,
-    Failed
-}
 
 /// <summary>
 ///     The outcome of a <see cref="WorkingTreeSnapshots" /> operation. <see cref="Text" /> holds the operation's result when

@@ -1,9 +1,7 @@
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Session;
 using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 

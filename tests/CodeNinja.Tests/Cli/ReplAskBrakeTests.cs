@@ -7,7 +7,6 @@ using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Search;
-using CodeNinja.Tools;
 
 namespace CodeNinja.Tests.Cli;
 

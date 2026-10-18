@@ -1,8 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 
 namespace CodeNinja.Search;
 

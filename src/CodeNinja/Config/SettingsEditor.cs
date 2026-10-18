@@ -2,19 +2,8 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
-using CodeNinja.Exceptions;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Config;
-
-/// <summary>A settings layer, from lowest to highest precedence; <see cref="Default" /> is the built-in defaults.</summary>
-public enum SettingsLayer
-{
-    Default,
-    User,
-    Project,
-    Local
-}
 
 /// <summary>
 ///     One key <c>/config</c> can show and change. <c>Live</c> keys apply to the running session at once; the others from

@@ -1,4 +1,3 @@
-using CodeNinja.Config;
 using CodeNinja.Providers.ChatGpt;
 using Microsoft.Extensions.AI;
 

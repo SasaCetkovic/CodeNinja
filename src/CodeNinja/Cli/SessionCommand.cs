@@ -1,10 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
-using CodeNinja.Config;
-using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Providers.ChatGpt;
-using CodeNinja.Tools;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;

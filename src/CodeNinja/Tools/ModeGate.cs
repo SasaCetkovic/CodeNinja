@@ -1,7 +1,5 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using CodeNinja.Config;
-using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
 
 namespace CodeNinja.Tools;

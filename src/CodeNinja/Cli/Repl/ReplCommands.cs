@@ -1,20 +1,6 @@
 using System.Collections.Frozen;
-using CodeNinja.Config;
-using CodeNinja.Tools;
-using CodeNinja.Utilities;
 
 namespace CodeNinja.Cli;
-
-/// <summary>Which argument list the line editor offers after a command word.</summary>
-internal enum SlashArguments
-{
-    None,
-    Profiles,
-    ReasoningValues,
-    Sessions,
-    SettingKeys,
-    McpSubcommands
-}
 
 /// <summary>
 ///     A typed slash command: the line as typed (leading and trailing whitespace trimmed), its whitespace-separated words,

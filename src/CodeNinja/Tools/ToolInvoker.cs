@@ -4,9 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodeNinja.CodeIntel;
-using CodeNinja.Config;
 using CodeNinja.Hooks;
-using CodeNinja.Utilities;
 using Json.Schema;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -38,7 +36,7 @@ public sealed class ToolInvoker
 {
     // A tool's schema never changes, so each function's is built once, for every invoker.
     private static readonly ConditionalWeakTable<AIFunction, JsonSchema> _schemas = new();
-    private static readonly EvaluationOptions _listOutput = new() { OutputFormat = OutputFormat.List };
+    private static readonly EvaluationOptions _listOutput = new() { OutputFormat = Json.Schema.OutputFormat.List };
     private static readonly SearchValues<char> _invalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
 
     private readonly DisplayReadBudget _displayReads;

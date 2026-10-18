@@ -6,7 +6,6 @@ using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Providers;
-using CodeNinja.Tools;
 
 namespace CodeNinja.Tests.Cli;
 

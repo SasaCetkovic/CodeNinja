@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
-using CodeNinja.Config;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Session;
