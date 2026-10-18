@@ -66,10 +66,10 @@ public partial class Repl
             RepoMap: null,
             History: [],
             Mode: mode,
-            AgentType: type.Name,
-            LogStart: logger => logger.AgentRunnerStarted(runner, executable, mode.ToWire(), model, effort));
+            AgentType: type.Name);
 
         using var childScope = BeginChild(start, cancellationToken);
+        _logger.AgentRunnerStarted(runner, executable, mode.ToWire(), model, effort);
         var request = new ExternalRunRequest(
             runner,
             executable,
@@ -115,7 +115,6 @@ public partial class Repl
         var stopHooks = new StopHookLoop<ExternalRunResult>
         {
             Hooks = childScope.Hooks,
-            Logger = childScope.Diagnostics.Logger,
             HookEvent = "SubagentStop",
             Context = stopHookActive => SubagentStopContext(childScope, stopHookActive),
             Settled = current => !current.Succeeded,

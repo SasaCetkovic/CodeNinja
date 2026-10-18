@@ -96,8 +96,8 @@ public class UserSettingsFileTests : IDisposable
         using var stderr = new StringWriter();
         UserSettingsFile.Seed(stderr, ConfigHome);
 
-        var seeded = SettingsLoader.Load(project, xdgConfigHomeOverride: ConfigHome, userHomeOverride: _root);
-        var bare = SettingsLoader.Load(project, xdgConfigHomeOverride: emptyConfigHome, userHomeOverride: _root);
+        var seeded = SinkLoggers.UnloggedSettings.Load(project, xdgConfigHomeOverride: ConfigHome, userHomeOverride: _root);
+        var bare = SinkLoggers.UnloggedSettings.Load(project, xdgConfigHomeOverride: emptyConfigHome, userHomeOverride: _root);
 
         var expected = bare with
         {

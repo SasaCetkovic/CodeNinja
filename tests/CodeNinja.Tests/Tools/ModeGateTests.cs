@@ -1,6 +1,7 @@
 using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Tools;
 
@@ -59,7 +60,7 @@ public sealed class ModeGateTests : IDisposable
 
     private async Task<string> InvokeThroughChokePoint(ModeGate gate, AIFunction function, AIFunctionArguments args)
     {
-        var invoker = new ToolInvoker(_sessionFolder, "s", new ToolSettings(), new DisplayReadBudget(), gate);
+        var invoker = new ToolInvoker(_sessionFolder, "s", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, gate);
         var context = new FunctionInvocationContext
         {
             Function = function,

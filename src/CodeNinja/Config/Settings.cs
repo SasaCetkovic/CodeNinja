@@ -34,4 +34,6 @@ public record Settings(
     [property: JsonPropertyName("agents")]
     AgentsSettings? Agents = null,
     [property: JsonPropertyName("lsp")]
-    LspSettings? Lsp = null);
+    LspSettings? Lsp = null,
+    [property: JsonPropertyName("logging")]
+    LoggingSettings? Logging = null);

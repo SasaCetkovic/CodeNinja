@@ -1,6 +1,12 @@
 using CodeNinja.Agents;
 using CodeNinja.Cli;
+using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Jev;
+using CodeNinja.Mcp;
+using CodeNinja.Providers;
+using CodeNinja.Session;
+using CodeNinja.Skills;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -9,7 +15,7 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Pins the composition root, <see cref="CodeNinjaServices.AddCodeNinja"/>: it builds with scope validation, each
-/// registration has the lifetime its rule gives it, logging is added with no provider, a captive
+/// registration has the lifetime its rule gives it, logging is added with exactly CodeNinja's two providers, a captive
 /// <see cref="SessionSignIn"/> fails the build, a later registration wins, disposing the provider disposes the shared
 /// <see cref="HttpClient"/>s, and runner discovery without a resolver finds nothing. It resolves the command line, so it
 /// runs in the <c>SequentialCli</c> collection.
@@ -33,6 +39,15 @@ public sealed class CodeNinjaServicesTests
         { typeof(EnvironmentChecker), null, ServiceLifetime.Transient },
         { typeof(IExecutableResolver), null, ServiceLifetime.Transient },
         { typeof(IHookProcessExecutor), null, ServiceLifetime.Transient },
+        { typeof(SettingsLoader), null, ServiceLifetime.Transient },
+        { typeof(McpConnector), null, ServiceLifetime.Transient },
+        { typeof(HookRunnerFactory), null, ServiceLifetime.Transient },
+        { typeof(ToolInvokerFactory), null, ServiceLifetime.Transient },
+        { typeof(JevDecisionsFactory), null, ServiceLifetime.Transient },
+        { typeof(ProviderPipelineFactory), null, ServiceLifetime.Transient },
+        { typeof(SkillActivationFactory), null, ServiceLifetime.Transient },
+        { typeof(SkillDiscovery), null, ServiceLifetime.Transient },
+        { typeof(AgentTypeDiscovery), null, ServiceLifetime.Transient },
         { typeof(IChatClientFactory), null, ServiceLifetime.Transient },
         { typeof(ChatGptSignInFactory), null, ServiceLifetime.Transient },
         { typeof(IRepoMapSource), null, ServiceLifetime.Transient },
@@ -67,18 +82,30 @@ public sealed class CodeNinjaServicesTests
     {
         var services = new ServiceCollection().AddCodeNinja();
 
-        Assert.Equal(Registrations.Count() + new ServiceCollection().AddLogging().Count, services.Count);
+        Assert.Equal(Registrations.Count() + new ServiceCollection().AddLogging(builder => builder.AddCodeNinjaLogging()).Count, services.Count);
     }
 
     [Fact]
-    public void Loggers_Resolve_FromOneFactory_WithNoProvider()
+    public void Loggers_Resolve_FromOneFactory_WithTheSessionLogAndTheFileLog()
     {
         using var provider = new ServiceCollection().AddCodeNinja().BuildServiceProvider(Validated);
         using var scope = provider.CreateScope();
 
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<ILogger<CodeNinjaServicesTests>>());
         Assert.Same(provider.GetRequiredService<ILoggerFactory>(), scope.ServiceProvider.GetRequiredService<ILoggerFactory>());
-        Assert.Empty(provider.GetServices<ILoggerProvider>());
+        Assert.Equal([typeof(SessionLogProvider), typeof(FileLogProvider)], provider.GetServices<ILoggerProvider>().Select(p => p.GetType()));
+        Assert.Same(provider.GetRequiredService<FileLogOptions>(), scope.ServiceProvider.GetRequiredService<FileLogOptions>());
+    }
+
+    [Fact]
+    public void AddingCodeNinjaLoggingTwice_AddsEachProviderOnce()
+    {
+        var services = new ServiceCollection().AddCodeNinja();
+        services.AddLogging(builder => builder.AddCodeNinjaLogging());
+
+        using var provider = services.BuildServiceProvider(Validated);
+
+        Assert.Equal(2, provider.GetServices<ILoggerProvider>().Count());
     }
 
     [Fact]

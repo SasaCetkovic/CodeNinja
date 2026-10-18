@@ -40,6 +40,9 @@ public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 
     public string FilePath { get; }
 
+    /// <summary>The session the lines belong to: every line's <c>session</c>.</summary>
+    public string SessionId => _sessionId;
+
     /// <summary>Closes the file; later writes still reach it, opening it for each line.</summary>
     public void Dispose()
     {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodeNinja.Skills;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Skills;
 
@@ -40,7 +41,7 @@ public sealed class SkillActivationTests : IDisposable
         string body = "\r\n  Žluťoučký 🥷\r\n---\r\n  \t\r\n\r\n";
         string path = Write("test", body, newline);
         var warnings = new List<string>();
-        var activation = new SkillActivation(Catalog, () => 2, warnings.Add);
+        var activation = new SkillActivation(Catalog, NullLogger<SkillActivation>.Instance, () => 2, warnings.Add);
         string result = await activation.ActivateAsync("test", null, []);
         int bodyStart = result.IndexOf("\n\n", StringComparison.Ordinal) + 2;
         Assert.StartsWith("Skill activated:", result);
@@ -55,7 +56,7 @@ public sealed class SkillActivationTests : IDisposable
         Write("original", "A");
         string path = Write("rewritten", "B");
         var frozen = Catalog();
-        var activation = new SkillActivation(() => frozen);
+        var activation = new SkillActivation(() => frozen, NullLogger<SkillActivation>.Instance);
         string result = await activation.ActivateAsync("rewritten", null, []);
         File.Delete(path);
         Assert.StartsWith("Skill already loaded", await activation.ActivateAsync("rewritten", null, History(result)));
@@ -69,7 +70,7 @@ public sealed class SkillActivationTests : IDisposable
     {
         string path = Write("test", "body");
         var frozen = Catalog();
-        var activation = new SkillActivation(() => frozen);
+        var activation = new SkillActivation(() => frozen, NullLogger<SkillActivation>.Instance);
         var failures = new List<string> { await activation.ActivateAsync("absent", null, []) };
         foreach (string invalid in new[] { "missing", "---\nname: test\n", "--- \n---\n", "---\n--- \n" })
         {

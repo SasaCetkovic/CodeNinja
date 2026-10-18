@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Providers;
 
@@ -30,8 +31,9 @@ public sealed record ProviderCallRecord(
 }
 
 /// <summary>
-///     Innermost decorator over the protocol client: reports one <see cref="ProviderCallRecord" /> per streaming request
-///     (so every repair attempt is its own record) and passes every update and exception through unchanged. A failure
+///     Innermost decorator over the protocol client: logs one <see cref="ProviderCallRecord" /> per streaming request as a
+///     <c>provider</c> event (so every repair attempt is its own record), hands it to the optional observer too, and passes
+///     every update and exception through unchanged. A failure
 ///     after the caller's token is canceled is not reported. Token counts come from MEAI <see cref="UsageContent" />; this class never sees wire field names.
 /// </summary>
 public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
@@ -40,11 +42,14 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
     public const string Error = "error";
     private const int _MaxErrorChars = 500;
 
+    private readonly ILogger<ProviderDiagnosticsChatClient> _logger;
     private readonly Action<ProviderCallRecord>? _onCall;
 
-    public ProviderDiagnosticsChatClient(IChatClient inner, Action<ProviderCallRecord>? onCall)
+    /// <param name="onCall">Also gets each record, for uses other than the log (usage tracking, jsonl events).</param>
+    public ProviderDiagnosticsChatClient(IChatClient inner, ILogger<ProviderDiagnosticsChatClient> logger, Action<ProviderCallRecord>? onCall = null)
         : base(inner)
     {
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _onCall = onCall;
     }
 
@@ -155,6 +160,15 @@ public sealed class ProviderDiagnosticsChatClient : DelegatingChatClient
         try
         {
             _onCall?.Invoke(record);
+        }
+        catch
+        {
+            // Diagnostics never break a turn.
+        }
+
+        try
+        {
+            _logger.ProviderCall(record);
         }
         catch
         {

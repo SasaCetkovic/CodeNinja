@@ -6,10 +6,10 @@ using CodeNinja.Utilities;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Where diagnostics events end up: Session's <c>DiagnosticsLog</c> (one session's <c>.log.jsonl</c>),
-///     <see cref="BufferedDiagnostics" /> before a session exists, and the REPL's router between them. Producers never
-///     write to a sink: they log <see cref="DiagnosticEvents" /> through an <c>ILogger</c>, and
-///     <see cref="DiagnosticsLoggerProvider" /> hands each event to its sink.
+///     Where diagnostics events end up: Session's <c>DiagnosticsLog</c>, one session's <c>.log.jsonl</c>, and the
+///     <c>SessionLogContext</c> that owns it. Producers never write to a sink: they log <see cref="DiagnosticEvents" />
+///     through an <c>ILogger</c>, and Session's <c>SessionLogProvider</c> hands each event to the context of the log scope
+///     it was logged in (<see cref="DiagnosticState.WriteTo{TState}" />).
 /// </summary>
 public interface IDiagnosticsSink
 {
@@ -36,6 +36,16 @@ public interface IDiagnosticFields
 {
     /// <summary>The record's fields, camelCase, in declaration order.</summary>
     JsonObject ToJsonObject();
+}
+
+/// <summary>
+///     A record a session log keeps once per <see cref="OncePerLogKey" />, however often it is logged, such as MCP stderr
+///     (once per server): the first of a key in a log file is written, the others are dropped.
+/// </summary>
+public interface IOncePerLogFields : IDiagnosticFields
+{
+    /// <summary>What makes two records the same, within the record's kind.</summary>
+    string OncePerLogKey { get; }
 }
 
 /// <summary>The serializer settings of diagnostics fields.</summary>

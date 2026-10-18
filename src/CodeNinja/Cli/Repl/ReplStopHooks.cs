@@ -15,7 +15,8 @@ public partial class Repl
     ///     <see cref="StopHookLoop{T}.Settled" />, and while they block, continues with
     ///     <see cref="StopHookLoop{T}.ContinueAsync" />, at most <c>hooks.maxStopContinuations</c> times. A block that cannot
     ///     be continued (<see cref="StopHookLoop{T}.Refused" />, or the cap reached) logs one <c>hook</c> record with
-    ///     <c>event</c>, <c>outcome</c>, <c>reason</c>, <c>continuations</c> and <c>maxStopContinuations</c>.
+    ///     <c>event</c>, <c>outcome</c>, <c>reason</c>, <c>continuations</c> and <c>maxStopContinuations</c>, to the log of the
+    ///     scope it runs in: the session's, or the child's.
     /// </summary>
     /// <param name="result">The result of the turn the hooks run after.</param>
     /// <param name="loop">The hooks, their context and how a result is settled, refused or continued.</param>
@@ -37,7 +38,7 @@ public partial class Repl
                           ?? (continuations >= maxStopContinuations ? new StopRefusal("cap_reached", "Max stop continuations reached") : null);
             if (refusal is { } stop)
             {
-                loop.Logger.StopContinuationRefused(loop.HookEvent, stop.Outcome, stop.Reason, continuations, maxStopContinuations);
+                _logger.StopContinuationRefused(loop.HookEvent, stop.Outcome, stop.Reason, continuations, maxStopContinuations);
 
                 break;
             }
@@ -67,9 +68,6 @@ public partial class Repl
     {
         /// <summary>The hook runner whose hooks run after each result.</summary>
         public required HookRunner Hooks { get; init; }
-
-        /// <summary>The logger of the session log a refused continuation is recorded in.</summary>
-        public required ILogger Logger { get; init; }
 
         /// <summary>The hook event: <c>Stop</c> or <c>SubagentStop</c>.</summary>
         public required string HookEvent { get; init; }

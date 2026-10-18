@@ -26,14 +26,14 @@ public sealed class ReplSerializationFallbackTests : IDisposable
         },
         Jev: new JevSettings(ApiKey: ""));
 
-    private Task<Repl> CreateAsync(TextReader input)
+    private Task<Repl> CreateAsync(TextReader input, Func<IChatClient>? client = null)
     {
         Directory.CreateDirectory(Project);
         var settings = Settings();
         return TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new ConsoleTerminal(input, new StringWriter(), new StringWriter()),
             new ReplOptions
             {
-                ClientFactory = _ => new OpaqueCallThenAnswer(),
+                ClientFactory = _ => client?.Invoke() ?? new OpaqueCallThenAnswer(),
                 SessionFolder = Sessions,
                 UserHomeOverride = Path.Combine(_root, "home"),
                 XdgConfigHomeOverride = Path.Combine(_root, "config")
@@ -118,6 +118,58 @@ public sealed class ReplSerializationFallbackTests : IDisposable
         Assert.Equal(1, Calls(other));
         Assert.Equal(typeof(TestJson.Opaque).FullName, Assert.Single(FallbackLines(first)).GetProperty("type").GetString());
         Assert.Equal(typeof(TestJson.Opaque).FullName, Assert.Single(FallbackLines(other)).GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task AFallbackInAChild_IsLoggedInTheParentsLog_AndNotTheChilds()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        await using (var repl = await CreateAsync(new StringReader(""), () => new DelegateThenOpaqueCall()))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        string parent = SessionFiles.IdOf(SessionFiles.All(Sessions).Single(f => !Path.GetFileName(f).Contains(".1.", StringComparison.Ordinal)));
+        Assert.Equal(typeof(TestJson.Opaque).FullName, Assert.Single(FallbackLines(parent)).GetProperty("type").GetString());
+        Assert.True(File.Exists(Path.Combine(Sessions, parent + ".1.log.jsonl")));
+        Assert.Empty(FallbackLines(parent + ".1"));
+    }
+
+    /// <summary>
+    /// The parent delegates <c>child-task</c> to a sub-agent and answers <c>done</c> once its result is in; the child
+    /// (whose prompt is <c>child-task</c>) calls <c>Read</c> with opaque arguments, then answers <c>done</c>.
+    /// </summary>
+    private sealed class DelegateThenOpaqueCall : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default) => throw new NotImplementedException();
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            var last = messages.Last();
+            if (last.Role == ChatRole.Tool)
+            {
+                yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("done")] };
+                yield break;
+            }
+
+            var call = last.Text.Contains("child-task", StringComparison.Ordinal)
+                ? new FunctionCallContent("call_" + Guid.NewGuid().ToString("N"), "Read", new Dictionary<string, object?>
+                {
+                    ["file_path"] = "a.txt", ["first"] = new TestJson.Opaque()
+                })
+                : new FunctionCallContent("call_" + Guid.NewGuid().ToString("N"), "Agent", new Dictionary<string, object?>
+                {
+                    ["description"] = "delegate", ["prompt"] = "child-task"
+                });
+
+            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [call] };
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 
     /// <summary>Input lines computed when they are read, so a line can name a session that exists only by then.</summary>

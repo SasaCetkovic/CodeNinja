@@ -26,7 +26,7 @@ public class BuiltInProfilesTests
             File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"),
                 JsonSerializer.Serialize(new Settings(Profiles: written), Options));
 
-            var loaded = SettingsLoader.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null).Profiles!;
+            var loaded = SinkLoggers.UnloggedSettings.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null).Profiles!;
 
             Assert.All(written, entry =>
                 Assert.Equal(JsonSerializer.Serialize(entry.Value, Options), JsonSerializer.Serialize(loaded[entry.Key], Options)));

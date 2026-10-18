@@ -61,14 +61,14 @@ public class SettingsPrecedenceAndMergeTests
             """);
 
             // 1. Without flags: local-profile wins, tools.maxResultChars comes from project (30000), search.respectIgnore comes from user (true)
-            var loaded = SettingsLoader.Load(projectDir, null, xdgDir, userHomeOverride: homeDir);
+            var loaded = SinkLoggers.UnloggedSettings.Load(projectDir, null, xdgDir, userHomeOverride: homeDir);
             Assert.Equal("local-profile", loaded.DefaultProfile);
             Assert.Equal(30000, loaded.Tools?.MaxResultChars);
             Assert.True(loaded.Search?.RespectIgnore);
 
             // 2. With CLI flag override: flags win
             var cliOverrides = new Settings(DefaultProfile: "cli-flag-profile");
-            var loadedWithFlags = SettingsLoader.Load(projectDir, cliOverrides, xdgDir, userHomeOverride: homeDir);
+            var loadedWithFlags = SinkLoggers.UnloggedSettings.Load(projectDir, cliOverrides, xdgDir, userHomeOverride: homeDir);
             Assert.Equal("cli-flag-profile", loadedWithFlags.DefaultProfile);
             Assert.Equal(30000, loadedWithFlags.Tools?.MaxResultChars);
             Assert.True(loadedWithFlags.Search?.RespectIgnore);
@@ -184,7 +184,7 @@ public class SettingsPrecedenceAndMergeTests
             File.WriteAllText(Path.Combine(xdg, "codeninja", "settings.json"), lower);
             File.WriteAllText(Path.Combine(project, ".codeninja", "settings.json"), higher);
 
-            var merged = SettingsLoader.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null);
+            var merged = SinkLoggers.UnloggedSettings.Load(project, null, xdg, Path.Combine(root, "home"), TextWriter.Null);
 
             JsonNode? actual = JsonNode.Parse(JsonSerializer.Serialize(merged, WithoutNulls));
             foreach (string key in path.Split('.')) actual = actual?[key];

@@ -138,13 +138,20 @@ failed at run time. Before this branch, `prompt list` threw `Reflection-based se
   as its text, in its place, so the rest of the value survives (see
   [Free-form values](#free-form-values-of-an-unknown-type)).
 - **Diagnostics fields.** Each diagnostics event is a source-generated `[LoggerMessage]` method in
-  `Config/DiagnosticEvents.cs`, logged through an `ILogger`; its template's placeholders are the fields, in the order
-  they are written. `DiagnosticsLoggerProvider` writes strings, numbers, booleans and JSON nodes as they are, by type,
-  and anything else as its invariant text, with no serializer. A record that serializes itself, an
-  `IDiagnosticFields` such as a Jev decision, a provider call, a hook run or MCP stderr, is the event's one parameter:
-  its one placeholder, `{record}`, is the record, not a field, and the record reaches the sink
-  (`IDiagnosticsSink.Write`) as itself and writes the fields. The record overload has no default body, so every sink
-  implements both and sees the record's type (the REPL's MCP router de-duplicates stderr records by it); most forward
+  `Config/DiagnosticEvents.cs`, logged through an `ILogger` the container injects; its template's placeholders are the
+  fields, in the order they are written. Two providers in the container's one logger factory read the state with
+  `DiagnosticState`, with no serializer: strings, numbers, booleans and JSON nodes are written as they are, by type,
+  and anything else as its invariant text. `SessionLogProvider` (filter rule `Information`, the lowest diagnostics
+  kind) writes a diagnostics event to the session log of the innermost `SessionLogContext` log scope, and
+  `FileLogProvider` writes every entry its rules allow to the `logging.file` operator log, both with
+  `Utf8JsonWriter`. Neither needs `Microsoft.Extensions.Logging.Configuration` or the configuration binder, whose
+  binding is reflection-based: `Cli/CodeNinjaLogging.cs` turns `logging.logLevel` into `LoggerFilterOptions` rules
+  for `FileLogProvider` in code, an `IConfigureOptions<LoggerFilterOptions>`, and an
+  `IOptionsChangeTokenSource<LoggerFilterOptions>` makes the factory reload them when the settings are applied. A record that serializes itself, an `IDiagnosticFields` such as a Jev decision, a provider call, a
+  hook run or MCP stderr, is the event's one parameter, `record`, which the fixed message text leaves out (`SYSLIB1015`
+  is suppressed in the catalog only); it reaches the session log's context (`IDiagnosticsSink.Write`) as itself and
+  writes the fields. The record overload has no default body, so every sink implements both and sees the record's type
+  (the context keeps an `IOncePerLogFields` record, MCP stderr, once per server and log file); most forward
   `ToJsonObject()`. Field names are spelled by hand in the templates and the `JsonObject` initializers, so
   `DiagnosticsKeyTests` checks against camelCase, in the source, every placeholder of a `[LoggerMessage]` template
   and every key of a `JsonObject` initializer passed straight to `Write`, of a `DiagnosticsFields:` initializer and

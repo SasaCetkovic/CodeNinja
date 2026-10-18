@@ -23,6 +23,7 @@ public partial class Repl
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prompt);
+        using var logScope = _logger.BeginScope(_logContext);
         using var fallbacks = ObserveSerializationFallbacks();
         var trimmedPrompt = prompt.Trim();
 

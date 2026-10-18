@@ -53,7 +53,7 @@ public partial class Repl
     ///     Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
     ///     model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
     /// </summary>
-    private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, ILogger logger, CancellationToken cancellationToken)
+    private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, CancellationToken cancellationToken)
     {
         ChildRouteOpinion route;
         try
@@ -62,7 +62,7 @@ public partial class Repl
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            logger.AgentRouterFault("router-fault", $"{ex.GetType().Name}: {ex.Message}");
+            _logger.AgentRouterFault("router-fault", $"{ex.GetType().Name}: {ex.Message}");
 
             return new ChildRouteOpinion();
         }
@@ -70,7 +70,7 @@ public partial class Repl
         if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
                 string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
         {
-            logger.AgentRouteUnknownModel("unknown-model", route.Model);
+            _logger.AgentRouteUnknownModel("unknown-model", route.Model);
 
             return new ChildRouteOpinion();
         }
@@ -246,8 +246,7 @@ public partial class Repl
             _prefixParts,
             _currentPrefix,
             CurrentProfileName,
-            CurrentProfile,
-            _diagnostics);
+            CurrentProfile);
     }
 
     /// <summary>
@@ -257,7 +256,7 @@ public partial class Repl
     private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, CancellationToken cancellationToken)
     {
         var route = (call.Model ?? call.Type?.Model) is null
-            ? await RouteChildAsync(new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName), parent.Diagnostics.Logger, cancellationToken)
+            ? await RouteChildAsync(new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName), cancellationToken)
             : new ChildRouteOpinion();
 
         return ChildProfileResolver.Resolve(_settings, parent.ProfileName, parent.Profile, call.Model, call.Effort, call.Type, route);
@@ -318,10 +317,10 @@ public partial class Repl
             RepoMap: parent.Session.RepoMap,
             History: ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
             Mode: plan.Gate.Mode,
-            AgentType: plan.Call.Type?.Name ?? "",
-            LogStart: logger => logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource));
+            AgentType: plan.Call.Type?.Name ?? "");
 
         using var childScope = BeginChild(start, cancellationToken);
+        _logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
         var run = BuildChildRun(plan, childScope);
 
         return await RunChildScopeAsync(
@@ -335,23 +334,14 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The started child's invoker (behind its own gate, counting repeats against its own profile's limit and logging
-    ///     them to its own log), its tools and its client pipeline.
+    ///     The started child's invoker (behind its own gate, counting repeats against its own profile's limit, which it logs
+    ///     in the child's scope), its tools and its client pipeline.
     /// </summary>
     private ChildRun BuildChildRun(ChildPlan plan, ChildScope childScope)
     {
         var child = childScope.Child;
-        var diagnostics = childScope.Diagnostics;
         var profile = plan.Resolution.Profile;
-        var invoker = new ToolInvoker(
-            _sessionFolder,
-            child.SessionId,
-            _toolSettings,
-            _displayReads,
-            plan.Gate,
-            childScope.Hooks,
-            agentIdentity: childScope.Identity,
-            logger: diagnostics.Loggers.CreateLogger<ToolInvoker>());
+        var invoker = _toolInvokers.Create(_sessionFolder, child.SessionId, _toolSettings, plan.Gate, childScope.Hooks, childScope.Identity);
 
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
 
@@ -368,7 +358,6 @@ public partial class Repl
             profile,
             SeedCallIds(child.ExchangeUnits),
             invoker,
-            diagnostics.Logger,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
 
         return new ChildRun(plan, childScope, invoker, tools, client);
@@ -376,27 +365,18 @@ public partial class Repl
 
     /// <summary>
     ///     The child's tools: the same schemas and shared MCP handles are retained; only the stateful Skill delegate (over
-    ///     <paramref name="catalog" />) and the Search tool (whose ranker logs to the child) are replaced.
+    ///     <paramref name="catalog" />) is replaced. The Search tool's ranker logs in the scope it runs in, the child's.
     /// </summary>
     private IReadOnlyList<AITool> CreateChildTools(SkillCatalog catalog, ChildScope childScope)
     {
         var child = childScope.Child;
-        var diagnostics = childScope.Diagnostics;
+        // A child's body-size warning is logged (in its scope), never printed.
         var skillTool = SkillToolFactory.Create(
-            () => catalog,
-            () => _toolSettings.EffectiveMaxResultChars,
-            message => diagnostics.Logger.SkillWarning(message),
+            _skillActivations.Create(() => catalog, () => _toolSettings.EffectiveMaxResultChars),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
 
-        var searchTool = BuiltInTools.CreateSearch(_projectRoot, _settings, new JevSearchRanker(childScope.Jev, _projectRoot), _symbolIndex);
-
-        return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
-        {
-            SkillActivation.Name => skillTool,
-            SearchTool.Name => searchTool,
-            _ => t
-        }));
+        return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
     }
 
     /// <summary>
@@ -423,7 +403,6 @@ public partial class Repl
         var stopHooks = new StopHookLoop<TurnResult>
         {
             Hooks = run.Scope.Hooks,
-            Logger = run.Scope.Diagnostics.Logger,
             HookEvent = "SubagentStop",
             Context = stopHookActive => SubagentStopContext(run.Scope, stopHookActive),
             Settled = current => current.IsCanceled || !current.IsSuccess || cancellationToken.IsCancellationRequested ||
@@ -688,7 +667,7 @@ public partial class Repl
 
     /// <summary>
     ///     The parent's state a CodeNinja child starts from: its session and store, the skill catalog the child sees, the
-    ///     committed history a fork inherits, its prefix parts and prefix, its profile with its settings key, and its log.
+    ///     committed history a fork inherits, its prefix parts and prefix, and its profile with its settings key.
     /// </summary>
     private sealed record ChildParent(
         Session.Session Session,
@@ -698,8 +677,7 @@ public partial class Repl
         PrefixParts Parts,
         ChatMessage Prefix,
         string ProfileName,
-        Profile Profile,
-        SessionDiagnostics Diagnostics);
+        Profile Profile);
 
     /// <summary>A CodeNinja child about to start: its call and parent, its resolved profile, write scope and gate, and its prefix parts.</summary>
     private sealed record ChildPlan(

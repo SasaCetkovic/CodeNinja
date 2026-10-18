@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.CodeIntel;
@@ -39,7 +40,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
         select new object[] { tool, source[0], source[1] };
 
     private ToolInvoker Invoker(int budget = 10000, ModeGate? gate = null, HookRunner? hooks = null) =>
-        new(_folder, "session", new ToolSettings(MaxResultChars: budget), new DisplayReadBudget(), gate, hooks);
+        new(_folder, "session", new ToolSettings(MaxResultChars: budget), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, gate, hooks);
 
     private static ToolFunction Tool(string name) => name == "Write" ? WriteTool.Create() : EditTool.Create();
 
@@ -204,7 +205,7 @@ public sealed class SyntaxFeedbackTests : IDisposable
     private static HookRunner Hooks(IHookProcessExecutor executor, string tool, bool post = true) => new(
         new HookSettings(
             PreToolUse: [new(Matcher: tool, Hooks: [new(Command: "pre")])],
-            PostToolUse: post ? [new(Matcher: tool, Hooks: [new(Command: "post")])] : null), executor);
+            PostToolUse: post ? [new(Matcher: tool, Hooks: [new(Command: "post")])] : null), executor, NullLogger<HookRunner>.Instance);
 
     private sealed class MockHooks(Func<string, string, HookProcessOutput> run) : IHookProcessExecutor
     {

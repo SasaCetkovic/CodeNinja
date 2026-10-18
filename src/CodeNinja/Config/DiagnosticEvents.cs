@@ -1,21 +1,35 @@
+using System.Collections.Frozen;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Every diagnostics event, once (Conventions, Logging): the <c>EventName</c> is the line's <c>kind</c>, and the
-///     message template's placeholders are its fields, camelCase and in the order they are written. A typed record is
-///     passed whole, as one <see cref="IDiagnosticFields" /> parameter, so its sink sees the record itself: such an
-///     event's one placeholder, <c>{record}</c>, is the record, not a field, and the record writes the fields.
-///     <see cref="DiagnosticsLoggerProvider" /> turns each event into a <c>&lt;sessionId&gt;.log.jsonl</c> line.
+///     Every diagnostics event, once (Conventions, Logging): the <c>EventName</c> is the line's <c>kind</c>, one of
+///     <see cref="Kinds" />, and the message template's placeholders are its fields, camelCase and in the order they are
+///     written. A typed record is passed whole, as one <see cref="IDiagnosticFields" /> parameter named <c>record</c>, so
+///     the session log sees the record itself and the record writes the fields. Such an event's message is fixed text
+///     that leaves the record out, so no formatted message carries a record's content (model text, hook output).
+///     Session's <c>SessionLogProvider</c> turns each event into a <c>&lt;sessionId&gt;.log.jsonl</c> line.
 /// </summary>
 /// <remarks>A kind written in several shapes has one event per shape, all with the kind as their name.</remarks>
 #pragma warning disable SYSLIB1025 // Several events share a kind: each shape is its own event.
+#pragma warning disable SYSLIB1015 // A record parameter is state, not text: it stays out of the message.
 public static partial class DiagnosticEvents
 {
+    /// <summary>
+    ///     The diagnostics kinds, the names of this catalog's events: the session log writes an entry only when its
+    ///     <c>EventName</c> is one of them, so other events, such as the components' <c>Debug</c> ones, never reach it.
+    /// </summary>
+    public static FrozenSet<string> Kinds { get; } = new[]
+    {
+        "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
+        "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
+        "loop", "serialization-fallback"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     /// <summary><c>jev</c>: one decision of a Jev decision point (<c>JevDecisionLogEntry</c>).</summary>
-    [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision {record}")]
+    [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision")]
     public static partial void JevDecision(this ILogger logger, IDiagnosticFields record);
 
     /// <summary>
@@ -25,7 +39,7 @@ public static partial class DiagnosticEvents
     ///     (<c>var event</c>). Events of six parameters or fewer, such as <see cref="HookFailed" />, take
     ///     <c>@event</c>; this one is a record.
     /// </summary>
-    [LoggerMessage(EventId = 2, EventName = "hook", Level = LogLevel.Information, Message = "hook ran {record}")]
+    [LoggerMessage(EventId = 2, EventName = "hook", Level = LogLevel.Information, Message = "hook ran")]
     public static partial void HookRan(this ILogger logger, IDiagnosticFields record);
 
     /// <summary><c>hook</c>: the hooks of an event failed before any ran.</summary>
@@ -42,11 +56,11 @@ public static partial class DiagnosticEvents
     public static partial void ClaudeHooksUnreadable(this ILogger logger, string file, string key, string error);
 
     /// <summary><c>retry</c>: the repair decorator discarded an attempt (<c>DiscardedAttempt</c>).</summary>
-    [LoggerMessage(EventId = 6, EventName = "retry", Level = LogLevel.Warning, Message = "attempt discarded {record}")]
+    [LoggerMessage(EventId = 6, EventName = "retry", Level = LogLevel.Warning, Message = "attempt discarded")]
     public static partial void AttemptDiscarded(this ILogger logger, IDiagnosticFields record);
 
     /// <summary><c>provider</c>: one provider request (<c>ProviderCallRecord</c>).</summary>
-    [LoggerMessage(EventId = 7, EventName = "provider", Level = LogLevel.Information, Message = "provider call {record}")]
+    [LoggerMessage(EventId = 7, EventName = "provider", Level = LogLevel.Information, Message = "provider call")]
     public static partial void ProviderCall(this ILogger logger, IDiagnosticFields record);
 
     /// <summary><c>cache</c>: a resume rebuilt a prefix that differs from the recorded one.</summary>
@@ -62,7 +76,7 @@ public static partial class DiagnosticEvents
     public static partial void McpUnknownKey(this ILogger logger, string server, string reason, string key, string file);
 
     /// <summary><c>mcp</c>: an MCP server wrote to stderr (<c>McpStderrDiagnostic</c>, never the text).</summary>
-    [LoggerMessage(EventId = 11, EventName = "mcp", Level = LogLevel.Information, Message = "MCP server stderr {record}")]
+    [LoggerMessage(EventId = 11, EventName = "mcp", Level = LogLevel.Information, Message = "MCP server wrote to stderr")]
     public static partial void McpServerStderr(this ILogger logger, IDiagnosticFields record);
 
     /// <summary><c>settings-warning</c>: a project settings key that only user settings may set is ignored.</summary>
@@ -116,8 +130,12 @@ public static partial class DiagnosticEvents
         Message = "tool call blocked: {tool} repeated {count} times (limit {limit}, profile {profile})")]
     public static partial void LoopStopped(this ILogger logger, string tool, int count, int limit, string? profile);
 
-    /// <summary><c>serialization-fallback</c>: a free-form value of a type no metadata covers was written as its text.</summary>
-    [LoggerMessage(EventId = 24, EventName = "serialization-fallback", Level = LogLevel.Warning, Message = "written as text: {type}")]
-    public static partial void SerializationFallback(this ILogger logger, string type);
+    /// <summary>
+    ///     <c>serialization-fallback</c>: a free-form value of a type no metadata covers was written as its text. The record
+    ///     writes <c>type</c> and is an <see cref="IOncePerLogFields" /> keyed by it, so a log records each type once.
+    /// </summary>
+    [LoggerMessage(EventId = 24, EventName = "serialization-fallback", Level = LogLevel.Warning, Message = "a value was written as text")]
+    public static partial void SerializationFallback(this ILogger logger, IOncePerLogFields record);
 }
+#pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

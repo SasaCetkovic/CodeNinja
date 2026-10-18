@@ -306,12 +306,12 @@ public class JevDecisionsTests
             File.WriteAllText(Path.Combine(settingsFolder, "settings.json"),
                 $$"""{ "jev": { "enabled": true, "apiKey": "${{{keyVar}}}" } }""");
             var stderr = new StringWriter();
-            var settings = SettingsLoader.Load(projectDir, xdgConfigHomeOverride: Path.Combine(tempDir, "xdg"),
+            var settings = SinkLoggers.UnloggedSettings.Load(projectDir, xdgConfigHomeOverride: Path.Combine(tempDir, "xdg"),
                 userHomeOverride: Path.Combine(tempDir, "home"), stderr: stderr);
             var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
             var diagnostics = new CapturingDiagnostics();
 
-            var decisions = JevDecisions.Create(settings, diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler));
+            var decisions = new JevDecisionsFactory(diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler)).Create(settings);
             var decision = await decisions.RunAsync(new TestPoint(), "x", CancellationToken.None);
 
             if (inUserSettings)
@@ -377,10 +377,10 @@ public class JevDecisionsTests
         var diagnostics = new CapturingDiagnostics();
         var decisions = failure switch
         {
-            "no-key" => JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "${CN_JEV_TEST_DEFINITELY_UNSET_VAR}", Enabled: true)),
-                diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler)),
-            "blank-key" => JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "   ", Enabled: true)), diagnostics.LoggerFor<JevDecisions>(),
-                new HttpClient(handler)),
+            "no-key" => new JevDecisionsFactory(diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler))
+                .Create(new Settings(Jev: new JevSettings(ApiKey: "${CN_JEV_TEST_DEFINITELY_UNSET_VAR}", Enabled: true))),
+            "blank-key" => new JevDecisionsFactory(diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler))
+                .Create(new Settings(Jev: new JevSettings(ApiKey: "   ", Enabled: true))),
             "timeout" => Runner(handler, diagnostics, new JevSettings(Timeout: 1)),
             _ => Runner(handler, diagnostics)
         };

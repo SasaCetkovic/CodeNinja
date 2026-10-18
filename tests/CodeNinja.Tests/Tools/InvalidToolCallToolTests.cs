@@ -1,6 +1,7 @@
 using CodeNinja.Config;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Tools;
 
@@ -24,7 +25,7 @@ public sealed class InvalidToolCallToolTests : IDisposable
             CallContent = new FunctionCallContent("c1", tool.Name, args)
         };
 
-        var invoker = new ToolInvoker(_sessionFolder, "sess", new ToolSettings(), new DisplayReadBudget());
+        var invoker = new ToolInvoker(_sessionFolder, "sess", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance);
         return Assert.IsType<string>(await invoker.InvokeAsync(context, CancellationToken.None));
     }
 

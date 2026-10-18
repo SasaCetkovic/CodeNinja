@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Providers;
 
@@ -60,14 +61,18 @@ public sealed class RepairChatClient : DelegatingChatClient
 
     private readonly HashSet<string> _discarded = new(StringComparer.Ordinal);
 
+    private readonly ILogger<RepairChatClient> _logger;
     private readonly int _maxRepairs;
     private readonly Action<DiscardedAttempt>? _onDiscard;
 
-    public RepairChatClient(IChatClient inner, int maxRepairs, Action<DiscardedAttempt>? onDiscard = null)
+    /// <param name="logger">Where each discarded attempt's <c>retry</c> event goes.</param>
+    /// <param name="onDiscard">Also gets each discarded attempt, for uses other than the log.</param>
+    public RepairChatClient(IChatClient inner, int maxRepairs, ILogger<RepairChatClient> logger, Action<DiscardedAttempt>? onDiscard = null)
         : base(inner)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxRepairs);
         _maxRepairs = maxRepairs;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _onDiscard = onDiscard;
     }
 
@@ -329,6 +334,7 @@ public sealed class RepairChatClient : DelegatingChatClient
     {
         try
         {
+            _logger.AttemptDiscarded(attempt);
             _onDiscard?.Invoke(attempt);
         }
         catch

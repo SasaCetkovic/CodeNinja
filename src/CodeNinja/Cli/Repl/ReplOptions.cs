@@ -6,6 +6,7 @@ using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Prompts;
 using CodeNinja.Providers.ChatGpt;
+using CodeNinja.Session;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
 
@@ -69,8 +70,12 @@ public sealed record ReplOptions
     /// </summary>
     public Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactory { get; init; }
 
-    /// <summary>Diagnostics recorded before the REPL exists (settings and hook warnings), drained into the first session log.</summary>
-    public BufferedDiagnostics? DiagnosticsBuffer { get; init; }
+    /// <summary>
+    ///     The REPL's root session-log context: the one the session action's log scope already holds, so the diagnostics
+    ///     recorded before the REPL exists (settings and hook warnings, the start note) drain into the first session log.
+    ///     The REPL makes its own when null.
+    /// </summary>
+    public SessionLogContext? LogContext { get; init; }
 
     /// <summary>Optional hermetic user home for instruction and skill discovery.</summary>
     public string? UserHomeOverride { get; init; }

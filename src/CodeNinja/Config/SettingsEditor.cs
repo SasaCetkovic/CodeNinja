@@ -31,8 +31,8 @@ public sealed record SettingsKey(string Name, bool Live, string Default, bool Jo
 public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer Source);
 
 /// <summary>
-///     A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c>, which the loader
-///     drops because only user settings can turn Jev on.
+///     A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c> and
+///     <c>logging.file</c>, which the loader drops because only user settings can turn Jev on or set the log file.
 /// </summary>
 public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
 
@@ -178,6 +178,11 @@ public sealed partial class SettingsEditor
         {
             throw new SettingsEditException(
                 $"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can turn Jev or a decision point on");
+        }
+
+        if (target != SettingsLayer.User && IsUserOnly(key))
+        {
+            throw new SettingsEditException($"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can set the log file");
         }
 
         var text = Edit("set", key.Name, path, root => SetValue(root, key, value));
@@ -534,7 +539,10 @@ public sealed partial class SettingsEditor
         return layers;
     }
 
-    /// <summary>The loader's merge of the layers over the defaults, with project layers kept from turning Jev on.</summary>
+    /// <summary>
+    ///     The loader's merge of the layers over the defaults, with project layers kept from turning Jev on and from setting
+    ///     the log file.
+    /// </summary>
     private static Settings Merge(IEnumerable<Layer> layers)
     {
         var merged = BuiltInProfiles.GetDefaultSettings();
@@ -543,7 +551,11 @@ public sealed partial class SettingsEditor
         {
             var settings = layer.Kind == SettingsLayer.User
                 ? layer.Settings
-                : SettingsLoader.WithProjectJevBraked(layer.Settings, layer.Path, string.Empty, ref hintShown, TextWriter.Null, null);
+                : SettingsLoader.WithoutProjectLogFile(
+                    SettingsLoader.WithProjectJevBraked(layer.Settings, layer.Path, string.Empty, ref hintShown, TextWriter.Null, null),
+                    layer.Path,
+                    TextWriter.Null,
+                    null);
 
             merged = SettingsLoader.MergeSettings(merged, settings);
         }
@@ -579,9 +591,15 @@ public sealed partial class SettingsEditor
         return key.Name.StartsWith("jev.", StringComparison.Ordinal) && key.Name.EndsWith(".enabled", StringComparison.Ordinal);
     }
 
+    /// <summary>A key the loader reads from user settings only, whatever a project layer sets it to.</summary>
+    private static bool IsUserOnly(SettingsKey key)
+    {
+        return key.Name == "logging.file";
+    }
+
     private static bool IsIgnored(SettingsLayer layer, SettingsKey key, JsonElement value)
     {
-        return layer != SettingsLayer.User && IsJevSwitch(key) && value.ValueKind == JsonValueKind.True;
+        return layer != SettingsLayer.User && (IsJevSwitch(key) && value.ValueKind == JsonValueKind.True || IsUserOnly(key));
     }
 
     /// <summary>The value at <paramref name="path" />, names matched ignoring case and the last of repeated names winning.</summary>
@@ -671,7 +689,9 @@ public sealed partial class SettingsEditor
             new SettingsKey("context.warnPercent", Live: true, Json(ContextSettings.DefaultWarnPercent)),
             new SettingsKey("context.handoffPercent", Live: false, Json(ContextSettings.DefaultHandoffPercent)),
             new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
-            new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands))
+            new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
+            new SettingsKey("logging.logLevel.default", Live: false, Json(LoggingSettings.Levels[(int)LoggingSettings.DefaultLevel])),
+            new SettingsKey("logging.file", Live: false, _None)
         ]);
 
         return keys;

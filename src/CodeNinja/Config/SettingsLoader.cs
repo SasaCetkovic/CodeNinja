@@ -13,14 +13,23 @@ public sealed record SettingsFile(Settings Settings, string Text, JsonElement Ra
 
 /// <summary>
 ///     The MCP settings with the project's <c>.mcp.json</c> applied (see <see cref="SettingsLoader.ApplyProjectMcpFile" />),
-///     the names of the file's valid servers, and the names it skips for an unknown key.
+///     the names of the file's valid servers, the names it skips for an unknown key, and those keys, in file order.
 /// </summary>
-internal sealed record ProjectMcpSettings(McpSettings? Mcp, IReadOnlySet<string> Native, IReadOnlySet<string> Skipped);
+internal sealed record ProjectMcpSettings(
+    McpSettings? Mcp,
+    IReadOnlySet<string> Native,
+    IReadOnlySet<string> Skipped,
+    IReadOnlyList<McpUnknownKey> UnknownKeys);
+
+/// <summary>A <c>.mcp.json</c> server skipped for a key CodeNinja does not read: the names as they are shown.</summary>
+internal sealed record McpUnknownKey(string Server, string Key, string File);
 
 /// <summary>
 ///     Loads and merges layered settings files with XDG path resolution, strict validation, and the merge rules of <see cref="MergeSettings" />.
+///     <see cref="Load" /> logs what it ignores (<c>settings-warning</c>, <c>mcp</c>, <c>hook</c>) and, at <c>Debug</c>,
+///     each file it reads; its static members read, validate and merge files without logging.
 /// </summary>
-public static class SettingsLoader
+public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 {
     /// <summary>The <c>reason</c> of a <c>settings-warning</c> record for a key only user settings may set.</summary>
     private const string _UserSettingsOnlyReason = "user-settings-only";
@@ -41,15 +50,15 @@ public static class SettingsLoader
     ///     Precedence: CLI flags > project local > project > user XDG > defaults.
     ///     Concatenates hooks in precedence order, positioning each .claude layer directly below its CodeNinja counterpart.
     ///     Project layers may only turn Jev off: their <c>jev.enabled: true</c>, <c>jev.&lt;point&gt;.enabled: true</c> and
-    ///     non-empty <c>jev.apiKey</c> are ignored with a stderr warning and a <c>settings-warning</c> diagnostics record.
+    ///     non-empty <c>jev.apiKey</c> are ignored with a stderr warning and a <c>settings-warning</c> diagnostics record, and
+    ///     so is their <c>logging.file</c>, which only user settings may set.
     /// </summary>
-    public static Settings Load(
+    public Settings Load(
         string projectRoot,
         Settings? cliOverrides = null,
         string? xdgConfigHomeOverride = null,
         string? userHomeOverride = null,
-        TextWriter? stderr = null,
-        ILogger? logger = null)
+        TextWriter? stderr = null)
     {
         // 1. Built-in defaults
         var settings = BuiltInProfiles.GetDefaultSettings();
@@ -62,28 +71,16 @@ public static class SettingsLoader
         var localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
         var localSettings = LoadIfExists(localConfigPath);
 
-        // Project layers may only lower Jev's enablement, never raise it or supply its key.
+        // Project layers may only lower Jev's enablement, never raise it or supply its key, and never set the log file.
         var jevHintShown = false;
         if (projectSettings != null)
         {
-            projectSettings = WithProjectJevBraked(
-                projectSettings,
-                projectConfigPath,
-                userConfigPath,
-                ref jevHintShown,
-                stderr,
-                logger);
+            projectSettings = WithProjectRules(projectSettings, projectConfigPath, userConfigPath, ref jevHintShown, stderr);
         }
 
         if (localSettings != null)
         {
-            localSettings = WithProjectJevBraked(
-                localSettings,
-                localConfigPath,
-                userConfigPath,
-                ref jevHintShown,
-                stderr,
-                logger);
+            localSettings = WithProjectRules(localSettings, localConfigPath, userConfigPath, ref jevHintShown, stderr);
         }
 
         // Determine effective claude.hooks toggle across CodeNinja tiers & CLI: the highest tier that sets it wins.
@@ -99,7 +96,7 @@ public static class SettingsLoader
 
         // Merge in ascending precedence order (lowest to highest):
         // Each higher layer's hooks are prepended to the merged list.
-        var layers = new LayerMerge(settings, claudeHooksEnabled, stderr, logger);
+        var layers = new LayerMerge(this, settings, claudeHooksEnabled, stderr);
 
         // Tier 6: User Claude (~/.claude/settings.json)
         layers.AddClaudeHooks(Path.Combine(home, ".claude", "settings.json"));
@@ -123,26 +120,69 @@ public static class SettingsLoader
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
-        var mcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, logger).Mcp;
-        if (!ReferenceEquals(mcp, current.Mcp))
+        var mcpPath = Path.Combine(projectRoot, ".mcp.json");
+        var projectMcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr);
+        if (File.Exists(mcpPath))
         {
-            current = current with { Mcp = mcp };
+            logger.SettingsFileLoaded(mcpPath);
+        }
+
+        foreach (var (server, key, file) in projectMcp.UnknownKeys)
+        {
+            logger.McpUnknownKey(server, "unknown-key", key, file);
+        }
+
+        if (!ReferenceEquals(projectMcp.Mcp, current.Mcp))
+        {
+            current = current with { Mcp = projectMcp.Mcp };
         }
 
         return current;
     }
 
     /// <summary>The validated settings file at <paramref name="path" />, or null when there is no file.</summary>
-    private static Settings? LoadIfExists(string path)
+    private Settings? LoadIfExists(string path)
     {
-        return File.Exists(path) ? LoadAndValidateSettingsFile(path) : null;
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        var settings = LoadAndValidateSettingsFile(path);
+        logger.SettingsFileLoaded(path);
+
+        return settings;
+    }
+
+    /// <summary>
+    ///     A project layer without the keys only user settings may set (<see cref="WithProjectJevBraked" />,
+    ///     <see cref="WithoutProjectLogFile" />), each logged as a <c>settings-warning</c> record.
+    /// </summary>
+    private Settings WithProjectRules(Settings settings, string filePath, string userConfigPath, ref bool jevHintShown, TextWriter? stderr)
+    {
+        var ignored = new List<string>();
+        settings = WithProjectJevBraked(settings, filePath, userConfigPath, ref jevHintShown, stderr, ignored);
+        settings = WithoutProjectLogFile(settings, filePath, stderr, ignored);
+        foreach (var key in ignored)
+        {
+            try
+            {
+                logger.SettingsKeyIgnored(DisplayText.Safe(filePath), key, _UserSettingsOnlyReason);
+            }
+            catch
+            {
+                // Defensive: logging failures must never break non-fatal loading
+            }
+        }
+
+        return settings;
     }
 
     /// <summary>
     ///     The merge of <see cref="Load" />: settings layers and the hooks of Claude settings files, added in ascending
     ///     precedence order over the built-in defaults.
     /// </summary>
-    private sealed class LayerMerge(Settings defaults, bool claudeHooksEnabled, TextWriter? stderr, ILogger? logger)
+    private sealed class LayerMerge(SettingsLoader loader, Settings defaults, bool claudeHooksEnabled, TextWriter? stderr)
     {
         /// <summary>The defaults and every layer added so far, merged.</summary>
         public Settings Merged { get; private set; } = defaults;
@@ -167,7 +207,7 @@ public static class SettingsLoader
                 return;
             }
 
-            if (LoadClaudeHooks(path, stderr, logger) is { } hooks)
+            if (loader.LoadClaudeHooks(path, stderr) is { } hooks)
             {
                 Merged = MergeHooks(Merged, hooks);
             }
@@ -183,24 +223,25 @@ public static class SettingsLoader
     /// </summary>
     /// <returns>
     ///     <paramref name="mcp" /> itself when there is no <c>.mcp.json</c>; the names of the file's valid servers;
-    ///     and the names it skips for an unknown key, so no server of that name is configured. Both sets ignore case, have no
-    ///     name in common, and are empty without the file.
+    ///     and the names it skips for an unknown key, so no server of that name is configured, with those keys. Both sets
+    ///     ignore case, have no name in common, and are empty without the file.
     /// </returns>
     /// <exception cref="SettingsValidationException">The file is invalid.</exception>
-    internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr, ILogger? logger)
+    internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr)
     {
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         if (!File.Exists(mcpPath))
         {
             var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            return new ProjectMcpSettings(mcp, none, none);
+            return new ProjectMcpSettings(mcp, none, none, []);
         }
 
-        var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, logger);
+        var unknownKeys = new List<McpUnknownKey>();
+        var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, unknownKeys);
         var names = new HashSet<string>(native.Servers?.Keys ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
 
-        return new ProjectMcpSettings(MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped);
+        return new ProjectMcpSettings(MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped, unknownKeys);
     }
 
     /// <summary>
@@ -208,9 +249,10 @@ public static class SettingsLoader
     ///     removes <c>jev.enabled: true</c>, every <c>jev.&lt;point&gt;.enabled: true</c> and a non-empty <c>jev.apiKey</c>,
     ///     so only user settings and the built-in defaults can turn Jev or a point on or supply the key. Each file is
     ///     normalized by presence, so a set value here means this file set it. Each removed key gets one stderr warning and one
-    ///     <c>settings-warning</c> record, in the order <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the
-    ///     first ignored <c>jev.enabled: true</c> of a load also prints a hint naming the user settings file. Disabling values
-    ///     (<c>false</c>, <c>"apiKey": ""</c>) pass through. The key's value is never shown.
+    ///     <c>settings-warning</c> record (the key added to <paramref name="ignoredKeys" />), in the order
+    ///     <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the first ignored <c>jev.enabled: true</c> of a load also
+    ///     prints a hint naming the user settings file. Disabling values (<c>false</c>, <c>"apiKey": ""</c>) pass through.
+    ///     The key's value is never shown.
     /// </summary>
     internal static Settings WithProjectJevBraked(
         Settings settings,
@@ -218,7 +260,7 @@ public static class SettingsLoader
         string userConfigPath,
         ref bool hintShown,
         TextWriter? stderr,
-        ILogger? logger)
+        ICollection<string>? ignoredKeys)
     {
         var jev = settings.Jev;
 
@@ -230,7 +272,7 @@ public static class SettingsLoader
         if (jev.Enabled == true)
         {
             jev = jev with { Enabled = null };
-            WarnIgnoredJevKey(filePath, "jev.enabled", "turn Jev on", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.enabled", "turn Jev on", stderr, ignoredKeys);
             if (!hintShown)
             {
                 hintShown = true;
@@ -242,32 +284,32 @@ public static class SettingsLoader
         if (!string.IsNullOrEmpty(jev.ApiKey))
         {
             jev = jev with { ApiKey = null };
-            WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, ignoredKeys);
         }
 
         // Points in JevPoint order: search.rerank, subagent.route, skill.hint, hook.askBrake.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.search.rerank.enabled", "turn a Jev decision point on", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.search.rerank.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         if (jev.Subagent?.Route?.Enabled == true)
         {
             jev = jev with { Subagent = jev.Subagent with { Route = jev.Subagent.Route with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.subagent.route.enabled", "turn a Jev decision point on", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.subagent.route.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         if (jev.Skill?.Hint?.Enabled == true)
         {
             jev = jev with { Skill = jev.Skill with { Hint = jev.Skill.Hint with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.skill.hint.enabled", "turn a Jev decision point on", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.skill.hint.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         if (jev.Hook?.AskBrake?.Enabled == true)
         {
             jev = jev with { Hook = jev.Hook with { AskBrake = jev.Hook.AskBrake with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, logger);
+            WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, ignoredKeys);
         }
 
         return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
@@ -278,18 +320,28 @@ public static class SettingsLoader
         string key,
         string action,
         TextWriter? stderr,
-        ILogger? logger)
+        ICollection<string>? ignoredKeys)
     {
         var file = DisplayText.Safe(filePath);
         WriteDisplayLine(stderr, $"warning: ignoring '{key}' in '{file}': only user settings can {action}");
-        try
+        ignoredKeys?.Add(key);
+    }
+
+    /// <summary>
+    ///     A project layer's <c>logging.file</c> is removed, whatever its value, because only user settings choose where the
+    ///     operator log goes: one stderr warning, as for <see cref="WithProjectJevBraked" />, and the key added to
+    ///     <paramref name="ignoredKeys" /> for its <c>settings-warning</c> record. The path is never shown.
+    /// </summary>
+    internal static Settings WithoutProjectLogFile(Settings settings, string filePath, TextWriter? stderr, ICollection<string>? ignoredKeys)
+    {
+        if (settings.Logging?.File is null)
         {
-            logger?.SettingsKeyIgnored(file, key, _UserSettingsOnlyReason);
+            return settings;
         }
-        catch
-        {
-            // Defensive: logging failures must never break non-fatal loading
-        }
+
+        WarnIgnoredJevKey(filePath, "logging.file", "set the log file", stderr, ignoredKeys);
+
+        return settings with { Logging = settings.Logging with { File = null } };
     }
 
     private static void WriteDisplayLine(TextWriter? stderr, string line)
@@ -313,7 +365,7 @@ public static class SettingsLoader
     ///     not understand (e.g. written for another tool) is skipped with a warning. Also returns the names of the servers
     ///     skipped for an unknown key (excluding names later redefined validly in the same document).
     /// </summary>
-    private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, ILogger? logger)
+    private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, List<McpUnknownKey> unknownKeys)
     {
         JsonDocument document;
         try
@@ -339,7 +391,7 @@ public static class SettingsLoader
                 }
 
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
-                file = ReadMcpServers(filePath, property.Value, stderr, logger);
+                file = ReadMcpServers(filePath, property.Value, stderr, unknownKeys);
             }
 
             return file;
@@ -347,7 +399,7 @@ public static class SettingsLoader
     }
 
     /// <summary>The servers of one <c>mcpServers</c> object, and the names it skips for an unknown key.</summary>
-    private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, ILogger? logger)
+    private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, List<McpUnknownKey> unknownKeys)
     {
         var servers = new Dictionary<string, McpServerSettings>();
         var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -383,7 +435,7 @@ public static class SettingsLoader
                 var file = DisplayText.Safe(filePath);
                 (stderr ?? Console.Error).WriteLine($"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
 
-                logger?.McpUnknownKey(name, "unknown-key", field, file);
+                unknownKeys.Add(new McpUnknownKey(name, field, file));
                 servers.Remove(server.Name);
                 skipped.Add(server.Name);
 
@@ -1015,6 +1067,35 @@ public static class SettingsLoader
         }
     });
 
+    /// <summary>
+    ///     <c>logging.logLevel</c>: an object whose values are each one of <see cref="LoggingSettings.Levels" />, matched
+    ///     ignoring case; an entry's key is <c>logging.logLevel.&lt;category&gt;</c>. Any name is a category prefix, with at
+    ///     most one <c>*</c> wildcard (.NET's filter rules reject more).
+    /// </summary>
+    private static readonly FrozenDictionary<string, Rule> _loggingRules = Rules(new()
+    {
+        {
+            "loglevel", (f, k, v) =>
+            {
+                CheckValueKind(f, k, v, JsonValueKind.Object);
+                foreach (var entry in Properties(f, k, v))
+                {
+                    var entryKey = $"{k}.{DisplayText.Safe(entry.Name)}";
+                    if (entry.Name.Count(c => c == '*') > 1)
+                    {
+                        throw new SettingsValidationException(f, entryKey, $"A category in '{k}' has more than one '*'");
+                    }
+
+                    if (entry.Value.ValueKind != JsonValueKind.String || !LoggingSettings.TryParseLevel(ReadString(f, entryKey, entry.Value), out _))
+                    {
+                        throw new SettingsValidationException(f, entryKey, $"Expected {QuotedChoices(LoggingSettings.Levels)} for key '{entryKey}'");
+                    }
+                }
+            }
+        },
+        { "file", _stringValue }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _rootRules = Rules(new()
     {
         { "defaultprofile", _stringValue },
@@ -1036,7 +1117,8 @@ public static class SettingsLoader
         { "context", Section("context", _contextRules) },
         { "handoff", Section("handoff", _handoffRules) },
         { "agents", Section("agents", _agentsRules) },
-        { "lsp", Section("lsp", _lspRules) }
+        { "lsp", Section("lsp", _lspRules) },
+        { "logging", Section("logging", _loggingRules) }
     });
 
     /// <summary>
@@ -1471,7 +1553,10 @@ public static class SettingsLoader
             }),
 
             // Lsp: a server entry replaces the lower entry for the same id (ids matched ignoring case), as for MCP servers
-            MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout))
+            MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
+
+            // Logging: logLevel merges entry by entry (categories matched ignoring case), a higher layer's entry winning
+            MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File))
         );
     }
 
@@ -1643,7 +1728,7 @@ public static class SettingsLoader
     ///     The hooks of the Claude settings file at <paramref name="claudeSettingsPath" />; null when there is no file or it
     ///     has none. A file that cannot be read or parsed is reported and has none.
     /// </summary>
-    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr = null, ILogger? logger = null)
+    private HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr)
     {
         if (!File.Exists(claudeSettingsPath))
         {
@@ -1652,11 +1737,14 @@ public static class SettingsLoader
 
         try
         {
-            return ReadClaudeHooks(claudeSettingsPath);
+            var hooks = ReadClaudeHooks(claudeSettingsPath);
+            logger.SettingsFileLoaded(claudeSettingsPath);
+
+            return hooks;
         }
         catch (Exception ex)
         {
-            WarnClaudeHooksFailure(claudeSettingsPath, ex, stderr, logger);
+            WarnClaudeHooksFailure(claudeSettingsPath, ex, stderr);
         }
 
         return null;
@@ -1700,14 +1788,14 @@ public static class SettingsLoader
         return null;
     }
 
-    private static void WarnClaudeHooksFailure(string claudeSettingsPath, Exception ex, TextWriter? stderr, ILogger? logger)
+    private void WarnClaudeHooksFailure(string claudeSettingsPath, Exception ex, TextWriter? stderr)
     {
         try
         {
             var fullPath = Path.GetFullPath(claudeSettingsPath);
             var writer = stderr ?? Console.Error;
             writer.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
-            logger?.ClaudeHooksUnreadable(DisplayText.Safe(fullPath), "hooks", DisplayText.Safe(ex.Message));
+            logger.ClaudeHooksUnreadable(DisplayText.Safe(fullPath), "hooks", DisplayText.Safe(ex.Message));
         }
         catch
         {

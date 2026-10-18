@@ -209,11 +209,7 @@ public partial class Repl
     /// </summary>
     private async Task<HandoffNotes> RequestHandoffNotesAsync(CancellationToken cancellationToken)
     {
-        var client = new ChatClientBuilder(new ProviderDiagnosticsChatClient(_provider, record =>
-            {
-                RecordRootProviderCall(record);
-                _diagnostics.Logger.ProviderCall(record);
-            }))
+        var client = new ChatClientBuilder(_providerPipelines.Diagnostics(_provider, RecordRootProviderCall))
             .ConfigureOptions(options => options.ToolMode = ChatToolMode.None)
             .Build();
 

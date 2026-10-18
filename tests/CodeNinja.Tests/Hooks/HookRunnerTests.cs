@@ -3,6 +3,7 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Session;
 using CodeNinja.Tools;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Hooks;
 
@@ -67,7 +68,7 @@ public class HookRunnerTests
     public async Task RunHooksAsync_HookSpecificOutput_LegacyAndModernDecisions_MapCorrectly(int exitCode, string stdout,
         string stderr, HookDecision? raw, string? reason)
     {
-        var runner = new HookRunner(PreBash("check.sh"), Answering(exitCode, stdout, stderr));
+        var runner = new HookRunner(PreBash("check.sh"), Answering(exitCode, stdout, stderr), NullLogger<HookRunner>.Instance);
 
         var result = await runner.RunHooksAsync("PreToolUse", BashContext);
 
@@ -87,7 +88,7 @@ public class HookRunnerTests
     public async Task RunHooksAsync_NonZeroNonTwoExit_IsNonBlockingError(int exitCode, bool timedOut, string outcome)
     {
         var runner = new HookRunner(PreBash("buggy-hook.sh"),
-            Answering(exitCode, "", "command not found or runtime error", timedOut));
+            Answering(exitCode, "", "command not found or runtime error", timedOut), NullLogger<HookRunner>.Instance);
 
         var result = await runner.RunHooksAsync("PreToolUse", BashContext);
 
@@ -131,7 +132,7 @@ public class HookRunnerTests
             }
         );
 
-        var runner = new HookRunner(settings, mock);
+        var runner = new HookRunner(settings, mock, NullLogger<HookRunner>.Instance);
         var context = new HookContext("s1", "/t1", "/app");
 
         var result = await runner.RunHooksAsync("SessionStart", context);
@@ -176,7 +177,7 @@ public class HookRunnerTests
             }
         );
 
-        var runner = new HookRunner(settings, mock);
+        var runner = new HookRunner(settings, mock, NullLogger<HookRunner>.Instance);
         var context = new HookContext("s1", "/t1", "/app", Prompt: "hello");
 
         var result = await runner.RunHooksAsync("UserPromptSubmit", context);
@@ -213,7 +214,7 @@ public class HookRunnerTests
         };
         var settings = PreBash(commands) with { AskDefault = askDefault };
 
-        var result = await new HookRunner(settings, mock).RunHooksAsync("PreToolUse", BashContext);
+        var result = await new HookRunner(settings, mock, NullLogger<HookRunner>.Instance).RunHooksAsync("PreToolUse", BashContext);
 
         Assert.Equal(raw, result.RawDecision);
         Assert.Equal(effective, result.EffectiveDecision);
@@ -236,7 +237,7 @@ public class HookRunnerTests
             _ => new HookSettings(PreToolUse: entries)
         };
 
-        var result = await new HookRunner(settings, Answering(0, text)).RunHooksAsync(eventName,
+        var result = await new HookRunner(settings, Answering(0, text), NullLogger<HookRunner>.Instance).RunHooksAsync(eventName,
             new HookContext("s1", "/t1", "/app", ToolName: "Bash", Prompt: "build the project", Source: "startup"));
 
         Assert.False(result.IsBlocked);
@@ -287,7 +288,7 @@ public class HookRunnerTests
         };
         var executor = new MockHookProcessExecutor();
 
-        var result = await new HookRunner(settings, executor).RunHooksAsync(eventName, context);
+        var result = await new HookRunner(settings, executor, NullLogger<HookRunner>.Instance).RunHooksAsync(eventName, context);
 
         string[] expected = runs ? ["check"] : [];
         Assert.Equal(expected, executor.Invocations.Select(i => i.Command));
@@ -320,7 +321,7 @@ public class HookRunnerTests
         var executor = new MockHookProcessExecutor();
         var settings = new HookSettings(PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "check.sh")])]);
 
-        await new HookRunner(settings, executor).RunHooksAsync("PostToolUse", context);
+        await new HookRunner(settings, executor, NullLogger<HookRunner>.Instance).RunHooksAsync("PostToolUse", context);
 
         var invocation = Assert.Single(executor.Invocations);
         Assert.Equal("/app", invocation.Cwd);
@@ -383,7 +384,7 @@ public class HookRunnerTests
         var executor = new MockHookProcessExecutor();
         var settings = new HookSettings(PostToolUse: [new(Matcher: "Bash", Hooks: [new(Command: "check.sh")])]);
 
-        await new HookRunner(settings, executor).RunHooksAsync("PostToolUse", context);
+        await new HookRunner(settings, executor, NullLogger<HookRunner>.Instance).RunHooksAsync("PostToolUse", context);
 
         using var doc = JsonDocument.Parse(Assert.Single(executor.Invocations).StdinPayload);
         Assert.Equal("""{"command":"git status","custom":"opaque value"}""", doc.RootElement.GetProperty("tool_input").GetRawText());
@@ -400,7 +401,7 @@ public class HookRunnerTests
             var context = new HookContext("session-1", "/transcript.jsonl", "/app", ToolName: "Bash",
                 ToolInput: new Dictionary<string, object?> { ["command"] = "ls" }, ToolResponse: text);
 
-            await new HookRunner(settings, executor).RunHooksAsync("PostToolUse", context);
+            await new HookRunner(settings, executor, NullLogger<HookRunner>.Instance).RunHooksAsync("PostToolUse", context);
 
             using var doc = JsonDocument.Parse(Assert.Single(executor.Invocations).StdinPayload);
             return doc.RootElement.GetProperty("tool_response").Clone();
@@ -497,7 +498,7 @@ public class HookRunnerTests
             _ => throw new ArgumentOutOfRangeException(nameof(eventName))
         };
 
-        var runner = new HookRunner(settings, Answering(0, stdout));
+        var runner = new HookRunner(settings, Answering(0, stdout), NullLogger<HookRunner>.Instance);
         var context = eventName == "PreToolUse"
             ? new HookContext("s1", "/t1", "/app", ToolName: "Bash")
             : new HookContext("s1", "/t1", "/app", Prompt: "do it");

@@ -47,7 +47,7 @@ public sealed class McpCommandTests : IDisposable
         File.WriteAllText(path, text);
     }
 
-    private Settings LoadAsNextStart() => SettingsLoader.Load(Project,
+    private Settings LoadAsNextStart() => SinkLoggers.UnloggedSettings.Load(Project,
         xdgConfigHomeOverride: Path.Combine(UserRoot, "config"), userHomeOverride: Path.Combine(UserRoot, "home"),
         stderr: TextWriter.Null);
 

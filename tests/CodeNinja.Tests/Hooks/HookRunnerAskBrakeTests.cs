@@ -4,6 +4,7 @@ using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Tests.Search;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Hooks;
 
@@ -40,7 +41,7 @@ public sealed class HookRunnerAskBrakeTests
         client ??= RecordingJevClient.Answering(JevAskBrakeTests.Result(0.9));
         var diagnostics = new CapturingJevDiagnostics();
         var brake = new JevAskBrake(new JevDecisions(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics.LoggerFor<JevDecisions>()));
-        return (new HookRunner(settings, new Executor(stdout), askBrake: brake), client, diagnostics);
+        return (new HookRunner(settings, new Executor(stdout), NullLogger<HookRunner>.Instance, askBrake: brake), client, diagnostics);
     }
 
     private static string Decision(string decision, string reason) =>
@@ -108,7 +109,7 @@ public sealed class HookRunnerAskBrakeTests
         Assert.Empty(client.Requests);
         Assert.Empty(diagnostics.Events);
         // The same hooks without a brake give the same merge.
-        var unbraked = await new HookRunner(settings, new Executor(stdout)).RunHooksAsync(eventName, Context());
+        var unbraked = await new HookRunner(settings, new Executor(stdout), NullLogger<HookRunner>.Instance).RunHooksAsync(eventName, Context());
         Assert.Equal((unbraked.RawDecision, unbraked.EffectiveDecision, unbraked.Reason),
             (result.RawDecision, result.EffectiveDecision, result.Reason));
     }

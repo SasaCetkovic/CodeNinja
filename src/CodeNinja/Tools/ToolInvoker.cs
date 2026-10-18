@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -9,7 +10,6 @@ using CodeNinja.Utilities;
 using Json.Schema;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tools;
 
@@ -63,10 +63,10 @@ public sealed class ToolInvoker
         string sessionId,
         ToolSettings settings,
         DisplayReadBudget displayReads,
+        ILogger<ToolInvoker> logger,
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
-        HookAgentIdentity? agentIdentity = null,
-        ILogger<ToolInvoker>? logger = null)
+        HookAgentIdentity? agentIdentity = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -79,7 +79,7 @@ public sealed class ToolInvoker
         _syntaxChecker = new SyntaxChecker();
         AgentIdentity = agentIdentity;
         _displayReads = displayReads ?? throw new ArgumentNullException(nameof(displayReads));
-        _logger = logger ?? NullLogger<ToolInvoker>.Instance;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <summary>
@@ -153,7 +153,9 @@ public sealed class ToolInvoker
 
     public async ValueTask<object?> InvokeAsync(FunctionInvocationContext context, CancellationToken cancellationToken)
     {
-        var report = CallStarted != null || CallCompleted != null ? new CallReport() : null;
+        var debug = _logger.IsEnabled(LogLevel.Debug);
+        var started = debug ? Stopwatch.GetTimestamp() : 0;
+        var report = CallStarted != null || CallCompleted != null || debug ? new CallReport() : null;
         object? result;
         var finished = false;
         try
@@ -182,9 +184,36 @@ public sealed class ToolInvoker
         if (report != null)
         {
             ReportCompleted(context, report, result, finished);
+            if (debug)
+            {
+                LogFinished(context, report, result, finished, started);
+            }
         }
 
         return result;
+    }
+
+    /// <summary>The call's <c>Debug</c> event: its tool, outcome and duration, never its arguments or result.</summary>
+    private void LogFinished(FunctionInvocationContext context, CallReport report, object? result, bool finished, long started)
+    {
+        try
+        {
+            var outcome = CompletedOutcome(report, ResultToString(result), finished) switch
+            {
+                ToolCallOutcome.Succeeded => "succeeded",
+                ToolCallOutcome.Failed => "failed",
+                ToolCallOutcome.BlockedByGate => "blockedByGate",
+                ToolCallOutcome.BlockedByHook => "blockedByHook",
+                ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
+                _ => "unknown"
+            };
+
+            _logger.ToolCallFinished(context.Function.Name, outcome, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+        catch
+        {
+            // Logging never changes a call.
+        }
     }
 
     /// <summary>

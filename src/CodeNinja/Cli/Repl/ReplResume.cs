@@ -27,6 +27,7 @@ public partial class Repl
     /// <param name="cancellationToken">A token to monitor for cancellation requests.</param>
     public async Task<bool> ResumeAsync(string? id, string? profileOverride, AgentMode? modeOverride = null, CancellationToken cancellationToken = default)
     {
+        using var logScope = _logger.BeginScope(_logContext);
         var path = id == null ? FindLatestSessionPath() : FindSessionPath(id);
         if (path == null || OpenSession(path) is not { } opened)
         {
@@ -43,7 +44,7 @@ public partial class Repl
         if (changed.Count > 0)
         {
             _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
-            _diagnostics.Logger.CacheMiss("prefix changed", JsonFreeForm.ToNode(changed));
+            _logger.CacheMiss("prefix changed", JsonFreeForm.ToNode(changed));
         }
 
         var session = resumed.Session;

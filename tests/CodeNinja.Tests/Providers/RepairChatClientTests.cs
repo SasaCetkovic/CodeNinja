@@ -3,6 +3,7 @@ using CodeNinja.Config;
 using CodeNinja.Providers;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Providers;
 
@@ -92,7 +93,7 @@ public class RepairChatClientTests
     {
         var call = Call("c1", "Read", """{"file_path":"/a"}""");
         var inner = new AttemptsClient([Text("m1", "hi"), Calls("m1", call), Finish("m1", ChatFinishReason.ToolCalls)]);
-        var repair = new RepairChatClient(inner, 2);
+        var repair = new RepairChatClient(inner, 2, NullLogger<RepairChatClient>.Instance);
 
         var updates = await Collect(repair);
 
@@ -129,11 +130,15 @@ public class RepairChatClientTests
             [Text("m1", "partial"), malformed],
             [Text("m2", "done"), Calls("m2", Call("c2", "Read", """{"file_path":"/a"}"""))]);
         var discarded = new List<DiscardedAttempt>();
-        var repair = new RepairChatClient(inner, 2, discarded.Add);
+        var log = new SinkLoggers.RecordingSink();
+        var repair = new RepairChatClient(inner, 2, log.LoggerFor<RepairChatClient>(), discarded.Add);
 
         var updates = await Collect(repair);
 
         Assert.Equal(2, inner.Requests.Count);
+        var logged = Assert.Single(log.Events);
+        Assert.Equal("retry", logged.Kind);
+        Assert.Same(Assert.Single(discarded), logged.Fields);
         // The first attempt's text streamed live, then its marker, then the second attempt.
         int markerAt = Assert.Single(Enumerable.Range(0, updates.Count), i => IsMarker(updates[i]));
         Assert.Equal("partial", updates[0].Text);
@@ -177,7 +182,7 @@ public class RepairChatClientTests
         };
         var inner = new AttemptsClient(Enumerable.Range(1, maxRepairs + 1).Select(i => Attempt($"m{i}")).ToArray());
         var discarded = new List<DiscardedAttempt>();
-        var repair = new RepairChatClient(inner, maxRepairs, discarded.Add);
+        var repair = new RepairChatClient(inner, maxRepairs, NullLogger<RepairChatClient>.Instance, discarded.Add);
 
         var updates = await Collect(repair);
 
@@ -215,7 +220,7 @@ public class RepairChatClientTests
     {
         var release = new TaskCompletionSource();
         var inner = new AttemptsClient((_, ct) => Gated(release.Task));
-        var repair = new RepairChatClient(inner, 2);
+        var repair = new RepairChatClient(inner, 2, NullLogger<RepairChatClient>.Instance);
 
         await using var enumerator = repair.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "q")], Options).GetAsyncEnumerator();
 
@@ -243,7 +248,7 @@ public class RepairChatClientTests
             [Text("m1", "bad"), Calls("m1", Call("c1", "Foo", "{}"))],
             [Calls("m2", Call("c2", "Read", """{"file_path":"/a"}"""))],
             [Text("m3", "ok")]);
-        var repair = new RepairChatClient(inner, 2);
+        var repair = new RepairChatClient(inner, 2, NullLogger<RepairChatClient>.Instance);
 
         var first = new List<ChatMessage> { new(ChatRole.User, "q") };
         await Collect(repair, first);

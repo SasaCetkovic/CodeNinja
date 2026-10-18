@@ -81,7 +81,7 @@ public sealed class SettingsEditorTests : IDisposable
         Editor.Set(SettingsLayer.User, "lsp.timeout", "30");
 
         Assert.Equal(30, SettingsLoader.LoadAndValidateSettingsFile(UserPath).Lsp!.Timeout);
-        Assert.Equal(30, SettingsLoader.Load(Project, null, Xdg, Home, TextWriter.Null).Lsp!.Timeout);
+        Assert.Equal(30, SinkLoggers.UnloggedSettings.Load(Project, null, Xdg, Home, TextWriter.Null).Lsp!.Timeout);
         Assert.Equal(("30", SettingsLayer.User), (Row("lsp.timeout").Value, Row("lsp.timeout").Source));
     }
 

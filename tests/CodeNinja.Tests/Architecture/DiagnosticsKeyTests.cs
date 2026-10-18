@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using CodeNinja.Config;
 
 namespace CodeNinja.Tests.Architecture;
 
@@ -7,7 +8,9 @@ namespace CodeNinja.Tests.Architecture;
 /// naming is off, docs/native-aot.md), so the camelCase rule (Conventions, Logging) is checked in the source: every
 /// <c>["key"]</c> in a <c>JsonObject</c> initializer passed straight to <c>Write(kind, new JsonObject { … })</c>, whatever
 /// the kind expression, in a <c>DiagnosticsFields: new JsonObject { … }</c> initializer, or in a <c>ToJsonObject()</c>
-/// block body, and every placeholder of a <c>[LoggerMessage]</c> template, which names a field of its event.
+/// block body, and every placeholder of a <c>[LoggerMessage]</c> template, which names a field of its event. The event
+/// names of the catalog (<c>Config/DiagnosticEvents.cs</c>) are exactly <see cref="DiagnosticEvents.Kinds"/>, and every
+/// other <c>[LoggerMessage]</c> event (the components' <c>Log</c> classes) is a <c>Debug</c> event named outside them.
 /// </summary>
 public sealed partial class DiagnosticsKeyTests
 {
@@ -33,6 +36,12 @@ public sealed partial class DiagnosticsKeyTests
 
     [GeneratedRegex("""\{([^{}]*)\}""")]
     private static partial Regex Placeholder();
+
+    [GeneratedRegex("""\[LoggerMessage\(([^\]]*?)\)\]""")]
+    private static partial Regex LoggerMessage();
+
+    [GeneratedRegex(@"EventName\s*=\s*""([^""]*)""")]
+    private static partial Regex EventName();
 
     [GeneratedRegex("^[a-z][A-Za-z0-9]*$")]
     private static partial Regex CamelCase();
@@ -75,5 +84,35 @@ public sealed partial class DiagnosticsKeyTests
         Assert.True(keys.Count >= 30, $"the scan found only {keys.Count} keys");
         var offenders = keys.Where(k => !CamelCase().IsMatch(k.Key)).Select(k => $"{k.File}: \"{k.Key}\"").ToList();
         Assert.True(offenders.Count == 0, "diagnostics keys that are not camelCase:" + Environment.NewLine + string.Join(Environment.NewLine, offenders));
+    }
+
+    [Fact]
+    public void TheCatalogsEventNames_AreTheKinds_AndEveryOtherEventIsADebugEventNamedOutsideThem()
+    {
+        string src = SourceRoot();
+        var catalog = new HashSet<string>(StringComparer.Ordinal);
+        var others = new List<(string File, string Attribute)>();
+        foreach (var path in Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
+                     .Where(p => !Path.GetRelativePath(src, p).Split(Path.DirectorySeparatorChar).Any(part => part is "bin" or "obj")))
+        {
+            var relative = Path.GetRelativePath(src, path);
+            foreach (Match attribute in LoggerMessage().Matches(File.ReadAllText(path)))
+            {
+                if (relative == Path.Combine("CodeNinja", "Config", "DiagnosticEvents.cs"))
+                    catalog.Add(EventName().Match(attribute.Groups[1].Value).Groups[1].Value);
+                else
+                    others.Add((relative, attribute.Groups[1].Value));
+            }
+        }
+
+        Assert.True(catalog.SetEquals(DiagnosticEvents.Kinds), $"catalog: {string.Join(", ", catalog.Order())}");
+        Assert.True(others.Count >= 5, $"the scan found only {others.Count} other events");
+        Assert.All(others, other =>
+        {
+            Assert.Contains("Level = LogLevel.Debug", other.Attribute);
+            var name = EventName().Match(other.Attribute).Groups[1].Value;
+            Assert.False(string.IsNullOrEmpty(name), $"{other.File}: an event without a name");
+            Assert.False(DiagnosticEvents.Kinds.Contains(name), $"{other.File}: {name} is a diagnostics kind");
+        });
     }
 }

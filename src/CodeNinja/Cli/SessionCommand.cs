@@ -18,7 +18,8 @@ internal sealed class SessionCommand(
     EnvironmentChecker environmentChecker,
     ITerminalFactory terminals,
     ReplFactory replFactory,
-    SessionSignIn sessionSignIn)
+    SessionSignIn sessionSignIn,
+    ILogger<SessionCommand> logger)
 {
     /// <summary>
     /// The ChatGPT sign-in of a new session, and its start check: a profile with <c>provider.auth: "chatgpt"</c>
@@ -44,9 +45,9 @@ internal sealed class SessionCommand(
     /// <summary>
     /// The profile a new session starts with. A chosen one (<c>--profile</c> or <c>defaultProfile</c>) resolves as it
     /// always has, so an unset <c>${VAR}</c> still throws. Otherwise <see cref="StartProfileChooser"/> picks the first
-    /// usable built-in profile; its note stays off the terminal and is buffered as a <c>startup-note</c> record, which
-    /// the REPL drains into the new session's diagnostics log. When none is usable, its one line goes to
-    /// stderr.
+    /// usable built-in profile; its note stays off the terminal and is logged as a <c>startup-note</c> record in the
+    /// session action's log scope, whose context the REPL drains into the new session's diagnostics log. When none is
+    /// usable, its one line goes to stderr.
     /// </summary>
     /// <returns>False when no built-in profile is usable; the caller exits 2.</returns>
     private bool TryGetStartProfile(CliRequest request, Settings settings, ref string profileName, out Profile profile)
@@ -66,7 +67,7 @@ internal sealed class SessionCommand(
 
         if (choice.Note is { } message)
         {
-            request.DiagnosticsLoggers?.CreateLogger<SessionCommand>().StartupNote(message);
+            logger.StartupNote(message);
         }
 
         profileName = choice.Name;
@@ -190,7 +191,7 @@ internal sealed class SessionCommand(
                 ProfileName = profileName,
                 InitialMode = mode,
                 DeferRepoMap = true,
-                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                LogContext = request.LogContext,
                 Prompts = prompts,
                 JsonLines = jsonLines
             };
@@ -231,7 +232,7 @@ internal sealed class SessionCommand(
             {
                 ProfileName = chosen.Name,
                 InitialMode = mode,
-                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                LogContext = request.LogContext,
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
                 JsonLines = jsonLines
@@ -272,7 +273,7 @@ internal sealed class SessionCommand(
             {
                 ProfileName = chosen.Name,
                 InitialMode = request.Mode ?? AgentMode.Ask,
-                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                LogContext = request.LogContext,
                 Prompts = start.Prompts,
                 ChatGptSignIn = chosen.SignIn,
                 BackgroundLoad = true
@@ -306,7 +307,7 @@ internal sealed class SessionCommand(
             {
                 ProfileName = profileName,
                 DeferRepoMap = true,
-                DiagnosticsBuffer = request.DiagnosticsBuffer,
+                LogContext = request.LogContext,
                 Prompts = prompts
             };
 

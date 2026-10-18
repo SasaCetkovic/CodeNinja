@@ -24,15 +24,11 @@ public static class SkillToolFactory
     }
 
     public static ToolFunction Create(
-        Func<SkillCatalog> catalogProvider,
-        Func<int>? maxResultChars = null,
-        Action<string>? warningAction = null,
+        SkillActivation activation,
         Func<IEnumerable<ChatMessage>>? transcriptProvider = null,
         string? description = null)
     {
-        ArgumentNullException.ThrowIfNull(catalogProvider);
-
-        var activation = new SkillActivation(catalogProvider, maxResultChars, warningAction);
+        ArgumentNullException.ThrowIfNull(activation);
 
         return new ToolFunction(
             SkillActivation.Name,

@@ -54,8 +54,7 @@ public sealed class JevProjectBrakeTests : IDisposable
         if (local != null) File.WriteAllText(LocalFile, local);
         var stderr = new StringWriter();
         var sink = new Sink();
-        var settings = SettingsLoader.Load(Project, xdgConfigHomeOverride: Xdg, userHomeOverride: Home, stderr: stderr,
-            logger: sink.LoggerFor(typeof(SettingsLoader)));
+        var settings = new SettingsLoader(sink.LoggerFor<SettingsLoader>()).Load(Project, xdgConfigHomeOverride: Xdg, userHomeOverride: Home, stderr: stderr);
         string text = stderr.ToString();
         return new Loaded(settings, text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), text, sink);
     }

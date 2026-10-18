@@ -27,7 +27,7 @@ public sealed class SensitiveFilesSettingsTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, true);
 
-    private Settings Load() => SettingsLoader.Load(Project, null, Xdg, Home, new StringWriter());
+    private Settings Load() => SinkLoggers.UnloggedSettings.Load(Project, null, Xdg, Home, new StringWriter());
 
     [Fact]
     public void Layers_MergeByUnion_LowerFirst_DuplicatesDropped()

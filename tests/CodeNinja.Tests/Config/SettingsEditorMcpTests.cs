@@ -44,7 +44,7 @@ public sealed class SettingsEditorMcpTests : IDisposable
     private static McpServerSettings Http(string url, Dictionary<string, string>? headers = null) =>
         new(Type: "http", Url: url, Headers: headers);
 
-    private Settings Load() => SettingsLoader.Load(Project, xdgConfigHomeOverride: Xdg, userHomeOverride: Home,
+    private Settings Load() => SinkLoggers.UnloggedSettings.Load(Project, xdgConfigHomeOverride: Xdg, userHomeOverride: Home,
         stderr: TextWriter.Null);
 
     [Fact]

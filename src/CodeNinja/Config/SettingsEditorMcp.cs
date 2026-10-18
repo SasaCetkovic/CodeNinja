@@ -41,7 +41,7 @@ public sealed partial class SettingsEditor
     public IReadOnlyList<McpServerEntry> McpServers(TextWriter? warnings = null)
     {
         var layers = ReadLayers();
-        var (mcp, native, _) = ApplyProjectMcp(Merge(layers).Mcp, warnings ?? TextWriter.Null);
+        var (mcp, native, _, _) = ApplyProjectMcp(Merge(layers).Mcp, warnings ?? TextWriter.Null);
         var entries = new List<McpServerEntry>();
         foreach (var (name, definition) in mcp?.Servers ?? Enumerable.Empty<KeyValuePair<string, McpServerSettings>>())
         {
@@ -195,7 +195,7 @@ public sealed partial class SettingsEditor
                 .Select(layer => layer.Path)
                 .ToList();
 
-            var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
+            var (_, native, skipped, _) = ApplyProjectMcp(null, TextWriter.Null);
             if (native.Contains(name) || skipped.Contains(name))
             {
                 paths.Add(ProjectMcpPath);
@@ -219,7 +219,7 @@ public sealed partial class SettingsEditor
     {
         try
         {
-            var (_, native, skipped) = ApplyProjectMcp(null, TextWriter.Null);
+            var (_, native, skipped, _) = ApplyProjectMcp(null, TextWriter.Null);
 
             if (native.Contains(name))
             {
@@ -253,7 +253,7 @@ public sealed partial class SettingsEditor
     {
         try
         {
-            return SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings, null);
+            return SettingsLoader.ApplyProjectMcpFile(layered, _projectRoot, warnings);
         }
         catch (SettingsValidationException ex)
         {

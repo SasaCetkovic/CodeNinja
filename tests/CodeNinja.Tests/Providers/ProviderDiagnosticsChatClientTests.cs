@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using CodeNinja.Providers;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Providers;
 
@@ -67,7 +68,8 @@ public class ProviderDiagnosticsChatClientTests
     {
         var script = OkStream();
         var records = new List<ProviderCallRecord>();
-        using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => Play(script)), records.Add);
+        var log = new SinkLoggers.RecordingSink();
+        using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => Play(script)), log.LoggerFor<ProviderDiagnosticsChatClient>(), records.Add);
 
         var seen = new List<ChatResponseUpdate>();
         await foreach (var update in client.GetStreamingResponseAsync(Messages, new ChatOptions { ModelId = "options-model" }))
@@ -82,10 +84,13 @@ public class ProviderDiagnosticsChatClientTests
         }
 
         var record = Assert.Single(records);
+        var logged = Assert.Single(log.Events);
+        Assert.Equal("provider", logged.Kind);
+        Assert.Same(record, logged.Fields);
         Assert.Equal(new ProviderCallRecord("options-model", "ok", "stop", 300, 256, 40, 12), record);
 
         // A callback that fails never breaks the stream.
-        using var failing = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => Play(OkStream())),
+        using var failing = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => Play(OkStream())), NullLogger<ProviderDiagnosticsChatClient>.Instance,
             _ => throw new InvalidOperationException("diagnostics down"));
         int count = 0;
         await foreach (var _ in failing.GetStreamingResponseAsync(Messages)) count++;
@@ -108,7 +113,7 @@ public class ProviderDiagnosticsChatClientTests
         var records = new List<ProviderCallRecord>();
         using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(_ => kind == "synchronous"
             ? throw failure
-            : Play([new() { Role = ChatRole.Assistant, Contents = [new TextContent("partial")] }], failure)), records.Add);
+            : Play([new() { Role = ChatRole.Assistant, Contents = [new TextContent("partial")] }], failure)), NullLogger<ProviderDiagnosticsChatClient>.Instance, records.Add);
 
         var seen = new List<ChatResponseUpdate>();
         var thrown = await Assert.ThrowsAnyAsync<Exception>(async () =>
@@ -147,7 +152,7 @@ public class ProviderDiagnosticsChatClientTests
             yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("b")] };
         }
 
-        using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(ct => Cancelling(ct)), records.Add);
+        using var client = new ProviderDiagnosticsChatClient(new ScriptedClient(ct => Cancelling(ct)), NullLogger<ProviderDiagnosticsChatClient>.Instance, records.Add);
 
         var thrown = await Assert.ThrowsAnyAsync<Exception>(async () =>
         {

@@ -268,10 +268,10 @@ public class NamespaceDependencyTests
     private static bool IsContainerReference(TypeReference reference) =>
         reference.Target.Assembly.GetName().Name?.StartsWith("Microsoft.Extensions.DependencyInjection", StringComparison.Ordinal) == true;
 
-    // Only the composition root and Config build logger factories (LoggerFactory, AddLogging); every other component
-    // logs through Microsoft.Extensions.Logging.Abstractions.
+    // Only the composition root configures logging (AddLogging, its filters and providers); every other component logs
+    // through Microsoft.Extensions.Logging.Abstractions, and Session's providers implement its interfaces.
     [Fact]
-    public void ProductAssembly_ConfinesLoggingImplementationToCliAndConfig()
+    public void ProductAssembly_ConfinesLoggingImplementationToTheCompositionRoot()
     {
         var failures = new List<string>();
         var references = DependencyScanner.Scan(Product, failures, includeExternal: true).ToList();
@@ -279,7 +279,7 @@ public class NamespaceDependencyTests
         var loggingReferences = references.Where(r => r.Target.Assembly.GetName().Name == "Microsoft.Extensions.Logging").ToList();
         Assert.NotEmpty(loggingReferences);
         Assert.Empty(loggingReferences
-            .Where(r => ComponentOf(r.Source) is not (Root or "Cli" or "Config"))
+            .Where(r => ComponentOf(r.Source) is not (Root or "Cli"))
             .Select(r => $"{ComponentOf(r.Source)} -> {r.Target.FullName} ({r.Source.FullName}, {r.Via})"));
     }
 

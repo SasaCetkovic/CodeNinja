@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
+using CodeNinja.Session;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
@@ -17,9 +18,9 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     What the root command was invoked with: the resolved project root (the worktree's with <c>--worktree</c>) and
 ///     settings, the explicit <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>,
-///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), and the buffer of
-///     diagnostics recorded before a session exists with the logger factory that writes to it. The action's cancellation
-///     token travels beside it.
+///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), and the session-log
+///     context of the action's log scope, which holds the diagnostics recorded before a session exists until the REPL binds
+///     it. The action's cancellation token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -30,16 +31,21 @@ public sealed record CliRequest(
     string? ResumeId,
     string? Prompt = null,
     AgentMode? Mode = null,
-    BufferedDiagnostics? DiagnosticsBuffer = null,
-    OutputFormat OutputFormat = OutputFormat.Text,
-    ILoggerFactory? DiagnosticsLoggers = null);
+    SessionLogContext? LogContext = null,
+    OutputFormat OutputFormat = OutputFormat.Text);
 
 /// <summary>
 ///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
 ///     runs in its own scope (<see cref="CommandScopes" />): the root action on the <see cref="SessionCommand" /> it
 ///     resolves, the subcommands on their own command classes.
 /// </summary>
-internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandardStreams streams, ProjectRootResolver projectRoots, ILoggerFactory loggerFactory)
+internal sealed partial class CommandLineBuilder(
+    CommandScopes scopes,
+    IStandardStreams streams,
+    ProjectRootResolver projectRoots,
+    SettingsLoader settingsLoader,
+    FileLogOptions fileLog,
+    ILogger<CommandLineBuilder> logger)
 {
     private const string _RedactedPlaceholder = "[redacted]";
     private static readonly string[] _secretKeyFragments = ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
@@ -153,9 +159,15 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
         }
     }
 
-    /// <summary>Loads the settings from the session's project root (the worktree's when there is one) and runs the session.</summary>
+    /// <summary>
+    ///     Loads the settings from the session's project root (the worktree's when there is one), applies their
+    ///     <c>logging</c> section to the operator log, and runs the session. Everything runs in the log scope of one
+    ///     <see cref="SessionLogContext" />, which buffers what is logged before the REPL binds it to the first session.
+    /// </summary>
     private async Task<int> StartSessionAsync(SessionCommand session, SessionArguments arguments, string sessionRoot, CancellationToken cancellationToken)
     {
+        using var logContext = new SessionLogContext();
+        using var logScope = logger.BeginScope(logContext);
         var profileName = arguments.ProfileName;
         Settings? cliOverrides = null;
         if (!string.IsNullOrEmpty(profileName))
@@ -163,10 +175,8 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             cliOverrides = new Settings(profileName);
         }
 
-        var diagnosticsBuffer = new BufferedDiagnostics();
-        var diagnosticsLoggers = DiagnosticsLogging.CreateFactory(diagnosticsBuffer, loggerFactory);
         UserSettingsFile.Seed(streams.Error);
-        var settings = SettingsLoader.Load(sessionRoot, cliOverrides, logger: diagnosticsLoggers.CreateLogger(typeof(SettingsLoader)));
+        var settings = LoadSettings(sessionRoot, cliOverrides);
 
         Profile? resolvedProfile = null;
         if (!string.IsNullOrEmpty(profileName))
@@ -185,11 +195,26 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             string.IsNullOrWhiteSpace(arguments.ResumeId) ? null : arguments.ResumeId,
             arguments.Prompt,
             arguments.Mode,
-            diagnosticsBuffer,
-            arguments.OutputFormat,
-            diagnosticsLoggers);
+            logContext,
+            arguments.OutputFormat);
 
         return await session.RunAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Loads the settings of <paramref name="projectRoot" /> and applies their <c>logging</c> section to the operator log,
+    ///     as every command action that loads settings does: a <c>logging.file</c> that cannot be used prints one warning
+    ///     and writes no log file.
+    /// </summary>
+    private Settings LoadSettings(string projectRoot, Settings? cliOverrides)
+    {
+        var settings = settingsLoader.Load(projectRoot, cliOverrides);
+        if (fileLog.Configure(settings.Logging) is { } problem)
+        {
+            streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
+        }
+
+        return settings;
     }
 
     private Task<int> ListProfilesAsync(CancellationToken cancellationToken)
@@ -208,7 +233,7 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
     {
         var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
         UserSettingsFile.Seed(streams.Error);
-        var settings = SettingsLoader.Load(projectRoot);
+        var settings = LoadSettings(projectRoot, null);
         PrintProfiles(settings, streams.Out);
     }
 

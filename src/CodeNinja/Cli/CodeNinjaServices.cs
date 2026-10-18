@@ -1,4 +1,10 @@
+using CodeNinja.Agents;
+using CodeNinja.Config;
 using CodeNinja.Hooks;
+using CodeNinja.Jev;
+using CodeNinja.Mcp;
+using CodeNinja.Providers;
+using CodeNinja.Skills;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -8,7 +14,8 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     The composition root's one registration. <see cref="Program" /> builds the provider from it with scope validation on,
 ///     and tests replace a registration by adding their own after it (the last one wins). Runtime data (settings, profile,
-///     session, and everything built from them) is never registered: its owner builds it.
+///     session, and everything built from them) is never registered: its owner builds it, through a registered factory
+///     whose <c>Create</c> takes that data when the object logs, so its logger comes from the container.
 /// </summary>
 public static class CodeNinjaServices
 {
@@ -22,9 +29,9 @@ public static class CodeNinjaServices
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        // Logging with no provider: diagnostics go to each session's log through its own factory, which forwards here,
-        // so only a provider a caller adds sees them. stdout and stderr never get a log line.
-        services.AddLogging();
+        // The one logger factory: the session diagnostics log and the operator log file (CodeNinjaLogging). Loggers reach
+        // classes only through their constructors; a log scope says which session a line belongs to.
+        services.AddLogging(builder => builder.AddCodeNinjaLogging());
 
         // Singleton: shared mutable state, or a pooled resource the container disposes at shutdown.
         services.AddSingleton(TimeProvider.System);
@@ -47,6 +54,17 @@ public static class CodeNinjaServices
         services.AddTransient<EnvironmentChecker>();
         services.AddTransient<IExecutableResolver, PathExecutableResolver>();
         services.AddTransient<IHookProcessExecutor, DefaultHookProcessExecutor>();
+        services.AddTransient<SettingsLoader>();
+        services.AddTransient<McpConnector>();
+        services.AddTransient<HookRunnerFactory>();
+        services.AddTransient<ToolInvokerFactory>();
+        services.AddTransient<ProviderPipelineFactory>();
+        services.AddTransient<SkillActivationFactory>();
+        services.AddTransient<SkillDiscovery>();
+        services.AddTransient<AgentTypeDiscovery>();
+        services.AddTransient(provider => new JevDecisionsFactory(
+            provider.GetRequiredService<ILogger<JevDecisions>>(),
+            provider.GetRequiredKeyedService<HttpClient>(JevHttpClient)));
         services.AddTransient<IChatClientFactory, ProtocolChatClientFactory>();
         services.AddTransient<ChatGptSignInFactory>();
         services.AddTransient<IRepoMapSource, RepositoryRepoMapSource>();

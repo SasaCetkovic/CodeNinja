@@ -1,7 +1,6 @@
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Search;
-using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -77,13 +76,5 @@ public static class RepoMapHelper
         ArgumentNullException.ThrowIfNull(terminal);
 
         return BuildOrFallbackAsync(factory, projectRoot, tokenBudget, terminal.WriteError, cancellationToken);
-    }
-
-    /// <summary>Logs <paramref name="failure" />, the map build's, as the session's <c>repoMapFailed</c> event.</summary>
-    public static void WriteRepoMapFailure(ILogger logger, Exception failure)
-    {
-        ArgumentNullException.ThrowIfNull(logger);
-        ArgumentNullException.ThrowIfNull(failure);
-        logger.RepoMapFailed(failure.GetType().FullName, failure.Message);
     }
 }

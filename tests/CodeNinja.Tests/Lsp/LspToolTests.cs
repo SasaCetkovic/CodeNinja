@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Text.Json;
 using CodeNinja.Config;
@@ -537,7 +538,7 @@ public sealed class LspToolTests : IDisposable
     }
 
     private ToolInvoker Invoker() =>
-        new(Path.Combine(_fake.Root, ".session"), "session", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_fake.Root) { Mode = AgentMode.Ask });
+        new(Path.Combine(_fake.Root, ".session"), "session", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, new ModeGate(_fake.Root) { Mode = AgentMode.Ask });
 
     /// <summary>Calls the tool through the choke point with arguments as they arrive from the model (JSON elements).</summary>
     private async Task<string> InvokeThroughChokePointAsync(AIFunction tool, Dictionary<string, object?> args)
@@ -596,7 +597,7 @@ public sealed class LspToolTests : IDisposable
         string home = Directory.CreateTempSubdirectory("cn-lsp-home-").FullName;
         try
         {
-            var settings = SettingsLoader.Load(_fake.Root, xdgConfigHomeOverride: Path.Combine(home, "xdg"), userHomeOverride: home, stderr: TextWriter.Null);
+            var settings = SinkLoggers.UnloggedSettings.Load(_fake.Root, xdgConfigHomeOverride: Path.Combine(home, "xdg"), userHomeOverride: home, stderr: TextWriter.Null);
             await using var manager = new LspManager(_fake.Root, settings.Lsp, timings: Fast);
 
             Assert.Equal("from the fake", await InvokeAsync(Tool(manager), Args("hover", "greet.go", 4, "Greet")));

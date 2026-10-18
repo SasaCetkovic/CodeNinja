@@ -92,7 +92,7 @@ public class HookSettingsLoadingTests
             """);
 
             // Load all layers
-            var loaded = SettingsLoader.Load(
+            var loaded = SinkLoggers.UnloggedSettings.Load(
                 projectRoot: projectDir,
                 cliOverrides: null,
                 xdgConfigHomeOverride: xdgDir,
@@ -120,7 +120,7 @@ public class HookSettingsLoadingTests
                 )
             );
 
-            var loadedWithCli = SettingsLoader.Load(
+            var loadedWithCli = SinkLoggers.UnloggedSettings.Load(
                 projectRoot: projectDir,
                 cliOverrides: cliOverrides,
                 xdgConfigHomeOverride: xdgDir,
@@ -182,7 +182,7 @@ public class HookSettingsLoadingTests
             }
             """);
 
-            var loaded = SettingsLoader.Load(
+            var loaded = SinkLoggers.UnloggedSettings.Load(
                 projectRoot: projectDir,
                 cliOverrides: where == "cli" ? new Settings(Claude: new ClaudeSettings(Hooks: false)) : null,
                 xdgConfigHomeOverride: xdgDir,
@@ -236,8 +236,7 @@ public class HookSettingsLoadingTests
             var stderr = new StringWriter();
             var diagnostics = new TestDiagnosticsSink();
 
-            var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir, stderr: stderr,
-                logger: diagnostics.LoggerFor(typeof(SettingsLoader)));
+            var loaded = new SettingsLoader(diagnostics.LoggerFor<SettingsLoader>()).Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir, stderr: stderr);
 
             Assert.Equal(45, loaded.Tools?.TimeoutSeconds);
             Assert.Null(loaded.Hooks?.PreToolUse);

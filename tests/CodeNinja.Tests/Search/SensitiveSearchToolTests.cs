@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Jev;
@@ -152,7 +153,7 @@ public sealed class SensitiveSearchToolTests : IDisposable
         Write("a.txt", "DATABASE_URL here\n");
         var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.8, ["h3"] = 0.1 }));
-        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), null), _root);
+        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), NullLogger<JevDecisions>.Instance), _root);
         var tool = new SearchTool(_root, ranker: ranker).Create();
 
         string result = (string)(await tool.InvokeAsync(Args(("query", "DATABASE_URL"))))!;

@@ -5,6 +5,7 @@ using System.Text.Json;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Skills;
 
@@ -19,15 +20,19 @@ public sealed class SkillActivation
 
     private readonly ConditionalWeakTable<FunctionCallContent, BatchState> _batches = new();
     private readonly Func<SkillCatalog> _catalog;
+    private readonly ILogger<SkillActivation> _logger;
     private readonly Func<int> _maxResultChars;
     private readonly ConditionalWeakTable<FunctionCallContent, PendingCall> _pending = new();
-    private readonly Action<string>? _warning;
+    private readonly Action<string>? _print;
 
-    public SkillActivation(Func<SkillCatalog> catalog, Func<int>? maxResultChars = null, Action<string>? warning = null)
+    /// <param name="logger">Where the body-size warning's <c>skill-warning</c> event goes.</param>
+    /// <param name="print">Also shows the body-size warning, for the root session's terminal; never a log.</param>
+    public SkillActivation(Func<SkillCatalog> catalog, ILogger<SkillActivation> logger, Func<int>? maxResultChars = null, Action<string>? print = null)
     {
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _maxResultChars = maxResultChars ?? (() => 0);
-        _warning = warning;
+        _print = print;
     }
 
     /// <summary>Uses actual invocation history, which includes rounds not yet committed to the session.</summary>
@@ -108,7 +113,9 @@ public sealed class SkillActivation
         {
             try
             {
-                _warning?.Invoke($"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body");
+                var warning = $"warning: skill '{name}' body has {body.Length} characters, exceeding tools.maxResultChars ({max}); returning the complete body";
+                _print?.Invoke(warning);
+                _logger.SkillWarning(warning);
             }
             catch
             {

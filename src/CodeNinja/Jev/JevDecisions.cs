@@ -8,7 +8,6 @@ using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Jev;
 
@@ -101,7 +100,7 @@ public static class JevFallbackReasons
 ///     The fail-open runner: applies disabled (Jev not enabled or point off), key, filter, limit, timeout, error and
 ///     threshold fallbacks around one Jev request and logs exactly one <c>jev</c> event per decision. Only the caller's own
 ///     cancellation escapes. Jev is off unless the user opted in with <c>jev.enabled: true</c>; the gate is checked here, not
-///     only in <see cref="Create" />, so a runner built around an injected <see cref="IJevClient" /> fails closed too.
+///     only in <see cref="CreateClient" />, so a runner built around an injected <see cref="IJevClient" /> fails closed too.
 /// </summary>
 public sealed class JevDecisions
 {
@@ -117,12 +116,12 @@ public sealed class JevDecisions
     private readonly ILogger<JevDecisions> _logger;
     private readonly JevSettings? _settings;
 
-    /// <param name="logger">Where each decision's <c>jev</c> event goes; none when null.</param>
-    public JevDecisions(IJevClient? client, JevSettings? settings, ILogger<JevDecisions>? logger)
+    /// <param name="logger">Where each decision's <c>jev</c> event goes.</param>
+    public JevDecisions(IJevClient? client, JevSettings? settings, ILogger<JevDecisions> logger)
     {
         _client = client;
         _settings = settings;
-        _logger = logger ?? NullLogger<JevDecisions>.Instance;
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     /// <summary>Fail closed: Jev is on only when the merged <c>jev.enabled</c> is exactly <c>true</c>.</summary>
@@ -140,34 +139,22 @@ public sealed class JevDecisions
     }
 
     /// <summary>
-    ///     A runner with the same client and settings that logs its <c>jev</c> events to <paramref name="logger" />,
-    ///     so one runner configuration can serve several sessions, each with its own log.
-    /// </summary>
-    public JevDecisions WithLogger(ILogger<JevDecisions>? logger)
-    {
-        return new JevDecisions(_client, _settings, logger);
-    }
-
-    /// <summary>
-    ///     Builds the runner from resolved settings: when <c>jev.enabled</c> is <c>true</c>, expands <c>jev.apiKey</c> (default
-    ///     <c>${TYPESAFE_API_KEY}</c>) and picks the model. When Jev is not enabled no key is read and no client is built; with
-    ///     no usable key the runner has no client either, and every decision falls back.
+    ///     The client resolved settings make: when <c>jev.enabled</c> is <c>true</c>, expands <c>jev.apiKey</c> (default
+    ///     <c>${TYPESAFE_API_KEY}</c>) and picks the model. When Jev is not enabled no key is read and there is no client;
+    ///     with no usable key there is none either, and every decision falls back.
     /// </summary>
     /// <param name="httpClient">
     ///     The client every Jev request goes through, which the caller owns; each request bounds itself with
     ///     <see cref="Timeout" />, so it needs no timeout of its own.
     /// </param>
-    public static JevDecisions Create(Settings settings, ILogger<JevDecisions>? logger, HttpClient httpClient)
+    public static IJevClient? CreateClient(Settings settings, HttpClient httpClient)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(httpClient);
         var jev = settings.Jev ?? new JevSettings();
         var apiKey = jev.Enabled == true ? ResolveApiKey(jev) : null;
-        IJevClient? client = string.IsNullOrWhiteSpace(apiKey)
-            ? null
-            : new JevClient(httpClient, apiKey, ResolveModel(jev));
 
-        return new JevDecisions(client, jev, logger);
+        return string.IsNullOrWhiteSpace(apiKey) ? null : new JevClient(httpClient, apiKey, ResolveModel(jev));
     }
 
     /// <summary><c>jev.preview: true</c> selects <c>jev-preview</c>; otherwise <c>jev.model</c>, or <c>jev-latest</c> when blank.</summary>

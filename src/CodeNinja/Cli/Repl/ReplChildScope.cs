@@ -1,7 +1,6 @@
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Session;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
@@ -19,8 +18,11 @@ public partial class Repl
     /// <summary>
     ///     Allocates the child of <see cref="ChildStart.Parent" /> for the current <c>Agent</c> call: its session file (named
     ///     after <see cref="ChildStart.ProfileOrRunner" /> in the header), the parent's <c>childSpawned</c> event, the child
-    ///     session with <see cref="ChildStart.History" /> committed, its <c>mode</c> event, its diagnostics log with the
-    ///     one event <see cref="ChildStart.LogStart" /> writes, and its hook runner, whose ask brake logs to that log.
+    ///     session with <see cref="ChildStart.History" /> committed, its <c>mode</c> event, its diagnostics log and its hook
+    ///     runner. From here until the scope is disposed, the calling flow logs to the child's log
+    ///     (<c>&lt;parentId&gt;.&lt;n&gt;.log.jsonl</c>): BeginChild opens the log scope of the child's own
+    ///     <see cref="SessionLogContext" />, which the caller's async method keeps, so the caller logs the child's first
+    ///     event (<c>agent-resolution</c> or <c>agent-runner</c>) right after it returns.
     /// </summary>
     private ChildScope BeginChild(ChildStart start, CancellationToken cancellationToken)
     {
@@ -28,7 +30,8 @@ public partial class Repl
                           ?? throw new InvalidOperationException("Agent requires a tool invocation call id");
 
         var store = AllocateChild(start.Parent.SessionId, start.ProfileOrRunner, start.Parts, spawnCallId);
-        SessionDiagnostics? diagnostics = null;
+        SessionLogContext? logContext = null;
+        IDisposable? logScope = null;
 
         try
         {
@@ -41,12 +44,11 @@ public partial class Repl
             }
 
             store.AppendModeEvent(start.Mode.ToWire());
-            diagnostics = OpenDiagnostics(child.SessionId);
-            start.LogStart(diagnostics.Logger);
+            logContext = SessionLogContext.Bound(_sessionFolder, child.SessionId);
+            logScope = _logger.BeginScope(logContext);
 
-            // The child's own Jev decisions (search.rerank, hook.askBrake) log to the child session log.
-            var jev = _jevDecisions.WithLogger(diagnostics.Loggers.CreateLogger<JevDecisions>());
-            var hooks = new HookRunner(_settings, _hookExecutor, diagnostics.Loggers.CreateLogger<HookRunner>(), new JevAskBrake(jev, _sensitiveFiles));
+            // The child's own events (hook, loop, provider, its Jev decisions) are logged in its scope, so they reach its log.
+            var hooks = _hookRunners.Create(_settings, _askBrake, _hookExecutor);
             var identity = new HookAgentIdentity(
                 start.Parent.SessionId,
                 start.ParentStore.FilePath,
@@ -54,11 +56,12 @@ public partial class Repl
                 store.FilePath,
                 start.AgentType);
 
-            return new ChildScope(child, store, spawnCallId, diagnostics, jev, hooks, identity, start.Mode);
+            return new ChildScope(child, store, spawnCallId, logContext, logScope, hooks, identity, start.Mode);
         }
         catch
         {
-            diagnostics?.Log.Dispose();
+            logScope?.Dispose();
+            logContext?.Dispose();
             store.Dispose();
 
             throw;
@@ -104,6 +107,7 @@ public partial class Repl
             }
             finally
             {
+                _logger.ChildFinished(id, scope.Outcome);
                 finish?.Invoke();
             }
         }
@@ -141,7 +145,7 @@ public partial class Repl
     /// <summary>
     ///     What <see cref="BeginChild" /> starts a child with: the parent session and its store, the profile or runner its
     ///     header names, the profile and prefix parts it runs with, its map, the history it starts from, its mode, the agent
-    ///     type its hooks see, and the one event its log starts with.
+    ///     type its hooks see.
     /// </summary>
     private sealed record ChildStart(
         Session.Session Parent,
@@ -152,16 +156,18 @@ public partial class Repl
         RepoMapSnapshot? RepoMap,
         IEnumerable<ExchangeUnit> History,
         AgentMode Mode,
-        string AgentType,
-        Action<ILogger> LogStart);
+        string AgentType);
 
-    /// <summary>One child from spawn to finish; disposing it closes its log, then its session file.</summary>
+    /// <summary>
+    ///     One child from spawn to finish; disposing it ends its log scope, closes its log, then its session file. It is
+    ///     disposed in the flow that began it.
+    /// </summary>
     private sealed class ChildScope(
         Session.Session child,
         SessionStore store,
         string spawnCallId,
-        SessionDiagnostics diagnostics,
-        JevDecisions jev,
+        SessionLogContext logContext,
+        IDisposable? logScope,
         HookRunner hooks,
         HookAgentIdentity identity,
         AgentMode mode) : IDisposable
@@ -172,8 +178,6 @@ public partial class Repl
         public Session.Session Child { get; } = child;
         public SessionStore Store { get; } = store;
         public string SpawnCallId { get; } = spawnCallId;
-        public SessionDiagnostics Diagnostics { get; } = diagnostics;
-        public JevDecisions Jev { get; } = jev;
         public HookRunner Hooks { get; } = hooks;
 
         /// <summary>The parent's and the child's session and file, and the agent type, as the child's hooks see them.</summary>
@@ -195,7 +199,8 @@ public partial class Repl
         {
             try
             {
-                Diagnostics.Log.Dispose();
+                logScope?.Dispose();
+                logContext.Dispose();
             }
             finally
             {

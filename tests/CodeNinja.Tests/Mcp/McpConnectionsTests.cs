@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Mcp;
 using CodeNinja.Tools;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Mcp;
 
@@ -26,7 +28,7 @@ public sealed class McpConnectionsTests
         using var fallback = new StdioMcpFixture(["raw.name"], unsupported: true);
         await using var http = new HttpMcpFixture { Delay = .35, DeleteDelay = 30 };
         var clock = Stopwatch.StartNew();
-        var catalog = await McpConnections.ConnectAsync(current.Root, Settings(("current", current.Settings),
+        var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(current.Root, Settings(("current", current.Settings),
             ("server", fallback.Settings), ("http", new(Type: "http", Url: http.Url.ToString()))));
         try
         {
@@ -74,7 +76,7 @@ public sealed class McpConnectionsTests
     {
         using var fixture = new StdioMcpFixture(pages: [["first", "deny"], ["second", "hidden"], ["third"]]);
         var settings = fixture.Settings with { Tools = new(Allow: ["first", "deny", "second", "third"], Deny: ["deny"]) };
-        await using (var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("paged", settings))))
+        await using (var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(fixture.Root, Settings(("paged", settings))))
             Assert.Equal(new[] { "first", "second", "third" }, catalog.Tools.Select(t => t.RawName));
         var pages = fixture.Messages.Where(m => IsMethod(m, "tools/list")).ToArray();
         Assert.Equal(3, pages.Length);
@@ -84,11 +86,28 @@ public sealed class McpConnectionsTests
         // Filters match names literally and ordinally, before aliasing; an empty allow-list exposes nothing.
         using var named = new StdioMcpFixture(["One", "one", "a.b", "deny"]);
         var rules = named.Settings with { Tools = new(Allow: ["One", "a.b", "deny"], Deny: ["deny"]) };
-        await using (var catalog = await McpConnections.ConnectAsync(named.Root, Settings(("filter", rules))))
+        await using (var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(named.Root, Settings(("filter", rules))))
             Assert.Equal(new[] { "One", "a.b" }, catalog.Tools.Select(t => t.RawName).ToArray());
-        await using var empty = await McpConnections.ConnectAsync(named.Root,
+        await using var empty = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(named.Root,
             Settings(("empty", named.Settings with { Tools = new(Allow: []) })));
         Assert.Empty(empty.Tools);
+    }
+
+    [Fact]
+    public async Task AConnectedServer_IsADebugEvent_WithItsToolCount_InTheConnectorsCategory()
+    {
+        using var healthy = new StdioMcpFixture();
+        var recorder = new RecordingLoggerProvider();
+        using var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(recorder));
+
+        await using var catalog = await new McpConnector(factory.CreateLogger<McpConnector>()).ConnectAsync(healthy.Root, Settings(("healthy", healthy.Settings)));
+
+        var entry = Assert.Single(recorder.Entries, e => e.EventId.Name == "mcp-server-connected");
+        Assert.Equal(LogLevel.Debug, entry.Level);
+        Assert.Equal(typeof(McpConnector).FullName, entry.Category);
+        Assert.Equal("healthy", Assert.Single(entry.Pairs, p => p.Key == "server").Value);
+        Assert.Equal(catalog.Tools.Count, Assert.Single(entry.Pairs, p => p.Key == "toolCount").Value);
+        Assert.NotEqual(0, catalog.Tools.Count);
     }
 
     [Fact]
@@ -99,11 +118,11 @@ public sealed class McpConnectionsTests
         using var failed = new StdioMcpFixture(failList: true);
         var warnings = new List<string>();
         var sink = new Sink();
-        await using var catalog = await McpConnections.ConnectAsync(healthy.Root,
+        await using var catalog = await new McpConnector(sink.LoggerFor<McpConnector>()).ConnectAsync(healthy.Root,
             Settings(("healthy", healthy.Settings), ("slow", slow.Settings), ("failed", failed.Settings),
                 ("missing", new(Command: "${CN_MCP_NONEXISTENT_" + Guid.NewGuid().ToString("N") + "}")),
                 ("invalid", new(Type: "secret-invalid-transport")), ("empty", new())) with { ConnectTimeout = 1 },
-            message => { lock (warnings) warnings.Add(message); }, sink.LoggerFor(typeof(McpConnections)));
+            message => { lock (warnings) warnings.Add(message); });
         Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
         Assert.Equal(5, warnings.Count);
         foreach (var name in new[] { "slow", "failed", "missing", "invalid", "empty" })
@@ -132,15 +151,14 @@ public sealed class McpConnectionsTests
                 Args = ["${" + script + "}", .. fixture.Settings.Args!.Skip(1)],
                 Env = new() { ["CN_MCP_TEST_VALUE"] = "${" + secret + "}" } };
             var warnings = new List<string>();
-            var diagnostics = new BufferedDiagnostics();
-            await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("stdio", config),
-                ("http", new(Type: "http", Url: "${" + url + "}", Headers: new() { ["X-Fixture"] = "${" + secret + "}" }))), warnings.Add, diagnostics.LoggerFor(typeof(McpConnections)));
+            var sink = new Sink();
+            await using var catalog = await new McpConnector(sink.LoggerFor<McpConnector>()).ConnectAsync(fixture.Root, Settings(("stdio", config),
+                ("http", new(Type: "http", Url: "${" + url + "}", Headers: new() { ["X-Fixture"] = "${" + secret + "}" }))), warnings.Add);
             Assert.Equal(2, catalog.Tools.Count);
             Assert.Equal(fixture.Root, fixture.Messages[0].GetProperty("cwd").GetString());
             Assert.Equal("private-transport-value", fixture.Messages[0].GetProperty("testEnv").GetString());
             Assert.All(http.Requests, r => Assert.Equal("private-transport-value", r.Header));
             Assert.Empty(warnings);
-            var sink = new Sink(); diagnostics.DrainTo(sink);
             Assert.Contains("server-stderr", sink.Text);
             Assert.DoesNotContain("SECRET_STDERR", sink.Text);
             Assert.DoesNotContain("private-transport-value", sink.Text);
@@ -155,7 +173,7 @@ public sealed class McpConnectionsTests
         using var slow = new StdioMcpFixture(delay: 3);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
         var clock = Stopwatch.StartNew();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => McpConnections.ConnectAsync(healthy.Root,
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(healthy.Root,
             Settings(("healthy", healthy.Settings), ("slow", slow.Settings)), cancellationToken: cancellation.Token));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), $"Elapsed {clock.Elapsed}");
         await WaitForAsync(() => !healthy.Running && !slow.Running);
@@ -171,13 +189,13 @@ public sealed class McpConnectionsTests
         using var stdio = new StdioMcpFixture(callDelay: callDelay);
         await using var http = new HttpMcpFixture { Tools = ["echo"], CallDelay = callDelay };
         var server = remote ? new McpServerSettings(Type: "http", Url: http.Url.ToString()) : stdio.Settings;
-        await using var catalog = await McpConnections.ConnectAsync(stdio.Root, Settings(("server", server)));
+        await using var catalog = await new McpConnector(NullLogger<McpConnector>.Instance).ConnectAsync(stdio.Root, Settings(("server", server)));
         var tool = Assert.Single(McpTools.Create(catalog));
         Assert.False(tool.ManagesOwnTimeout);
         Assert.False(tool.PreserveSuccessfulResult);
         string folder = Path.Combine(stdio.Root, "session");
         var invoker = new ToolInvoker(folder, "test", new ToolSettings(TimeoutSeconds: timeout ? 1 : 10),
-            new DisplayReadBudget(), new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
+            new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, new ModeGate(stdio.Root) { Mode = AgentMode.Edit });
         Microsoft.Extensions.AI.FunctionInvocationContext Context(string value, string id) => new()
         {
             Function = tool,

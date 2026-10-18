@@ -777,6 +777,9 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 - Project layers can only turn [Jev](#jev-decisions) off. A project file's `jev.enabled: true`,
   `jev.<point>.enabled: true` and non-empty `jev.apiKey` are ignored with a warning, so only user settings can turn
   Jev or a decision point on or choose its key.
+- Only user settings choose the [log file](#logging). A project file's `logging.file` is ignored, whatever its value,
+  with `warning: ignoring 'logging.file' in '<file>': only user settings can set the log file` on stderr and a
+  `settings-warning` record in the session log.
 
 Every CodeNinja settings file is validated strictly. Invalid JSON, an unknown key, a wrong value type or an
 out-of-range value prints `Error in settings file '<path>': <message> (key '<key>')` to stderr, and CodeNinja exits
@@ -803,9 +806,10 @@ quotes from the session file and to the exception text after that error's `unrea
 
 The table lists every settings key except the `jev.*`, `mcp.*`, `lsp.*` and `profiles.*` keys, which the documents
 named below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
-sets one wins, with four exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
+sets one wins, with six exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
 joined, so no layer can remove a pattern. The `agents.runners` entries merge by name, so a higher layer's entry replaces
-only the lower entry of the same name. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
+only the lower entry of the same name. The `logging.logLevel` entries merge by category name, ignoring case, in the
+same way. Only the user settings file can set `logging.file`. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
 so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
 `.claude` files contribute only hook lists.
 
@@ -835,6 +839,8 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `claude.skills` | `true` | Discover skills in project and user `.claude/skills` (see [Skills](#skills)). |
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
 | `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
+| `logging.file` | none | User settings only. The [operator log](#logging) file, written as JSON lines; unset, there is none. An absolute path, or one starting with `~/` (the home folder), after `${VAR}` references are replaced with their values; missing folders are created. Any other value prints one warning and means no file. A project file's value is ignored with a warning. |
+| `logging.logLevel.<category>` | `default`: `Information` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical` or `None`, ignoring case. The lowest level the [operator log](#logging) writes for a category, by .NET's filter rules: `default` applies to every category, any other name to the categories it is a prefix of (ignoring case, with at most one `*` wildcard), the longest winning. It never filters the session diagnostics log. Entries merge by name across layers. Any other level, or a name with two `*`, is a settings error. |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
 [docs/mcp.md](docs/mcp.md), the `lsp.*` keys in [docs/lsp.md](docs/lsp.md#settings), and the `profiles.<name>` fields
@@ -870,8 +876,10 @@ a `note:` line names the file whose value applies.
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
-`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs` and `handoff.testCommands`. Profiles, hook
-lists, `agents.runners`, `lsp.servers` and `jev.apiKey` are left to the files, MCP servers to
+`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`,
+`logging.logLevel.default` and `logging.file`, which only the user file can take. Profiles, hook lists,
+`agents.runners`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
+servers to
 [`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
 
 ### Adding and removing MCP servers
@@ -1702,6 +1710,73 @@ names a sensitive file, the `hook.askBrake` state replaces every other top-level
 The denylist is hygiene, not a security boundary. `Read` with a sensitive file's exact path, the shell tool (for
 example `cat .env`), `Write`, `Edit`, `Symbols` and the repository map work as before, so a sensitive file's content can
 still reach the model through them.
+
+## Logging
+
+CodeNinja keeps two logs. Neither ever writes to stdout or stderr, and a log that cannot be written never stops a
+session.
+
+The **session diagnostics log** is always on: `<sessionId>.log.jsonl` next to each session file in the session folder,
+and `<parentId>.<n>.log.jsonl` for each sub-agent. Each line is one JSON object, `{"ts", "session", "kind", …fields}`,
+for one diagnostics event: `jev`, `hook`, `retry`, `provider`, `cache`, `mcp`, `settings-warning`, `baseline-warning`,
+`startupLoadFailed`, `skill-warning`, `agent-warning`, `agent-resolution`, `agent-runner`, `agent-route`,
+`repoMapFailed`, `startup-note`, `loop` and `serialization-fallback`, each described where its feature is. All of them
+are `Information` or higher, and the log takes exactly those, whatever `logging.logLevel` says. A sub-agent's own
+events go to its log, and `agent-route` to its parent's; `serialization-fallback` always goes to the session's own
+(root) log, also for a value a sub-agent sent. What is logged before the first session exists (settings warnings, the
+start note, MCP startup; at most 1000 lines) goes to that session's log, and is lost when no session starts, after a
+failed `--resume` for example. After a resume or [handoff](#handoff) the lines go to the new session's log.
+
+The **operator log** is off until the user settings file sets `logging.file`:
+
+```json
+{ "logging": { "file": "~/.local/state/codeninja/codeninja.log", "logLevel": { "default": "Information", "CodeNinja.Tools": "Debug" } } }
+```
+
+The path must be absolute or start with `~/` (the home folder), after each `${VAR}` in it is replaced with the
+variable's value; missing folders are created. A relative path, a bare `~`, a folder or an unset variable prints
+`warning: logging.file '<value>': <reason>; not writing a log file` to stderr once, with the value shown as other
+settings warnings show text, and the run goes on without the file. Every command that reads settings (a session, a
+one-shot run, the profile listing) applies them.
+
+The file gets one JSON object per line for each entry at or above its category's level, from every run that uses those
+settings:
+
+| Field | Value |
+|---|---|
+| `ts` | When it was logged, UTC, ISO 8601. |
+| `level` | `Trace`, `Debug`, `Information`, `Warning`, `Error` or `Critical`. |
+| `category` | Where it comes from: the full name of the logging class, such as `CodeNinja.Tools.ToolInvoker`. |
+| `eventId` | The event's number. |
+| `event` | The event's name: a diagnostics `kind` or one of the `Debug` events below; `null` for an unnamed entry. |
+| `session` | The session or sub-agent it belongs to; `null` before the first session exists and outside any session. |
+| `message` | The formatted message. |
+| `fields` | The event's fields, as the session log writes them. |
+| `exception` | The exception's full text, or `null`. |
+
+The file holds every diagnostics event at `Information` and above, so it can contain prompts, tool output and model
+text: a `retry` entry holds the discarded response's text and reasoning, a `hook` entry the hook command and its stderr.
+On Linux and macOS a file CodeNinja creates is readable and writable by you alone (`0600`), and so are the folders it
+creates (`0700`); an existing file keeps its mode. Entries logged before the settings are read (up to 1000) are written
+once they are, as the levels allow, or dropped when there is no file. Several CodeNinja processes can share the file,
+such as a sub-agent run by another `codeninja`: each line is written whole under a file lock (except on macOS, where
+.NET has none), and a line that cannot take the lock within about a tenth of a second is dropped, as is a line that
+cannot be written.
+
+`logging.logLevel` sets the lowest level per category with .NET's own filter rules: `default` applies to every
+category, and any other key to the categories that start with it, ignoring case, the longest one winning; a key may
+hold one `*`, which matches any text (`CodeNinja.*Connector`), and a key with more than one is a settings error. So
+`CodeNinja.Mcp: Debug` with `default: Warning` writes MCP's `Debug` events and nothing else below `Warning`. The
+default is `Information`, and `None` turns a category off. The levels filter only this file. Below `Information`,
+CodeNinja logs these `Debug` events, none of which carries prompt, response or tool content, or a secret:
+
+| `event` | `category` | `fields` |
+|---|---|---|
+| `settings-file-loaded` | `CodeNinja.Config.SettingsLoader` | `path`: a settings, Claude settings or `.mcp.json` file read |
+| `session-log-bound` | `CodeNinja.Cli.Repl` | `sessionId`, `file`: the session log the REPL now writes to |
+| `mcp-server-connected` | `CodeNinja.Mcp.McpConnector` | `server`, `toolCount` |
+| `tool-call-finished` | `CodeNinja.Tools.ToolInvoker` | `tool`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook` or `stoppedRepeated`), `durationMs` |
+| `child-finished` | `CodeNinja.Cli.Repl` | `childId`, `outcome` (`completed`, `failed` or `canceled`) |
 
 ## Jev decisions
 

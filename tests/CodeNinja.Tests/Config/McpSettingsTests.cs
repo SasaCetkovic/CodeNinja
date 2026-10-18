@@ -32,7 +32,7 @@ public sealed class McpSettingsTests : IDisposable
         Write("project/.codeninja/settings.json", """{"mcp":{"servers":{"project":{"command":"project"}}}}""");
         Write("project/.codeninja/settings.local.json", """{"mcp":{"servers":{"replace":{"command":"local"}}}}""");
         Write("project/.mcp.json", """{"mcpServers":{"replace":{"type":"stdio","command":"native","args":["${ARG}"],"env":{"NATIVE":"${VALUE}"}}}}""");
-        var settings = SettingsLoader.Load(Path.Combine(_root, "project"),
+        var settings = SinkLoggers.UnloggedSettings.Load(Path.Combine(_root, "project"),
             cliOverrides: new(Mcp: new(Servers: new() { ["replace"] = new(Command: "cli") })),
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home"));
         var mcp = Assert.IsType<McpSettings>(settings.Mcp);
@@ -43,14 +43,14 @@ public sealed class McpSettingsTests : IDisposable
         Assert.False(mcp.Servers["replace"].Env!.ContainsKey("LOWER"));
         Assert.Equal("token", mcp.Servers["keep"].Headers!["Authorization"]);
         Write("project/.codeninja/settings.local.json", """{"mcp":{"connectTimeout":7}}""");
-        Assert.Equal(7, SettingsLoader.Load(Path.Combine(_root, "project"),
+        Assert.Equal(7, SinkLoggers.UnloggedSettings.Load(Path.Combine(_root, "project"),
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home")).Mcp!.ConnectTimeout);
     }
 
     private Settings LoadProject(Settings? cli = null, TextWriter? stderr = null, IDiagnosticsSink? diagnostics = null) =>
-        SettingsLoader.Load(Path.Combine(_root, "project"), cliOverrides: cli,
+        (diagnostics is null ? SinkLoggers.UnloggedSettings : new SettingsLoader(diagnostics.LoggerFor<SettingsLoader>())).Load(Path.Combine(_root, "project"), cliOverrides: cli,
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home"),
-            stderr: stderr ?? TextWriter.Null, logger: diagnostics?.LoggerFor(typeof(SettingsLoader)));
+            stderr: stderr ?? TextWriter.Null);
 
     [Fact]
     public void SkippedNativeServerSuppressesSameNameLowerLayersAndKeepsPeers()

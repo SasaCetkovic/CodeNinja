@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Diagnostics;
 using System.Text.Json;
 using CodeNinja.Cli;
@@ -38,7 +39,7 @@ public sealed class SymbolsToolTests : IDisposable
         BuiltInTools.Create(_root, new Settings(Search: new SearchSettings(RespectIgnore: respectIgnore)));
 
     private ToolInvoker Invoker(AgentMode mode = AgentMode.Ask) =>
-        new(_root, "session", new ToolSettings(), new DisplayReadBudget(), new ModeGate(_root) { Mode = mode });
+        new(_root, "session", new ToolSettings(), new DisplayReadBudget(), NullLogger<ToolInvoker>.Instance, new ModeGate(_root) { Mode = mode });
 
     private static Dictionary<string, object?> Args(string selector, object? value) => new() { [selector] = value };
 

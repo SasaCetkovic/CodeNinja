@@ -5,7 +5,6 @@ using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Hooks;
 
@@ -31,16 +30,16 @@ public class HookRunner
     ///     The optional one-way brake: consulted only when a PreToolUse merge asks and <c>hooks.askDefault</c>
     ///     resolved it to allow; it can only turn that allow into a deny.
     /// </param>
-    /// <param name="logger">Where each hook run's <c>hook</c> event goes; none when null.</param>
-    public HookRunner(HookSettings? settings, IHookProcessExecutor? executor = null, ILogger<HookRunner>? logger = null, JevAskBrake? askBrake = null)
+    /// <param name="logger">Where each hook run's <c>hook</c> event goes.</param>
+    public HookRunner(HookSettings? settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, JevAskBrake? askBrake = null)
     {
         _settings = settings ?? new HookSettings();
-        _executor = executor ?? new DefaultHookProcessExecutor();
-        _logger = logger ?? NullLogger<HookRunner>.Instance;
+        _executor = executor ?? throw new ArgumentNullException(nameof(executor));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _askBrake = askBrake;
     }
 
-    public HookRunner(Settings settings, IHookProcessExecutor? executor = null, ILogger<HookRunner>? logger = null, JevAskBrake? askBrake = null)
+    public HookRunner(Settings settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, JevAskBrake? askBrake = null)
         : this(settings?.Hooks, executor, logger, askBrake)
     {
     }
