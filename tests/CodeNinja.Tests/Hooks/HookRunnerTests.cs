@@ -391,6 +391,51 @@ public class HookRunnerTests
         Assert.Equal("\"opaque value\"", doc.RootElement.GetProperty("tool_response").GetRawText());
     }
 
+    /// <summary>
+    /// A value that converts to a node but fails when the node is written (NaN and infinity are no JSON numbers) falls
+    /// back to the safe payload, like a value that fails to convert: the hook runs, with its <c>hook</c> line, and the
+    /// extra field and the tool input are left out.
+    /// </summary>
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task RunHooksAsync_StdinExtraFieldThatFailsAtWriteTime_RunsTheHookWithTheSafePayload(double value)
+    {
+        var context = new HookContext("session-1", "/transcript.jsonl", "/app", ToolName: "Bash",
+            ToolInput: new Dictionary<string, object?> { ["command"] = "ls" },
+            ExtraFields: new Dictionary<string, object?> { ["x"] = value });
+        var executor = new MockHookProcessExecutor();
+        var sink = new SinkLoggers.RecordingSink();
+
+        var result = await new HookRunner(PreBash("check.sh"), executor, sink.LoggerFor<HookRunner>()).RunHooksAsync("PreToolUse", context);
+
+        Assert.DoesNotContain(result.Results, r => r.IsError);
+        Assert.Equal(("hook", "PreToolUse"), (Assert.Single(sink.Events).Kind, "PreToolUse"));
+        using var doc = JsonDocument.Parse(Assert.Single(executor.Invocations).StdinPayload);
+        var root = doc.RootElement;
+        Assert.Equal("session-1", root.GetProperty("session_id").GetString());
+        Assert.Equal("PreToolUse", root.GetProperty("hook_event_name").GetString());
+        Assert.Equal("Bash", root.GetProperty("tool_name").GetString());
+        Assert.False(root.TryGetProperty("x", out _));
+        Assert.True(!root.TryGetProperty("tool_input", out var toolInput) || toolInput.ValueKind == JsonValueKind.Null);
+    }
+
+    /// <summary>
+    /// The test host's guard against an unexpected text fallback is none of the exceptions the stdin formatter falls back
+    /// on, so it leaves <see cref="HookRunner.RunHooksAsync"/> and fails the test that hit it, before any hook runs.
+    /// </summary>
+    [Fact]
+    public async Task RunHooksAsync_TheTestHostsTextFallbackGuard_EscapesTheStdinFormatter()
+    {
+        var context = new HookContext("session-1", "/transcript.jsonl", "/app", ToolName: "Bash",
+            ToolInput: new Dictionary<string, object?> { ["custom"] = new TestJson.Opaque() });
+        var executor = new MockHookProcessExecutor();
+        var runner = new HookRunner(PreBash("check.sh"), executor, NullLogger<HookRunner>.Instance);
+
+        await Assert.ThrowsAsync<TestJson.UnexpectedTextFallbackException>(() => runner.RunHooksAsync("PreToolUse", context));
+        Assert.Empty(executor.Invocations);
+    }
+
     [Fact]
     public async Task RunHooksAsync_StdinToolResponse_IsJsonWhenTheTextIsAJsonObjectOrArray_AndTextOtherwise()
     {

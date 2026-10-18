@@ -160,7 +160,7 @@ public class HookRunner
 
             return node.ToJsonString();
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
         {
             // Malformed parameters omitted or serialized safely
             var safePayload = new HookStdinPayload(
@@ -192,7 +192,7 @@ public class HookRunner
         {
             return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
         {
             return JsonValue.Create(obj.ToString());
         }
@@ -214,7 +214,7 @@ public class HookRunner
         {
             return JsonFreeForm.ToNode(obj, unknownAsText: true);
         }
-        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or JsonException or ArgumentException or FormatException)
         {
             return obj.ToString();
         }
@@ -244,7 +244,7 @@ public class HookRunner
     ///     Executes all matching hooks for the specified event in parallel, streams formatted stdin JSON,
     ///     enforces timeouts, maps process exit codes and output, emits diagnostic events, and merges decisions.
     /// </summary>
-    public async Task<MergedHookResult> RunHooksAsync(string eventName, HookContext context, CancellationToken cancellationToken = default)
+    public virtual async Task<MergedHookResult> RunHooksAsync(string eventName, HookContext context, CancellationToken cancellationToken = default)
     {
         var target = eventName.ToLowerInvariant() switch
         {
