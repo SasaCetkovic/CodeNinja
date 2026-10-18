@@ -32,7 +32,7 @@ public sealed record SettingsValue(SettingsKey Key, string Value, SettingsLayer 
 
 /// <summary>
 ///     A key's value in one settings file. <c>Ignored</c> marks a project layer's <c>jev.*enabled: true</c> and
-///     <c>logging.file</c>, which the loader drops because only user settings can turn Jev on or set the log file.
+///     <c>logging.*</c>, which the loader drops because only user settings can turn Jev on or set the operator log.
 /// </summary>
 public sealed record SettingsLayerValue(SettingsLayer Layer, string Path, string Value, bool Ignored);
 
@@ -182,7 +182,7 @@ public sealed partial class SettingsEditor
 
         if (target != SettingsLayer.User && IsUserOnly(key))
         {
-            throw new SettingsEditException($"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can set the log file");
+            throw new SettingsEditException($"cannot set {key.Name} in '{DisplayText.Safe(path)}': only user settings can {UserOnlyAction(key)}");
         }
 
         var text = Edit("set", key.Name, path, root => SetValue(root, key, value));
@@ -541,7 +541,7 @@ public sealed partial class SettingsEditor
 
     /// <summary>
     ///     The loader's merge of the layers over the defaults, with project layers kept from turning Jev on and from setting
-    ///     the log file.
+    ///     the operator log.
     /// </summary>
     private static Settings Merge(IEnumerable<Layer> layers)
     {
@@ -551,7 +551,7 @@ public sealed partial class SettingsEditor
         {
             var settings = layer.Kind == SettingsLayer.User
                 ? layer.Settings
-                : SettingsLoader.WithoutProjectLogFile(
+                : SettingsLoader.WithoutProjectLogging(
                     SettingsLoader.WithProjectJevBraked(layer.Settings, layer.Path, string.Empty, ref hintShown, TextWriter.Null, null),
                     layer.Path,
                     TextWriter.Null,
@@ -591,10 +591,16 @@ public sealed partial class SettingsEditor
         return key.Name.StartsWith("jev.", StringComparison.Ordinal) && key.Name.EndsWith(".enabled", StringComparison.Ordinal);
     }
 
-    /// <summary>A key the loader reads from user settings only, whatever a project layer sets it to.</summary>
+    /// <summary>A key the loader reads from user settings only, whatever a project layer sets it to: the <c>logging</c> section.</summary>
     private static bool IsUserOnly(SettingsKey key)
     {
-        return key.Name == "logging.file";
+        return key.Name.StartsWith("logging.", StringComparison.Ordinal);
+    }
+
+    /// <summary>What only user settings can do with a user-only key, as the loader's warning words it.</summary>
+    private static string UserOnlyAction(SettingsKey key)
+    {
+        return key.Name == "logging.file" ? "set the log file" : "set the operator log";
     }
 
     private static bool IsIgnored(SettingsLayer layer, SettingsKey key, JsonElement value)

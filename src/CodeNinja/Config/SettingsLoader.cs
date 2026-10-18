@@ -51,7 +51,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     ///     Concatenates hooks in precedence order, positioning each .claude layer directly below its CodeNinja counterpart.
     ///     Project layers may only turn Jev off: their <c>jev.enabled: true</c>, <c>jev.&lt;point&gt;.enabled: true</c> and
     ///     non-empty <c>jev.apiKey</c> are ignored with a stderr warning and a <c>settings-warning</c> diagnostics record, and
-    ///     so is their <c>logging.file</c>, which only user settings may set.
+    ///     so is their whole <c>logging</c> section, which only user settings may set.
     /// </summary>
     public Settings Load(
         string projectRoot,
@@ -71,7 +71,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         var localConfigPath = Path.Combine(projectRoot, ".codeninja", "settings.local.json");
         var localSettings = LoadIfExists(localConfigPath);
 
-        // Project layers may only lower Jev's enablement, never raise it or supply its key, and never set the log file.
+        // Project layers may only lower Jev's enablement, never raise it or supply its key, and never set the operator log.
         var jevHintShown = false;
         if (projectSettings != null)
         {
@@ -156,13 +156,13 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     /// <summary>
     ///     A project layer without the keys only user settings may set (<see cref="WithProjectJevBraked" />,
-    ///     <see cref="WithoutProjectLogFile" />), each logged as a <c>settings-warning</c> record.
+    ///     <see cref="WithoutProjectLogging" />), each logged as a <c>settings-warning</c> record.
     /// </summary>
     private Settings WithProjectRules(Settings settings, string filePath, string userConfigPath, ref bool jevHintShown, TextWriter? stderr)
     {
         var ignored = new List<string>();
         settings = WithProjectJevBraked(settings, filePath, userConfigPath, ref jevHintShown, stderr, ignored);
-        settings = WithoutProjectLogFile(settings, filePath, stderr, ignored);
+        settings = WithoutProjectLogging(settings, filePath, stderr, ignored);
         foreach (var key in ignored)
         {
             try
@@ -328,20 +328,29 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
     }
 
     /// <summary>
-    ///     A project layer's <c>logging.file</c> is removed, whatever its value, because only user settings choose where the
-    ///     operator log goes: one stderr warning, as for <see cref="WithProjectJevBraked" />, and the key added to
-    ///     <paramref name="ignoredKeys" /> for its <c>settings-warning</c> record. The path is never shown.
+    ///     A project layer's <c>logging</c> section is removed, whatever its values, because only user settings choose where
+    ///     the operator log goes and what it takes: one stderr warning per key set (<c>logging.file</c>, then
+    ///     <c>logging.logLevel</c>), as for <see cref="WithProjectJevBraked" />, and each key added to
+    ///     <paramref name="ignoredKeys" /> for its <c>settings-warning</c> record. The values are never shown.
     /// </summary>
-    internal static Settings WithoutProjectLogFile(Settings settings, string filePath, TextWriter? stderr, ICollection<string>? ignoredKeys)
+    internal static Settings WithoutProjectLogging(Settings settings, string filePath, TextWriter? stderr, ICollection<string>? ignoredKeys)
     {
-        if (settings.Logging?.File is null)
+        if (settings.Logging is null)
         {
             return settings;
         }
 
-        WarnIgnoredJevKey(filePath, "logging.file", "set the log file", stderr, ignoredKeys);
+        if (settings.Logging.File is not null)
+        {
+            WarnIgnoredJevKey(filePath, "logging.file", "set the log file", stderr, ignoredKeys);
+        }
 
-        return settings with { Logging = settings.Logging with { File = null } };
+        if (settings.Logging.LogLevel is not null)
+        {
+            WarnIgnoredJevKey(filePath, "logging.logLevel", "set the operator log", stderr, ignoredKeys);
+        }
+
+        return settings with { Logging = null };
     }
 
     private static void WriteDisplayLine(TextWriter? stderr, string line)

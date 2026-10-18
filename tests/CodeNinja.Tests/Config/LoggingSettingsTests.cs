@@ -8,9 +8,9 @@ namespace CodeNinja.Tests.Config;
 
 /// <summary>
 /// The <c>logging</c> settings: <c>logLevel</c> takes the .NET level names ignoring case and an unknown one is a
-/// validation error; layers merge <c>logLevel</c> entry by entry; only user settings may set <c>file</c>, which a
-/// project layer has ignored with a warning and a <c>settings-warning</c> record; and <c>/config</c> knows both keys, the
-/// file for user settings only.
+/// validation error; only user settings may set the section, whose <c>file</c> and <c>logLevel</c> a project layer has
+/// ignored, each with a warning and a <c>settings-warning</c> record; and <c>/config</c> knows both keys, for user
+/// settings only.
 /// </summary>
 public sealed class LoggingSettingsTests : IDisposable
 {
@@ -101,17 +101,37 @@ public sealed class LoggingSettingsTests : IDisposable
         Assert.Equal(level, parsed);
     }
 
-    [Fact]
-    public void ProjectLevels_MergeOverTheUsersEntryByEntry_IgnoringCase()
+    [Theory]
+    [InlineData("project")]
+    [InlineData("local")]
+    public void AProjectLogLevel_IsIgnored_WithAWarningAndARecord_AndTheUsersApplies(string layer)
     {
-        var (settings, _, _) = Load(
-            user: """{ "logging": { "file": "/tmp/cn.log", "logLevel": { "default": "Debug", "CodeNinja.Mcp": "Trace" } } }""",
-            project: """{ "logging": { "logLevel": { "DEFAULT": "Warning" } } }""");
+        const string json = """{ "logging": { "logLevel": { "DEFAULT": "None", "CodeNinja.Tools": "Trace" } } }""";
+        var user = """{ "logging": { "file": "/tmp/cn.log", "logLevel": { "default": "Debug", "CodeNinja.Mcp": "Trace" } } }""";
+        var (settings, stderr, records) = layer == "project" ? Load(user, project: json) : Load(user, local: json);
+        var file = layer == "project" ? ProjectFile : LocalFile;
 
         Assert.Equal("/tmp/cn.log", settings.Logging!.File);
         Assert.Equal(2, settings.Logging.LogLevel!.Count);
-        Assert.Equal("Warning", settings.Logging.LogLevel["default"]);
-        Assert.Equal("Trace", settings.Logging.LogLevel["codeninja.mcp"]);
+        Assert.Equal("Debug", settings.Logging.LogLevel["default"]);
+        Assert.Equal("Trace", settings.Logging.LogLevel["CodeNinja.Mcp"]);
+        var line = Assert.Single(stderr.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Equal($"warning: ignoring 'logging.logLevel' in '{file}': only user settings can set the operator log", line);
+        var (kind, fields) = Assert.Single(records);
+        Assert.Equal("settings-warning", kind);
+        Assert.Equal($$"""{"file":{{JsonSerializer.Serialize(file, TestJson.Options)}},"key":"logging.logLevel","reason":"user-settings-only"}""",
+            fields.ToJsonString(TestJson.Options));
+    }
+
+    [Fact]
+    public void AProjectLogLevel_IsIgnored_AlsoWhenTheUserSetsNoLogging_SoTheDefaultLevelApplies()
+    {
+        var (settings, stderr, records) = Load(user: "{ }", project: """{ "logging": { "logLevel": { "default": "None" } } }""");
+
+        Assert.Null(settings.Logging);
+        Assert.Equal($"warning: ignoring 'logging.logLevel' in '{ProjectFile}': only user settings can set the operator log",
+            Assert.Single(stderr.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)));
+        Assert.Equal("logging.logLevel", Assert.Single(records).Fields["key"]!.GetValue<string>());
     }
 
     [Theory]
@@ -125,33 +145,43 @@ public sealed class LoggingSettingsTests : IDisposable
         var file = layer == "project" ? ProjectFile : LocalFile;
 
         Assert.Equal("/tmp/user.log", settings.Logging!.File);
-        Assert.Equal("Error", settings.Logging.LogLevel!["default"]);
-        var line = Assert.Single(stderr.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
-        Assert.Equal($"warning: ignoring 'logging.file' in '{file}': only user settings can set the log file", line);
+        Assert.Null(settings.Logging.LogLevel);
+        Assert.Equal(
+            [
+                $"warning: ignoring 'logging.file' in '{file}': only user settings can set the log file",
+                $"warning: ignoring 'logging.logLevel' in '{file}': only user settings can set the operator log"
+            ],
+            stderr.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
         Assert.DoesNotContain("secret-project", stderr);
-        var (kind, fields) = Assert.Single(records);
-        Assert.Equal("settings-warning", kind);
+        Assert.Equal(2, records.Count);
+        Assert.All(records, r => Assert.Equal("settings-warning", r.Kind));
         Assert.Equal($$"""{"file":{{JsonSerializer.Serialize(file, TestJson.Options)}},"key":"logging.file","reason":"user-settings-only"}""",
-            fields.ToJsonString(TestJson.Options));
+            records[0].Fields.ToJsonString(TestJson.Options));
+        Assert.Equal($$"""{"file":{{JsonSerializer.Serialize(file, TestJson.Options)}},"key":"logging.logLevel","reason":"user-settings-only"}""",
+            records[1].Fields.ToJsonString(TestJson.Options));
     }
 
     [Fact]
-    public void TheEditor_SetsTheLogFileInUserSettingsOnly_AndShowsAProjectsAsIgnored()
+    public void TheEditor_SetsTheLoggingKeysInUserSettingsOnly_AndShowsAProjectsAsIgnored()
     {
         var editor = new SettingsEditor(Project, Xdg, Home);
 
         var refused = Assert.Throws<SettingsEditException>(() => editor.Set(SettingsLayer.Project, "logging.file", "/tmp/cn.log"));
         Assert.Contains("only user settings can set the log file", refused.Message);
+        var refusedLevel = Assert.Throws<SettingsEditException>(() => editor.Set(SettingsLayer.Project, "logging.logLevel.default", "Warning"));
+        Assert.Contains("only user settings can set the operator log", refusedLevel.Message);
         Assert.False(File.Exists(ProjectFile));
 
         editor.Set(SettingsLayer.User, "logging.file", "/tmp/cn.log");
-        editor.Set(SettingsLayer.Project, "logging.logLevel.default", "Warning");
-        File.WriteAllText(LocalFile, """{ "logging": { "file": "/tmp/local.log" } }""");
+        editor.Set(SettingsLayer.User, "logging.logLevel.default", "Debug");
+        File.WriteAllText(LocalFile, """{ "logging": { "file": "/tmp/local.log", "logLevel": { "default": "Warning" } } }""");
 
         var layers = editor.Show(SettingsEditor.Require("logging.file"));
         Assert.Equal([(SettingsLayer.User, false), (SettingsLayer.Local, true)], layers.Layers.Select(l => (l.Layer, l.Ignored)));
         Assert.Equal(("\"/tmp/cn.log\"", SettingsLayer.User), (layers.Effective.Value, layers.Effective.Source));
-        Assert.Equal("\"Warning\"", editor.Show(SettingsEditor.Require("logging.logLevel.default")).Effective.Value);
+        var level = editor.Show(SettingsEditor.Require("logging.logLevel.default"));
+        Assert.Equal([(SettingsLayer.User, false), (SettingsLayer.Local, true)], level.Layers.Select(l => (l.Layer, l.Ignored)));
+        Assert.Equal(("\"Debug\"", SettingsLayer.User), (level.Effective.Value, level.Effective.Source));
         Assert.Throws<SettingsEditException>(() => editor.Set(SettingsLayer.User, "logging.logLevel.default", "Loud"));
     }
 
