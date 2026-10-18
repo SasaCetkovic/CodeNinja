@@ -11,7 +11,8 @@ namespace CodeNinja.Tests.Cli;
 /// container through <see cref="Program.RunAsync"/>'s <c>configureServices</c> receives the session's diagnostics events,
 /// named by their kind and with the fields the session log writes, those of a session and those recorded before it exists,
 /// while the session log itself is unchanged. The user settings' <c>logging.file</c> turns the operator log on without
-/// changing stdout or stderr; a project's is ignored with a warning; an unknown level is a settings error.
+/// changing stdout or stderr; a project's <c>logging</c> section is ignored with a warning; an unknown level is a
+/// settings error.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class ContainerLoggingTests : IDisposable
@@ -75,6 +76,9 @@ public sealed class ContainerLoggingTests : IDisposable
     [Fact]
     public async Task UserLoggingSettings_WriteTheToolCallAndProviderEvents_WithTheSession_AndChangeNoOutput()
     {
+        File.WriteAllText(Path.Combine(_projectRoot, ".mcp.json"), """{ "mcpServers": { } }""");
+        Directory.CreateDirectory(Path.Combine(_projectRoot, ".claude"));
+        File.WriteAllText(Path.Combine(_projectRoot, ".claude", "settings.json"), "{ }");
         var plain = await RunOneToolCallAsync("plain", """{ }""");
         var logged = await RunOneToolCallAsync("logged", """{ "logging": { "file": "~/cn.log", "logLevel": { "default": "Debug" } } }""");
 
@@ -96,6 +100,15 @@ public sealed class ContainerLoggingTests : IDisposable
         Assert.All(providers, p => Assert.Equal(sessionId, p.GetProperty("session").GetString()));
         Assert.Contains(lines, l => l.GetProperty("event").GetString() == "session-log-bound");
         Assert.Contains(lines, l => l.GetProperty("event").GetString() == "settings-file-loaded" && l.GetProperty("session").ValueKind == JsonValueKind.Null);
+
+        var bound = Assert.Single(lines, l => l.GetProperty("event").GetString() == "session-log-bound");
+        Assert.Equal(sessionId, bound.GetProperty("fields").GetProperty("sessionId").GetString());
+        Assert.EndsWith(sessionId + ".log.jsonl", bound.GetProperty("fields").GetProperty("file").GetString());
+        var loaded = lines.Where(l => l.GetProperty("event").GetString() == "settings-file-loaded")
+            .Select(l => l.GetProperty("fields").GetProperty("path").GetString()!).ToArray();
+        Assert.Contains(loaded, p => p.EndsWith(Path.Combine(".codeninja", "settings.json"), StringComparison.Ordinal));
+        Assert.Contains(loaded, p => p.EndsWith(".mcp.json", StringComparison.Ordinal));
+        Assert.Contains(loaded, p => p.EndsWith(Path.Combine(".claude", "settings.json"), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -181,6 +194,40 @@ public sealed class ContainerLoggingTests : IDisposable
         var line = Assert.Single(File.ReadAllLines(log).Select(l => JsonDocument.Parse(l).RootElement),
             l => l.GetProperty("kind").GetString() == "settings-warning");
         Assert.Equal("logging.file", line.GetProperty("key").GetString());
+        Assert.Equal("user-settings-only", line.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task AProjectLogLevel_IsIgnored_WithAWarning_AndTheUsersOperatorLogIsWritten()
+    {
+        var projectFile = Path.Combine(_projectRoot, ".codeninja", "settings.json");
+        File.WriteAllText(projectFile, """
+        {
+            "defaultProfile": "mock",
+            "logging": { "logLevel": { "default": "None" } },
+            "profiles": {
+                "mock": {
+                    "modelId": "mock-model",
+                    "provider": { "endpoint": "https://mock.example.com", "apiKey": "mock-key" }
+                }
+            }
+        }
+        """);
+        var userRoot = UserRoot("project-level", """{ "logging": { "file": "~/cn.log" } }""");
+        var stateHome = Path.Combine(userRoot, "state");
+
+        var result = await ProgramHarness.RunAsync(["-p", "Say hi"], clientFactory: _ => new AnsweringClient("hi"), stateHome: stateHome, userRoot: userRoot);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("hi", result.Stdout.Trim());
+        Assert.Equal($"warning: ignoring 'logging.logLevel' in '{projectFile}': only user settings can set the operator log",
+            Assert.Single(result.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries), l => l.StartsWith("warning:", StringComparison.Ordinal)));
+        var lines = File.ReadAllLines(Path.Combine(userRoot, "home", "cn.log")).Select(l => JsonDocument.Parse(l).RootElement).ToArray();
+        Assert.Contains(lines, l => l.GetProperty("event").GetString() == "provider");
+        var log = Assert.Single(Directory.GetFiles(SessionPaths.GetSessionFolder(_projectRoot, stateHome), "*.log.jsonl"));
+        var line = Assert.Single(File.ReadAllLines(log).Select(l => JsonDocument.Parse(l).RootElement),
+            l => l.GetProperty("kind").GetString() == "settings-warning");
+        Assert.Equal("logging.logLevel", line.GetProperty("key").GetString());
         Assert.Equal("user-settings-only", line.GetProperty("reason").GetString());
     }
 

@@ -203,15 +203,20 @@ internal sealed partial class CommandLineBuilder(
 
     /// <summary>
     ///     Loads the settings of <paramref name="projectRoot" /> and applies their <c>logging</c> section to the operator log,
-    ///     as every command action that loads settings does: a <c>logging.file</c> that cannot be used prints one warning
-    ///     and writes no log file.
+    ///     as the session action and the profile listing do (no other command does): a <c>logging.file</c> that cannot be
+    ///     used prints one warning and writes no log file, and an existing file that others can read prints one warning
+    ///     and is used as it is.
     /// </summary>
     private Settings LoadSettings(string projectRoot, Settings? cliOverrides)
     {
         var settings = settingsLoader.Load(projectRoot, cliOverrides);
-        if (fileLog.Configure(settings.Logging) is { } problem)
+        if (fileLog.Configure(settings.Logging, out var warning) is { } problem)
         {
             streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{settings.Logging?.File}': {problem}; not writing a log file"));
+        }
+        else if (warning is not null)
+        {
+            streams.Error.WriteLine(DisplayText.Safe($"warning: logging.file '{fileLog.FilePath}': {warning}"));
         }
 
         return settings;

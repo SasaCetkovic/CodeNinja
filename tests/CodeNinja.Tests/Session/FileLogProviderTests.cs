@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
@@ -14,11 +15,14 @@ namespace CodeNinja.Tests.Session;
 /// The operator log, <see cref="FileLogProvider"/>, in the container's logger factory (<see cref="CodeNinjaLogging"/>):
 /// nothing is written without <c>logging.file</c>; with it, one JSON object per entry at or above its category's level
 /// (<c>logging.logLevel</c>, the longest prefix winning, ignoring case), with the session id of the innermost scope;
-/// entries logged before the settings are applied are held and then written or dropped; the levels never filter the
-/// session log; and IO failures never reach the caller.
+/// an MCP stderr record is written once per server per session; entries logged before the settings are applied are held
+/// unformatted and then written or dropped; the levels never filter the session log; the file is written by a background
+/// writer, so a held lock never stalls the caller; a file others can read is reported once; a path that cannot be opened
+/// is a problem; and IO failures never reach the caller.
 /// </summary>
 public sealed class FileLogProviderTests : IDisposable
 {
+    private static readonly TimeSpan _idleWait = TimeSpan.FromSeconds(10);
     private readonly string _root = Directory.CreateTempSubdirectory("cn-file-log-").FullName;
     private readonly ServiceProvider _services;
 
@@ -30,18 +34,39 @@ public sealed class FileLogProviderTests : IDisposable
     public void Dispose()
     {
         _services.Dispose();
+        foreach (var folder in Directory.GetDirectories(_root, "*", SearchOption.AllDirectories))
+        {
+            File.SetAttributes(folder, FileAttributes.Normal);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
         Directory.Delete(_root, recursive: true);
     }
 
     private FileLogOptions Options => _services.GetRequiredService<FileLogOptions>();
 
+    private FileLogProvider Provider => _services.GetServices<ILoggerProvider>().OfType<FileLogProvider>().Single();
+
     private ILogger<T> Logger<T>() => _services.GetRequiredService<ILogger<T>>();
 
     private string LogFile => Path.Combine(_root, "logs", "cn.log");
 
-    private JsonElement[] FileLines() => File.Exists(LogFile)
-        ? File.ReadAllLines(LogFile).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
-        : [];
+    /// <summary>The file's lines once the writer has drained its queue.</summary>
+    private JsonElement[] FileLines() => FileLines(Provider, LogFile);
+
+    private static JsonElement[] FileLines(FileLogProvider provider, string file)
+    {
+        Assert.True(provider.WaitUntilIdle(_idleWait), "the writer did not drain its queue");
+
+        return File.Exists(file)
+            ? File.ReadAllLines(file).Select(l => JsonDocument.Parse(l).RootElement).ToArray()
+            : [];
+    }
+
+    private static string[] Messages(IEnumerable<JsonElement> lines) => lines.Select(l => l.GetProperty("message").GetString()!).ToArray();
 
     private void Configure(string? file, params (string Category, string Level)[] levels) =>
         Options.Configure(new LoggingSettings(levels.Length == 0 ? null : levels.ToDictionary(l => l.Category, l => l.Level), file));
@@ -53,6 +78,7 @@ public sealed class FileLogProviderTests : IDisposable
         Configure(null, ("default", "Trace"));
         Logger<FileLogProviderTests>().LogWarning("after the settings");
 
+        Assert.Empty(FileLines());
         Assert.False(Directory.Exists(Path.Combine(_root, "logs")));
     }
 
@@ -111,6 +137,48 @@ public sealed class FileLogProviderTests : IDisposable
     }
 
     [Fact]
+    public void AnMcpStderrRecord_IsWrittenOncePerServerPerSession_HoweverOftenItIsLogged()
+    {
+        Configure(LogFile);
+        var logger = Logger<McpConnections>();
+        using var first = SessionLogContext.Bound(Path.Combine(_root, "sessions"), "s1");
+        using var second = SessionLogContext.Bound(Path.Combine(_root, "sessions"), "s2");
+
+        using (logger.BeginScope(first))
+        {
+            for (var i = 0; i < 100; i++) logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+            logger.McpServerStderr(new McpStderrDiagnostic("other"));
+        }
+
+        using (logger.BeginScope(second))
+        {
+            logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+            logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+        }
+
+        logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+        logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+
+        var lines = FileLines();
+        Assert.Equal([("s1", "srv"), ("s1", "other"), ("s2", "srv"), (null, "srv")],
+            lines.Select(l => (l.GetProperty("session").GetString(), l.GetProperty("fields").GetProperty("server").GetString())));
+        Assert.All(lines, l => Assert.Equal("mcp", l.GetProperty("event").GetString()));
+    }
+
+    [Fact]
+    public void AnMcpStderrRecord_HeldBeforeTheSettings_CountsForTheDeDuplication()
+    {
+        var logger = Logger<McpConnections>();
+        logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+        logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+
+        Configure(LogFile);
+        logger.McpServerStderr(new McpStderrDiagnostic("srv"));
+
+        Assert.Single(FileLines());
+    }
+
+    [Fact]
     public void TheDefaultLevel_IsInformation()
     {
         Configure(LogFile);
@@ -162,7 +230,20 @@ public sealed class FileLogProviderTests : IDisposable
         Configure(LogFile, ("default", "Information"));
         logger.LogError("after");
 
-        Assert.Equal(["held information", "held warning", "after"], FileLines().Select(l => l.GetProperty("message").GetString()));
+        Assert.Equal(["held information", "held warning", "after"], Messages(FileLines()));
+    }
+
+    [Fact]
+    public void EntriesHeldBeforeTheSettings_AreNotFormatted_UntilAFileIsKnown()
+    {
+        var logger = Logger<FileLogProviderTests>();
+        for (var i = 0; i < FileLogProvider.MaxHeld; i++) logger.LogInformation("held {i}", i);
+        Assert.Equal(0, Provider.LinesFormatted);
+
+        Configure(null);
+
+        Assert.Equal(0, Provider.LinesFormatted);
+        Assert.Empty(FileLines());
     }
 
     [Fact]
@@ -176,20 +257,20 @@ public sealed class FileLogProviderTests : IDisposable
         var lines = FileLines();
         Assert.Equal(FileLogProvider.MaxHeld, lines.Length);
         Assert.Equal($"held {FileLogProvider.MaxHeld - 1}", lines[^1].GetProperty("message").GetString());
+        Assert.Equal(FileLogProvider.MaxHeld, Provider.LinesFormatted);
     }
 
     [Fact]
-    public void ThePath_ExpandsVariablesAndALeadingTilde()
+    public void ThePath_ExpandsVariables_AndTheFileIsCreatedWhenTheSettingsApply()
     {
         var variable = "CN_FILE_LOG_TEST_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(variable, Path.Combine(_root, "from-variable"));
         try
         {
             Assert.Null(Options.Configure(new LoggingSettings(File: "${" + variable + "}/cn.log")));
-            Assert.Equal(Path.Combine(_root, "from-variable", "cn.log"), Options.FilePath);
 
-            Assert.Null(Options.Configure(new LoggingSettings(File: "~/logs/cn.log")));
-            Assert.Equal(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "logs", "cn.log"), Options.FilePath);
+            Assert.Equal(Path.Combine(_root, "from-variable", "cn.log"), Options.FilePath);
+            Assert.True(File.Exists(Options.FilePath));
         }
         finally
         {
@@ -209,7 +290,40 @@ public sealed class FileLogProviderTests : IDisposable
 
         Assert.Null(Options.FilePath);
         Logger<FileLogProviderTests>().LogWarning("lost");
+        Assert.Empty(FileLines());
         Assert.Empty(Directory.GetFiles(_root, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void AFileWhoseParentIsARegularFile_CannotBeOpened_AndMeansNoFile()
+    {
+        var blocked = Path.Combine(_root, "blocked");
+        File.WriteAllText(blocked, "");
+
+        var problem = Options.Configure(new LoggingSettings(File: Path.Combine(blocked, "cn.log")));
+
+        Assert.StartsWith("cannot be opened for writing: ", problem);
+        Assert.Null(Options.FilePath);
+        Logger<FileLogProviderTests>().LogWarning("lost");
+        Assert.Empty(FileLines());
+        Assert.Equal("", File.ReadAllText(blocked));
+    }
+
+    [PlatformFact(Needs.Unix | Needs.Unprivileged)]
+    [UnsupportedOSPlatform("windows")]
+    public void AFileInAReadOnlyFolder_CannotBeOpened_AndMeansNoFile()
+    {
+        var readOnly = Path.Combine(_root, "read-only");
+        Directory.CreateDirectory(readOnly);
+        File.SetUnixFileMode(readOnly, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+        var problem = Options.Configure(new LoggingSettings(File: Path.Combine(readOnly, "cn.log")));
+
+        Assert.StartsWith("cannot be opened for writing: ", problem);
+        Assert.Null(Options.FilePath);
+        Logger<FileLogProviderTests>().LogWarning("lost");
+        Assert.Empty(FileLines());
+        Assert.Empty(Directory.GetFiles(readOnly));
     }
 
     [Fact]
@@ -233,13 +347,13 @@ public sealed class FileLogProviderTests : IDisposable
         Configure(LogFile, ("default", "Information"));
         logger.LogInformation("written");
 
-        Assert.Equal(["written"], FileLines().Select(l => l.GetProperty("message").GetString()));
+        Assert.Equal(["written"], Messages(FileLines()));
     }
 
     [Fact]
     public void AnEntryThatReachesTheProviderPastTheLevels_IsCheckedAgain()
     {
-        var provider = _services.GetServices<ILoggerProvider>().OfType<FileLogProvider>().Single();
+        var provider = Provider;
         Configure(LogFile, ("default", "Warning"));
 
         // An entry the factory let through by the rules from before the settings, as one on its way while they were applied.
@@ -247,37 +361,149 @@ public sealed class FileLogProviderTests : IDisposable
         logger.LogInformation("too low for the new levels");
         logger.LogWarning("high enough");
 
-        Assert.Equal(["high enough"], FileLines().Select(l => l.GetProperty("message").GetString()));
+        Assert.Equal(["high enough"], Messages(FileLines()));
     }
 
-    [Fact]
+    [PlatformFact(Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
     public void OnUnix_TheFileIsTheOwnersAlone_AndSoAreTheFoldersItCreates()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         Configure(LogFile);
         Logger<FileLogProviderTests>().LogWarning("private");
 
+        Assert.Single(FileLines());
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(LogFile));
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.GetDirectoryName(LogFile)!));
     }
 
-    [Fact]
+    [PlatformFact(Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
+    public void AnExistingFileOthersCanRead_IsUsedAsItIs_WithOneWarning()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
+        File.WriteAllText(LogFile, "");
+        const UnixFileMode mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+        File.SetUnixFileMode(LogFile, mode0644);
+
+        Assert.Null(Options.Configure(new LoggingSettings(File: LogFile), out var warning));
+        Assert.Equal("readable by others (mode 0644); CodeNinja does not change it", warning);
+        Assert.Null(Options.Configure(new LoggingSettings(File: LogFile), out var again));
+        Assert.Null(again);
+
+        Logger<FileLogProviderTests>().LogWarning("shared");
+
+        Assert.Equal(["shared"], Messages(FileLines()));
+        Assert.Equal(mode0644, File.GetUnixFileMode(LogFile));
+    }
+
+    [PlatformFact(Needs.Unix)]
+    [UnsupportedOSPlatform("windows")]
+    public void AnExistingPrivateFile_GetsNoWarning()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
+        File.WriteAllText(LogFile, "");
+        File.SetUnixFileMode(LogFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        Assert.Null(Options.Configure(new LoggingSettings(File: LogFile), out var warning));
+
+        Assert.Null(warning);
+    }
+
+    [PlatformFact(Needs.Linux | Needs.Python3)]
     public async Task WhileAnotherProcessHoldsTheFileLock_ALineIsDropped_AndWrittenOnceItIsFree()
     {
-        // File locks belong to a process on Linux, so another process holds this one (python3, as the e2e harness uses).
-        if (!OperatingSystem.IsLinux() || ExecutableSearch.FindOnPath("python3") is null)
-        {
-            return;
-        }
-
         Configure(LogFile);
         var logger = Logger<FileLogProviderTests>();
         logger.LogWarning("first");
+        Assert.Equal(["first"], Messages(FileLines()));
 
+        using var holder = await HoldLockAsync(LogFile);
+        logger.LogWarning("while locked");
+
+        // The writer gives the lock up after its wait; the lock is held until it has.
+        Assert.True(SpinWait.SpinUntil(() => Provider.LinesDropped == 1, _idleWait), "the writer did not drop the line");
+        Assert.False(Provider.LockUnsupported);
+        await holder.ReleaseAsync();
+
+        logger.LogWarning("after");
+
+        Assert.Equal(["first", "after"], Messages(FileLines()));
+    }
+
+    [PlatformFact(Needs.Linux | Needs.Python3)]
+    public async Task WhileAnotherProcessHoldsTheFileLock_TheCallerIsNotStalled_AndTheLineIsWrittenWhenItIsFree()
+    {
+        Configure(LogFile);
+        var logger = Logger<FileLogProviderTests>();
+        logger.LogWarning("first");
+        Assert.Equal(["first"], Messages(FileLines()));
+
+        using var holder = await HoldLockAsync(LogFile);
+        var watch = Stopwatch.StartNew();
+        logger.LogWarning("while locked");
+        watch.Stop();
+        await holder.ReleaseAsync();
+
+        Assert.True(watch.ElapsedMilliseconds < 20, $"the call took {watch.ElapsedMilliseconds} ms");
+        Assert.Equal(["first", "while locked"], Messages(FileLines()));
+        Assert.Equal(0, Provider.LinesDropped);
+    }
+
+    [Fact]
+    public void WhenEveryLockAttemptFails_ForAnotherReasonThanAHeldLock_TheWriterGoesOnWithoutALock()
+    {
+        var options = new FileLogOptions();
+        using var provider = new FileLogProvider(options, static _ => throw new IOException("no locks here"));
+        options.Configure(new LoggingSettings(File: LogFile));
+        var logger = provider.CreateLogger("test");
+
+        // The round that finds no lock support costs its line; every later line is written without a lock, at once.
+        logger.LogWarning("first");
+        Assert.Empty(FileLines(provider, LogFile));
+        Assert.True(provider.LockUnsupported);
+        Assert.Equal(1, provider.LinesDropped);
+
+        var watch = Stopwatch.StartNew();
+        logger.LogWarning("second");
+        Assert.Equal(["second"], Messages(FileLines(provider, LogFile)));
+        Assert.True(watch.ElapsedMilliseconds < 50, $"the second line took {watch.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void WhenTheLockIsHeld_TheWriterKeepsLocking()
+    {
+        var options = new FileLogOptions();
+        using var provider = new FileLogProvider(options, static _ => throw new IOException("held") { HResult = 11 });
+        options.Configure(new LoggingSettings(File: LogFile));
+
+        provider.CreateLogger("test").LogWarning("dropped");
+
+        Assert.Empty(FileLines(provider, LogFile));
+        Assert.Equal(1, provider.LinesDropped);
+        Assert.False(provider.LockUnsupported);
+    }
+
+    [Fact]
+    public void AnIoFailure_NeverReachesTheCaller()
+    {
+        Configure(LogFile);
+        var logger = Logger<FileLogProviderTests>();
+        logger.LogWarning("first");
+        Assert.Equal(["first"], Messages(FileLines()));
+
+        // The folder goes away under the writer: the line is lost and the file comes back with the next one.
+        Directory.Delete(Path.GetDirectoryName(LogFile)!, recursive: true);
+        logger.LogWarning("second");
+
+        Assert.Equal(["second"], Messages(FileLines()));
+    }
+
+    /// <summary>
+    /// A second process holding the file's advisory lock (file locks belong to a process on Linux): python3, as the e2e
+    /// harness uses.
+    /// </summary>
+    private static async Task<LockHolder> HoldLockAsync(string file)
+    {
         var holder = Process.Start(new ProcessStartInfo("python3")
         {
             ArgumentList =
@@ -285,36 +511,32 @@ public sealed class FileLogProviderTests : IDisposable
                 "-c",
                 "import fcntl, os, sys; fd = os.open(sys.argv[1], os.O_WRONLY); fcntl.lockf(fd, fcntl.LOCK_EX, 1, (1 << 63) - 2, 0); "
                 + "print('locked', flush=True); sys.stdin.read()",
-                LogFile
+                file
             },
             RedirectStandardInput = true,
             RedirectStandardOutput = true
         })!;
-        try
-        {
-            Assert.Equal("locked", await holder.StandardOutput.ReadLineAsync());
-            logger.LogWarning("while locked");
-        }
-        finally
-        {
-            holder.StandardInput.Close();
-            await holder.WaitForExitAsync();
-        }
+        Assert.Equal("locked", await holder.StandardOutput.ReadLineAsync());
 
-        logger.LogWarning("after");
-
-        Assert.Equal(["first", "after"], FileLines().Select(l => l.GetProperty("message").GetString()));
+        return new LockHolder(holder);
     }
 
-    [Fact]
-    public void AnIoFailure_NeverReachesTheCaller()
+    private sealed class LockHolder(Process process) : IDisposable
     {
-        var blocked = Path.Combine(_root, "blocked");
-        File.WriteAllText(blocked, "");
-        Configure(Path.Combine(blocked, "cn.log"));
+        public async Task ReleaseAsync()
+        {
+            process.StandardInput.Close();
+            await process.WaitForExitAsync();
+        }
 
-        Logger<FileLogProviderTests>().LogWarning("lost");
+        public void Dispose()
+        {
+            if (!process.HasExited)
+            {
+                process.Kill();
+            }
 
-        Assert.Equal("", File.ReadAllText(blocked));
+            process.Dispose();
+        }
     }
 }
