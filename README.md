@@ -1987,7 +1987,8 @@ The script works from any directory. It runs, from the repository root and stopp
 `dotnet build CodeNinja.slnx -warnaserror`, `dotnet test CodeNinja.slnx`, a pack and install of the current source
 into `e2e-out/tools/` (from the local package only), which fails unless the installed tool's runtimeconfig turns
 reflection-based System.Text.Json off ([docs/native-aot.md](docs/native-aot.md)), and the e2e harness self-tests
-(`python3 -m unittest discover -s tests/e2e/harness`) with `CODENINJA_CMD` set to the installed tool, where any
+(`python3 -m unittest discover -s tests/e2e/harness -v`, its one-line-per-test report copied to
+`e2e-out/run-all-harness.log`) with `CODENINJA_CMD` set to the installed tool, where any
 skipped harness test fails the run. The install (~700 MB) goes to the gitignored, per-checkout `e2e-out/tools/` rather
 than a `mktemp` folder because `/tmp` can be a small tmpfs; it is emptied before each pack, since the package version
 is fixed.
@@ -1996,12 +1997,15 @@ is fixed.
   (`E2E_SKIP_CODENINJA=1`) and the others still run.
 - `--aot`: after the harness, publishes the [Native AOT binary](docs/native-aot.md) for the host RID into the
   gitignored `e2e-out/aot/` (emptied first; the publish output is kept in `e2e-out/aot/publish.log`) and runs the
-  harness again with `CODENINJA_CMD` set to it and `E2E_REFERENCE_CMD` set to the installed tool, so the binary's
-  `--version`, `--help`, `prompt list` and `profiles` must give the tool's exit code, stdout and stderr and write the
-  same files. The publish lists every trim and
+  harness again (report: `e2e-out/run-all-aot-harness.log`) with `CODENINJA_CMD` set to it and `E2E_REFERENCE_CMD`
+  set to the installed tool, so the binary's `--version`, `--help`, `prompt list` and `profiles` must give the tool's
+  exit code, stdout and stderr and write the same files, and its `logging.file` one-shot the tool's exit code, stdout
+  and [operator log](#logging) entries. The publish lists every trim and
   AOT warning by call site (`-p:TrimmerSingleWarn=false`). The run fails when those warnings are not exactly
-  TreeSitter.DotNet's known IL3050 and IL2091 on `MarshalArrayItem`, when the output is not a native binary (a managed
-  `CodeNinja.dll` or `CodeNinja.runtimeconfig.json`, or no executable `CodeNinja`), or when a harness test is skipped.
+  TreeSitter.DotNet's known IL3050 and IL2091 on `MarshalArrayItem`, when the publish log holds any other warning (a
+  `CS`, `NETSDK`, `MSB` or `NU` one: the publish builds Release without `-warnaserror`), when the output is not a
+  native binary (a managed `CodeNinja.dll` or `CodeNinja.runtimeconfig.json`, or no executable `CodeNinja`), or when a
+  harness test is skipped.
   With `--no-tool` too, this step still runs every harness test, with no tool to compare the CLI output with. Fails
   when neither `clang` nor `gcc` is on `PATH`, or on Linux when neither `objcopy` nor `llvm-objcopy` is.
 - `--docker`: also builds the e2e image, tagged `codeninja-e2e`

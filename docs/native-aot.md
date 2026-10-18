@@ -55,6 +55,10 @@ Building needs:
 - unless the publish's IL warnings are exactly the known pair, one IL3050 and one IL2091 on
   `TreeSitter.Native.MarshalArrayItem<T>` (see [TreeSitter warning](#treesitter-warning)). A new warning fails it,
   and so does a pair that changes or disappears, which also catches a publish that never reached the AOT compiler;
+- on any other warning in the publish log: a compiler (`CS`), SDK (`NETSDK`), MSBuild (`MSB`) or NuGet (`NU`)
+  warning. The publish builds Release without `-warnaserror`, which would turn the known IL pair into errors, so a
+  warning that appears only in the Release or AOT build would otherwise pass while the Debug build step is clean. The
+  step prints the warning lines and the log path (`e2e-out/aot/publish.log`);
 - when the output holds a managed `CodeNinja.dll` or a `CodeNinja.runtimeconfig.json`, or `CodeNinja` is not an
   executable file, that is, when the publish is not a native build;
 - on any skipped harness test.
@@ -62,7 +66,9 @@ Building needs:
 When the tool step ran too (no `--no-tool`), the step sets `E2E_REFERENCE_CMD` to the installed tool, and the
 harness's `CliBasicsTests` (`tests/e2e/harness/test_cli.py`) then run `--version`, `--help`, `prompt list` and
 `profiles` with both, each in fresh isolated folders of its own, and require the same exit code, stdout and stderr and
-the same files, by relative path and contents, written under `HOME` and the XDG folders. With `--no-tool` there is no
+the same files, by relative path and contents, written under `HOME` and the XDG folders; `OperatorLogTests` runs its
+`logging.file` one-shot with both and requires the same exit code and stdout and the same logged entries (level,
+category and event, in order). With `--no-tool` there is no
 tool to compare with, so nothing is compared (and nothing is skipped); the step says so. The tool step itself
 fails unless the installed tool's `CodeNinja.runtimeconfig.json` sets
 `System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault` to `false` (see [What changed](#what-changed)).
@@ -345,8 +351,11 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 ### Features the native binary was not run with
 
 - **Cost:** the output comparison, the harness and the live run all use the Chat Completions protocol. The harness
-  also covers stdio MCP servers, skills, hooks, a sub-agent, plan mode and resume. These never ran in the native
-  binary:
+  also covers stdio MCP servers, skills, hooks, a sub-agent, plan mode and resume, and, since `OperatorLogTests`
+  (`tests/e2e/harness/test_cli.py`), the operator log (`logging.file`, [Logging](../README.md#logging)): every
+  `tests/run-all.sh --aot` run has the binary create the log's folder (`0700`) and file (`0600`), take the `fcntl`
+  file lock, expand the path through the generated `${VAR}` regex and write the `provider` and `tool-call-finished`
+  entries with the session id, and the same entries as the tool. These never ran in the native binary:
   - the `responses` and `anthropic` protocol clients;
   - the Jev HTTP client;
   - the `LSP` tool's language-server client;

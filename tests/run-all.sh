@@ -17,17 +17,20 @@ Runs from the repository root and stops at the first failing step:
            skipped, with a note on stderr (pwsh is not a prerequisite)
   tool     pack src/CodeNinja and install it into e2e-out/tools (emptied first; local package only); fails unless
            the installed tool's CodeNinja.runtimeconfig.json turns reflection-based System.Text.Json off
-  harness  python3 -m unittest discover -s tests/e2e/harness, with CODENINJA_CMD set to the installed tool;
-           any skipped test fails this step (except with --no-tool)
+  harness  python3 -m unittest discover -s tests/e2e/harness -v, with CODENINJA_CMD set to the installed tool; the
+           report (one line per test) is copied to e2e-out/run-all-harness.log, and any skipped test fails this step
+           (except with --no-tool)
   aot      publish src/CodeNinja with Native AOT for the host RID into e2e-out/aot (emptied first; the publish
-           output goes to e2e-out/aot/publish.log), then run the harness again with CODENINJA_CMD set to the native
-           binary and, when the tool step ran, E2E_REFERENCE_CMD set to the tool, so test_cli.py requires the same
-           exit code, stdout, stderr and written files from both for --version, --help, prompt list and profiles
-           (with --no-tool, a note says nothing is compared). Fails unless the IL warnings are exactly TreeSitter's
-           known IL3050 and IL2091 on MarshalArrayItem, when the output holds a managed CodeNinja.dll or
-           CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped test (only with --aot; needs a
-           C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy to strip the symbols; see
-           docs/native-aot.md)
+           output goes to e2e-out/aot/publish.log), then run the harness again (report: e2e-out/run-all-aot-harness.log)
+           with CODENINJA_CMD set to the native binary and, when the tool step ran, E2E_REFERENCE_CMD set to the tool,
+           so test_cli.py requires the same exit code, stdout, stderr and written files from both for --version,
+           --help, prompt list and profiles, and the same exit code, stdout and operator log entries for its
+           logging.file one-shot (with --no-tool, a note says nothing is compared). Fails unless the IL warnings are
+           exactly TreeSitter's known IL3050 and IL2091 on MarshalArrayItem, on any other warning in the publish log
+           (CS, NETSDK, MSB or NU: the publish builds Release without -warnaserror), when the output holds a managed
+           CodeNinja.dll or CodeNinja.runtimeconfig.json or no executable CodeNinja, or on any skipped test (only with
+           --aot; needs a C toolchain, clang or gcc, to link, and on Linux objcopy or llvm-objcopy to strip the
+           symbols; see docs/native-aot.md)
   docker   docker build -f tests/e2e/Dockerfile -t codeninja-e2e .   (only with --docker; this image build
            also runs the fixture's tests, tests/e2e/fixture/TextStats.slnx)
 
@@ -142,20 +145,20 @@ EOF
   unset E2E_SKIP_CODENINJA
 fi
 
-# unittest reports on stderr: copy stderr to a log (stdout is left as is) and fail on any skip, since with codeninja
-# available every harness test must run
+# unittest reports on stderr: copy stderr to a log (stdout is left as is), verbose so the log names each test that ran,
+# and fail on any skip, since with codeninja available every harness test must run
 harness_all() {  # harness_all <log> <what codeninja is>
   mkdir -p "$ROOT/e2e-out"
-  { python3 -m unittest discover -s tests/e2e/harness 2>&1 1>&3 | tee "$1" >&2; } 3>&1
+  { python3 -m unittest discover -s tests/e2e/harness -v 2>&1 1>&3 | tee "$1" >&2; } 3>&1
   if grep -Eq '^OK \(.*skipped=' "$1"; then
     echo "run-all: the harness skipped tests although $2 (see $1)" >&2
     exit 1
   fi
 }
 
-begin harness "python3 -m unittest discover -s tests/e2e/harness"
+begin harness "python3 -m unittest discover -s tests/e2e/harness -v"
 if [[ $no_tool -eq 1 ]]; then
-  python3 -m unittest discover -s tests/e2e/harness
+  python3 -m unittest discover -s tests/e2e/harness -v
 else
   harness_all "$ROOT/e2e-out/run-all-harness.log" "the tool is installed"
 fi
@@ -178,6 +181,15 @@ if [[ $aot -eq 1 ]]; then
     [[ $(grep -c 'warning IL2091: TreeSitter\.Native\.MarshalArrayItem<T>' <<<"$warnings") -ne 1 ]]; then
     echo "run-all: the Native AOT publish's IL warnings are not exactly TreeSitter's IL3050 and IL2091 on MarshalArrayItem (see $aot_log; when the set changes, update docs/native-aot.md#treesitter-warning):" >&2
     printf '%s\n' "${warnings:-(no IL warnings: did the AOT compiler run?)}" >&2
+    exit 1
+  fi
+  # The publish builds Release without -warnaserror (it would turn the known IL pair into errors), so every other
+  # warning family is denied here: a compiler (CS), SDK (NETSDK), MSBuild (MSB) or NuGet (NU) warning that shows up only
+  # in the Release or AOT build must fail as it does in the Debug build step
+  other_warnings="$(grep -E 'warning (CS|NETSDK|MSB|NU)[0-9]+' "$aot_log" | sort -u || true)"
+  if [[ -n $other_warnings ]]; then
+    echo "run-all: the Native AOT publish has warnings other than the known IL pair (see $aot_log):" >&2
+    printf '%s\n' "$other_warnings" >&2
     exit 1
   fi
   # A native build: no managed entry assembly or runtimeconfig, and an executable binary

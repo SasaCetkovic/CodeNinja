@@ -1,16 +1,20 @@
 """Offline tests that run codeninja directly, in an isolated HOME, XDG folders and CODENINJA_PROJECT_ROOT: the CLI
-basics, and code parsing (the syntax check after a Write and the repo map in the system prompt) against
-fake_provider.py. tests/run-all.sh runs them against the installed tool and, with --aot, against the Native AOT binary
-(docs/native-aot.md), with E2E_REFERENCE_CMD set to the tool.
+basics, code parsing (the syntax check after a Write and the repo map in the system prompt) and the operator log
+(logging.file) against fake_provider.py. tests/run-all.sh runs them against the installed tool and, with --aot, against
+the Native AOT binary (docs/native-aot.md), with E2E_REFERENCE_CMD set to the tool.
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_cli.py -v
 Set E2E_SKIP_CODENINJA=1 to skip (rather than fail) these tests. Set E2E_REFERENCE_CMD to a second command (split with
 shlex) to make each CLI basics test run it too, in fresh isolated folders of its own, and require the same exit code,
-stdout, stderr and files written under HOME and the XDG folders; unset, nothing is compared.
+stdout, stderr and files written under HOME and the XDG folders, and to make the operator log test require the same
+exit code, stdout and logged entries (level, category and event, in order); unset, nothing is compared.
 """
+import glob
+import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import unittest
@@ -172,6 +176,117 @@ class CodeParsingTests(IsolatedCliTestCase):
         header = "Syntax check (one-based line/column; columns count UTF-16 code units):"
         self.assertEqual(results["call_py"].splitlines()[1:], [header, f"{broken_py}:1:7: MISSING ())"])
         self.assertEqual(results["call_cs"].splitlines()[1:], [header, f"{broken_cs}:1:17: ERROR (ERROR)"])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+class OperatorLogTests(IsolatedCliTestCase):
+    """The operator log (README.md, Logging): the file logging.file names gets one JSON object per entry, with the
+    session id, and is created 0600 in folders created 0700. Its file lock, create modes, folder creation and
+    variable-expansion regex are native interop and generated code, which only a run of the published binary exercises
+    (docs/native-aot.md)."""
+
+    PROMPT = "Read the file."
+
+    @staticmethod
+    def script(project):
+        return [
+            {"tool_calls": [{"id": "call_read", "name": "Read", "arguments": {"file_path": os.path.join(project, "app.py")}}]},
+            {"content": "done"},
+        ]
+
+    # The setting's value and the file it names: HOME is the run's isolated <root>/home, and the logs folder does not
+    # exist yet, so the run must expand the variable and create the folder.
+    LOGGING_FILE = "${HOME}/logs/cn.log"
+
+    @staticmethod
+    def log_file(root):
+        return os.path.join(root, "home", "logs", "cn.log")
+
+    def prepare(self, root, logging=False):
+        """A project with one file and the fake provider's user settings, plus the logging section when logging is set."""
+        project = os.path.join(root, "project")
+        with open(os.path.join(project, "app.py"), "w", encoding="utf-8") as f:
+            f.write("print('hello')\n")
+        git(project, "add", "-A")
+        git(project, "commit", "-q", "-m", "init")
+        provider = FakeProvider(root, self.script(project))
+        self.addCleanup(provider.stop)
+        settings = provider.settings(os.path.join(root, "config", "codeninja", "settings.json"))
+        if logging:
+            with open(settings, encoding="utf-8") as f:
+                content = json.load(f)
+            content["logging"] = {"file": self.LOGGING_FILE, "logLevel": {"default": "Debug"}}
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump(content, f)
+        return provider
+
+    @staticmethod
+    def session_id(root):
+        """The id of the one session the run wrote, from its <sessionId>.log.jsonl in the isolated state folder."""
+        logs = glob.glob(os.path.join(root, "state", "codeninja", "sessions", "*", "*.log.jsonl"))
+        assert len(logs) == 1, f"expected one session diagnostics log, found {logs}"
+        return os.path.basename(logs[0])[: -len(".log.jsonl")]
+
+    @staticmethod
+    def entries(log_file):
+        """The log's lines, each parsed as one JSON object."""
+        with open(log_file, encoding="utf-8") as f:
+            return [json.loads(line) for line in f.read().split("\n") if line]
+
+    @staticmethod
+    def shape(entries):
+        return [(e["level"], e["category"], e["event"]) for e in entries]
+
+    def test_logging_file_gets_the_provider_call_and_the_tool_call_with_the_session_id(self):
+        log_file = self.log_file(self.root)
+        provider = self.prepare(self.root, logging=True)
+
+        proc = self.run_cli("-p", self.PROMPT)
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "done")
+        self.assertNotIn("logging.file", proc.stderr, "the file must be accepted without a warning")
+        self.assertEqual(len(provider.bodies()), 2)
+        self.assertTrue(os.path.isfile(log_file), f"{log_file} was not written")
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(log_file).st_mode), 0o600, "a created log file is 0600")
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(log_file)).st_mode), 0o700, "a created folder is 0700")
+
+        entries = self.entries(log_file)
+        self.assertTrue(entries, "the log holds no entry")
+        for entry in entries:
+            self.assertEqual(sorted(entry), ["category", "event", "eventId", "exception", "fields", "level", "message",
+                                             "session", "ts"], entry)
+        session = self.session_id(self.root)
+        by_event = {}
+        for entry in entries:
+            by_event.setdefault(entry["event"], []).append(entry)
+        for kind, category, level in (("provider", "CodeNinja.Providers", "Information"),
+                                      ("tool-call-finished", "CodeNinja.Tools.ToolInvoker", "Debug")):
+            self.assertIn(kind, by_event, sorted(by_event, key=str))
+            entry = by_event[kind][0]
+            self.assertEqual(entry["session"], session, entry)
+            self.assertEqual(entry["level"], level, entry)
+            self.assertTrue(entry["category"].startswith(category), entry)
+        self.assertEqual(by_event["tool-call-finished"][0]["fields"]["tool"], "Read")
+        self.assertEqual(by_event["tool-call-finished"][0]["fields"]["outcome"], "succeeded")
+
+        # The setting changes nothing the user sees: a run without it has the same exit code and stdout
+        plain_root = self.make_root()
+        self.prepare(plain_root)
+        plain = self.run_cli("-p", self.PROMPT, root=plain_root)
+        self.assertEqual((plain.returncode, plain.stdout), (proc.returncode, proc.stdout), plain.stderr)
+        self.assertFalse(os.path.exists(os.path.join(plain_root, "home", "logs")))
+
+        reference = reference_cmd()
+        if reference:
+            root = self.make_root()
+            self.prepare(root, logging=True)
+            expected = self.run_cli("-p", self.PROMPT, cmd=reference, root=root)
+            self.assertEqual((proc.returncode, proc.stdout), (expected.returncode, expected.stdout),
+                             f"the outcome differs from E2E_REFERENCE_CMD's ({reference}): {expected.stderr}")
+            self.assertEqual(self.shape(entries), self.shape(self.entries(self.log_file(root))),
+                             f"the logged entries differ from E2E_REFERENCE_CMD's ({reference})")
 
 
 if __name__ == "__main__":
