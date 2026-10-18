@@ -7,6 +7,7 @@ using CodeNinja.Skills;
 using CodeNinja.Tests.Contracts;
 using CodeNinja.Tools;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tests.Tools;
@@ -768,6 +769,64 @@ public sealed class ToolInvokerTests : IDisposable
 
         protected override ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken) =>
             ValueTask.FromResult(result);
+    }
+
+    /// <summary>A result of a type no metadata covers, which counts how often its text is taken (the text fallback).</summary>
+    private sealed class CountedResult
+    {
+        private int _textTaken;
+
+        public int TextTaken => _textTaken;
+
+        public override string ToString()
+        {
+            Interlocked.Increment(ref _textTaken);
+
+            return "counted";
+        }
+    }
+
+    /// <summary>
+    /// With <c>Debug</c> on and an observer attached, a non-string result is serialized once, in the tool path, and the
+    /// observer and the <c>tool-call-finished</c> event get the one outcome computed from that text.
+    /// </summary>
+    [Fact]
+    public async Task Result_IsSerializedOnce_AndTheObserversAndTheDebugEventShareTheOutcome()
+    {
+        using var fallback = TestJson.ExpectTextFallback();
+        var result = new CountedResult();
+        var recorder = new RecordingLoggerProvider();
+        using var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(recorder));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), factory.CreateLogger<ToolInvoker>());
+        var (_, completed) = Observe(invoker);
+
+        var text = await invoker.InvokeAsync(Context(new AnyResultFunction("Probe", result), "c1"), CancellationToken.None);
+
+        Assert.Equal("\"counted\"", text);
+        Assert.Equal(1, result.TextTaken);
+        var call = Assert.Single(completed);
+        Assert.Equal(ToolCallOutcome.Succeeded, call.Outcome);
+        Assert.Equal(text, call.Result);
+        var finished = Assert.Single(recorder.Entries, e => e.EventId.Name == "tool-call-finished");
+        Assert.Equal("Probe", finished.Pairs.Single(p => p.Key == "tool").Value);
+        Assert.Equal("succeeded", finished.Pairs.Single(p => p.Key == "outcome").Value);
+    }
+
+    [Fact]
+    public async Task ErrorResult_IsFailed_ForTheObserversAndTheDebugEventAlike()
+    {
+        var recorder = new RecordingLoggerProvider();
+        using var factory = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(recorder));
+        var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(), factory.CreateLogger<ToolInvoker>());
+        var (_, completed) = Observe(invoker);
+        var failing = Tool("Probe", (_, _) => throw new InvalidOperationException("nope"));
+
+        var text = await invoker.InvokeAsync(Context(failing, "c1"), CancellationToken.None);
+
+        Assert.Equal("error: nope", text);
+        Assert.Equal(ToolCallOutcome.Failed, Assert.Single(completed).Outcome);
+        var finished = Assert.Single(recorder.Entries, e => e.EventId.Name == "tool-call-finished");
+        Assert.Equal("failed", finished.Pairs.Single(p => p.Key == "outcome").Value);
     }
 
     // ---- Skills and preserved results ----

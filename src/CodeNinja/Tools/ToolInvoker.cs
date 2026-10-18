@@ -183,37 +183,48 @@ public sealed class ToolInvoker
 
         if (report != null)
         {
-            ReportCompleted(context, report, result, finished);
-            if (debug)
-            {
-                LogFinished(context, report, result, finished, started);
-            }
+            Finish(context, report, result, finished, debug, started);
         }
 
         return result;
     }
 
-    /// <summary>The call's <c>Debug</c> event: its tool, outcome and duration, never its arguments or result.</summary>
-    private void LogFinished(FunctionInvocationContext context, CallReport report, object? result, bool finished, long started)
+    /// <summary>
+    ///     The call's result text and outcome, computed once for the <see cref="CallCompleted" /> observers and the
+    ///     <c>Debug</c> event alike. Neither display nor logging ever changes a call: a failure here is swallowed.
+    /// </summary>
+    private void Finish(FunctionInvocationContext context, CallReport report, object? result, bool finished, bool debug, long started)
     {
         try
         {
-            var outcome = CompletedOutcome(report, ResultToString(result), finished) switch
+            var text = ResultToString(result);
+            var outcome = CompletedOutcome(report, text, finished);
+            ReportCompleted(context, report, text, outcome);
+            if (debug)
             {
-                ToolCallOutcome.Succeeded => "succeeded",
-                ToolCallOutcome.Failed => "failed",
-                ToolCallOutcome.BlockedByGate => "blockedByGate",
-                ToolCallOutcome.BlockedByHook => "blockedByHook",
-                ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
-                _ => "unknown"
-            };
-
-            _logger.ToolCallFinished(context.Function.Name, outcome, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                LogFinished(context, outcome, started);
+            }
         }
         catch
         {
-            // Logging never changes a call.
+            // Display and logging never change a call.
         }
+    }
+
+    /// <summary>The call's <c>Debug</c> event: its tool, outcome and duration, never its arguments or result.</summary>
+    private void LogFinished(FunctionInvocationContext context, ToolCallOutcome outcome, long started)
+    {
+        var name = outcome switch
+        {
+            ToolCallOutcome.Succeeded => "succeeded",
+            ToolCallOutcome.Failed => "failed",
+            ToolCallOutcome.BlockedByGate => "blockedByGate",
+            ToolCallOutcome.BlockedByHook => "blockedByHook",
+            ToolCallOutcome.StoppedRepeated => "stoppedRepeated",
+            _ => "unknown"
+        };
+
+        _logger.ToolCallFinished(context.Function.Name, name, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
 
     /// <summary>
@@ -231,7 +242,8 @@ public sealed class ToolInvoker
         return text.StartsWith("error:", StringComparison.Ordinal) ? ToolCallOutcome.Failed : ToolCallOutcome.Succeeded;
     }
 
-    private void ReportCompleted(FunctionInvocationContext context, CallReport report, object? result, bool finished)
+    /// <summary>Raises <see cref="CallCompleted" /> with the text and outcome <see cref="Finish" /> computed.</summary>
+    private void ReportCompleted(FunctionInvocationContext context, CallReport report, string text, ToolCallOutcome outcome)
     {
         var observers = CallCompleted;
 
@@ -240,30 +252,20 @@ public sealed class ToolInvoker
             return;
         }
 
-        try
-        {
-            var text = ResultToString(result);
-            var outcome = CompletedOutcome(report, text, finished);
+        var reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook
+            or ToolCallOutcome.StoppedRepeated
+            ? report.Reason
+            : null;
 
-            var reason = outcome is ToolCallOutcome.BlockedByGate or ToolCallOutcome.BlockedByHook
-                or ToolCallOutcome.StoppedRepeated
-                ? report.Reason
-                : null;
-
-            Raise(observers, new ToolCallCompleted(
-                context,
-                context.Function,
-                report.Arguments ?? context.Arguments ?? new AIFunctionArguments(),
-                report.Started,
-                outcome,
-                reason,
-                text,
-                report.Change));
-        }
-        catch
-        {
-            // Display never changes a call.
-        }
+        Raise(observers, new ToolCallCompleted(
+            context,
+            context.Function,
+            report.Arguments ?? context.Arguments ?? new AIFunctionArguments(),
+            report.Started,
+            outcome,
+            reason,
+            text,
+            report.Change));
     }
 
     private static void Raise<T>(Action<T>? observers, T call)
