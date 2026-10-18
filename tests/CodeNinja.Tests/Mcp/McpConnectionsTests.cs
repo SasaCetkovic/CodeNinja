@@ -107,7 +107,7 @@ public sealed class McpConnectionsTests
         Assert.Equal(typeof(McpConnector).FullName, entry.Category);
         Assert.Equal("healthy", Assert.Single(entry.Pairs, p => p.Key == "server").Value);
         Assert.Equal(catalog.Tools.Count, Assert.Single(entry.Pairs, p => p.Key == "toolCount").Value);
-        Assert.NotEqual(0, catalog.Tools.Count);
+        Assert.NotEmpty(catalog.Tools);
     }
 
     [Fact]
