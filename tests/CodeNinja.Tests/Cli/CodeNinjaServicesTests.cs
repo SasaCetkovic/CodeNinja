@@ -10,6 +10,7 @@ using CodeNinja.Skills;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -95,6 +96,21 @@ public sealed class CodeNinjaServicesTests
         Assert.Same(provider.GetRequiredService<ILoggerFactory>(), scope.ServiceProvider.GetRequiredService<ILoggerFactory>());
         Assert.Equal([typeof(SessionLogProvider), typeof(FileLogProvider)], provider.GetServices<ILoggerProvider>().Select(p => p.GetType()));
         Assert.Same(provider.GetRequiredService<FileLogOptions>(), scope.ServiceProvider.GetRequiredService<FileLogOptions>());
+    }
+
+    [Fact]
+    public void TheFileLogFilterRules_AreOneInstance_ForBothOptionsInterfaces_WhoseTokenChangesWhenSettingsApply()
+    {
+        using var provider = new ServiceCollection().AddCodeNinja().BuildServiceProvider(Validated);
+
+        var configure = Assert.Single(provider.GetServices<IConfigureOptions<LoggerFilterOptions>>().OfType<FileLogFilterRules>());
+        var source = Assert.Single(provider.GetServices<IOptionsChangeTokenSource<LoggerFilterOptions>>().OfType<FileLogFilterRules>());
+        Assert.Same(configure, source);
+
+        var token = source.GetChangeToken();
+        provider.GetRequiredService<FileLogOptions>().Configure(null);
+        Assert.True(token.HasChanged);
+        Assert.False(source.GetChangeToken().HasChanged);
     }
 
     [Fact]

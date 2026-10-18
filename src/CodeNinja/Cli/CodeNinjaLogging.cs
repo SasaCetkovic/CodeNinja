@@ -23,8 +23,11 @@ public static class CodeNinjaLogging
         builder.Services.TryAddSingleton<FileLogOptions>();
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, SessionLogProvider>());
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoggerProvider, FileLogProvider>());
-        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, FileLogFilterRules>());
-        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IOptionsChangeTokenSource<LoggerFilterOptions>, FileLogFilterRules>());
+
+        // One FileLogFilterRules serves both interfaces, so one change token is the one the factory watches.
+        builder.Services.TryAddSingleton<FileLogFilterRules>();
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IConfigureOptions<LoggerFilterOptions>, FileLogFilterRules>(static sp => sp.GetRequiredService<FileLogFilterRules>()));
+        builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IOptionsChangeTokenSource<LoggerFilterOptions>, FileLogFilterRules>(static sp => sp.GetRequiredService<FileLogFilterRules>()));
         builder.AddFilter<SessionLogProvider>(null, LogLevel.Information);
 
         return builder;
@@ -81,6 +84,7 @@ internal sealed class FileLogFilterRules : IConfigureOptions<LoggerFilterOptions
 
     private void OnConfigured()
     {
-        Interlocked.Exchange(ref _changed, new CancellationTokenSource()).Cancel();
+        using var previous = Interlocked.Exchange(ref _changed, new CancellationTokenSource());
+        previous.Cancel();
     }
 }
