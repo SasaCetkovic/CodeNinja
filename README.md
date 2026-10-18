@@ -777,9 +777,10 @@ A dotted key names a nested key: `tools.maxResultChars` is `maxResultChars` insi
 - Project layers can only turn [Jev](#jev-decisions) off. A project file's `jev.enabled: true`,
   `jev.<point>.enabled: true` and non-empty `jev.apiKey` are ignored with a warning, so only user settings can turn
   Jev or a decision point on or choose its key.
-- Only user settings choose the [log file](#logging). A project file's `logging.file` is ignored, whatever its value,
-  with `warning: ignoring 'logging.file' in '<file>': only user settings can set the log file` on stderr and a
-  `settings-warning` record in the session log.
+- Only user settings configure the [operator log](#logging). A project file's whole `logging` section is ignored,
+  whatever its values: `logging.file` with `warning: ignoring 'logging.file' in '<file>': only user settings can set
+  the log file` and `logging.logLevel` with `warning: ignoring 'logging.logLevel' in '<file>': only user settings can
+  set the operator log` on stderr, each with a `settings-warning` record in the session log.
 
 Every CodeNinja settings file is validated strictly. Invalid JSON, an unknown key, a wrong value type or an
 out-of-range value prints `Error in settings file '<path>': <message> (key '<key>')` to stderr, and CodeNinja exits
@@ -806,10 +807,10 @@ quotes from the session file and to the exception text after that error's `unrea
 
 The table lists every settings key except the `jev.*`, `mcp.*`, `lsp.*` and `profiles.*` keys, which the documents
 named below it describe. Any of the three CodeNinja settings files can set any of these keys, and the highest layer that
-sets one wins, with six exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
+sets one wins, with five exceptions. The `hooks.<Event>` lists concatenate. The `search.sensitiveFiles` lists are
 joined, so no layer can remove a pattern. The `agents.runners` entries merge by name, so a higher layer's entry replaces
-only the lower entry of the same name. The `logging.logLevel` entries merge by category name, ignoring case, in the
-same way. Only the user settings file can set `logging.file`. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
+only the lower entry of the same name. Only the user settings file can set the `logging.*` keys; a project file's are
+ignored with a warning. For `tools.maxIterations` and `tools.timeoutSeconds`, `0` counts as unset,
 so the lower layer's value applies, and a negative value wins but means the built-in default (`40` or `120`). The
 `.claude` files contribute only hook lists.
 
@@ -840,7 +841,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `claude.agents` | `true` | Discover agent types in project and user `.claude/agents` (see [Delegating to a sub-agent](#delegating-to-a-sub-agent)). |
 | `agents.runners` | none | Object. Forces sub-agents onto a runner: a key is an agent type name (exact and case-sensitive) or `*` for every type and for calls without `subagent_type`, and a value is `claude`, `agy` or `codeninja`. Entries merge by name across layers. See [Forcing sub-agents onto a runner](#forcing-sub-agents-onto-a-runner). |
 | `logging.file` | none | User settings only. The [operator log](#logging) file, written as JSON lines; unset, there is none. An absolute path, or one starting with `~/` (the home folder), after `${VAR}` references are replaced with their values; missing folders are created. Any other value prints one warning and means no file. A project file's value is ignored with a warning. |
-| `logging.logLevel.<category>` | `default`: `Information` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical` or `None`, ignoring case. The lowest level the [operator log](#logging) writes for a category, by .NET's filter rules: `default` applies to every category, any other name to the categories it is a prefix of (ignoring case, with at most one `*` wildcard), the longest winning. It never filters the session diagnostics log. Entries merge by name across layers. Any other level, or a name with two `*`, is a settings error. |
+| `logging.logLevel.<category>` | `default`: `Information` | `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical` or `None`, ignoring case. The lowest level the [operator log](#logging) writes for a category, by .NET's filter rules: `default` applies to every category, any other name to the categories it is a prefix of (ignoring case, with at most one `*` wildcard), the longest winning. It never filters the session diagnostics log. User settings only: a project file's entries are ignored with a warning. Any other level, or a name with two `*`, is a settings error. |
 
 The `jev.*` keys are described in [docs/jev.md](docs/jev.md#settings), the `mcp.*` keys and `.mcp.json` in
 [docs/mcp.md](docs/mcp.md), the `lsp.*` keys in [docs/lsp.md](docs/lsp.md#settings), and the `profiles.<name>` fields
@@ -877,7 +878,7 @@ a `note:` line names the file whose value applies.
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
 `context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`,
-`logging.logLevel.default` and `logging.file`, which only the user file can take. Profiles, hook lists,
+`logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
 `agents.runners`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
 [`/mcp`](#adding-and-removing-mcp-servers), and `.claude` files are never written.
@@ -1734,10 +1735,12 @@ The **operator log** is off until the user settings file sets `logging.file`:
 ```
 
 The path must be absolute or start with `~/` (the home folder), after each `${VAR}` in it is replaced with the
-variable's value; missing folders are created. A relative path, a bare `~`, a folder or an unset variable prints
+variable's value; missing folders are created and the file is opened once as the settings are read, so it exists from
+then on. A relative path, a bare `~`, a folder, an unset variable or a file that cannot be opened for writing (its
+parent is a file, or its folder is read-only: `cannot be opened for writing: <reason>`) prints
 `warning: logging.file '<value>': <reason>; not writing a log file` to stderr once, with the value shown as other
-settings warnings show text, and the run goes on without the file. Every command that reads settings (a session, a
-one-shot run, the profile listing) applies them.
+settings warnings show text, and the run goes on without the file. Only a session, a one-shot run and
+`codeninja profiles` apply `logging.*`; `mcp`, `config`, `prompt` and `login` never write the operator log.
 
 The file gets one JSON object per line for each entry at or above its category's level, from every run that uses those
 settings:
@@ -1756,18 +1759,25 @@ settings:
 
 The file holds every diagnostics event at `Information` and above, so it can contain prompts, tool output and model
 text: a `retry` entry holds the discarded response's text and reasoning, a `hook` entry the hook command and its stderr.
-On Linux and macOS a file CodeNinja creates is readable and writable by you alone (`0600`), and so are the folders it
-creates (`0700`); an existing file keeps its mode. Entries logged before the settings are read (up to 1000) are written
-once they are, as the levels allow, or dropped when there is no file. Several CodeNinja processes can share the file,
-such as a sub-agent run by another `codeninja`: each line is written whole under a file lock (except on macOS, where
-.NET has none), and a line that cannot take the lock within about a tenth of a second is dropped, as is a line that
-cannot be written.
+As in the session log, an `mcp` entry for a server's stderr is written once per server per session. On Linux and macOS
+a file CodeNinja creates is readable and writable by you alone (`0600`), and so are the folders it creates (`0700`); an
+existing file keeps its mode, and one that others can read prints
+`warning: logging.file '<path>': readable by others (mode 0644); CodeNinja does not change it` once and is used as it
+is. Entries logged before the settings are read (up to 1000) are kept unformatted and written once they are, as the
+levels allow, or dropped when there is no file. Lines are written by a background writer, so the file never slows a
+turn: at most 4096 lines wait for it, and while it is that far behind new lines are dropped; when CodeNinja exits it
+waits up to a second for the writer to finish. Several CodeNinja processes can share the file, such as a sub-agent run
+by another `codeninja`: each line is written whole under a file lock (except on macOS, where .NET has none), and a line
+that cannot take the lock within about a tenth of a second is dropped, as is a line that cannot be written. On a
+filesystem without file locks, where every attempt fails for another reason than a held lock, CodeNinja writes without
+one from the first failed attempt on.
 
 `logging.logLevel` sets the lowest level per category with .NET's own filter rules: `default` applies to every
 category, and any other key to the categories that start with it, ignoring case, the longest one winning; a key may
 hold one `*`, which matches any text (`CodeNinja.*Connector`), and a key with more than one is a settings error. So
 `CodeNinja.Mcp: Debug` with `default: Warning` writes MCP's `Debug` events and nothing else below `Warning`. The
-default is `Information`, and `None` turns a category off. The levels filter only this file. Below `Information`,
+default is `Information`, and `None` turns a category off. The levels filter only this file, and like `logging.file`
+they are user settings only. Below `Information`,
 CodeNinja logs these `Debug` events, none of which carries prompt, response or tool content, or a secret:
 
 | `event` | `category` | `fields` |
