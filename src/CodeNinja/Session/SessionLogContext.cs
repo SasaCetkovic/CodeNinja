@@ -14,7 +14,11 @@ namespace CodeNinja.Session;
 ///     buffer into the file, and binding again (a resume, a handoff or a new session) switches the file and closes the
 ///     old one. An <see cref="IOncePerLogFields" /> record (MCP stderr) is kept once per key per log file, across the
 ///     buffer and every bind: buffered records count for the first file they drain into, and a file bound again keeps
-///     its own set.
+///     its own set; a record the full buffer drops does not use up its key. After <see cref="Dispose" /> the file is
+///     closed, but work started inside the session (an MCP server's stderr reader, a late hook) may still hold the context
+///     through its log scope, and each line it writes reopens the file, appends and closes it, without a cap: capping
+///     would lose lines that reach the file today. A bind after <see cref="Dispose" /> drains the buffer and closes the
+///     new file at once, so no handle outlives the owner.
 /// </summary>
 /// <remarks>Every member is thread-safe; diagnostics never break a turn, so a failing write is swallowed.</remarks>
 public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
@@ -55,7 +59,10 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         }
     }
 
-    /// <summary>Every once-per-log record written to this context, logged or dropped (a test seam).</summary>
+    /// <summary>
+    ///     Every once-per-log record written to this context (a test seam): logged, left out as a repeat, or dropped by
+    ///     the full buffer.
+    /// </summary>
     public int OncePerLogRecordsSeen
     {
         get
@@ -70,7 +77,10 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
     /// <summary>Whether <see cref="Dispose" /> has run (a test seam for who owns the context).</summary>
     internal bool IsDisposed { get; private set; }
 
-    /// <summary>Closes the bound log's file; later lines still reach it, opening it for each line.</summary>
+    /// <summary>
+    ///     Closes the bound log's file; later lines still reach it, opening it for each line (see the class remarks), and a
+    ///     later <see cref="Bind" /> leaves no file open.
+    /// </summary>
     public void Dispose()
     {
         lock (_lock)
@@ -101,7 +111,9 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
 
     /// <summary>
     ///     Binds the context to <c>&lt;sessionFolder&gt;/&lt;sessionId&gt;.log.jsonl</c>: the buffered lines drain into it in
-    ///     order, and the file bound before, if another, is closed. Binding the file already bound changes nothing.
+    ///     order, and the file bound before, if another, is closed. Binding the file already bound changes nothing. After
+    ///     <see cref="Dispose" /> (a deferred bind racing the REPL's shutdown) the new file is closed as soon as the buffer
+    ///     has drained; later lines still reach it, opening it for each line.
     /// </summary>
     public void Bind(string sessionFolder, string sessionId)
     {
@@ -143,6 +155,11 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
 
             _buffer.Clear();
             previous?.Dispose();
+            if (IsDisposed)
+            {
+                // The owner is gone: nothing would close this file later.
+                log.Dispose();
+            }
         }
     }
 
@@ -177,20 +194,28 @@ public sealed class SessionLogContext : IDiagnosticsSink, IDisposable
         {
             lock (_lock)
             {
-                if (entry.Record is IOncePerLogFields once)
+                var once = entry.Record as IOncePerLogFields;
+                if (once is not null)
                 {
                     _onceRecordsSeen++;
-                    if (!_onceKeys.Add(entry.Kind + "\n" + once.OncePerLogKey))
-                    {
-                        return;
-                    }
+                }
+
+                if (_log is null && _buffer.Count >= MaxBuffered)
+                {
+                    // Dropped before the once-key check: a dropped record must not use up its key.
+                    return;
+                }
+
+                if (once is not null && !_onceKeys.Add(entry.Kind + "\n" + once.OncePerLogKey))
+                {
+                    return;
                 }
 
                 if (_log is { } log)
                 {
                     Append(log, entry);
                 }
-                else if (_buffer.Count < MaxBuffered)
+                else
                 {
                     _buffer.Add(entry);
                 }

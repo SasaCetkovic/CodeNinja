@@ -1726,7 +1726,9 @@ are `Information` or higher, and the log takes exactly those, whatever `logging.
 events go to its log, and `agent-route` to its parent's; `serialization-fallback` always goes to the session's own
 (root) log, also for a value a sub-agent sent. What is logged before the first session exists (settings warnings, the
 start note, MCP startup; at most 1000 lines) goes to that session's log, and is lost when no session starts, after a
-failed `--resume` for example. After a resume or [handoff](#handoff) the lines go to the new session's log.
+failed `--resume` for example. After a resume or [handoff](#handoff) the lines go to the new session's log. Work started
+inside a session or sub-agent (an MCP server's stderr reader, a late hook) can still write to its log after it ends, each
+line by opening and closing the file, so a finished sub-agent's log can grow after its `subagentFinish`.
 
 The **operator log** is off until the user settings file sets `logging.file`:
 
