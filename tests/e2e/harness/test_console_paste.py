@@ -5,7 +5,8 @@ the Console.KeyAvailable fallback (without it, the \\r inside a paste submits a 
 handler (the only code that switches bracketed paste off when SIGINT ends the process during a read) and the SIGTERM
 and SIGHUP registrations (the only code that switches it off when those signals end the process during a read, which
 they still do by the signal; DW-236). A signal outside a read writes nothing, and a terminal that goes away at the
-prompt still lets the process end.
+prompt still lets the process end. The line editor's readline keys (Ctrl+W/H/T/K/U/D/A/E, the ESC b/f/DEL/d Alt keys,
+Alt and Ctrl with the arrows and Delete) are pinned as they arrive through Console.ReadKey, one key at a time.
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
 Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
@@ -29,6 +30,8 @@ TURN_TIMEOUT = 120.0
 SETTLE = 0.5
 # ESC[?2004h follows the prompt at once; a short bound makes a build without paste mode fail fast.
 PASTE_ON_TIMEOUT = 10.0
+# Long enough that .NET parses each written key sequence on its own.
+KEY_GAP = 0.05
 # Longer than a test runs: the turn is still waiting for its answer when the signal arrives.
 SLOW_ANSWER_DELAY = 60.0
 
@@ -105,6 +108,64 @@ class RealConsolePasteTests(TempDirTestCase):
         session.send("/exit")
         self.assertEqual(self.wait_exit(session), 0, self.tail(session))
         self.assert_paste_switched_off_at_end(session)
+
+    def test_editing_keys_reach_the_model_as_the_edited_line(self):
+        session, provider = self.start_repl([{"content": "Got the line."}])
+        # Each key with the line it leaves, the cursor shown as |.
+        keys = [
+            b"one two three",  # one two three|
+            b"\x17",  # Ctrl+W: one two |
+            b"fours",  # one two fours|
+            b"\x08",  # Ctrl+H: one two four|
+            b"\x14",  # Ctrl+T: one two foru|
+            b"\x1bb",  # Alt+B: one two |foru
+            b"\x1bb",  # Alt+B: one |two foru
+            b"\x1bf",  # Alt+F: one two| foru
+            b"\x1b\x7f",  # Alt+Backspace: one | foru
+            b"2",  # one 2| foru
+            b"\x1bb",  # Alt+B: one |2 foru
+            b"\x15",  # Ctrl+U: |2 foru
+            b"x",  # x|2 foru
+            b"\x1bd",  # Alt+D: x| foru
+            b"\x05",  # Ctrl+E: x foru|
+            b"\x1b[1;3D",  # Alt+Left: x |foru
+            b"\x04",  # Ctrl+D: x |oru
+            b"\x1b[1;5C",  # Ctrl+Right: x oru|
+            b" end tail",  # x oru end tail|
+            b"\x1b[1;5D",  # Ctrl+Left: x oru end |tail
+            b"\x0b",  # Ctrl+K: x oru end |
+            b"\x1b[1;5D",  # Ctrl+Left: x oru |end
+            b"\x1b[3;5~",  # Ctrl+Delete: x oru |  (two spaces)
+            b"\x01",  # Ctrl+A: |x oru
+            b"y",  # y|x oru
+            b"\x1b[3;3~",  # Alt+Delete: y| oru
+            b"\x05",  # Ctrl+E: y oru  |
+            b"ok",  # y oru  ok|
+        ]
+        for key in keys:
+            session.write(key)
+            time.sleep(KEY_GAP)
+        session.send("")
+        try:
+            session.expect(TURN_TIMEOUT, SETTLE)
+        except scenario.StepFailure as ex:
+            self.fail(f"turn after the editing keys: {ex.detail}; stdout tail: {session.since_mark()[-500:]!r}; "
+                      f"{self.tail(session)}")
+
+        bodies = provider.bodies()
+        self.assertEqual(len(bodies), 1, f"expected one chat request, got {len(bodies)}; {self.tail(session)}")
+        users = [m for m in bodies[0]["messages"] if m.get("role") == "user"]
+        self.assertTrue(users, f"the chat request has no user message; {self.tail(session)}")
+        content = users[-1]["content"]
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content)
+        # The edited line is the whole prompt: whatever the REPL puts before it ends a line of its own.
+        self.assertTrue(content == "y oru  ok" or content.endswith("\ny oru  ok"),
+                        f"the last user message must end with the edited line, got {content[-200:]!r}; "
+                        f"{self.tail(session)}")
+
+        session.send("/exit")
+        self.assertEqual(self.wait_exit(session), 0, self.tail(session))
 
     def test_ctrl_c_key_at_the_prompt_switches_paste_off(self):
         session, provider = self.start_repl([])

@@ -28,6 +28,24 @@ public sealed class LineEditorTests : IDisposable
     private static readonly ConsoleKeyInfo CtrlD = new('\u0004', ConsoleKey.D, false, false, true);
     private static readonly ConsoleKeyInfo CtrlG = new('\a', ConsoleKey.G, false, false, true);
     private static readonly ConsoleKeyInfo ShiftTab = new('\t', ConsoleKey.Tab, true, false, false);
+    private static readonly ConsoleKeyInfo CtrlT = new('\u0014', ConsoleKey.T, false, false, true);
+    private static readonly ConsoleKeyInfo CtrlK = new('\v', ConsoleKey.K, false, false, true);
+    private static readonly ConsoleKeyInfo CtrlU = new('\u0015', ConsoleKey.U, false, false, true);
+    private static readonly ConsoleKeyInfo CtrlW = new('\u0017', ConsoleKey.W, false, false, true);
+    // Ctrl+H, and Ctrl+Backspace on Unix: the \b byte.
+    private static readonly ConsoleKeyInfo CtrlH = new('\b', ConsoleKey.Backspace, false, false, true);
+    // The keys .NET parses ESC DEL, ESC ^H, ESC d/b/f, ESC[3;3~, ESC[3;5~ and ESC[1;3D/C, ESC[1;5D/C into.
+    private static readonly ConsoleKeyInfo AltBackspace = new('\u007f', ConsoleKey.Backspace, false, true, false);
+    private static readonly ConsoleKeyInfo AltCtrlH = new('\b', ConsoleKey.Backspace, false, true, true);
+    private static readonly ConsoleKeyInfo AltD = new('d', ConsoleKey.D, false, true, false);
+    private static readonly ConsoleKeyInfo AltB = new('b', ConsoleKey.B, false, true, false);
+    private static readonly ConsoleKeyInfo AltF = new('f', ConsoleKey.F, false, true, false);
+    private static readonly ConsoleKeyInfo AltDelete = new('\0', ConsoleKey.Delete, false, true, false);
+    private static readonly ConsoleKeyInfo CtrlDelete = new('\0', ConsoleKey.Delete, false, false, true);
+    private static readonly ConsoleKeyInfo AltLeft = new('\0', ConsoleKey.LeftArrow, false, true, false);
+    private static readonly ConsoleKeyInfo CtrlLeft = new('\0', ConsoleKey.LeftArrow, false, false, true);
+    private static readonly ConsoleKeyInfo AltRight = new('\0', ConsoleKey.RightArrow, false, true, false);
+    private static readonly ConsoleKeyInfo CtrlRight = new('\0', ConsoleKey.RightArrow, false, false, true);
     private static readonly object[] BackTab = [Esc, "[Z"];
 
     private static IEnumerable<ConsoleKeyInfo> Type(string text) => text.Select(c => new ConsoleKeyInfo(c, 0, false, false, false));
@@ -218,9 +236,203 @@ public sealed class LineEditorTests : IDisposable
     {
         Assert.Equal((LineEditorOutcome.EndOfInput, (string?)null), Keys(null, CtrlD).Read());
         Assert.Equal((LineEditorOutcome.Submitted, "ab"), Keys(null, "ab", CtrlD, Enter).Read());
+        // On a typed line it deletes at the cursor, so a line it empties does not end input either.
+        Assert.Equal((LineEditorOutcome.Submitted, "ac"), Keys(null, "abc", Home, Right, CtrlD, Enter).Read());
+        Assert.Equal((LineEditorOutcome.Submitted, ""), Keys(null, "a", Home, CtrlD, Enter).Read());
 
         Assert.Equal((LineEditorOutcome.Submitted, "x"), Keys(null, "some text", CtrlC, "x", Enter).Read());
         Assert.Equal((LineEditorOutcome.Interrupted, (string?)null), Keys(null, "some text", CtrlC, CtrlC).Read());
+    }
+
+    [Theory]
+    [InlineData("abcd", 2, "acb!d")] // the cluster before the cursor and the one at it, then past both
+    [InlineData("abc", 3, "acb!")] // at the end: the two before the cursor
+    [InlineData("ab", 0, "!ab")] // at the start: nothing
+    [InlineData("a", 1, "a!")] // one cluster: nothing
+    [InlineData("a\U0001F468\u200D\U0001F469\u200D\U0001F467b", 2, "ab\U0001F468\u200D\U0001F469\u200D\U0001F467!")] // over clusters
+    public void CtrlTTransposesTheClustersAroundTheCursor(string text, int clusters, string expected)
+    {
+        object[] rights = [.. Enumerable.Repeat<object>(Right, clusters)];
+        Assert.Equal(expected, Keys(null, text, Home, rights, CtrlT, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlTSwapsAPastedLineBreakAndCountsACursorInsideAClusterFromTheNextBoundary()
+    {
+        Assert.Equal("ab\n!", PasteKeys(null, Paste("a\rb"), CtrlT, "!", Enter).Read().Line);
+        Assert.Equal("\na!b", PasteKeys(null, Paste("a\rb"), Left, Left, CtrlT, "!", Enter).Read().Line);
+        // A letter typed before a bare mark joins it, leaving the cursor inside the cluster "e\u0301": it counts from
+        // the boundary after it, so that cluster swaps with the "c" at it and the cursor moves past both.
+        Assert.Equal("ce\u0301!", Keys(null, "\u0301c", Home, "e", CtrlT, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlKAndCtrlUDeleteToTheEndAndTheStartOfTheWholeLine()
+    {
+        Assert.Equal("ab!", Keys(null, "abcd", Left, Left, CtrlK, "!", Enter).Read().Line);
+        Assert.Equal("!cd", Keys(null, "abcd", Left, Left, CtrlU, "!", Enter).Read().Line);
+        // The line is the whole input, also across a pasted line break.
+        Assert.Equal("a\nb!", PasteKeys(null, Paste("a\rb\rc"), Left, Left, CtrlK, "!", Enter).Read().Line);
+        Assert.Equal("!c", PasteKeys(null, Paste("a\rb\rc"), Left, CtrlU, "!", Enter).Read().Line);
+
+        // With nothing to delete, nothing is redrawn.
+        Assert.Single(Keys(null, "abcd", CtrlK).Pause().Split("\r> abcd\u001b[K\u001b[J\r\u001b[6C")[1..]);
+        Assert.Single(Keys(null, "abcd", Home, CtrlU).Pause().Split("\r> abcd\u001b[K\u001b[J\r\u001b[2C")[1..]);
+    }
+
+    [Theory]
+    [InlineData("git  commit -m", "git  commit ")] // a run of non-whitespace
+    [InlineData("foo bar  ", "foo ")] // the whitespace before the cursor, then the word
+    [InlineData("src/foo_bar", "")]
+    [InlineData("", "")]
+    public void CtrlWDeletesTheShellWordBeforeTheCursor(string text, string expected)
+    {
+        Assert.Equal(expected + "!", Keys(null, text, CtrlW, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlWAndAltBackspaceDeleteAcrossAPastedLineBreak()
+    {
+        Assert.Equal("foo\n!", PasteKeys(null, Paste("foo\rbar"), CtrlW, "!", Enter).Read().Line);
+        Assert.Equal("!", PasteKeys(null, Paste("foo\rbar"), CtrlW, CtrlW, "!", Enter).Read().Line);
+        Assert.Equal("foo\n!", PasteKeys(null, Paste("foo\rbar"), AltBackspace, "!", Enter).Read().Line);
+        Assert.Equal("!", PasteKeys(null, Paste("foo\rbar"), AltBackspace, AltBackspace, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void AWordMoveAtTheEdgeOfTheLineRedrawsNothing()
+    {
+        foreach (var key in new[] { AltF, AltRight, CtrlRight })
+        {
+            Assert.Single(Keys(null, "ab cd", key).Pause().Split("\r> ab cd\u001b[K\u001b[J\r\u001b[7C")[1..]);
+        }
+
+        foreach (var key in new[] { AltB, AltLeft, CtrlLeft })
+        {
+            Assert.Single(Keys(null, "ab cd", Home, key).Pause().Split("\r> ab cd\u001b[K\u001b[J\r\u001b[2C")[1..]);
+        }
+    }
+
+    [Fact]
+    public void CtrlHDeletesOneCluster()
+    {
+        Assert.Equal("foo ba", Keys(null, "foo bar", CtrlH, Enter).Read().Line);
+        Assert.Equal("a", Keys(null, "a\U0001F600", CtrlH, Enter).Read().Line);
+    }
+
+    public static TheoryData<object[]> AltBackspaceKeys => new()
+    {
+        new object[] { AltBackspace },
+        new object[] { AltCtrlH },
+        new object[] { Esc, "\u007f" },
+        new object[] { Esc, "\b" }
+    };
+
+    [Theory]
+    [MemberData(nameof(AltBackspaceKeys))]
+    public void AltBackspaceDeletesTheLetterOrDigitWordBeforeTheCursor(object[] key)
+    {
+        Assert.Equal("src/foo_!", PasteKeys(null, "src/foo_bar", key, "!", Enter).Read().Line);
+        Assert.Equal("src/!_bar", PasteKeys(null, "src/foo_bar", Left, Left, Left, Left, key, "!", Enter).Read().Line);
+        Assert.Equal("!", PasteKeys(null, "  ", key, "!", Enter).Read().Line);
+    }
+
+    public static TheoryData<object[]> DeleteWordForwardKeys => new()
+    {
+        new object[] { AltD },
+        new object[] { AltDelete },
+        new object[] { CtrlDelete },
+        new object[] { Esc, "d" },
+        new object[] { Esc, "D" },
+        new object[] { Esc, Delete }
+    };
+
+    [Theory]
+    [MemberData(nameof(DeleteWordForwardKeys))]
+    public void AltDAltDeleteAndCtrlDeleteDeleteTheWordAfterTheCursor(object[] key)
+    {
+        Assert.Equal("a!.bar", PasteKeys(null, "a  foo.bar", Home, Right, key, "!", Enter).Read().Line);
+        Assert.Equal("a!", PasteKeys(null, "a  foo.bar", Home, Right, key, key, "!", Enter).Read().Line);
+        Assert.Equal("ab!", PasteKeys(null, "ab", key, "!", Enter).Read().Line);
+    }
+
+    public static TheoryData<object[]> WordLeftKeys => new()
+    {
+        new object[] { AltB },
+        new object[] { AltLeft },
+        new object[] { CtrlLeft },
+        new object[] { Esc, "b" },
+        new object[] { Esc, "B" },
+        new object[] { Esc, Left }
+    };
+
+    [Theory]
+    [MemberData(nameof(WordLeftKeys))]
+    public void AltBAltLeftAndCtrlLeftMoveToTheStartOfTheWordBefore(object[] key)
+    {
+        Assert.Equal("foo bar.!baz", PasteKeys(null, "foo bar.baz", key, "!", Enter).Read().Line);
+        Assert.Equal("foo !bar.baz", PasteKeys(null, "foo bar.baz", key, key, "!", Enter).Read().Line);
+        Assert.Equal("!foo bar.baz", PasteKeys(null, "foo bar.baz", key, key, key, key, "!", Enter).Read().Line);
+        // A word holds whole clusters: a letter with its marks.
+        Assert.Equal("a !e\u0301\u0302b", PasteKeys(null, "a e\u0301\u0302b", key, "!", Enter).Read().Line);
+    }
+
+    public static TheoryData<object[]> WordRightKeys => new()
+    {
+        new object[] { AltF },
+        new object[] { AltRight },
+        new object[] { CtrlRight },
+        new object[] { Esc, "f" },
+        new object[] { Esc, "F" },
+        new object[] { Esc, Right }
+    };
+
+    [Theory]
+    [MemberData(nameof(WordRightKeys))]
+    public void AltFAltRightAndCtrlRightMoveToTheEndOfTheWordAfter(object[] key)
+    {
+        Assert.Equal("foo! bar", PasteKeys(null, "foo bar", Home, key, "!", Enter).Read().Line);
+        Assert.Equal("foo bar!", PasteKeys(null, "foo bar", Home, key, key, "!", Enter).Read().Line);
+        Assert.Equal("foo bar!", PasteKeys(null, "foo bar", Home, key, key, key, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void AnEscWithNoKeyReadyOrAnotherKeyAfterItStaysAnEsc()
+    {
+        // The key after an Esc is read ahead only while it is available; else the Esc is an Esc and the key is typed.
+        Assert.Equal("foob", PasteKeys(null, "foo", Esc, Idle.Gap, "b", Enter).Read().Line);
+        Assert.Equal("foob", Keys(null, "foo", Esc, "b", Enter).Read().Line);
+        Assert.Equal("foox", PasteKeys(null, "foo", Esc, "x", Enter).Read().Line);
+        // The Esc still hides the list, and the key replayed after it edits the token.
+        Assert.Equal("/", PasteKeys(Suggestions(), "/", Esc, Tab, Enter).Read().Line);
+        // A second Esc is put back and read as an Esc again, so it still hides the list and starts an Alt key.
+        Assert.Equal("/", PasteKeys(Suggestions(), "/", Esc, Esc, Tab, Enter).Read().Line);
+        Assert.Equal("foo !bar", PasteKeys(null, "foo bar", Esc, Esc, "b", "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void AltGrCharactersOnTheEditingLettersAreNotEditingKeys()
+    {
+        // Windows reports AltGr as Ctrl+Alt with the character it types (a Croatian layout's | on W, { on B).
+        ConsoleKeyInfo altGrW = new('|', ConsoleKey.W, false, true, true);
+        ConsoleKeyInfo altGrB = new('{', ConsoleKey.B, false, true, true);
+        ConsoleKeyInfo altGrK = new('ł', ConsoleKey.K, false, true, true);
+        ConsoleKeyInfo altGrF = new('[', ConsoleKey.F, false, true, true);
+        Assert.Equal("foo bar!", Keys(null, "foo bar", altGrW, altGrB, altGrK, altGrF, "!", Enter).Read().Line);
+        Assert.Equal("foo b!ar", Keys(null, "foo bar", Left, Left, altGrK, altGrB, altGrF, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void AKillOrWordDeleteUpdatesTheSuggestionList()
+    {
+        Assert.Equal(["alpha  alpha-model", "beta   beta-model"], Rows(Keys(Suggestions(), "/profile alpha", CtrlW).Pause()));
+        Assert.Equal("/profile beta ", Keys(Suggestions(), "/profile al", CtrlW, "b", Tab, Enter).Read().Line);
+        Assert.Equal("/help ", Keys(Suggestions(), "/hexx", AltBackspace, "he", Tab, Enter).Read().Line);
+        Assert.Contains("/profile", Rows(Keys(Suggestions(), "/prozz", Left, Left, CtrlK).Pause())[0]);
+        Assert.Contains("/profile", Rows(Keys(Suggestions(), "/por", CtrlT).Pause())[0]);
+        Assert.Equal("/profile alpha ", Keys(Suggestions(), "/por", CtrlT, Tab, Tab, Enter).Read().Line);
+        Assert.Equal(["alpha  alpha-model", "beta   beta-model"],
+            Rows(PasteKeys(Suggestions(), "/profile alpha", Left, Left, Left, Left, Left, Esc, "d").Pause()));
     }
 
     [Fact]

@@ -32,9 +32,17 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 /// </summary>
 /// <remarks>
 ///     Printable characters insert at the cursor (not with Alt), one UTF-16 code unit per key; Backspace, Delete, ←/→,
-///     Home/End and Ctrl+A/Ctrl+E edit, Backspace, Delete, ← and → stepping over a whole grapheme cluster of the line (a
-///     letter with its marks, an emoji sequence); Enter submits;
-///     Ctrl+D on an empty line ends input; Ctrl+C clears a typed line and, on an empty one, interrupts. Input wider than
+///     Home/End and Ctrl+A/Ctrl+E edit, Backspace (and Ctrl+H, the same <c>\b</c>), Delete, ← and → stepping over a whole
+///     grapheme cluster of the line (a letter with its marks, an emoji sequence); Enter submits;
+///     Ctrl+D on an empty line ends input and on a typed one deletes at the cursor; Ctrl+C clears a typed line and, on an
+///     empty one, interrupts. The readline keys edit over the same clusters, the line being the whole input: Ctrl+T swaps
+///     the cluster before the cursor with the one at it and moves past both (at the end, the two before it), Ctrl+K and
+///     Ctrl+U delete to the end and to the start of the line, Ctrl+W deletes the word before the cursor (a run of
+///     non-whitespace), and the Alt word keys use letter-or-digit words, anything else separating: Alt+B, Alt+← and Ctrl+←
+///     move to the start of the word before the cursor, Alt+F, Alt+→ and Ctrl+→ to the end of the word after it,
+///     Alt+Backspace deletes the word before, and Alt+D, Alt+Delete and Ctrl+Delete the word after. An Alt key also
+///     arrives as Esc and then its key (<c>b</c>, <c>f</c>, <c>d</c>, either case, DEL, <c>\b</c>, ←, → or Delete), read
+///     ahead only while keys are available; any other key, or none ready, leaves the Esc an Esc and the key read next. Input wider than
 ///     the terminal scrolls horizontally on its one row, and the width is read again at every redraw. The row, the cursor
 ///     position and the suggestion rows are measured in terminal columns (<see cref="DisplayWidth" />: a wide character
 ///     such as a CJK ideograph or an emoji takes two, a combining mark none), and the visible input starts at a grapheme
@@ -82,7 +90,7 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 ///         <c>_</c>; accepting a suggestion still inserts its item as it is.
 ///     </para>
 /// </remarks>
-public sealed class LineEditor
+public sealed partial class LineEditor
 {
     /// <summary>The most suggestion rows shown at once; a longer list scrolls to keep the highlight visible.</summary>
     public const int MaxRows = 8;
@@ -250,8 +258,8 @@ public sealed class LineEditor
     }
 
     /// <summary>
-    ///     Handles one key: inside a paste, the paste's; after an Esc, a paste start or a back-tab sequence; else Shift+Tab,
-    ///     then the editing keys (<see cref="HandleEditingKey" />).
+    ///     Handles one key: inside a paste, the paste's; after an Esc, a paste start, a back-tab sequence or an Alt key
+    ///     (<see cref="ReadAltKey" />); else Shift+Tab, then the editing keys (<see cref="HandleEditingKey" />).
     /// </summary>
     private KeyEffect HandleKey(ConsoleKeyInfo key)
     {
@@ -274,6 +282,11 @@ public sealed class LineEditor
             return RotatePrompt();
         }
 
+        if (escape && ReadAltKey() is { } alt)
+        {
+            return HandleEditingKey(alt, escape: false);
+        }
+
         return HandleEditingKey(key, escape);
     }
 
@@ -290,23 +303,49 @@ public sealed class LineEditor
             _ when escape => HideList(),
             { Key: ConsoleKey.UpArrow } => MoveVertically(-1),
             { Key: ConsoleKey.DownArrow } => MoveVertically(1),
+            { Key: ConsoleKey.LeftArrow } when IsWordKey(key) => MoveWordBackward(),
+            _ when IsAltKey(key, ConsoleKey.B) => MoveWordBackward(),
+            { Key: ConsoleKey.RightArrow } when IsWordKey(key) => MoveWordForward(),
+            _ when IsAltKey(key, ConsoleKey.F) => MoveWordForward(),
             { Key: ConsoleKey.LeftArrow } => MoveCursor(Cursor - ClusterLengthBefore(Cursor)),
             { Key: ConsoleKey.RightArrow } => MoveCursor(Cursor + ClusterLengthAt(Cursor)),
             { Key: ConsoleKey.Home } => MoveCursor(0),
             _ when IsControlKey(key, '\u0001', ConsoleKey.A) => MoveCursor(0),
             { Key: ConsoleKey.End } => MoveCursor(Text.Length),
             _ when IsControlKey(key, '\u0005', ConsoleKey.E) => MoveCursor(Text.Length),
+            _ when IsControlKey(key, '\u0014', ConsoleKey.T) => Transpose(),
+            _ when IsControlKey(key, '\v', ConsoleKey.K) => KillToEnd(),
+            _ when IsControlKey(key, '\u0015', ConsoleKey.U) => KillToStart(),
+            _ when IsControlKey(key, '\u0017', ConsoleKey.W) => DeleteWordBackward(shellWord: true),
+            _ when IsAltKey(key, ConsoleKey.Backspace) => DeleteWordBackward(shellWord: false),
             { Key: ConsoleKey.Backspace } or { KeyChar: '\b' or '\u007f' } => DeleteBackward(),
+            _ when IsAltKey(key, ConsoleKey.D) => DeleteWordForward(),
+            { Key: ConsoleKey.Delete } when IsWordKey(key) => DeleteWordForward(),
             { Key: ConsoleKey.Delete } => DeleteForward(),
             _ when IsTyped(key) => InsertTyped(key.KeyChar),
             _ => KeyEffect.Handled
         };
     }
 
-    /// <summary>Whether <paramref name="key" /> is the control character <paramref name="character" /> or Ctrl with <paramref name="letter" />.</summary>
+    /// <summary>
+    ///     Whether <paramref name="key" /> is the control character <paramref name="character" /> or Ctrl with
+    ///     <paramref name="letter" /> (not AltGr typing a character on it).
+    /// </summary>
     private static bool IsControlKey(ConsoleKeyInfo key, char character, ConsoleKey letter)
     {
-        return key.KeyChar == character || ((key.Modifiers & ConsoleModifiers.Control) != 0 && key.Key == letter);
+        return key.KeyChar == character ||
+               ((key.Modifiers & ConsoleModifiers.Control) != 0 && key.Key == letter && !IsAltGr(key));
+    }
+
+    /// <summary>
+    ///     Whether <paramref name="key" /> is AltGr typing a character: Windows reports AltGr as Ctrl+Alt, with the character
+    ///     it produces (<c>|</c> on W, <c>{</c> on B in a Croatian layout).
+    /// </summary>
+    private static bool IsAltGr(ConsoleKeyInfo key)
+    {
+        const ConsoleModifiers altGr = ConsoleModifiers.Control | ConsoleModifiers.Alt;
+
+        return (key.Modifiers & altGr) == altGr && key.KeyChar != '\0' && !char.IsControl(key.KeyChar);
     }
 
     /// <summary>Whether <paramref name="key" /> is a Tab key with the Shift modifier.</summary>
@@ -400,12 +439,12 @@ public sealed class LineEditor
         return KeyEffect.Edited;
     }
 
-    /// <summary>Ctrl+D: ends input on an empty line; does nothing on a typed one.</summary>
+    /// <summary>Ctrl+D: ends input on an empty line; on a typed one, deletes the grapheme cluster at the cursor.</summary>
     private KeyEffect EndInput()
     {
         if (Text.Length > 0)
         {
-            return KeyEffect.Handled;
+            return DeleteForward();
         }
 
         Finish(string.Empty);
