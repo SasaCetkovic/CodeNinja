@@ -21,7 +21,7 @@ BurntSushi.ripgrep.MSVC` for an old `rg`) on Windows, Homebrew on macOS, and the
 
 Native Windows: known limitations.
 
-- `$VISUAL` and `$EDITOR` are run through `/bin/sh`, so Ctrl+G, `/handoff`'s edit and review, and
+- `$EDITOR` and `$VISUAL` are run through `/bin/sh`, so Ctrl+G, `/handoff`'s edit and review, and
   `codeninja prompt edit` fail.
 - The browser opener uses `/bin/sh`, so `codeninja login chatgpt` falls back to the device code.
 - `bash` is found through Windows' search order, so with WSL installed `C:\Windows\System32\bash.exe` may answer the
@@ -95,7 +95,7 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | Enter | Submit the line. |
 | ↑, ↓ | Recall an earlier input, newer input; with the suggestion list open they move its highlight. |
 | Shift+Tab | Rotate the mode ask -> plan -> edit -> ask; the prompt is redrawn and the typed text, cursor and suggestion list stay. Works at the REPL prompt only, not at the plan or handoff offer. |
-| Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`, starting from the text typed so far; the saved text is submitted. |
+| Ctrl+G | Write the prompt in `$EDITOR` or `$VISUAL` (see [`editor.variable`](#settings)), starting from the text typed so far; the saved text is submitted. |
 | Ctrl+D | On an empty line at the prompt, end the session with exit code 0; at the plan or handoff offer, decline the offer. |
 | Ctrl+C | Clear the line; on an empty line, at the prompt or at either offer, end the session with exit code 1. During a turn it cancels the turn, as before. |
 
@@ -125,12 +125,14 @@ stops reading: upon submission, on Ctrl+D or Ctrl+C, and when CodeNinja exits. I
 to cancel it and clear the line. Terminals without bracketed paste ignore the switch and process each pasted line
 separately; use Ctrl+G to write multi-line prompts in those environments.
 
-Ctrl+G opens `$VISUAL` (or `$EDITOR`) on a temporary file (`codeninja-prompt-<id>.md` in the temp folder, readable only
-by you) containing the text typed so far, then waits for the editor to exit. The saved text, trimmed, is then submitted
-as the line, exactly as if typed directly: a prompt (one user message, line breaks kept), a command when starting with `/`,
-or an answer to plan or handoff offers. The file is deleted afterward. No input is sent and the typed text is restored to
-the row if the file is left empty (`Nothing sent: the edited prompt is empty.`), if neither environment variable is set
-(`Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)`), if the editor fails (`editor '<editor>'
+Ctrl+G opens the editor on a temporary file (`codeninja-prompt-<id>.md` in the temp folder, readable only by you)
+containing the text typed so far, then waits for the editor to exit. The editor is `$EDITOR`, or `$VISUAL` when
+`$EDITOR` is unset or blank; set [`editor.variable`](#settings) to `VISUAL` to try `$VISUAL` first. The saved text,
+trimmed, is then submitted as the line, exactly as if typed directly: a prompt (one user message, line breaks kept), a
+command when starting with `/`, or an answer to plan or handoff offers. The file is deleted afterward. No input is sent
+and the typed text is restored to the row if the file is left empty (`Nothing sent: the edited prompt is empty.`), if
+neither environment variable is set (`Ctrl+G needs an editor: set $EDITOR or $VISUAL (for example, export
+EDITOR=nano)`), if the editor fails (`editor '<editor>'
 exited with code <n>` or `cannot start editor '<editor>': <reason>` on stderr), if the temporary file cannot be created
 or read back (`cannot create '<path>': <reason>` or `cannot read '<path>': <reason>` on stderr), or if you press Ctrl+C while
 the editor runs. This shortcut requires the line editor: with piped input or `TERM=dumb`, there is no external editor. The
@@ -515,13 +517,15 @@ as UTF-8 and uses its text without a leading BOM and with outer whitespace trimm
 text, resuming a session prints a `prefix changed:` line that names `variant`, such as
 `prefix changed: variant (first request won't hit the cache)`.
 
-`codeninja prompt` manages the files. It loads no settings, and its output never reaches a model.
+`codeninja prompt` manages the files, and its output never reaches a model. Only `prompt edit` loads settings, for
+[`editor.variable`](#settings): like `profiles list`, it first writes a missing user settings file, and an invalid
+settings file stops it with exit code 2 before any editor runs. The other subcommands load no settings.
 
 | Command | What it does | Exit codes |
 |---|---|---|
 | `prompt list` | One line per prompt: `NAME`, `SOURCE` (`project`, `user` or `built-in`) and `USER COPY` (`missing`, `unedited`, `edited`, `edited, shipped default changed since the edit`, or `added` for a name that isn't built in). A folder it can't read is skipped, and a copy it may not look at counts as missing; each gets one `warning:` line. | 0 |
 | `prompt show <name>` | Prints the raw bytes of the prompt file in effect for this project, or the built-in text when there is no file, so `codeninja prompt show glm > mine.md` round-trips. A session uses that text without a leading BOM and with outer whitespace trimmed. Nothing is printed when it fails. | 0; 2 for an unknown name; 1 when a prompt file can't be read or CodeNinja may not look at it |
-| `prompt edit <name>` | Opens the user copy in `$VISUAL`, else `$EDITOR`, and waits for it. A missing copy is created first, from the built-in text, or empty for a new name; a file that appeared in the meantime is opened as it is. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`; if CodeNinja may not look at the project copy, it prints `warning: cannot read prompt '<path>': <reason>` instead. | 0; 2 when neither variable is set; 1 when the editor fails, the file can't be created, the folder can't be locked, `.written.json` can't be written, or CodeNinja may not look at the copy to open |
+| `prompt edit <name>` | Opens the user copy in `$EDITOR`, else `$VISUAL` (`$VISUAL` first when `editor.variable` is `VISUAL`), and waits for it. A missing copy is created first, from the built-in text, or empty for a new name; a file that appeared in the meantime is opened as it is. `--project` opens the project copy instead, creating it from the prompt in effect. Editing a user copy that a project copy overrides prints a `note:`; if CodeNinja may not look at the project copy, it prints `warning: cannot read prompt '<path>': <reason>` instead. | 0; 2 when neither variable is set or a settings file is invalid; 1 when the editor fails, the file can't be created, the folder can't be locked, `.written.json` can't be written, or CodeNinja may not look at the copy to open |
 | `prompt reset <name>` | Restores the built-in text in the user copy, replacing an edited one. Prints the same `note:` or `warning:` as `prompt edit`. | 0; 2 for a name that isn't built in; 1 when the file can't be written, the folder can't be locked, or `.written.json` can't be written |
 
 When `prompt reset` or `prompt edit` writes the copy but can't write `.written.json`, it exits with code 1 and says
@@ -741,14 +745,16 @@ precedence:
 5. Command line: `--profile <name>` sets `defaultProfile`. No other flag sets a settings key.
 
 When the user file is missing, every run that loads settings (a session, a one-shot run, `profiles list`,
-`--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers)) writes it, folder included, with the built-in defaults
-spelled out, so you have a file to open that shows which settings exist and what they default to. It holds every default
+`--list-profiles`, [`mcp`](#adding-and-removing-mcp-servers), [`prompt edit`](#prompts)) writes it, folder included,
+with the built-in defaults spelled out, so you have a file to open that shows which settings exist and what they default
+to. It holds every default
 except `profiles`, `defaultProfile`, `mcp.servers`, `lsp.servers`, the hook event lists, `agents.runners`, the
 `jev.<point>.threshold` defaults and `tools.shell`, whose default depends on the OS; the built-in profiles stay built in so tuning updates keep
 reaching you. Loading it changes nothing. An existing file, whatever its content, is never changed, so a seeded file keeps the
 values it was written with: after an upgrade that changes a built-in default, delete it to get a fresh one, or edit it. A folder or file that cannot be written prints one
 `warning: cannot write user settings file '<path>': <reason>` line and the run continues on the built-in defaults.
-`codeninja prompt`, `login`, `logout`, `--help` and `--version` load no settings and write nothing.
+The other `codeninja prompt` subcommands, `login`, `logout`, `--help` and `--version` load no settings and write
+nothing.
 
 Claude Code's `~/.claude/settings.json`, `.claude/settings.json` and `.claude/settings.local.json` contribute their
 `hooks` and nothing else: only the six events CodeNinja runs (`SessionStart`, `UserPromptSubmit`, `PreToolUse`,
@@ -833,6 +839,7 @@ so the lower layer's value applies, and a negative value wins but means the buil
 | `context.handoffPercent` | `80` | Integer from 1 to 100. One-shot runs only: when a model round with tool calls ends and the last provider-reported prompt tokens exceed this percentage of the current profile's `contextWindow`, the run [hands off automatically](#automatic-handoff) to a fresh session, provided tokens have also grown past the session's starting fill (its first reported prompt tokens). A session that starts above this threshold—such as with a low threshold value, a large prefix, or a handoff block in a fresh session—hands off only after its prompt token count grows further. The fill must exceed this threshold; at `100`, only a context-too-long rejection triggers a handoff. A profile without `contextWindow` never hands off this way. This is a global setting that applies to every profile. |
 | `context.maxHandoffs` | `3` | Integer from 0 to 100. One-shot runs only: how many [automatic handoffs](#automatic-handoff) one run may make. Once they are used up, the `context.handoffPercent` threshold no longer hands off and the run continues in its current session; `0` turns the threshold handoff off. A turn the provider rejects as too long at the limit still exits with code 1. `/handoff` never counts. |
 | `handoff.testCommands` | `dotnet test`, `npm test`, `pytest`, `go test`, `cargo test` | Array of non-blank strings. The commands whose latest `Bash` or `PowerShell` run a [handoff](#handoff) file shows as its test output. A command matches an entry that appears in it with a word boundary on both sides: the start or end of the command, whitespace, or one of `;&\|(){}`. For example, `cd web && npm test -- --watch=false` and `Measure-Command {npm test}` match `npm test`, whereas `npm testing` does not. A higher layer's list replaces the lower one; repeat any default commands you wish to retain. |
+| `editor.variable` | `EDITOR` | `EDITOR` or `VISUAL`, exactly as written: the environment variable whose editor Ctrl+G, `/handoff`'s edit and review, and `codeninja prompt edit` try first. The other one is used when that one is unset or blank. No setting holds an editor command itself. Most tools, git among them, and earlier CodeNinja versions try `$VISUAL` before `$EDITOR`; the default here is the reverse, so with both set you get `$EDITOR`, and `VISUAL` restores the usual order. |
 | `hooks.askDefault` | `allow` | `allow` or `deny`: what a hook's `ask` decision resolves to (see [Hook input and output](#hook-input-and-output)). |
 | `hooks.maxStopContinuations` | `3` | Non-negative integer. Extra turns that blocking `Stop` and `SubagentStop` hooks can force. |
 | `hooks.<Event>` | none | Hook commands for one event: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` or `SubagentStop`. See [Hook lists](#hook-lists) for the entry shape. Lists from every layer concatenate, `.claude` files included. |
@@ -868,16 +875,16 @@ is already invalid is never written. Project files cannot turn Jev or a decision
 name a built-in profile or one defined in the target file or a layer below it. When a higher layer sets the same key,
 a `note:` line names the file whose value applies.
 
-`context.warnPercent`, `handoff.testCommands` and `hooks.maxStopContinuations` apply to the running session at once
-(`Applied now.`); every other key applies from the next start (`Applies from the next start.`), including
-`context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
+`context.warnPercent`, `handoff.testCommands`, `hooks.maxStopContinuations` and `editor.variable` apply to the running
+session at once (`Applied now.`); every other key applies from the next start (`Applies from the next start.`),
+including `context.handoffPercent` and `context.maxHandoffs`, which only one-shot runs read. The configurable keys are
 `defaultProfile`, `providers.maxRepairs`, `tools.maxResultChars`, `tools.maxIterations`, `tools.timeoutSeconds`,
 `tools.shell`, `tools.bash.timeout`, `tools.bash.readOnlyPrefixes`, `tools.powershell.timeout`,
 `tools.powershell.readOnlyPrefixes`, `hooks.askDefault`, `hooks.maxStopContinuations`, `jev.enabled`,
 `jev.timeout`, `jev.preview`, `jev.model`, `jev.<point>.enabled` and `jev.<point>.threshold` for `search.rerank`,
 `subagent.route`, `skill.hint` and `hook.askBrake`, `mcp.connectTimeout`, `codeIntel.repoMapTokens`, `lsp.timeout`,
 `search.respectIgnore`, `search.sensitiveFiles`, `claude.hooks`, `claude.skills`, `claude.agents`,
-`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`,
+`context.warnPercent`, `context.handoffPercent`, `context.maxHandoffs`, `handoff.testCommands`, `editor.variable`,
 `logging.logLevel.default` and `logging.file`, both of which only the user file can take. Profiles, hook lists,
 `agents.runners`, `lsp.servers`, the other `logging.logLevel` categories and `jev.apiKey` are left to the files, MCP
 servers to
@@ -1531,8 +1538,9 @@ full for the model to write them`. Ctrl+C during `/handoff` cancels it: no file 
 Then the REPL asks `Start a fresh session from it? [Y/e/n]`:
 
 - Enter, `y` or `yes` (in any letter case) starts the fresh session.
-- `e` or `edit` opens the file in `$VISUAL`, or else `$EDITOR` (as [Ctrl+G](#interactive-input) does), and starts the
-  fresh session once the editor exits. With no editor set, or an editor that fails or cannot start, it prints one line
+- `e` or `edit` opens the file in `$EDITOR`, or else `$VISUAL` (the other way round with
+  [`editor.variable`](#settings) set to `VISUAL`, as for [Ctrl+G](#interactive-input)), and starts the fresh session
+  once the editor exits. With no editor set, or an editor that fails or cannot start, it prints one line
   and asks again. Ctrl+C while the editor runs keeps the current session.
 - `n`, `no` or end of input keeps the current session. Any other answer asks again.
 
@@ -1611,12 +1619,13 @@ Unreviewed handoff: .agents/handoffs/20261005T130405Z-fix-login.md (/handoff rev
 That is every `*.md` file directly in `.agents/handoffs/` whose front matter has `reviewed: false` (in any letter case),
 sorted by name; files that cannot be read are skipped. The list is for the terminal only.
 
-`/handoff review <file>` opens the file in `$VISUAL`, or else `$EDITOR`. `<file>` is a file name in
+`/handoff review <file>` opens the file in `$EDITOR`, or else `$VISUAL` (the other way round with
+[`editor.variable`](#settings) set to `VISUAL`). `<file>` is a file name in
 `.agents/handoffs/`, or a project-relative or absolute path to a `.md` file directly in that folder; anything else
 prints `No handoff file <file> in .agents/handoffs.`. Once the editor exits successfully, CodeNinja reads the file
 again, sets its front matter to `reviewed: true` (adding the line when it is missing) and prints
 `Marked <path> reviewed.`; a file without front matter prints `<path> has no front matter; not marked reviewed.`.
-Without an editor it prints `Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export
+Without an editor it prints `Reviewing a handoff needs an editor: set $EDITOR or $VISUAL (for example, export
 EDITOR=nano)`, and an editor that fails or is canceled with Ctrl+C leaves the file unmarked.
 
 ### Tool output truncation

@@ -86,6 +86,23 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void EditorVariable_IsALiveKey_DefaultsToEDITOR_AndOnlyEDITORAndVISUALAreAccepted()
+    {
+        var row = Row("editor.variable");
+        Assert.Equal("\"EDITOR\"", row.Key.Default);
+        Assert.Equal(("\"EDITOR\"", SettingsLayer.Default), (row.Value, row.Source));
+        Assert.True(row.Key.Live);
+
+        Editor.Set(SettingsLayer.Project, "editor.variable", "VISUAL");
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "editor.variable", "visual"));
+
+        Assert.Equal("cannot set editor.variable: Expected 'EDITOR' or 'VISUAL' for key 'editor.variable'", ex.Message);
+        Assert.False(File.Exists(UserPath));
+        Assert.Equal(("\"VISUAL\"", SettingsLayer.Project), (Row("editor.variable").Value, Row("editor.variable").Source));
+        Assert.Equal("VISUAL", Editor.Effective().Editor!.Variable);
+    }
+
+    [Fact]
     public void Set_AnInvalidValue_LeavesTheFileUnchangedAndQuotesTheLoader()
     {
         const string original = "{ \"context\": { \"warnPercent\": 50 } }";

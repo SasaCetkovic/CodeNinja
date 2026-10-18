@@ -36,4 +36,6 @@ public record Settings(
     [property: JsonPropertyName("lsp")]
     LspSettings? Lsp = null,
     [property: JsonPropertyName("logging")]
-    LoggingSettings? Logging = null);
+    LoggingSettings? Logging = null,
+    [property: JsonPropertyName("editor")]
+    EditorSettings? Editor = null);

@@ -42,6 +42,7 @@ public class SettingsValidationTests
     // Not one of the allowed values, also as an entry of a named map.
     [InlineData("""{ "hooks": { "askDefault": "block" } }""", "hooks.askDefault")]
     [InlineData("""{ "agents": { "runners": { "reviewer": "claude", "*": "codex" } } }""", "agents.runners.*")]
+    [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
     // A path through an array names the index.
     [InlineData("""{ "hooks": { "preToolUse": [ { "matcher": "bash", "hooks": [ { "type": "command", "command": "x", "timout": 5 } ] } ] } }""",
         "hooks.preToolUse[0].hooks[0].timout")]
@@ -74,6 +75,29 @@ public class SettingsValidationTests
         {
             File.Delete(tempFile);
         }
+    }
+
+    // editor.variable takes the two variable names exactly as they are spelled.
+    [Theory]
+    [InlineData("\"visual\"")]
+    [InlineData("\"Editor\"")]
+    [InlineData("\"NANO\"")]
+    [InlineData("\"\"")]
+    [InlineData("1")]
+    public void EditorVariable_OtherThanEditorOrVisual_IsRejectedNamingTheTwoValues(string value)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile($$"""{ "editor": { "variable": {{value}} } }"""));
+
+        Assert.Equal("Expected 'EDITOR' or 'VISUAL' for key 'editor.variable'", ex.Reason);
+        Assert.Equal("editor.variable", ex.Key);
+    }
+
+    [Theory]
+    [InlineData("EDITOR")]
+    [InlineData("VISUAL")]
+    public void EditorVariable_EditorOrVisual_Loads(string value)
+    {
+        Assert.Equal(value, LoadFile($$"""{ "editor": { "variable": "{{value}}" } }""").Editor!.Variable);
     }
 
     [Fact]

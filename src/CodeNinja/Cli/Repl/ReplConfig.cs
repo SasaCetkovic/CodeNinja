@@ -6,9 +6,9 @@ namespace CodeNinja.Cli;
 ///     <c>/config</c> and its alias <c>/settings</c>: lists the configurable settings (<see cref="SettingsEditor.Catalog" />)
 ///     with their effective value and source, shows one key in each layer, and sets or unsets a key in the user file, or
 ///     with <c>--project</c> or <c>--local</c> in the project's. A change to a live key (<c>context.warnPercent</c>,
-///     <c>handoff.testCommands</c>, <c>hooks.maxStopContinuations</c>) replaces that one value in the session's settings at
-///     once; every other key applies from the next start. Display-only: nothing reaches the model, the transcript or the
-///     session file, and it needs nothing from the background startup load.
+///     <c>handoff.testCommands</c>, <c>hooks.maxStopContinuations</c>, <c>editor.variable</c>) replaces that one value in
+///     the session's settings at once; every other key applies from the next start. Display-only: nothing reaches the
+///     model, the transcript or the session file, and it needs nothing from the background startup load.
 /// </summary>
 public partial class Repl
 {
@@ -165,6 +165,10 @@ public partial class Repl
             "hooks.maxStopContinuations" => _settings with
             {
                 Hooks = (_settings.Hooks ?? new HookSettings()) with { MaxStopContinuations = effective.Hooks?.MaxStopContinuations }
+            },
+            "editor.variable" => _settings with
+            {
+                Editor = (_settings.Editor ?? new EditorSettings()) with { Variable = effective.Editor?.Variable }
             },
             _ => throw new ArgumentOutOfRangeException(nameof(key), key.Name, "Not a live setting.")
         };

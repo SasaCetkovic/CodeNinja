@@ -19,5 +19,6 @@ public sealed class SettingsCatalogTests
         Assert.Equal("\"allow\"", SettingsEditor.Find("hooks.askDefault")!.Default);
         Assert.Equal("[\"dotnet test\",\"npm test\",\"pytest\",\"go test\",\"cargo test\"]", SettingsEditor.Find("handoff.testCommands")!.Default);
         Assert.Equal("0.7", SettingsEditor.Find("jev.search.rerank.threshold")!.Default);
+        Assert.Equal("\"EDITOR\"", SettingsEditor.Find("editor.variable")!.Default);
     }
 }

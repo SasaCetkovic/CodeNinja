@@ -28,6 +28,13 @@ public class UserSettingsFileTests : IDisposable
         Assert.True(written);
         Assert.True(File.Exists(SettingsPath));
         Assert.False(SettingsLoader.LoadAndValidateSettingsFile(SettingsPath).Jev!.Enabled);
+        // The editor variable is spelled out: "editor": { "variable": "EDITOR" }.
+        using (var doc = JsonDocument.Parse(File.ReadAllText(SettingsPath)))
+        {
+            var editor = doc.RootElement.GetProperty("editor");
+            Assert.Equal(["variable"], editor.EnumerateObject().Select(p => p.Name));
+            Assert.Equal("EDITOR", editor.GetProperty("variable").GetString());
+        }
         Assert.Equal(string.Empty, stderr.ToString());
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!, ".*.tmp"));
     }
@@ -83,7 +90,7 @@ public class UserSettingsFileTests : IDisposable
 
     // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, tools.powershell.*, providers.maxRepairs,
     // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
-    // lsp.timeout, jev.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
+    // lsp.timeout, jev.enabled, editor.variable) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
     // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
     // else differs.
     [Fact]
@@ -118,7 +125,8 @@ public class UserSettingsFileTests : IDisposable
                 WarnPercent: ContextSettings.DefaultWarnPercent,
                 HandoffPercent: ContextSettings.DefaultHandoffPercent,
                 MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
-            Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands)
+            Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands),
+            Editor = new EditorSettings(Variable: EditorSettings.DefaultVariable)
         };
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());

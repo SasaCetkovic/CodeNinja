@@ -242,9 +242,9 @@ public partial class Repl
     /// <summary>
     ///     Asks <see cref="_HandoffOffer" /> until it gets an answer. Returns the file's text, as read once the answer is
     ///     complete, for <c>Y</c>, <c>y</c>, <c>yes</c> or Enter, and for <c>e</c>/<c>edit</c> after the file was edited in
-    ///     <c>$VISUAL</c>, else <c>$EDITOR</c>; null, keeping the current session, for <c>n</c>, <c>no</c>, end of input, a
-    ///     Ctrl+C in the editor or a file that cannot be read. No editor, or one that fails, prints one line and asks again,
-    ///     as does any other answer.
+    ///     the editor <c>editor.variable</c> chooses; null, keeping the current session, for <c>n</c>, <c>no</c>, end of
+    ///     input, a Ctrl+C in the editor or a file that cannot be read. No editor, or one that fails, prints one line and
+    ///     asks again, as does any other answer.
     /// </summary>
     private string? OfferFreshSession(string path, string relative)
     {
@@ -272,17 +272,17 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     The <c>e</c> answer: edits the handoff in <c>$VISUAL</c>, else <c>$EDITOR</c>. False to ask again, after no editor
-    ///     or one that failed; otherwise <paramref name="fileText" /> is the file's text, or null after a Ctrl+C in the
-    ///     editor or for a file that cannot be read.
+    ///     The <c>e</c> answer: edits the handoff in the editor <c>editor.variable</c> chooses. False to ask again, after no
+    ///     editor or one that failed; otherwise <paramref name="fileText" /> is the file's text, or null after a Ctrl+C in
+    ///     the editor or for a file that cannot be read.
     /// </summary>
     private bool TryEditHandoff(string path, string relative, out string? fileText)
     {
         fileText = null;
-        var editor = ExternalEditor.Resolve();
+        var editor = ExternalEditor.Resolve(_settings.Editor?.Variable);
         if (editor is null)
         {
-            _terminal.WriteLine("Editing the handoff needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            _terminal.WriteLine("Editing the handoff needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)");
 
             return false;
         }
@@ -500,10 +500,11 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     <c>/handoff review &lt;file&gt;</c>: opens a handoff file in <c>$VISUAL</c>, else <c>$EDITOR</c>, and after
-    ///     a saved edit sets its front matter to <c>reviewed: true</c>. <paramref name="name" /> is a file name inside
-    ///     <see cref="Handoff.Folder" />, or a project-relative or absolute path to a <c>.md</c> file directly in it. Without
-    ///     an editor, or when the editor fails or is canceled, the file is not marked.
+    ///     <c>/handoff review &lt;file&gt;</c>: opens a handoff file in the editor <c>editor.variable</c> chooses
+    ///     (<see cref="ExternalEditor.Resolve" />), and after a saved edit sets its front matter to <c>reviewed: true</c>.
+    ///     <paramref name="name" /> is a file name inside <see cref="Handoff.Folder" />, or a project-relative or absolute path
+    ///     to a <c>.md</c> file directly in it. Without an editor, or when the editor fails or is canceled, the file is not
+    ///     marked.
     /// </summary>
     private void ReviewHandoff(string name)
     {
@@ -514,10 +515,10 @@ public partial class Repl
             return;
         }
 
-        var editor = ExternalEditor.Resolve();
+        var editor = ExternalEditor.Resolve(_settings.Editor?.Variable);
         if (editor is null)
         {
-            _terminal.WriteLine("Reviewing a handoff needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            _terminal.WriteLine("Reviewing a handoff needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)");
 
             return;
         }

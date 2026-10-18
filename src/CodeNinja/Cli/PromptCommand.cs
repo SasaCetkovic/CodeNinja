@@ -5,16 +5,18 @@ namespace CodeNinja.Cli;
 
 /// <summary>
 ///     <c>codeninja prompt list|show|edit|reset</c>: manages the prompt files of <see cref="PromptLibrary" />.
-///     The subcommands load no settings; the project root comes from <see cref="ProjectRootResolver" />. Each one first opens
-///     the real library, which seeds the user copies. Output never enters a model context. Exit codes: 0 on success, 1 when
-///     a file cannot be read or written or the editor fails, 2 for usage errors (a missing or unknown subcommand, a missing
-///     argument, an invalid or unknown name, no editor). Every stderr line goes through <see cref="DisplayText.Safe" />.
-///     Each action runs on an instance resolved from its own scope (<see cref="CommandScopes" />), with the standard streams
-///     and the project root resolver.
+///     The project root comes from <see cref="ProjectRootResolver" />. Only <c>edit</c> loads settings, for
+///     <c>editor.variable</c>: after its name is checked it seeds a missing user settings file
+///     (<see cref="UserSettingsFile.Seed" />) and loads the layers, as <c>profiles list</c> does; the others load none.
+///     Each one first opens the real library, which seeds the user copies. Output never enters a model context. Exit
+///     codes: 0 on success, 1 when a file cannot be read or written or the editor fails, 2 for usage errors (a missing or
+///     unknown subcommand, a missing argument, an invalid or unknown name, no editor) and an invalid settings file. Every
+///     stderr line goes through <see cref="DisplayText.Safe" />. Each action runs on an instance resolved from its own
+///     scope (<see cref="CommandScopes" />), with the standard streams, the project root resolver and the settings loader.
 /// </summary>
-internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolver projectRoots)
+internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolver projectRoots, SettingsLoader settingsLoader)
 {
-    private const string _NoEditorMessage = "set $VISUAL or $EDITOR to edit prompts";
+    private const string _NoEditorMessage = "set $EDITOR or $VISUAL to edit prompts";
 
     /// <summary>
     ///     Builds the real prompt library for <paramref name="projectRoot" /> (the XDG user folder and the project's
@@ -57,14 +59,15 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             Description = "Edit the project copy in .codeninja/prompts, creating it from the effective text first"
         };
 
-        var edit = new Command("edit", "Open the user copy of a prompt in $VISUAL or $EDITOR, creating it first when missing")
+        var edit = new Command("edit", "Open the user copy of a prompt in $EDITOR or $VISUAL, creating it first when missing")
         {
             editName,
             projectOption
         };
 
         edit.SetAction((parseResult, cancellationToken) => scopes.RunAsync<PromptCommand>(command => command.RunAsync(
-            (library, _, stderr) => Edit(library, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr),
+            (library, projectRoot, _, stderr) =>
+                command.Edit(library, projectRoot, parseResult.GetValue(editName), parseResult.GetValue(projectOption), stderr),
             cancellationToken)));
 
         prompt.Add(edit);
@@ -89,13 +92,22 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
     }
 
     /// <summary>Resolves the project root, opens the library and runs <paramref name="subcommand" /> on the standard streams.</summary>
-    private async Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
+    private Task<int> RunAsync(Func<PromptLibrary, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
+    {
+        return RunAsync((library, _, stdout, stderr) => subcommand(library, stdout, stderr), cancellationToken);
+    }
+
+    /// <summary>
+    ///     Resolves the project root, opens the library and runs <paramref name="subcommand" /> with the project root on the
+    ///     standard streams.
+    /// </summary>
+    private async Task<int> RunAsync(Func<PromptLibrary, string, TextWriter, TextWriter, int> subcommand, CancellationToken cancellationToken)
     {
         var stdout = streams.Out;
         var stderr = streams.Error;
         var projectRoot = await projectRoots.ResolveProjectRootAsync(null, cancellationToken);
 
-        return subcommand(Open(projectRoot, stderr), stdout, stderr);
+        return subcommand(Open(projectRoot, stderr), projectRoot, stdout, stderr);
     }
 
     /// <summary>
@@ -189,7 +201,7 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
         return 0;
     }
 
-    private static int Edit(PromptLibrary library, string? argument, bool project, TextWriter stderr)
+    private int Edit(PromptLibrary library, string projectRoot, string? argument, bool project, TextWriter stderr)
     {
         var name = NormalizeArgument(argument);
         if (!PromptVariants.IsValidName(name))
@@ -200,7 +212,25 @@ internal sealed class PromptCommand(IStandardStreams streams, ProjectRootResolve
             return 2;
         }
 
-        var editor = ExternalEditor.Resolve();
+        // The editor follows editor.variable. A settings error's message is already safe to print.
+        string? variable = null;
+        var invalid = CommandFailures.Run(
+            () =>
+            {
+                UserSettingsFile.Seed(stderr);
+                variable = settingsLoader.Load(projectRoot, stderr: stderr).Editor?.Variable;
+
+                return 0;
+            },
+            ex => ex is SettingsValidationException ? new ExitFailure(2, ex.Message) : null,
+            stderr.WriteLine);
+
+        if (invalid != 0)
+        {
+            return invalid;
+        }
+
+        var editor = ExternalEditor.Resolve(variable);
         if (editor is null)
         {
             stderr.WriteLine(_NoEditorMessage);

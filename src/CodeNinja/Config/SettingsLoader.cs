@@ -792,6 +792,19 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static readonly FrozenDictionary<string, Rule> _handoffRules = Rules(new() { { "testcommands", _nonEmptyStrings } });
 
+    private static readonly FrozenDictionary<string, Rule> _editorRules = Rules(new()
+    {
+        {
+            "variable", (f, k, v) =>
+            {
+                if (v.ValueKind != JsonValueKind.String || ReadString(f, k, v) is not (EditorSettings.Editor or EditorSettings.Visual))
+                {
+                    throw new SettingsValidationException(f, k, $"Expected '{EditorSettings.Editor}' or '{EditorSettings.Visual}' for key '{k}'");
+                }
+            }
+        }
+    });
+
     /// <summary>
     ///     <c>agents.runners</c>: an object whose values are each one of <see cref="AgentsSettings.RunnerValues" />, matched
     ///     exactly; an entry's key is <c>agents.runners.&lt;name&gt;</c>. Names are not checked here, since agent types are
@@ -1125,7 +1138,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "handoff", Section("handoff", _handoffRules) },
         { "agents", Section("agents", _agentsRules) },
         { "lsp", Section("lsp", _lspRules) },
-        { "logging", Section("logging", _loggingRules) }
+        { "logging", Section("logging", _loggingRules) },
+        { "editor", Section("editor", _editorRules) }
     });
 
     /// <summary>
@@ -1563,7 +1577,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeObjects(lower.Lsp, higher.Lsp, (l, h) => new LspSettings(MergeDictionary(l.Servers, h.Servers), h.Timeout ?? l.Timeout)),
 
             // Logging: logLevel merges entry by entry (categories matched ignoring case), a higher layer's entry winning
-            MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File))
+            MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File)),
+
+            // Editor: variable is a scalar, so a higher layer's replaces the lower one
+            MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable))
         );
     }
 

@@ -10,17 +10,18 @@ namespace CodeNinja.Cli;
 public partial class Repl
 {
     /// <summary>
-    ///     Ctrl+G: opens <c>$VISUAL</c>, else <c>$EDITOR</c>, on a new <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode 0600) in the
-    ///     temp folder holding <paramref name="initial" />, the text typed so far, and returns the saved text, trimmed, as the
-    ///     line. Returns null, so the typed text stays, for no editor, an editor that fails or cannot start (one stderr
-    ///     line), a Ctrl+C while it runs, and an empty file. The file is deleted on every path.
+    ///     Ctrl+G: opens the editor <c>editor.variable</c> chooses (<see cref="ExternalEditor.Resolve" />) on a new
+    ///     <c>codeninja-prompt-&lt;guid&gt;.md</c> (mode 0600) in the temp folder holding <paramref name="initial" />, the
+    ///     text typed so far, and returns the saved text, trimmed, as the line. Returns null, so the typed text stays, for
+    ///     no editor, an editor that fails or cannot start (one stderr line), a Ctrl+C while it runs, and an empty file. The
+    ///     file is deleted on every path.
     /// </summary>
     private string? EditText(string initial)
     {
-        var editor = ExternalEditor.Resolve();
+        var editor = ExternalEditor.Resolve(_settings.Editor?.Variable);
         if (editor is null)
         {
-            _terminal.WriteLine("Ctrl+G needs an editor: set $VISUAL or $EDITOR (for example, export EDITOR=nano)");
+            _terminal.WriteLine("Ctrl+G needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)");
 
             return null;
         }

@@ -116,7 +116,7 @@ public partial class Repl
             "Write a handoff and offer a fresh session",
             [
                 "  /handoff              Write a handoff file and offer to continue in a fresh session",
-                "                        /handoff review <file> opens a handoff in $VISUAL or $EDITOR and marks it reviewed"
+                "                        /handoff review <file> opens a handoff in $EDITOR or $VISUAL and marks it reviewed"
             ],
             RunsBeforeLoad: false,
             static (repl, input, ct) => repl.HandoffCommandAsync(input, ct)),
@@ -218,7 +218,7 @@ public partial class Repl
 
         _terminal.WriteLine("Keys at the prompt:");
         _terminal.WriteLine("  Shift+Tab             Rotate the mode ask → plan → edit, keeping the typed text");
-        _terminal.WriteLine("  Ctrl+G                Write the prompt in $VISUAL or $EDITOR, starting from the typed text");
+        _terminal.WriteLine("  Ctrl+G                Write the prompt in $EDITOR or $VISUAL, starting from the typed text");
     }
 
     private static Task<bool> RunSync(Action command)

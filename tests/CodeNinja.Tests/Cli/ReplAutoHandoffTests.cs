@@ -12,9 +12,11 @@ namespace CodeNinja.Tests.Cli;
 /// <summary>
 /// FR28 through the REPL: the <c>/handoff</c> offer after a too-long rejection only, no automatic handoff in an
 /// interactive session, <c>/handoff review</c> (which marks only a file in the handoffs folder) and the unreviewed
-/// listing, and the one-shot paths that need hooks, a Ctrl+C, a failing write or a fresh session that cannot start.
+/// listing, the editor <c>/handoff review</c> and the offer's <c>e</c> answer open (<c>$EDITOR</c>, else <c>$VISUAL</c>,
+/// or the other way round with <c>editor.variable: "VISUAL"</c>), and the one-shot paths that need hooks, a Ctrl+C, a
+/// failing write or a fresh session that cannot start.
 /// </summary>
-// SequentialCli: the review test sets VISUAL and EDITOR.
+// SequentialCli: the editor tests set VISUAL and EDITOR.
 [Collection("SequentialCli")]
 public sealed class ReplAutoHandoffTests : IDisposable
 {
@@ -153,7 +155,8 @@ public sealed class ReplAutoHandoffTests : IDisposable
     private string[] ReadNotes(string id, long promptTokens) =>
         [ToolCall(id, "Read", new { file_path = Path.Combine(Project, "notes.txt") }), Usage(promptTokens)];
 
-    private static Settings CreateSettings(int? contextWindow = null, ContextSettings? context = null, HookSettings? hooks = null) => new(
+    private static Settings CreateSettings(int? contextWindow = null, ContextSettings? context = null, HookSettings? hooks = null,
+        EditorSettings? editor = null) => new(
         DefaultProfile: "p",
         Profiles: new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase)
         {
@@ -163,7 +166,8 @@ public sealed class ReplAutoHandoffTests : IDisposable
         Tools: new ToolSettings(MaxResultChars: 10000, MaxIterations: 10),
         Hooks: hooks,
         Jev: new JevSettings(ApiKey: ""),
-        Context: context);
+        Context: context,
+        Editor: editor);
 
     private async Task<Repl> CreateReplAsync(ScriptedHandler handler, ITerminal terminal, Settings? settings = null,
         IHookProcessExecutor? hookExecutor = null, JsonLinesOutput? jsonLines = null)
@@ -282,6 +286,66 @@ public sealed class ReplAutoHandoffTests : IDisposable
             Assert.Equal(0, await again.RunAsync());
         }
         Assert.DoesNotContain("20261005T110000Z-a.md", _stdout.ToString());
+    }
+
+    /// <summary>
+    /// With both variables set, review opens the one <c>editor.variable</c> names (<c>EDITOR</c> when unset) and marks
+    /// the file; the other variable holds <c>false</c>, which would leave it unmarked.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "EDITOR", "VISUAL")]
+    [InlineData("VISUAL", "VISUAL", "EDITOR")]
+    public async Task Review_WithBothVariablesSet_OpensTheOneEditorVariableNames(string? variable, string working, string failing)
+    {
+        string path = WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
+        Environment.SetEnvironmentVariable(working, Editor("append.sh", "printf 'Checked.\\n' >> \"$1\""));
+        Environment.SetEnvironmentVariable(failing, "false");
+        var settings = CreateSettings(editor: variable is null ? null : new EditorSettings(variable));
+        await using (var repl = await CreateReplAsync(new ScriptedHandler(),
+            new ScriptedInput("/handoff review 20261005T110000Z-a.md", "/exit"), settings))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(Unreviewed("a").Replace("reviewed: false", "reviewed: true") + "Checked.\n", File.ReadAllText(path));
+        Assert.DoesNotContain("exited with code", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task OfferEditAnswer_WithBothVariablesSet_OpensEDITOR_AndTheEditedFileReachesTheFreshSession()
+    {
+        Environment.SetEnvironmentVariable("EDITOR", Editor("append.sh", "printf 'Edited in EDITOR.\\n' >> \"$1\""));
+        Environment.SetEnvironmentVariable("VISUAL", "false");
+        var handler = new ScriptedHandler([Content("hello")], [Content(Notes)], [Content("continuing")]);
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("Fix login", "/handoff", "e", "go on", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(3, handler.Bodies.Count);
+        string fresh = UserTexts(handler.Bodies[2]).Single();
+        Assert.Contains("Edited in EDITOR.", fresh);
+        Assert.EndsWith("go on", fresh);
+        Assert.EndsWith("Edited in EDITOR.\n", File.ReadAllText(Assert.Single(HandoffFiles())));
+        Assert.DoesNotContain("exited with code", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task WithNeitherVariableSet_TheEditAnswerAndReview_NameEDITORFirst_AndChangeNothing()
+    {
+        string path = WriteHandoff("20261005T110000Z-a.md", Unreviewed("a"));
+        var handler = new ScriptedHandler([Content("hello")], [Content(Notes)]);
+        await using (var repl = await CreateReplAsync(handler,
+            new ScriptedInput("Fix login", "/handoff", "e", "n", "/handoff review 20261005T110000Z-a.md", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        string stdout = _stdout.ToString();
+        Assert.Contains("Editing the handoff needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)", stdout);
+        Assert.Contains("Reviewing a handoff needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)", stdout);
+        Assert.Equal(Unreviewed("a"), File.ReadAllText(path));
+        Assert.Equal(2, handler.Bodies.Count);
     }
 
     [Fact]

@@ -8,10 +8,11 @@ namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// The REPL's Ctrl+G, through <see cref="ProgramHarness"/>'s virtual terminal reading with the line editor: the text
-/// typed so far is put in the file, and the text saved in <c>$VISUAL</c> is the submitted line; a failing editor, a
-/// blank file or a Ctrl+C sends nothing. <c>VISUAL</c> points at temporary scripts that record the path they were given
-/// and its content, so each test can check the temporary file is gone afterwards. The Ctrl+C test drives a
-/// <see cref="Repl"/> directly, to hold its terminal.
+/// typed so far is put in the file, and the text saved in the editor is the submitted line; a failing editor, a blank
+/// file or a Ctrl+C sends nothing. The editor is <c>$EDITOR</c>, else <c>$VISUAL</c>, or the other way round with
+/// <c>editor.variable: "VISUAL"</c>, also once <c>/config</c> sets it. <c>VISUAL</c> and <c>EDITOR</c> point at
+/// temporary scripts that record the path they were given and its content, so each test can check the temporary file is
+/// gone afterwards. The Ctrl+C test drives a <see cref="Repl"/> directly, to hold its terminal.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class ReplEditCommandTests : IDisposable
@@ -36,14 +37,7 @@ public sealed class ReplEditCommandTests : IDisposable
     public ReplEditCommandTests()
     {
         Directory.CreateDirectory(Path.Combine(Project, ".codeninja"));
-        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """
-        {
-            "defaultProfile": "t",
-            "profiles": {
-                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
-            }
-        }
-        """);
+        WriteSettings(editorVariable: null);
         Environment.SetEnvironmentVariable("CODENINJA_PROJECT_ROOT", Project);
         Environment.SetEnvironmentVariable("VISUAL", null);
         Environment.SetEnvironmentVariable("EDITOR", null);
@@ -56,6 +50,20 @@ public sealed class ReplEditCommandTests : IDisposable
         Environment.SetEnvironmentVariable("VISUAL", _originalVisual);
         Environment.SetEnvironmentVariable("EDITOR", _originalEditor);
         Directory.Delete(_root, recursive: true);
+    }
+
+    /// <summary>The project settings: the mock profile, and <c>editor.variable</c> when it is given.</summary>
+    private void WriteSettings(string? editorVariable)
+    {
+        string editor = editorVariable is null ? "" : $$""", "editor": { "variable": "{{editorVariable}}" }""";
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), $$"""
+        {
+            "defaultProfile": "t",
+            "profiles": {
+                "t": { "modelId": "tm", "provider": { "endpoint": "https://t.example.com", "apiKey": "k" } }
+            }{{editor}}
+        }
+        """);
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> TextStream(string text)
@@ -131,6 +139,70 @@ public sealed class ReplEditCommandTests : IDisposable
         Assert.Single(OpenedFiles());
         // The submitted text is shown on the row, as a typed line is.
         Assert.Contains("\rask> line one↵line two\u001b[K", result.Stdout);
+    }
+
+    /// <summary>
+    /// <c>EDITOR</c> and <c>VISUAL</c> each hold an editor that saves its own name, a blank value or nothing; the one
+    /// Ctrl+G opens is the variable <c>editor.variable</c> names (<c>EDITOR</c> when unset), else the other.
+    /// </summary>
+    [Theory]
+    [InlineData("set", "set", null, "from EDITOR")]
+    [InlineData("set", "set", "VISUAL", "from VISUAL")]
+    [InlineData("set", "set", "EDITOR", "from EDITOR")]
+    [InlineData(null, "set", null, "from VISUAL")]
+    [InlineData(" \t", "set", null, "from VISUAL")]
+    [InlineData("set", null, "VISUAL", "from EDITOR")]
+    [InlineData("set", " ", "VISUAL", "from EDITOR")]
+    public async Task CtrlG_OpensTheVariableEditorVariableNames_ElseTheOther(string? editor, string? visual, string? setting,
+        string expected)
+    {
+        SetEditors(editor, visual);
+        WriteSettings(setting);
+
+        var result = await RunAsync(CtrlG);
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.EndsWith(expected, UserMessage(0));
+        Assert.Single(OpenedFiles());
+    }
+
+    [Fact]
+    public async Task CtrlG_WithNeitherVariableSet_NamesEDITORFirst_AndSendsNothing()
+    {
+        var result = await RunAsync("draft", CtrlG, CtrlC);
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Empty(_client.RequestsReceived);
+        Assert.Contains("Ctrl+G needs an editor: set $EDITOR or $VISUAL (for example, export EDITOR=nano)", result.Stdout);
+        Assert.False(File.Exists(Opened));
+    }
+
+    [Fact]
+    public async Task ConfigEditorVariable_AppliesToTheNextCtrlGOfTheSession()
+    {
+        SetEditors("set", "set");
+
+        var result = await RunAsync(CtrlG, "/config editor.variable VISUAL", Enter, CtrlG);
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(2, _client.RequestsReceived.Count);
+        Assert.EndsWith("from EDITOR", UserMessage(0));
+        Assert.EndsWith("from VISUAL", UserMessage(1));
+        Assert.Contains("Applied now.", result.Stdout);
+        Assert.Equal(2, OpenedFiles().Count);
+    }
+
+    /// <summary>
+    /// Points <c>EDITOR</c> and <c>VISUAL</c> at editors that save <c>from EDITOR</c> or <c>from VISUAL</c> for
+    /// <c>set</c>, and at the given text (blank, or null to unset) otherwise.
+    /// </summary>
+    private void SetEditors(string? editor, string? visual)
+    {
+        foreach (var (name, value) in new[] { ("EDITOR", editor), ("VISUAL", visual) })
+        {
+            Environment.SetEnvironmentVariable(name,
+                value == "set" ? Editor($"{name.ToLowerInvariant()}.sh", $"printf 'from {name}' > \"$1\"") : value);
+        }
     }
 
     /// <summary>

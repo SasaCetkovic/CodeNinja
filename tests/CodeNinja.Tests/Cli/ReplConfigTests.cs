@@ -117,6 +117,17 @@ public sealed class ReplConfigTests : IDisposable
     }
 
     [Fact]
+    public async Task EditorVariable_AppliesAtOnce_AndAValueOtherThanEDITOROrVISUALIsRefused()
+    {
+        await Run("/config editor.variable VISUAL\n/config editor.variable visual --local\n/exit\n");
+
+        Assert.Contains(StdoutLines, line => line == $"Set editor.variable = \"VISUAL\" in {UserPath}. Applied now.");
+        Assert.Equal(["cannot set editor.variable: Expected 'EDITOR' or 'VISUAL' for key 'editor.variable'"], StderrLines);
+        Assert.Equal("VISUAL", SettingsLoader.LoadAndValidateSettingsFile(UserPath).Editor!.Variable);
+        Assert.False(File.Exists(LocalPath));
+    }
+
+    [Fact]
     public async Task Errors_AreOneLineAndChangeNothing()
     {
         await Run("/config nope\n/config context.warnPercent 300\n/config context.warnPercent --unset\n" +

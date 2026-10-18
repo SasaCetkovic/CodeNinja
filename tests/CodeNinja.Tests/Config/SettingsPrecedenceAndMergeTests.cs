@@ -154,12 +154,15 @@ public class SettingsPrecedenceAndMergeTests
         { """{"claude":{"skills":false}}""", """{"claude":{"agents":false}}""", "claude", """{"hooks":true,"skills":false,"agents":false}""" },
         { """{"hooks":{"askDefault":"deny","maxStopContinuations":5}}""", """{"hooks":{"preToolUse":[]}}""", "hooks.askDefault", "\"deny\"" },
         { """{"handoff":{"testCommands":["pytest","tox"]}}""", """{"handoff":{}}""", "handoff.testCommands", """["pytest","tox"]""" },
+        { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{}}""", "editor.variable", "\"VISUAL\"" },
         // An explicit false or 0 overrides the lower value.
         { """{"search":{"respectIgnore":true}}""", """{"search":{"respectIgnore":false}}""", "search.respectIgnore", "false" },
         { """{"jev":{"preview":true}}""", """{"jev":{"preview":false}}""", "jev.preview", "false" },
         { """{"codeIntel":{"repoMapTokens":2048}}""", """{"codeIntel":{"repoMapTokens":0}}""", "codeIntel.repoMapTokens", "0" },
         { """{"providers":{"maxRepairs":4}}""", """{"providers":{"maxRepairs":0}}""", "providers.maxRepairs", "0" },
         { """{"hooks":{"maxStopContinuations":5}}""", """{"hooks":{"maxStopContinuations":0}}""", "hooks.maxStopContinuations", "0" },
+        // A set scalar replaces the lower one.
+        { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{"variable":"EDITOR"}}""", "editor.variable", "\"EDITOR\"" },
         // Lists replace the lower list.
         { """{"handoff":{"testCommands":["pytest","tox"]}}""", """{"handoff":{"testCommands":["make check"]}}""", "handoff.testCommands", """["make check"]""" },
         { """{"tools":{"bash":{"timeout":30,"readOnlyPrefixes":["git log","ls"]}}}""", """{"tools":{"bash":{"readOnlyPrefixes":["cat"]}}}""", "tools.bash", """{"timeout":30,"readOnlyPrefixes":["cat"]}""" },

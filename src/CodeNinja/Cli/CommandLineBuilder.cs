@@ -88,7 +88,7 @@ internal sealed partial class CommandLineBuilder
         // Subcommand: profiles
         rootCommand.Add(BuildProfilesCommand());
 
-        // Subcommand: prompt (list, show, edit, reset). It loads no settings.
+        // Subcommand: prompt (list, show, edit, reset). Only edit loads settings, for editor.variable.
         rootCommand.Add(PromptCommand.Create(_scopes));
 
         // Subcommand: mcp (list, add, remove). It seeds the user settings file like profiles list, and starts no session.

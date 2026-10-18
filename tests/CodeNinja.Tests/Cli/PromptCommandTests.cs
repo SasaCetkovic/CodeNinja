@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CodeNinja.Config;
 using CodeNinja.Prompts;
 using Microsoft.Extensions.AI;
 using Xunit;
@@ -30,6 +31,7 @@ public sealed class PromptCommandTests : IDisposable
     private string StateHome => Path.Combine(_root, "state");
     private string UserPrompts => Path.Combine(UserRoot, "config", "codeninja", "prompts");
     private string ProjectPrompts => Path.Combine(Project, ".codeninja", "prompts");
+    private string UserSettings => Path.Combine(UserRoot, "config", "codeninja", "settings.json");
 
     public PromptCommandTests()
     {
@@ -257,29 +259,81 @@ public sealed class PromptCommandTests : IDisposable
         Directory.CreateDirectory(ProjectPrompts);
         File.WriteAllText(Path.Combine(ProjectPrompts, "glm.md"), "PROJECT GLM");
         Assert.Equal("PROJECT GLM"u8.ToArray(), (await RunAsync("prompt", "show", "glm")).RawStdout);
+
+        // Only edit loads settings: list, show and reset write no user settings file.
+        Assert.Equal(0, (await RunAsync("prompt", "list")).ExitCode);
+        Assert.Equal(0, (await RunAsync("prompt", "reset", "kimi")).ExitCode);
+        Assert.False(File.Exists(UserSettings));
     }
 
-    // $VISUAL, then $EDITOR, runs with the prompt's path as one argument after its own words; --project first copies
-    // the effective text into the project folder; with neither variable set, edit exits 2.
+    // $EDITOR, then $VISUAL, runs with the prompt's path as one argument after its own words; --project first copies
+    // the effective text into the project folder; with neither variable set, edit exits 2 naming $EDITOR first.
     [Fact]
     public async Task Edit_RunsTheEditorOnThePath_ProjectCopiesTheEffectiveText_AndNoEditorExits2()
     {
-        Assert.Equal(2, (await RunAsync("prompt", "edit", "glm")).ExitCode);
+        var none = await RunAsync("prompt", "edit", "glm");
+        Assert.Equal(2, none.ExitCode);
+        Assert.Contains("set $EDITOR or $VISUAL to edit prompts", none.Stderr);
 
         string argumentsFile = Path.Combine(_root, "arguments.txt");
-        Environment.SetEnvironmentVariable("VISUAL", Script("record.sh", $"printf '%s\\n' \"$#\" \"$@\" > '{argumentsFile}'") + " --wait");
-        Environment.SetEnvironmentVariable("EDITOR", "false");
-        var visual = await RunAsync("prompt", "edit", "brand-new");
-        Assert.Equal(0, visual.ExitCode);
+        Environment.SetEnvironmentVariable("EDITOR", Script("record.sh", $"printf '%s\\n' \"$#\" \"$@\" > '{argumentsFile}'") + " --wait");
+        Environment.SetEnvironmentVariable("VISUAL", "false");
+        var editor = await RunAsync("prompt", "edit", "brand-new");
+        Assert.Equal(0, editor.ExitCode);
         Assert.Equal(["2", "--wait", Path.Combine(UserPrompts, "brand-new.md")], File.ReadAllLines(argumentsFile));
         Assert.Empty(File.ReadAllBytes(Path.Combine(UserPrompts, "brand-new.md")));
 
-        Environment.SetEnvironmentVariable("VISUAL", null);
-        Environment.SetEnvironmentVariable("EDITOR", "true");
+        // With $EDITOR unset, $VISUAL runs.
+        Environment.SetEnvironmentVariable("EDITOR", null);
+        Environment.SetEnvironmentVariable("VISUAL", "true");
         File.WriteAllText(Path.Combine(UserPrompts, "glm.md"), "USER GLM\n");
         var project = await RunAsync("prompt", "edit", "glm", "--project");
         Assert.Equal(0, project.ExitCode);
         Assert.Equal("USER GLM\n", File.ReadAllText(Path.Combine(ProjectPrompts, "glm.md")));
         Assert.Equal("project", Source((await RunAsync("prompt", "list")).Stdout, "glm"));
+    }
+
+    // edit loads settings: it seeds a missing user settings file (editor.variable EDITOR), an unset editor.variable opens
+    // $EDITOR, editor.variable "VISUAL" in the user or the project file opens $VISUAL over $EDITOR, and an invalid
+    // settings file exits 2 with the settings error before any editor runs.
+    [Fact]
+    public async Task Edit_SeedsTheUserSettingsFile_FollowsEditorVariable_AndAnInvalidSettingsFileExits2()
+    {
+        string argumentsFile = Path.Combine(_root, "arguments.txt");
+        Environment.SetEnvironmentVariable("EDITOR", "false");
+        Environment.SetEnvironmentVariable("VISUAL", Script("record.sh", $"printf '%s\\n' \"$@\" > '{argumentsFile}'"));
+
+        var seeded = await RunAsync("prompt", "edit", "glm");
+        Assert.Equal(1, seeded.ExitCode);
+        Assert.Contains("editor 'false' exited with code 1", seeded.Stderr);
+        Assert.False(File.Exists(argumentsFile));
+        Assert.Equal("EDITOR", SettingsLoader.LoadAndValidateSettingsFile(UserSettings).Editor!.Variable);
+
+        File.WriteAllText(UserSettings, "{}");
+        var unset = await RunAsync("prompt", "edit", "glm");
+        Assert.Equal(1, unset.ExitCode);
+        Assert.Contains("editor 'false' exited with code 1", unset.Stderr);
+        Assert.False(File.Exists(argumentsFile));
+
+        File.WriteAllText(UserSettings, """{ "editor": { "variable": "VISUAL" } }""");
+        var visual = await RunAsync("prompt", "edit", "glm");
+        Assert.True(visual.ExitCode == 0, visual.Stderr);
+        Assert.Equal([Path.Combine(UserPrompts, "glm.md")], File.ReadAllLines(argumentsFile));
+        File.Delete(argumentsFile);
+
+        File.WriteAllText(UserSettings, "{}");
+        File.WriteAllText(Path.Combine(Project, ".codeninja", "settings.json"), """{ "editor": { "variable": "VISUAL" } }""");
+        var project = await RunAsync("prompt", "edit", "glm");
+        Assert.True(project.ExitCode == 0, project.Stderr);
+        Assert.Equal([Path.Combine(UserPrompts, "glm.md")], File.ReadAllLines(argumentsFile));
+        File.Delete(argumentsFile);
+
+        File.WriteAllText(UserSettings, """{ "editor": { "variable": "visual" } }""");
+        var invalid = await RunAsync("prompt", "edit", "glm");
+        Assert.Equal(2, invalid.ExitCode);
+        Assert.Equal(
+            $"Error in settings file '{UserSettings}': Expected 'EDITOR' or 'VISUAL' for key 'editor.variable' (key 'editor.variable')\n",
+            invalid.Stderr);
+        Assert.False(File.Exists(argumentsFile));
     }
 }

@@ -4,18 +4,27 @@ using System.Diagnostics;
 namespace CodeNinja.Cli;
 
 /// <summary>
-///     The user's text editor, as <c>codeninja prompt edit</c> and the REPL's Ctrl+G and <c>/handoff</c> launch it:
-///     <c>$VISUAL</c>, else <c>$EDITOR</c>. <see cref="Edit" /> is the one launch and its reporting for every editor path.
+///     The user's text editor, as <c>codeninja prompt edit</c> and the REPL's Ctrl+G and <c>/handoff</c> launch it: the
+///     variable <c>editor.variable</c> names (<c>$EDITOR</c> by default), else the other of <c>$EDITOR</c> and
+///     <c>$VISUAL</c>. <see cref="Edit" /> is the one launch and its reporting for every editor path.
 /// </summary>
 public static class ExternalEditor
 {
     /// <summary>The shell that runs the editor command.</summary>
     private const string _ShellPath = "/bin/sh";
 
-    /// <summary>The first of <c>VISUAL</c> and <c>EDITOR</c> that is set and not whitespace; null when neither is.</summary>
-    public static string? Resolve()
+    /// <summary>
+    ///     The value of <c>VISUAL</c> when <paramref name="variable" /> (<c>editor.variable</c>) is exactly
+    ///     <see cref="EditorSettings.Visual" />, else of <c>EDITOR</c> (any other value, null included, means
+    ///     <see cref="EditorSettings.DefaultVariable" />); then of the other one, whichever is first set and not whitespace;
+    ///     null when neither is.
+    /// </summary>
+    public static string? Resolve(string? variable)
     {
-        return new[] { "VISUAL", "EDITOR" }
+        var first = variable == EditorSettings.Visual ? EditorSettings.Visual : EditorSettings.Editor;
+        var second = first == EditorSettings.Visual ? EditorSettings.Editor : EditorSettings.Visual;
+
+        return new[] { first, second }
             .Select(Environment.GetEnvironmentVariable)
             .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
     }
