@@ -178,39 +178,49 @@ every `tests/run-all.sh --aot` run now checks that (see [Build](#build)).
 
 ## Measured comparison
 
-Measured on 2026-10-17 on one machine: an OrbStack Linux VM (Ubuntu 26.04.1, kernel 7.2.9) on Apple silicon,
-`linux-arm64`, 12 vCPUs, 11 GiB RAM, .NET SDK 10.0.112, runtime and ILCompiler 10.0.12, gcc 15.2. "Tool" is the
-package `tests/run-all.sh` packs and installs into `e2e-out/tools`, started through its `codeninja` shim. "AOT" is
-the binary `tests/run-all.sh --aot` publishes into `e2e-out/aot`. Sizes are in MB (10^6 bytes), memory in MiB.
+Measured on 2026-10-18, at commit `66aef4d` (the product source of this branch's head when the table was taken; every
+figure below was measured in that run, none is carried over from an earlier one), on one machine: an OrbStack Linux VM
+(Ubuntu 26.04.1 LTS, kernel 7.2.9) on Apple silicon, `linux-arm64`, 11 vCPUs, 11 GiB RAM, .NET SDK 10.0.112, runtime
+`Microsoft.NETCore.App` 10.0.12, ILCompiler 10.0.12, gcc 15.2.0. "Tool" is the package `tests/run-all.sh` packs and
+installs into `e2e-out/tools`, started through its `codeninja` shim. "AOT" is the binary `tests/run-all.sh --aot`
+publishes into `e2e-out/aot`. Sizes are in MB (10^6 bytes), memory in MiB.
 
 | | Tool | AOT |
 | --- | --- | --- |
-| Package or publish folder | `codeninja.0.1.0.nupkg`: 54.9 MB | publish folder: 170.0 MB, 92.4 MB without `CodeNinja.dbg` |
-| Installed size | 734.9 MB (`e2e-out/tools/bin`), of which 616.9 MB is tree-sitter natives for 9 RIDs | the publish folder |
+| Package or publish folder | `codeninja.0.1.0.nupkg`: 54.9 MB | publish folder: 171.6 MB, 92.8 MB without `CodeNinja.dbg` |
+| Installed size | 735.2 MB (`e2e-out/tools/bin`), of which 616.9 MB is tree-sitter natives for 9 RIDs | the publish folder |
 | .NET runtime needed | yes: `Microsoft.NETCore.App` 10.0.12 is 83.0 MB | no |
-| Program | 24 managed assemblies, 7.1 MB, of which `CodeNinja.dll` is 1.9 MB | `CodeNinja` 23.6 MB, plus `CodeNinja.dbg` 77.6 MB |
-| Tree-sitter natives | every RID: 616.9 MB | the host RID only: 29 grammars, 68.7 MB |
-| Build time (median of 3, warm NuGet cache, fresh artifacts folder) | `dotnet pack`: 9.6 s | `dotnet publish -p:PublishAot=true`: 27.7 s |
-| `--version`, median wall time of 21 runs | 42.4 ms | 8.2 ms |
-| One-shot against the fake provider, median wall time of 21 runs | 314.7 ms | 24.8 ms |
-| `--version`, peak RSS (median of 21) | 55.3 MiB | 36.2 MiB |
-| One-shot against the fake provider, peak RSS (median of 21) | 114.8 MiB | 66.9 MiB |
+| Program | 24 managed assemblies, 7.2 MB, of which `CodeNinja.dll` is 2.0 MB | `CodeNinja` 24.0 MB, plus `CodeNinja.dbg` 78.8 MB |
+| Tree-sitter natives | every RID: 616.9 MB | the host RID only: 28 libraries (27 grammars and `libtree-sitter.so`), 68.7 MB |
+| Build time (median of 3, warm NuGet cache, fresh artifacts folder) | `dotnet pack`: 9.0 s | `dotnet publish -p:PublishAot=true`: 27.6 s |
+| `--version`, median wall time of 21 runs | 52.8 ms | 9.0 ms |
+| One-shot against the fake provider, median wall time of 21 runs | 326.7 ms | 26.3 ms |
+| `--version`, peak RSS (median of 21) | 57.9 MiB | 37.6 MiB |
+| One-shot against the fake provider, peak RSS (median of 21) | 116.7 MiB | 70.2 MiB |
 
 How it was measured:
 
-- The one-shot is `-p "Reply with OK"` with a profile pointing at the harness's `fake_provider.py`. It runs in a git
-  repository with one Python file and an isolated `HOME`, XDG folders and `CODENINJA_PROJECT_ROOT`. Each run does the
-  startup checks (`git`, `bash`, `rg`), loads the settings, builds the repo map, sends one request and writes the
-  session file.
-- Each figure comes after two warm-up runs, from `python3 -I` timing every child process and reading its
-  `ru_maxrss` from `os.wait4`.
-- A second pass, AOT first, gave 39.8 ms and 309.1 ms for the tool and 9.2 ms and 27.1 ms for AOT, with peak RSS
-  within 2 MiB of the first pass.
-- The build times were 9.1, 9.6 and 10.1 s for the pack and 27.6, 27.7 and 28.6 s for the AOT publish. The tool's
-  `dotnet tool install` comes on top of its pack and is not included.
+- The sizes are those of the files `tests/run-all.sh --aot` left in `e2e-out/` (the pack in `e2e-out/tools/nupkg`,
+  the install in `e2e-out/tools/bin`, the publish in `e2e-out/aot/bin`), summed file by file; the assemblies are the
+  `*.dll` files of the installed tool's `tools/net10.0/any` folder, the tool's natives its `runtimes` folder, and the
+  runtime the SDK's `shared/Microsoft.NETCore.App/10.0.12` folder.
+- The one-shot is `-p "Reply with OK"` with a profile pointing at the harness's `fake_provider.py`, scripted to
+  answer `OK` to every request. It runs in a git repository with one Python file and an isolated `HOME`, XDG folders
+  and `CODENINJA_PROJECT_ROOT`, one such root per command and pass. Each run does the startup checks (`git`, `bash`,
+  `rg`), loads the settings, builds the repo map, sends one request and writes the session file.
+- Each figure comes after two warm-up runs, from `python3 -I` timing every child process with `time.perf_counter`
+  and reading its `ru_maxrss` from `os.wait4`; the table is the first pass, tool first.
+- A second pass, AOT first, gave 52.0 ms and 328.2 ms for the tool and 9.0 ms and 26.0 ms for AOT, with peak RSS
+  within 2 MiB of the first pass (57.8 and 116.4 MiB for the tool, 37.6 and 68.5 MiB for AOT).
+- The build times, each with a fresh `--artifacts-path` and a warm NuGet cache, were 8.9, 9.0 and 10.5 s for the pack
+  and 27.4, 27.6 and 28.8 s for the AOT publish (with `-p:TrimmerSingleWarn=false`, as `tests/run-all.sh --aot`
+  publishes). The tool's `dotnet tool install` comes on top of its pack and is not included.
+- Nothing was left unmeasured on this host: it has the SDK, the ILCompiler package and gcc, so every row was taken
+  here. Only `linux-arm64` figures exist; no other RID was built.
 
-One bounded live run of the native binary also worked: `--profile fireworks/deepseek-v4.1-flash -p "Reply with OK"`
-with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
+One bounded live run of the native binary also worked, on the binary built at `d374264` on 2026-10-17:
+`--profile fireworks/deepseek-v4.1-flash -p "Reply with OK"` with `FIREWORKS_API_KEY` returned `OK` with exit code 0
+in 1.5 s. It was not repeated for this table, which uses the fake provider only.
 
 ## Compromises
 
@@ -227,8 +237,8 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 ### A native toolchain to build
 
 - **Cost:** the build machine needs a C toolchain, plus a NuGet download of the ILCompiler and the Native AOT runtime
-  pack on the first publish (see [Build](#build)). A publish takes about three times as long as a pack (27.7 s
-  against 9.6 s).
+  pack on the first publish (see [Build](#build)). A publish takes about three times as long as a pack (27.6 s
+  against 9.0 s).
 - **When it applies:** to building only. People running the binary need neither the toolchain nor the .NET runtime;
   on Linux they still need ICU and OpenSSL (see [Build](#build)).
 
@@ -288,10 +298,10 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 
 ### Debug symbols
 
-- **Cost:** the publish writes the native debug symbols next to the binary: `CodeNinja.dbg` on Linux (77.6 MB here),
+- **Cost:** the publish writes the native debug symbols next to the binary: `CodeNinja.dbg` on Linux (78.8 MB here),
   a `CodeNinja.dSYM` folder on macOS and `CodeNinja.pdb` on Windows (neither built here). The binary does not need them
   to run, but debugging and reading crash dumps do.
-- **When it applies:** when distributing. Ship the folder without them (92.4 MB here) and archive them per build. On
+- **When it applies:** when distributing. Ship the folder without them (92.8 MB here) and archive them per build. On
   Linux and macOS, `StripSymbols=false` keeps the symbols inside a larger binary instead.
 
 ### Free-form values of an unknown type
