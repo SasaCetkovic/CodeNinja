@@ -3,14 +3,16 @@ using CodeNinja.Cli;
 using CodeNinja.Hooks;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Tests.Cli;
 
 /// <summary>
 /// Pins the composition root, <see cref="CodeNinjaServices.AddCodeNinja"/>: it builds with scope validation, each
-/// registration has the lifetime its rule gives it, a captive <see cref="SessionSignIn"/> fails the build, a later
-/// registration wins, disposing the provider disposes the shared <see cref="HttpClient"/>s, and runner discovery without
-/// a resolver finds nothing. It resolves the command line, so it runs in the <c>SequentialCli</c> collection.
+/// registration has the lifetime its rule gives it, logging is added with no provider, a captive
+/// <see cref="SessionSignIn"/> fails the build, a later registration wins, disposing the provider disposes the shared
+/// <see cref="HttpClient"/>s, and runner discovery without a resolver finds nothing. It resolves the command line, so it
+/// runs in the <c>SequentialCli</c> collection.
 /// </summary>
 [Collection("SequentialCli")]
 public sealed class CodeNinjaServicesTests
@@ -61,11 +63,22 @@ public sealed class CodeNinjaServicesTests
     }
 
     [Fact]
-    public void AddCodeNinja_RegistersOnlyTheTable()
+    public void AddCodeNinja_RegistersOnlyTheTable_AndLogging()
     {
         var services = new ServiceCollection().AddCodeNinja();
 
-        Assert.Equal(Registrations.Count(), services.Count);
+        Assert.Equal(Registrations.Count() + new ServiceCollection().AddLogging().Count, services.Count);
+    }
+
+    [Fact]
+    public void Loggers_Resolve_FromOneFactory_WithNoProvider()
+    {
+        using var provider = new ServiceCollection().AddCodeNinja().BuildServiceProvider(Validated);
+        using var scope = provider.CreateScope();
+
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<ILogger<CodeNinjaServicesTests>>());
+        Assert.Same(provider.GetRequiredService<ILoggerFactory>(), scope.ServiceProvider.GetRequiredService<ILoggerFactory>());
+        Assert.Empty(provider.GetServices<ILoggerProvider>());
     }
 
     [Fact]

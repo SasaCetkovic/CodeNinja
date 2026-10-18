@@ -234,10 +234,10 @@ public class HookSettingsLoadingTests
             """);
 
             var stderr = new StringWriter();
-            var diagnostics = new TestHookDiagnostics();
+            var diagnostics = new TestDiagnosticsSink();
 
             var loaded = SettingsLoader.Load(tempDir, xdgConfigHomeOverride: xdgDir, userHomeOverride: homeDir, stderr: stderr,
-                diagnostics: diagnostics);
+                logger: diagnostics.LoggerFor(typeof(SettingsLoader)));
 
             Assert.Equal(45, loaded.Tools?.TimeoutSeconds);
             Assert.Null(loaded.Hooks?.PreToolUse);
@@ -263,7 +263,7 @@ public class HookSettingsLoadingTests
         }
     }
 
-    private sealed class TestHookDiagnostics : IHookDiagnostics
+    private sealed class TestDiagnosticsSink : IDiagnosticsSink
     {
         public List<(string Kind, object Fields)> Entries { get; } = new();
 

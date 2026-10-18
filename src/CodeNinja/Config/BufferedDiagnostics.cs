@@ -3,10 +3,10 @@ using System.Text.Json.Nodes;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Thread-safe in-memory buffer for <see cref="IHookDiagnostics" /> events.
+///     Thread-safe in-memory buffer for <see cref="IDiagnosticsSink" /> events.
 ///     Used during early CLI configuration loading before a session (and its session ID) exists.
 /// </summary>
-public sealed class BufferedHookDiagnostics : IHookDiagnostics
+public sealed class BufferedDiagnostics : IDiagnosticsSink
 {
     private readonly List<Entry> _entries = new();
     private readonly Lock _lock = new();
@@ -37,7 +37,7 @@ public sealed class BufferedHookDiagnostics : IHookDiagnostics
     ///     Drains all buffered events into the target sink and clears the buffer.
     ///     Thread-safe and idempotent if called multiple times or when empty.
     /// </summary>
-    public void DrainTo(IHookDiagnostics target)
+    public void DrainTo(IDiagnosticsSink target)
     {
         ArgumentNullException.ThrowIfNull(target);
 

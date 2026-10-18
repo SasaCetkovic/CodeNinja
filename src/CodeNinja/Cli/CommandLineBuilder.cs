@@ -10,14 +10,16 @@ using CodeNinja.Exceptions;
 using CodeNinja.Prompts;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
 /// <summary>
 ///     What the root command was invoked with: the resolved project root (the worktree's with <c>--worktree</c>) and
 ///     settings, the explicit <c>--profile</c> (name and resolved profile), <c>--resume [&lt;id&gt;]</c>, <c>--prompt</c>,
-///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given). The action's
-///     cancellation token travels beside it.
+///     the explicit <c>--mode</c> (null when not given) and <c>--output-format</c> (text when not given), and the buffer of
+///     diagnostics recorded before a session exists with the logger factory that writes to it. The action's cancellation
+///     token travels beside it.
 /// </summary>
 public sealed record CliRequest(
     string ProjectRoot,
@@ -28,15 +30,16 @@ public sealed record CliRequest(
     string? ResumeId,
     string? Prompt = null,
     AgentMode? Mode = null,
-    BufferedHookDiagnostics? DiagnosticsBuffer = null,
-    OutputFormat OutputFormat = OutputFormat.Text);
+    BufferedDiagnostics? DiagnosticsBuffer = null,
+    OutputFormat OutputFormat = OutputFormat.Text,
+    ILoggerFactory? DiagnosticsLoggers = null);
 
 /// <summary>
 ///     The <c>codeninja</c> command line: builds the command tree, parses the arguments and invokes the action. Each action
 ///     runs in its own scope (<see cref="CommandScopes" />): the root action on the <see cref="SessionCommand" /> it
 ///     resolves, the subcommands on their own command classes.
 /// </summary>
-internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandardStreams streams, ProjectRootResolver projectRoots)
+internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandardStreams streams, ProjectRootResolver projectRoots, ILoggerFactory loggerFactory)
 {
     private const string _RedactedPlaceholder = "[redacted]";
     private static readonly string[] _secretKeyFragments = ["key", "secret", "token", "password", "passwd", "auth", "credential", "cookie", "signature"];
@@ -160,9 +163,10 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             cliOverrides = new Settings(profileName);
         }
 
-        var diagnosticsBuffer = new BufferedHookDiagnostics();
+        var diagnosticsBuffer = new BufferedDiagnostics();
+        var diagnosticsLoggers = DiagnosticsLogging.CreateFactory(diagnosticsBuffer, loggerFactory);
         UserSettingsFile.Seed(streams.Error);
-        var settings = SettingsLoader.Load(sessionRoot, cliOverrides, diagnostics: diagnosticsBuffer);
+        var settings = SettingsLoader.Load(sessionRoot, cliOverrides, logger: diagnosticsLoggers.CreateLogger(typeof(SettingsLoader)));
 
         Profile? resolvedProfile = null;
         if (!string.IsNullOrEmpty(profileName))
@@ -182,7 +186,8 @@ internal sealed partial class CommandLineBuilder(CommandScopes scopes, IStandard
             arguments.Prompt,
             arguments.Mode,
             diagnosticsBuffer,
-            arguments.OutputFormat);
+            arguments.OutputFormat,
+            diagnosticsLoggers);
 
         return await session.RunAsync(request, cancellationToken);
     }

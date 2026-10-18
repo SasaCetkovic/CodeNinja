@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Providers;
@@ -6,6 +5,7 @@ using CodeNinja.Session;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -43,7 +43,7 @@ public partial class Repl
         if (changed.Count > 0)
         {
             _terminal.WriteError($"prefix changed: {string.Join(", ", changed)} (first request won't hit the cache)");
-            _diagnostics.Write("cache", new JsonObject { ["reason"] = "prefix changed", ["changed"] = JsonFreeForm.ToNode(changed) });
+            _diagnostics.Logger.CacheMiss("prefix changed", JsonFreeForm.ToNode(changed));
         }
 
         var session = resumed.Session;

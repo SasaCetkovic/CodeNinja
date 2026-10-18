@@ -47,10 +47,10 @@ public sealed class McpSettingsTests : IDisposable
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home")).Mcp!.ConnectTimeout);
     }
 
-    private Settings LoadProject(Settings? cli = null, TextWriter? stderr = null, IHookDiagnostics? diagnostics = null) =>
+    private Settings LoadProject(Settings? cli = null, TextWriter? stderr = null, IDiagnosticsSink? diagnostics = null) =>
         SettingsLoader.Load(Path.Combine(_root, "project"), cliOverrides: cli,
             xdgConfigHomeOverride: Path.Combine(_root, "xdg"), userHomeOverride: Path.Combine(_root, "home"),
-            stderr: stderr ?? TextWriter.Null, diagnostics: diagnostics);
+            stderr: stderr ?? TextWriter.Null, logger: diagnostics?.LoggerFor(typeof(SettingsLoader)));
 
     [Fact]
     public void SkippedNativeServerSuppressesSameNameLowerLayersAndKeepsPeers()
@@ -137,7 +137,7 @@ public sealed class McpSettingsTests : IDisposable
         }
     }
 
-    private sealed class Sink : IHookDiagnostics
+    private sealed class Sink : IDiagnosticsSink
     {
         public List<string> Kinds { get; } = [];
         public string Text { get; private set; } = "";

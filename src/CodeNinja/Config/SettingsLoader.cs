@@ -1,9 +1,9 @@
 using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Exceptions;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Config;
 
@@ -22,10 +22,7 @@ internal sealed record ProjectMcpSettings(McpSettings? Mcp, IReadOnlySet<string>
 /// </summary>
 public static class SettingsLoader
 {
-    /// <summary>The <c>diagnostics</c> kind of an ignored project settings key.</summary>
-    private const string _SettingsWarningKind = "settings-warning";
-
-    /// <summary>The <c>reason</c> of a <see cref="_SettingsWarningKind" /> record for a key only user settings may set.</summary>
+    /// <summary>The <c>reason</c> of a <c>settings-warning</c> record for a key only user settings may set.</summary>
     private const string _UserSettingsOnlyReason = "user-settings-only";
 
     private static readonly JsonSerializerOptions _jsonOptions = new()
@@ -52,7 +49,7 @@ public static class SettingsLoader
         string? xdgConfigHomeOverride = null,
         string? userHomeOverride = null,
         TextWriter? stderr = null,
-        IHookDiagnostics? diagnostics = null)
+        ILogger? logger = null)
     {
         // 1. Built-in defaults
         var settings = BuiltInProfiles.GetDefaultSettings();
@@ -75,7 +72,7 @@ public static class SettingsLoader
                 userConfigPath,
                 ref jevHintShown,
                 stderr,
-                diagnostics);
+                logger);
         }
 
         if (localSettings != null)
@@ -86,7 +83,7 @@ public static class SettingsLoader
                 userConfigPath,
                 ref jevHintShown,
                 stderr,
-                diagnostics);
+                logger);
         }
 
         // Determine effective claude.hooks toggle across CodeNinja tiers & CLI: the highest tier that sets it wins.
@@ -102,7 +99,7 @@ public static class SettingsLoader
 
         // Merge in ascending precedence order (lowest to highest):
         // Each higher layer's hooks are prepended to the merged list.
-        var layers = new LayerMerge(settings, claudeHooksEnabled, stderr, diagnostics);
+        var layers = new LayerMerge(settings, claudeHooksEnabled, stderr, logger);
 
         // Tier 6: User Claude (~/.claude/settings.json)
         layers.AddClaudeHooks(Path.Combine(home, ".claude", "settings.json"));
@@ -126,7 +123,7 @@ public static class SettingsLoader
         layers.Add(cliOverrides);
 
         var current = layers.Merged;
-        var mcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, diagnostics).Mcp;
+        var mcp = ApplyProjectMcpFile(current.Mcp, projectRoot, stderr, logger).Mcp;
         if (!ReferenceEquals(mcp, current.Mcp))
         {
             current = current with { Mcp = mcp };
@@ -145,7 +142,7 @@ public static class SettingsLoader
     ///     The merge of <see cref="Load" />: settings layers and the hooks of Claude settings files, added in ascending
     ///     precedence order over the built-in defaults.
     /// </summary>
-    private sealed class LayerMerge(Settings defaults, bool claudeHooksEnabled, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    private sealed class LayerMerge(Settings defaults, bool claudeHooksEnabled, TextWriter? stderr, ILogger? logger)
     {
         /// <summary>The defaults and every layer added so far, merged.</summary>
         public Settings Merged { get; private set; } = defaults;
@@ -170,7 +167,7 @@ public static class SettingsLoader
                 return;
             }
 
-            if (LoadClaudeHooks(path, stderr, diagnostics) is { } hooks)
+            if (LoadClaudeHooks(path, stderr, logger) is { } hooks)
             {
                 Merged = MergeHooks(Merged, hooks);
             }
@@ -190,7 +187,7 @@ public static class SettingsLoader
     ///     name in common, and are empty without the file.
     /// </returns>
     /// <exception cref="SettingsValidationException">The file is invalid.</exception>
-    internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    internal static ProjectMcpSettings ApplyProjectMcpFile(McpSettings? mcp, string projectRoot, TextWriter? stderr, ILogger? logger)
     {
         var mcpPath = Path.Combine(projectRoot, ".mcp.json");
         if (!File.Exists(mcpPath))
@@ -200,7 +197,7 @@ public static class SettingsLoader
             return new ProjectMcpSettings(mcp, none, none);
         }
 
-        var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, diagnostics);
+        var (native, skipped) = LoadProjectMcpFileCore(mcpPath, stderr, logger);
         var names = new HashSet<string>(native.Servers?.Keys ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
 
         return new ProjectMcpSettings(MergeMcp(RemoveMcpServers(mcp, skipped), native), names, skipped);
@@ -211,7 +208,7 @@ public static class SettingsLoader
     ///     removes <c>jev.enabled: true</c>, every <c>jev.&lt;point&gt;.enabled: true</c> and a non-empty <c>jev.apiKey</c>,
     ///     so only user settings and the built-in defaults can turn Jev or a point on or supply the key. Each file is
     ///     normalized by presence, so a set value here means this file set it. Each removed key gets one stderr warning and one
-    ///     <see cref="_SettingsWarningKind" /> record, in the order <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the
+    ///     <c>settings-warning</c> record, in the order <c>jev.enabled</c>, <c>jev.apiKey</c>, then the points; the
     ///     first ignored <c>jev.enabled: true</c> of a load also prints a hint naming the user settings file. Disabling values
     ///     (<c>false</c>, <c>"apiKey": ""</c>) pass through. The key's value is never shown.
     /// </summary>
@@ -221,7 +218,7 @@ public static class SettingsLoader
         string userConfigPath,
         ref bool hintShown,
         TextWriter? stderr,
-        IHookDiagnostics? diagnostics)
+        ILogger? logger)
     {
         var jev = settings.Jev;
 
@@ -233,7 +230,7 @@ public static class SettingsLoader
         if (jev.Enabled == true)
         {
             jev = jev with { Enabled = null };
-            WarnIgnoredJevKey(filePath, "jev.enabled", "turn Jev on", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.enabled", "turn Jev on", stderr, logger);
             if (!hintShown)
             {
                 hintShown = true;
@@ -245,32 +242,32 @@ public static class SettingsLoader
         if (!string.IsNullOrEmpty(jev.ApiKey))
         {
             jev = jev with { ApiKey = null };
-            WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, logger);
         }
 
         // Points in JevPoint order: search.rerank, subagent.route, skill.hint, hook.askBrake.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.search.rerank.enabled", "turn a Jev decision point on", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.search.rerank.enabled", "turn a Jev decision point on", stderr, logger);
         }
 
         if (jev.Subagent?.Route?.Enabled == true)
         {
             jev = jev with { Subagent = jev.Subagent with { Route = jev.Subagent.Route with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.subagent.route.enabled", "turn a Jev decision point on", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.subagent.route.enabled", "turn a Jev decision point on", stderr, logger);
         }
 
         if (jev.Skill?.Hint?.Enabled == true)
         {
             jev = jev with { Skill = jev.Skill with { Hint = jev.Skill.Hint with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.skill.hint.enabled", "turn a Jev decision point on", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.skill.hint.enabled", "turn a Jev decision point on", stderr, logger);
         }
 
         if (jev.Hook?.AskBrake?.Enabled == true)
         {
             jev = jev with { Hook = jev.Hook with { AskBrake = jev.Hook.AskBrake with { Enabled = null } } };
-            WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, diagnostics);
+            WarnIgnoredJevKey(filePath, "jev.hook.askBrake.enabled", "turn a Jev decision point on", stderr, logger);
         }
 
         return ReferenceEquals(jev, settings.Jev) ? settings : settings with { Jev = jev };
@@ -281,13 +278,13 @@ public static class SettingsLoader
         string key,
         string action,
         TextWriter? stderr,
-        IHookDiagnostics? diagnostics)
+        ILogger? logger)
     {
         var file = DisplayText.Safe(filePath);
         WriteDisplayLine(stderr, $"warning: ignoring '{key}' in '{file}': only user settings can {action}");
         try
         {
-            diagnostics?.Write(_SettingsWarningKind, new JsonObject { ["file"] = file, ["key"] = key, ["reason"] = _UserSettingsOnlyReason });
+            logger?.SettingsKeyIgnored(file, key, _UserSettingsOnlyReason);
         }
         catch
         {
@@ -316,7 +313,7 @@ public static class SettingsLoader
     ///     not understand (e.g. written for another tool) is skipped with a warning. Also returns the names of the servers
     ///     skipped for an unknown key (excluding names later redefined validly in the same document).
     /// </summary>
-    private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    private static NativeMcpFile LoadProjectMcpFileCore(string filePath, TextWriter? stderr, ILogger? logger)
     {
         JsonDocument document;
         try
@@ -342,7 +339,7 @@ public static class SettingsLoader
                 }
 
                 CheckValueKind(filePath, property.Name, property.Value, JsonValueKind.Object);
-                file = ReadMcpServers(filePath, property.Value, stderr, diagnostics);
+                file = ReadMcpServers(filePath, property.Value, stderr, logger);
             }
 
             return file;
@@ -350,7 +347,7 @@ public static class SettingsLoader
     }
 
     /// <summary>The servers of one <c>mcpServers</c> object, and the names it skips for an unknown key.</summary>
-    private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    private static NativeMcpFile ReadMcpServers(string filePath, JsonElement mcpServers, TextWriter? stderr, ILogger? logger)
     {
         var servers = new Dictionary<string, McpServerSettings>();
         var skipped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -386,7 +383,7 @@ public static class SettingsLoader
                 var file = DisplayText.Safe(filePath);
                 (stderr ?? Console.Error).WriteLine($"warning: MCP server '{name}' in '{file}' has unknown key '{field}'; continuing without it");
 
-                diagnostics?.Write("mcp", new JsonObject { ["server"] = name, ["reason"] = "unknown-key", ["key"] = field, ["file"] = file });
+                logger?.McpUnknownKey(name, "unknown-key", field, file);
                 servers.Remove(server.Name);
                 skipped.Add(server.Name);
 
@@ -1646,7 +1643,7 @@ public static class SettingsLoader
     ///     The hooks of the Claude settings file at <paramref name="claudeSettingsPath" />; null when there is no file or it
     ///     has none. A file that cannot be read or parsed is reported and has none.
     /// </summary>
-    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr = null, IHookDiagnostics? diagnostics = null)
+    private static HookSettings? LoadClaudeHooks(string claudeSettingsPath, TextWriter? stderr = null, ILogger? logger = null)
     {
         if (!File.Exists(claudeSettingsPath))
         {
@@ -1659,7 +1656,7 @@ public static class SettingsLoader
         }
         catch (Exception ex)
         {
-            WarnClaudeHooksFailure(claudeSettingsPath, ex, stderr, diagnostics);
+            WarnClaudeHooksFailure(claudeSettingsPath, ex, stderr, logger);
         }
 
         return null;
@@ -1703,19 +1700,14 @@ public static class SettingsLoader
         return null;
     }
 
-    private static void WarnClaudeHooksFailure(string claudeSettingsPath, Exception ex, TextWriter? stderr, IHookDiagnostics? diagnostics)
+    private static void WarnClaudeHooksFailure(string claudeSettingsPath, Exception ex, TextWriter? stderr, ILogger? logger)
     {
         try
         {
             var fullPath = Path.GetFullPath(claudeSettingsPath);
             var writer = stderr ?? Console.Error;
             writer.WriteLine($"Warning: Failed to parse Claude settings file '{DisplayText.Safe(claudeSettingsPath)}' (key 'hooks'): {DisplayText.Safe(ex.Message)}");
-            diagnostics?.Write("hook", new JsonObject
-            {
-                ["file"] = DisplayText.Safe(fullPath),
-                ["key"] = "hooks",
-                ["error"] = DisplayText.Safe(ex.Message)
-            });
+            logger?.ClaudeHooksUnreadable(DisplayText.Safe(fullPath), "hooks", DisplayText.Safe(ex.Message));
         }
         catch
         {

@@ -4,6 +4,8 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Hooks;
 
@@ -21,24 +23,25 @@ public class HookRunner
     private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> _matchers = new();
 
     private readonly JevAskBrake? _askBrake;
-    private readonly IHookDiagnostics? _diagnostics;
     private readonly IHookProcessExecutor _executor;
+    private readonly ILogger<HookRunner> _logger;
     private readonly HookSettings _settings;
 
     /// <param name="askBrake">
     ///     The optional one-way brake: consulted only when a PreToolUse merge asks and <c>hooks.askDefault</c>
     ///     resolved it to allow; it can only turn that allow into a deny.
     /// </param>
-    public HookRunner(HookSettings? settings, IHookProcessExecutor? executor = null, IHookDiagnostics? diagnostics = null, JevAskBrake? askBrake = null)
+    /// <param name="logger">Where each hook run's <c>hook</c> event goes; none when null.</param>
+    public HookRunner(HookSettings? settings, IHookProcessExecutor? executor = null, ILogger<HookRunner>? logger = null, JevAskBrake? askBrake = null)
     {
         _settings = settings ?? new HookSettings();
         _executor = executor ?? new DefaultHookProcessExecutor();
-        _diagnostics = diagnostics;
+        _logger = logger ?? NullLogger<HookRunner>.Instance;
         _askBrake = askBrake;
     }
 
-    public HookRunner(Settings settings, IHookProcessExecutor? executor = null, IHookDiagnostics? diagnostics = null, JevAskBrake? askBrake = null)
-        : this(settings?.Hooks, executor, diagnostics, askBrake)
+    public HookRunner(Settings settings, IHookProcessExecutor? executor = null, ILogger<HookRunner>? logger = null, JevAskBrake? askBrake = null)
+        : this(settings?.Hooks, executor, logger, askBrake)
     {
     }
 
@@ -439,16 +442,7 @@ public class HookRunner
 
     private void LogDiagnostic(string eventName, HookCommandEntry hook, HookResult result, HookProcessOutput? output)
     {
-        _diagnostics?.Write("hook", new JsonObject
-        {
-            ["event"] = eventName,
-            ["command"] = hook.Command,
-            ["durationMs"] = (long)result.Duration.TotalMilliseconds,
-            ["outcome"] = result.Outcome,
-            ["exitCode"] = result.ExitCode,
-            ["reason"] = result.Reason,
-            ["stderr"] = result.Stderr
-        });
+        _logger.HookRan(new HookRunFields(eventName, hook.Command, (long)result.Duration.TotalMilliseconds, result.Outcome, result.ExitCode, result.Reason, result.Stderr));
     }
 
     private MergedHookResult MergeResults(IReadOnlyList<HookResult> results)
@@ -723,5 +717,24 @@ public class HookRunner
         }
 
         public Regex? Pattern { get; }
+    }
+
+    /// <summary>The fields of one hook run's <c>hook</c> event.</summary>
+    private sealed record HookRunFields(string Event, string? Command, long DurationMs, string Outcome, int? ExitCode, string? Reason, string? Stderr)
+        : IDiagnosticFields
+    {
+        public JsonObject ToJsonObject()
+        {
+            return new JsonObject
+            {
+                ["event"] = Event,
+                ["command"] = Command,
+                ["durationMs"] = DurationMs,
+                ["outcome"] = Outcome,
+                ["exitCode"] = ExitCode,
+                ["reason"] = Reason,
+                ["stderr"] = Stderr
+            };
+        }
     }
 }

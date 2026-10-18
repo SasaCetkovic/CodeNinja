@@ -354,7 +354,7 @@ public class HookRunnerTests
                 var context = new HookContext(SessionId: "s1", TranscriptPath: "/t.jsonl", Cwd: "/app", ToolName: "Bash",
                     ToolInput: new Dictionary<string, object?> { ["command"] = "ls" });
 
-                await new HookRunner(settings, Answering(2, "", "denied"), log).RunHooksAsync("PostToolUse", context);
+                await new HookRunner(settings, Answering(2, "", "denied"), log.LoggerFor<HookRunner>()).RunHooksAsync("PostToolUse", context);
             }
 
             string line = Assert.Single(File.ReadAllLines(Path.Combine(folder, "s1.log.jsonl")));

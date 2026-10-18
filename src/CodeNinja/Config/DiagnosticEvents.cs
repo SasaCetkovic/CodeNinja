@@ -1,0 +1,123 @@
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Logging;
+
+namespace CodeNinja.Config;
+
+/// <summary>
+///     Every diagnostics event, once (Conventions, Logging): the <c>EventName</c> is the line's <c>kind</c>, and the
+///     message template's placeholders are its fields, camelCase and in the order they are written. A typed record is
+///     passed whole, as one <see cref="IDiagnosticFields" /> parameter, so its sink sees the record itself: such an
+///     event's one placeholder, <c>{record}</c>, is the record, not a field, and the record writes the fields.
+///     <see cref="DiagnosticsLoggerProvider" /> turns each event into a <c>&lt;sessionId&gt;.log.jsonl</c> line.
+/// </summary>
+/// <remarks>A kind written in several shapes has one event per shape, all with the kind as their name.</remarks>
+#pragma warning disable SYSLIB1025 // Several events share a kind: each shape is its own event.
+public static partial class DiagnosticEvents
+{
+    /// <summary><c>jev</c>: one decision of a Jev decision point (<c>JevDecisionLogEntry</c>).</summary>
+    [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision {record}")]
+    public static partial void JevDecision(this ILogger logger, IDiagnosticFields record);
+
+    /// <summary>
+    ///     <c>hook</c>: one hook command ran (<c>HookRunner</c>'s record). Typed, its seven parameters would make
+    ///     the generator emit a state struct instead of <c>LoggerMessage.Define</c>, and that struct's
+    ///     <c>ToString</c> declares a local named after each placeholder, which does not compile for <c>{event}</c>
+    ///     (<c>var event</c>). Events of six parameters or fewer, such as <see cref="HookFailed" />, take
+    ///     <c>@event</c>; this one is a record.
+    /// </summary>
+    [LoggerMessage(EventId = 2, EventName = "hook", Level = LogLevel.Information, Message = "hook ran {record}")]
+    public static partial void HookRan(this ILogger logger, IDiagnosticFields record);
+
+    /// <summary><c>hook</c>: the hooks of an event failed before any ran.</summary>
+    [LoggerMessage(EventId = 3, EventName = "hook", Level = LogLevel.Warning, Message = "hook {event} failed: {error}")]
+    public static partial void HookFailed(this ILogger logger, string @event, string error);
+
+    /// <summary><c>hook</c>: a blocked <c>Stop</c> or <c>SubagentStop</c> is not continued.</summary>
+    [LoggerMessage(EventId = 4, EventName = "hook", Level = LogLevel.Information,
+        Message = "hook {event} not continued: {outcome} ({reason}) after {continuations} of {maxStopContinuations} continuations")]
+    public static partial void StopContinuationRefused(this ILogger logger, string @event, string outcome, string reason, int continuations, int maxStopContinuations);
+
+    /// <summary><c>hook</c>: a Claude settings file's <c>hooks</c> could not be read.</summary>
+    [LoggerMessage(EventId = 5, EventName = "hook", Level = LogLevel.Warning, Message = "cannot read {file} (key {key}): {error}")]
+    public static partial void ClaudeHooksUnreadable(this ILogger logger, string file, string key, string error);
+
+    /// <summary><c>retry</c>: the repair decorator discarded an attempt (<c>DiscardedAttempt</c>).</summary>
+    [LoggerMessage(EventId = 6, EventName = "retry", Level = LogLevel.Warning, Message = "attempt discarded {record}")]
+    public static partial void AttemptDiscarded(this ILogger logger, IDiagnosticFields record);
+
+    /// <summary><c>provider</c>: one provider request (<c>ProviderCallRecord</c>).</summary>
+    [LoggerMessage(EventId = 7, EventName = "provider", Level = LogLevel.Information, Message = "provider call {record}")]
+    public static partial void ProviderCall(this ILogger logger, IDiagnosticFields record);
+
+    /// <summary><c>cache</c>: a resume rebuilt a prefix that differs from the recorded one.</summary>
+    [LoggerMessage(EventId = 8, EventName = "cache", Level = LogLevel.Information, Message = "cache miss: {reason} ({changed})")]
+    public static partial void CacheMiss(this ILogger logger, string reason, JsonNode? changed);
+
+    /// <summary><c>mcp</c>: an MCP server is left out of the session.</summary>
+    [LoggerMessage(EventId = 9, EventName = "mcp", Level = LogLevel.Warning, Message = "MCP server {server} omitted: {reason}")]
+    public static partial void McpServerOmitted(this ILogger logger, string server, string reason);
+
+    /// <summary><c>mcp</c>: an <c>.mcp.json</c> server entry has a key CodeNinja does not read.</summary>
+    [LoggerMessage(EventId = 10, EventName = "mcp", Level = LogLevel.Warning, Message = "MCP server {server}: {reason} {key} in {file}")]
+    public static partial void McpUnknownKey(this ILogger logger, string server, string reason, string key, string file);
+
+    /// <summary><c>mcp</c>: an MCP server wrote to stderr (<c>McpStderrDiagnostic</c>, never the text).</summary>
+    [LoggerMessage(EventId = 11, EventName = "mcp", Level = LogLevel.Information, Message = "MCP server stderr {record}")]
+    public static partial void McpServerStderr(this ILogger logger, IDiagnosticFields record);
+
+    /// <summary><c>settings-warning</c>: a project settings key that only user settings may set is ignored.</summary>
+    [LoggerMessage(EventId = 12, EventName = "settings-warning", Level = LogLevel.Warning, Message = "ignored {file}: {key} ({reason})")]
+    public static partial void SettingsKeyIgnored(this ILogger logger, string file, string key, string reason);
+
+    /// <summary><c>baseline-warning</c>: the <c>/diff</c> baseline of a background start was not recorded.</summary>
+    [LoggerMessage(EventId = 13, EventName = "baseline-warning", Level = LogLevel.Warning, Message = "{message}")]
+    public static partial void BaselineWarning(this ILogger logger, string message);
+
+    /// <summary><c>startupLoadFailed</c>: the background startup load failed.</summary>
+    [LoggerMessage(EventId = 14, EventName = "startupLoadFailed", Level = LogLevel.Error, Message = "startup load failed: {exception}: {message}")]
+    public static partial void StartupLoadFailed(this ILogger logger, string? exception, string message);
+
+    /// <summary><c>skill-warning</c>: a skill discovery or body-size warning.</summary>
+    [LoggerMessage(EventId = 15, EventName = "skill-warning", Level = LogLevel.Warning, Message = "{message}")]
+    public static partial void SkillWarning(this ILogger logger, string message);
+
+    /// <summary><c>agent-warning</c>: an agent-type discovery or reference warning.</summary>
+    [LoggerMessage(EventId = 16, EventName = "agent-warning", Level = LogLevel.Warning, Message = "{message}")]
+    public static partial void AgentWarning(this ILogger logger, string message);
+
+    /// <summary><c>agent-resolution</c>: the profile and effort a CodeNinja child runs with, and where each came from.</summary>
+    [LoggerMessage(EventId = 17, EventName = "agent-resolution", Level = LogLevel.Information,
+        Message = "child profile {profile}, effort {effort} (from {profileSource} and {effortSource})")]
+    public static partial void AgentResolved(this ILogger logger, string profile, string? effort, string profileSource, string effortSource);
+
+    /// <summary><c>agent-runner</c>: the external CLI a child runs in, with its mode, model and effort.</summary>
+    [LoggerMessage(EventId = 18, EventName = "agent-runner", Level = LogLevel.Information,
+        Message = "child runner {runner} ({executable}), mode {mode}, model {model}, effort {effort}")]
+    public static partial void AgentRunnerStarted(this ILogger logger, string runner, string executable, string mode, string? model, string? effort);
+
+    /// <summary><c>agent-route</c>: the <c>subagent.route</c> router failed, so the child has no route opinion.</summary>
+    [LoggerMessage(EventId = 19, EventName = "agent-route", Level = LogLevel.Warning, Message = "route {outcome}: {error}")]
+    public static partial void AgentRouterFault(this ILogger logger, string outcome, string error);
+
+    /// <summary><c>agent-route</c>: the routed model names no configured profile, so the child has no route opinion.</summary>
+    [LoggerMessage(EventId = 20, EventName = "agent-route", Level = LogLevel.Warning, Message = "route {outcome}: {model}")]
+    public static partial void AgentRouteUnknownModel(this ILogger logger, string outcome, string model);
+
+    /// <summary><c>repoMapFailed</c>: the repository map could not be built, so the session has none.</summary>
+    [LoggerMessage(EventId = 21, EventName = "repoMapFailed", Level = LogLevel.Warning, Message = "repository map failed: {exception}: {message}")]
+    public static partial void RepoMapFailed(this ILogger logger, string? exception, string message);
+
+    /// <summary><c>startup-note</c>: a note about how the session started, such as the start profile chosen.</summary>
+    [LoggerMessage(EventId = 22, EventName = "startup-note", Level = LogLevel.Information, Message = "{message}")]
+    public static partial void StartupNote(this ILogger logger, string message);
+
+    /// <summary><c>loop</c>: a repeated tool call was stopped at the profile's <c>loopLimit</c>.</summary>
+    [LoggerMessage(EventId = 23, EventName = "loop", Level = LogLevel.Warning,
+        Message = "tool call blocked: {tool} repeated {count} times (limit {limit}, profile {profile})")]
+    public static partial void LoopStopped(this ILogger logger, string tool, int count, int limit, string? profile);
+
+    /// <summary><c>serialization-fallback</c>: a free-form value of a type no metadata covers was written as its text.</summary>
+    [LoggerMessage(EventId = 24, EventName = "serialization-fallback", Level = LogLevel.Warning, Message = "written as text: {type}")]
+    public static partial void SerializationFallback(this ILogger logger, string type);
+}
+#pragma warning restore SYSLIB1025

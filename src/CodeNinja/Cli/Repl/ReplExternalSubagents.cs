@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
@@ -6,6 +5,7 @@ using CodeNinja.Session;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -67,8 +67,7 @@ public partial class Repl
             History: [],
             Mode: mode,
             AgentType: type.Name,
-            DiagnosticsKind: "agent-runner",
-            DiagnosticsFields: new JsonObject { ["runner"] = runner, ["executable"] = executable, ["mode"] = mode.ToWire(), ["model"] = model, ["effort"] = effort });
+            LogStart: logger => logger.AgentRunnerStarted(runner, executable, mode.ToWire(), model, effort));
 
         using var childScope = BeginChild(start, cancellationToken);
         var request = new ExternalRunRequest(
@@ -116,7 +115,7 @@ public partial class Repl
         var stopHooks = new StopHookLoop<ExternalRunResult>
         {
             Hooks = childScope.Hooks,
-            Diagnostics = childScope.Diagnostics,
+            Logger = childScope.Diagnostics.Logger,
             HookEvent = "SubagentStop",
             Context = stopHookActive => SubagentStopContext(childScope, stopHookActive),
             Settled = current => !current.Succeeded,

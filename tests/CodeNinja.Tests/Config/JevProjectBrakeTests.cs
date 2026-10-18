@@ -30,7 +30,7 @@ public sealed class JevProjectBrakeTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, true);
 
-    private sealed class Sink : IHookDiagnostics
+    private sealed class Sink : IDiagnosticsSink
     {
         public List<(string Kind, JsonElement Fields)> Records { get; } = [];
 
@@ -55,7 +55,7 @@ public sealed class JevProjectBrakeTests : IDisposable
         var stderr = new StringWriter();
         var sink = new Sink();
         var settings = SettingsLoader.Load(Project, xdgConfigHomeOverride: Xdg, userHomeOverride: Home, stderr: stderr,
-            diagnostics: sink);
+            logger: sink.LoggerFor(typeof(SettingsLoader)));
         string text = stderr.ToString();
         return new Loaded(settings, text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries), text, sink);
     }

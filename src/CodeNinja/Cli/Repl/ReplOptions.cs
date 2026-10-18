@@ -70,7 +70,7 @@ public sealed record ReplOptions
     public Func<string, int, CancellationToken, Task<RepoMapSnapshot>>? RepoMapFactory { get; init; }
 
     /// <summary>Diagnostics recorded before the REPL exists (settings and hook warnings), drained into the first session log.</summary>
-    public BufferedHookDiagnostics? DiagnosticsBuffer { get; init; }
+    public BufferedDiagnostics? DiagnosticsBuffer { get; init; }
 
     /// <summary>Optional hermetic user home for instruction and skill discovery.</summary>
     public string? UserHomeOverride { get; init; }

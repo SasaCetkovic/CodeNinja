@@ -140,6 +140,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
 
         var resolution = Assert.Single(Events("agent-resolution", child: 1));
         Assert.Equal("cheap", resolution.GetProperty("profile").GetString());
+        Assert.Equal("low", resolution.GetProperty("effort").GetString());
         Assert.Equal("route", resolution.GetProperty("profileSource").GetString());
         Assert.Equal("route", resolution.GetProperty("effortSource").GetString());
 

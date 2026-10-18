@@ -2,13 +2,14 @@ using System.Buffers;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.CodeIntel;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Utilities;
 using Json.Schema;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Tools;
 
@@ -40,8 +41,8 @@ public sealed class ToolInvoker
     private static readonly EvaluationOptions _listOutput = new() { OutputFormat = OutputFormat.List };
     private static readonly SearchValues<char> _invalidFileNameChars = SearchValues.Create(Path.GetInvalidFileNameChars());
 
-    private readonly IHookDiagnostics? _diagnostics;
     private readonly DisplayReadBudget _displayReads;
+    private readonly ILogger<ToolInvoker> _logger;
     private readonly RepeatedCallGuard _repeats = new();
     private readonly string _sessionFolder;
     private readonly string _sessionId;
@@ -65,7 +66,7 @@ public sealed class ToolInvoker
         ModeGate? gate = null,
         HookRunner? hookRunner = null,
         HookAgentIdentity? agentIdentity = null,
-        IHookDiagnostics? diagnostics = null)
+        ILogger<ToolInvoker>? logger = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionFolder);
         ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
@@ -78,7 +79,7 @@ public sealed class ToolInvoker
         _syntaxChecker = new SyntaxChecker();
         AgentIdentity = agentIdentity;
         _displayReads = displayReads ?? throw new ArgumentNullException(nameof(displayReads));
-        _diagnostics = diagnostics;
+        _logger = logger ?? NullLogger<ToolInvoker>.Instance;
     }
 
     /// <summary>
@@ -685,7 +686,7 @@ public sealed class ToolInvoker
     {
         try
         {
-            _diagnostics?.Write("loop", new JsonObject { ["tool"] = tool, ["count"] = repeat.Count, ["limit"] = repeat.Limit, ["profile"] = repeat.Profile });
+            _logger.LoopStopped(tool, repeat.Count, repeat.Limit, repeat.Profile);
         }
         catch
         {

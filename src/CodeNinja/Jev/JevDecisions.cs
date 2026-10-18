@@ -7,6 +7,8 @@ using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodeNinja.Jev;
 
@@ -107,20 +109,20 @@ public sealed class JevDecisions
     private const string _LatestModel = "jev-latest";
     private const string _DefaultApiKey = "${TYPESAFE_API_KEY}";
     public const int DefaultTimeoutSeconds = 2;
-    private const string _DiagnosticsKind = "jev";
 
     /// <summary>Upper bound on the per-request timeout; larger values would make <c>CancelAfter</c> throw.</summary>
     private static readonly TimeSpan _maxTimeout = TimeSpan.FromDays(1);
 
     private readonly IJevClient? _client;
-    private readonly IHookDiagnostics? _diagnostics;
+    private readonly ILogger<JevDecisions> _logger;
     private readonly JevSettings? _settings;
 
-    public JevDecisions(IJevClient? client, JevSettings? settings, IHookDiagnostics? diagnostics)
+    /// <param name="logger">Where each decision's <c>jev</c> event goes; none when null.</param>
+    public JevDecisions(IJevClient? client, JevSettings? settings, ILogger<JevDecisions>? logger)
     {
         _client = client;
         _settings = settings;
-        _diagnostics = diagnostics;
+        _logger = logger ?? NullLogger<JevDecisions>.Instance;
     }
 
     /// <summary>Fail closed: Jev is on only when the merged <c>jev.enabled</c> is exactly <c>true</c>.</summary>
@@ -138,12 +140,12 @@ public sealed class JevDecisions
     }
 
     /// <summary>
-    ///     A runner with the same client and settings that logs its <c>jev</c> events to <paramref name="diagnostics" />,
-    ///     so one runner configuration can serve several sessions, each with its own log sink.
+    ///     A runner with the same client and settings that logs its <c>jev</c> events to <paramref name="logger" />,
+    ///     so one runner configuration can serve several sessions, each with its own log.
     /// </summary>
-    public JevDecisions WithDiagnostics(IHookDiagnostics? diagnostics)
+    public JevDecisions WithLogger(ILogger<JevDecisions>? logger)
     {
-        return new JevDecisions(_client, _settings, diagnostics);
+        return new JevDecisions(_client, _settings, logger);
     }
 
     /// <summary>
@@ -155,7 +157,7 @@ public sealed class JevDecisions
     ///     The client every Jev request goes through, which the caller owns; each request bounds itself with
     ///     <see cref="Timeout" />, so it needs no timeout of its own.
     /// </param>
-    public static JevDecisions Create(Settings settings, IHookDiagnostics? diagnostics, HttpClient httpClient)
+    public static JevDecisions Create(Settings settings, ILogger<JevDecisions>? logger, HttpClient httpClient)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -165,7 +167,7 @@ public sealed class JevDecisions
             ? null
             : new JevClient(httpClient, apiKey, ResolveModel(jev));
 
-        return new JevDecisions(client, jev, diagnostics);
+        return new JevDecisions(client, jev, logger);
     }
 
     /// <summary><c>jev.preview: true</c> selects <c>jev-preview</c>; otherwise <c>jev.model</c>, or <c>jev-latest</c> when blank.</summary>
@@ -386,7 +388,7 @@ public sealed class JevDecisions
     {
         try
         {
-            _diagnostics?.Write(_DiagnosticsKind, entry);
+            _logger.JevDecision(entry);
         }
         catch
         {

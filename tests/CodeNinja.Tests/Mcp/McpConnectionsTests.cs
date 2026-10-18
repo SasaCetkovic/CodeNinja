@@ -103,7 +103,7 @@ public sealed class McpConnectionsTests
             Settings(("healthy", healthy.Settings), ("slow", slow.Settings), ("failed", failed.Settings),
                 ("missing", new(Command: "${CN_MCP_NONEXISTENT_" + Guid.NewGuid().ToString("N") + "}")),
                 ("invalid", new(Type: "secret-invalid-transport")), ("empty", new())) with { ConnectTimeout = 1 },
-            message => { lock (warnings) warnings.Add(message); }, sink);
+            message => { lock (warnings) warnings.Add(message); }, sink.LoggerFor(typeof(McpConnections)));
         Assert.Equal("healthy", Assert.Single(catalog.Tools).Server);
         Assert.Equal(5, warnings.Count);
         foreach (var name in new[] { "slow", "failed", "missing", "invalid", "empty" })
@@ -132,9 +132,9 @@ public sealed class McpConnectionsTests
                 Args = ["${" + script + "}", .. fixture.Settings.Args!.Skip(1)],
                 Env = new() { ["CN_MCP_TEST_VALUE"] = "${" + secret + "}" } };
             var warnings = new List<string>();
-            var diagnostics = new BufferedHookDiagnostics();
+            var diagnostics = new BufferedDiagnostics();
             await using var catalog = await McpConnections.ConnectAsync(fixture.Root, Settings(("stdio", config),
-                ("http", new(Type: "http", Url: "${" + url + "}", Headers: new() { ["X-Fixture"] = "${" + secret + "}" }))), warnings.Add, diagnostics);
+                ("http", new(Type: "http", Url: "${" + url + "}", Headers: new() { ["X-Fixture"] = "${" + secret + "}" }))), warnings.Add, diagnostics.LoggerFor(typeof(McpConnections)));
             Assert.Equal(2, catalog.Tools.Count);
             Assert.Equal(fixture.Root, fixture.Messages[0].GetProperty("cwd").GetString());
             Assert.Equal("private-transport-value", fixture.Messages[0].GetProperty("testEnv").GetString());
@@ -217,7 +217,7 @@ public sealed class McpConnectionsTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         while (!predicate()) await Task.Delay(20, timeout.Token);
     }
-    private sealed class Sink : IHookDiagnostics
+    private sealed class Sink : IDiagnosticsSink
     {
         private readonly List<string> _events = [];
         private readonly List<(string Kind, object Fields)> _records = [];

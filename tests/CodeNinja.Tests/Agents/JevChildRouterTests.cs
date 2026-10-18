@@ -41,7 +41,7 @@ public sealed class JevChildRouterTests
         var diagnostics = new CapturingJevDiagnostics();
         // Opted in (jev.enabled: true) so the router asks the injected client.
         var optedIn = (jev ?? new JevSettings()) with { Enabled = true };
-        return (new JevChildRouter(new JevDecisions(client, optedIn, diagnostics), settings ?? TestSettings()),
+        return (new JevChildRouter(new JevDecisions(client, optedIn, diagnostics.LoggerFor<JevDecisions>()), settings ?? TestSettings()),
             client, diagnostics);
     }
 
@@ -140,7 +140,7 @@ public sealed class JevChildRouterTests
         for (int i = 0; i < 300; i++) profiles["p" + i] = new(ModelId: "m" + i);
         var asked = new List<string?>();
         var client = RecordingJevClient.Answering(Result("sub", 0.9, 0, 0.9));
-        var router = new JevChildRouter(new JevDecisions(client, new JevSettings(Enabled: true), new CapturingJevDiagnostics()),
+        var router = new JevChildRouter(new JevDecisions(client, new JevSettings(Enabled: true), new CapturingJevDiagnostics().LoggerFor<JevDecisions>()),
             new Settings(Profiles: profiles), p =>
             {
                 asked.Add(p.ModelId);

@@ -30,7 +30,7 @@ public sealed class JevSkillHintTests : IDisposable
     private static (JevDecisions Decisions, CapturingJevDiagnostics Diagnostics) Runner(IJevClient client)
     {
         var diagnostics = new CapturingJevDiagnostics();
-        return (new JevDecisions(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics), diagnostics);
+        return (new JevDecisions(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics.LoggerFor<JevDecisions>()), diagnostics);
     }
 
     private SkillCatalog Catalog(params (string Name, string Description)[] skills)

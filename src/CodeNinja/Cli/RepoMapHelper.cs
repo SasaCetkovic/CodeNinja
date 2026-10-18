@@ -1,7 +1,7 @@
-using System.Text.Json.Nodes;
 using CodeNinja.CodeIntel;
+using CodeNinja.Config;
 using CodeNinja.Search;
-using CodeNinja.Session;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -79,10 +79,11 @@ public static class RepoMapHelper
         return BuildOrFallbackAsync(factory, projectRoot, tokenBudget, terminal.WriteError, cancellationToken);
     }
 
-    public static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure)
+    /// <summary>Logs <paramref name="failure" />, the map build's, as the session's <c>repoMapFailed</c> event.</summary>
+    public static void WriteRepoMapFailure(ILogger logger, Exception failure)
     {
-        ArgumentNullException.ThrowIfNull(diagnostics);
+        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(failure);
-        diagnostics.Write("repoMapFailed", new JsonObject { ["exception"] = failure.GetType().FullName, ["message"] = failure.Message });
+        logger.RepoMapFailed(failure.GetType().FullName, failure.Message);
     }
 }

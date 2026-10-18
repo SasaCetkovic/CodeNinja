@@ -137,14 +137,18 @@ failed at run time. Before this branch, `prompt list` threw `Reflection-based se
   metadata, without `$type`. No free-form value CodeNinja produces holds either. A type with no metadata is written
   as its text, in its place, so the rest of the value survives (see
   [Free-form values](#free-form-values-of-an-unknown-type)).
-- **Diagnostics fields.** `IHookDiagnostics.Write` takes a `JsonObject`, with the fields in the order they are
-  written, or an `IDiagnosticFields` record, such as a Jev decision, a provider call or MCP stderr, that serializes
-  itself. Anonymous objects, which no context can describe, no longer compile there. The record overload has no
-  default body, so every sink implements both and sees the record's type (the REPL's MCP router de-duplicates
-  stderr records by it); most forward `ToJsonObject()`. Field names are spelled by hand in the `JsonObject`
-  initializers, so `DiagnosticsKeyTests` checks against camelCase, in the source, every key of a `JsonObject`
-  initializer passed straight to `Write`, of a `DiagnosticsFields:` initializer and of a `ToJsonObject()` block body.
-  A `JsonObject` built elsewhere and passed in later is not scanned.
+- **Diagnostics fields.** Each diagnostics event is a source-generated `[LoggerMessage]` method in
+  `Config/DiagnosticEvents.cs`, logged through an `ILogger`; its template's placeholders are the fields, in the order
+  they are written. `DiagnosticsLoggerProvider` writes strings, numbers, booleans and JSON nodes as they are, by type,
+  and anything else as its invariant text, with no serializer. A record that serializes itself, an
+  `IDiagnosticFields` such as a Jev decision, a provider call, a hook run or MCP stderr, is the event's one parameter:
+  its one placeholder, `{record}`, is the record, not a field, and the record reaches the sink
+  (`IDiagnosticsSink.Write`) as itself and writes the fields. The record overload has no default body, so every sink
+  implements both and sees the record's type (the REPL's MCP router de-duplicates stderr records by it); most forward
+  `ToJsonObject()`. Field names are spelled by hand in the templates and the `JsonObject` initializers, so
+  `DiagnosticsKeyTests` checks against camelCase, in the source, every placeholder of a `[LoggerMessage]` template
+  and every key of a `JsonObject` initializer passed straight to `Write`, of a `DiagnosticsFields:` initializer and
+  of a `ToJsonObject()` block body. A `JsonObject` built elsewhere and passed in later is not scanned.
 - **Request bodies.** The Chat Completions body is built from dictionaries in place of anonymous objects and written
   by `JsonFreeForm.WriteTo` straight into the request bytes, with the writer's default escaping and no node tree in
   between, so a long transcript is not copied into nodes first. A `JsonArray.Add` call passes a `JsonNode`, because
@@ -236,11 +240,11 @@ with `FIREWORKS_API_KEY` returned `OK` with exit code 0 in 1.5 s.
 ### Keeping the metadata up to date
 
 - **Cost:** every newly serialized type needs a `[JsonSerializable]` entry in its component's context and a call
-  through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are a `JsonObject` or an
-  `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A serializer call without metadata fails the
-  `-warnaserror` build. A type missing from a context does not: `TypeInfo<T>()`, a `JsonFreeForm` call or a runtime
-  type the analyzers cannot see compiles, and fails only at run time, where the affected test fails or the value
-  falls back to its text, which the test host also turns into a failure (see
+  through that metadata. Free-form values go through `JsonFreeForm`, diagnostics fields are `[LoggerMessage]`
+  parameters or an `IDiagnosticFields` record, and `JsonArray.Add` takes a `JsonNode`. A serializer call without
+  metadata fails the `-warnaserror` build. A type missing from a context does not: `TypeInfo<T>()`, a `JsonFreeForm`
+  call or a runtime type the analyzers cannot see compiles, and fails only at run time, where the affected test fails
+  or the value falls back to its text, which the test host also turns into a failure (see
   [Free-form values](#free-form-values-of-an-unknown-type)). A call whose type is fixed can name the generated
   property (`CommonJsonContext.Default.Int32`), which the build does check.
 - **When it applies:** to every change that serializes a new type, on this branch and in the tool build alike, since

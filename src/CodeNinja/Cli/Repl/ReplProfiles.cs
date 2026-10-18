@@ -65,7 +65,7 @@ public partial class Repl
 
             var parts = PromptAssembler.BuildPrefixParts(_projectRoot, resolved, _userHomeOverride, Session.RepoMap, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
             var prefix = PromptAssembler.BuildStablePrefix(parts);
-            var client = CreateClient(resolved, SessionCallIds, ToolInvoker, _diagnostics, RecordRootProviderCall);
+            var client = CreateClient(resolved, SessionCallIds, ToolInvoker, _diagnostics.Logger, RecordRootProviderCall);
 
             return new ProfileSwitch(resolved, parts, prefix, client);
         }

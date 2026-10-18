@@ -665,7 +665,7 @@ public sealed class ToolInvokerTests : IDisposable
             PostToolUse: [new("Probe", [new(Command: "post")])]), mock);
         using var diagnostics = new DiagnosticsLog(_sessionFolder, "sess-1");
         var invoker = new ToolInvoker(_sessionFolder, "sess-1", new ToolSettings(), new DisplayReadBudget(),
-            new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks, diagnostics: diagnostics);
+            new ModeGate(_bashRoot) { Mode = AgentMode.Edit }, hooks, logger: diagnostics.LoggerFor<ToolInvoker>());
         invoker.SetLoopLimit(3, "p");
         var (started, completed) = Observe(invoker);
 

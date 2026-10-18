@@ -18,7 +18,7 @@ namespace CodeNinja.Session;
 ///     of the file and flushed, so lines from several instances (each bind of a session makes one) never overwrite or
 ///     split each other: .NET does not open a <see cref="FileMode.Append" /> stream with <c>O_APPEND</c> on Unix.
 /// </remarks>
-public sealed class DiagnosticsLog : IHookDiagnostics, IDisposable
+public sealed class DiagnosticsLog : IDiagnosticsSink, IDisposable
 {
     private static readonly ConcurrentDictionary<string, Lock> _fileLocks = new(ProjectPaths.Comparer);
 

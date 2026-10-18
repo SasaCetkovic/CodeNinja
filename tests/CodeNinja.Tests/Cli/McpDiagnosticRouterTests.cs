@@ -27,7 +27,7 @@ public sealed class McpDiagnosticRouterTests : IDisposable
     [Fact]
     public void StderrRecords_AreLoggedOncePerServerAndSessionLog_AcrossTheBufferAndRebinds()
     {
-        var router = new Repl.McpDiagnosticRouter(new BufferedHookDiagnostics());
+        var router = new Repl.McpDiagnosticRouter(new BufferedDiagnostics());
 
         router.Write("mcp", new McpStderrDiagnostic("one"));
         using (var first = new DiagnosticsLog(_folder, "s1"))

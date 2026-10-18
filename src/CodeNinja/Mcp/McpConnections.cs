@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -146,7 +147,7 @@ public sealed partial class McpConnections : IAsyncDisposable
         string projectRoot,
         McpSettings? settings,
         Action<string>? warning = null,
-        IHookDiagnostics? diagnostics = null,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -159,7 +160,7 @@ public sealed partial class McpConnections : IAsyncDisposable
 
         // CancellationTokenSource timers accept at most UInt32.MaxValue - 1 milliseconds.
         var timeout = TimeSpan.FromMilliseconds(Math.Min(seconds * 1000L, uint.MaxValue - 1L));
-        var startup = new Startup(projectRoot, timeout, warning, diagnostics);
+        var startup = new Startup(projectRoot, timeout, warning, logger);
         var tasks = (settings?.Servers ?? []).OrderBy(x => x.Key, StringComparer.Ordinal)
             .Select(entry => ConnectServerAsync(entry.Key, entry.Value, startup, cancellationToken)).ToArray();
 
@@ -262,7 +263,7 @@ public sealed partial class McpConnections : IAsyncDisposable
     private static Connected? Omit(Startup startup, string label, string reason)
     {
         startup.Warning?.Invoke($"warning: MCP server '{label}': {reason}; continuing without its tools");
-        startup.Diagnostics?.Write("mcp", new JsonObject { ["server"] = label, ["reason"] = reason });
+        startup.Logger?.McpServerOmitted(label, reason);
 
         return null;
     }
@@ -300,7 +301,7 @@ public sealed partial class McpConnections : IAsyncDisposable
             ShutdownTimeout = _shutdownGrace,
 
             // Untrusted stderr may contain secrets. Record its presence, never its payload.
-            StandardErrorLines = _ => startup.Diagnostics?.Write("mcp", new McpStderrDiagnostic(label))
+            StandardErrorLines = _ => startup.Logger?.McpServerStderr(new McpStderrDiagnostic(label))
         });
     }
 
@@ -475,5 +476,5 @@ public sealed partial class McpConnections : IAsyncDisposable
     }
 
     /// <summary>What every server's startup shares: the project root stdio servers run in, the timeout and the reporting.</summary>
-    private sealed record Startup(string ProjectRoot, TimeSpan Timeout, Action<string>? Warning, IHookDiagnostics? Diagnostics);
+    private sealed record Startup(string ProjectRoot, TimeSpan Timeout, Action<string>? Warning, ILogger? Logger);
 }

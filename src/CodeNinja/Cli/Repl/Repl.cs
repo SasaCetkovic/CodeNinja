@@ -19,6 +19,7 @@ using CodeNinja.Skills;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -68,6 +69,10 @@ public partial class Repl : IAsyncDisposable
     private readonly Lock _loadLock = new();
     private readonly Task? _loadTask;
 
+    // The container's logger factory: every session log's factory forwards to it, so a provider registered there sees
+    // every diagnostics event.
+    private readonly ILoggerFactory _loggerFactory;
+
     // The session's language servers, shared by the LSP tool of the session and its children; started lazily.
     private readonly LspManager _lspManager;
     private readonly int _maxRepairs;
@@ -111,7 +116,7 @@ public partial class Repl : IAsyncDisposable
     private AgentMode? _announcedMode;
     private ChatMessage _currentPrefix;
 
-    private DiagnosticsLog _diagnostics;
+    private SessionDiagnostics _diagnostics;
 
     private bool _disposed;
 
@@ -167,14 +172,16 @@ public partial class Repl : IAsyncDisposable
         CurrentProfileName = options.ProfileName != null ? CanonicalProfileName(options.ProfileName) : FindProfileName(initialProfile);
         _hookExecutor = options.HookExecutor ?? services.HookExecutor;
         _displayReads = services.DisplayReads;
-        var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
+        _loggerFactory = services.LoggerFactory;
+        var earlyLog = DiagnosticsLogging.CreateFactory(options.DiagnosticsBuffer ?? new BufferedDiagnostics(), _loggerFactory).CreateLogger<Repl>();
         _mcpDiagnostics = startup.McpDiagnostics;
 
         // Jev decisions (search.rerank, subagent.route, skill.hint, hook.askBrake) log through the router, which
         // buffers until a session log binds.
+        var jevLogger = startup.RouterLoggers.CreateLogger<JevDecisions>();
         _jevDecisions = options.JevClient is { } jevClient
-            ? new JevDecisions(jevClient, _settings.Jev, _mcpDiagnostics)
-            : JevDecisions.Create(_settings, _mcpDiagnostics, services.JevHttpClient);
+            ? new JevDecisions(jevClient, _settings.Jev, jevLogger)
+            : JevDecisions.Create(_settings, jevLogger, services.JevHttpClient);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
         _childRouter = options.ChildRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
@@ -205,7 +212,7 @@ public partial class Repl : IAsyncDisposable
             // Tools and the choke point are built once per session.
             _toolSettings = _settings.Tools ?? new ToolSettings();
             _shellTool = BuiltInTools.ShellToolName(_toolSettings);
-            Tools = BuildStartupTools(placeholders, earlyDiagnostics);
+            Tools = BuildStartupTools(placeholders, earlyLog);
             _invalidToolCall = InvalidToolCallTool.Create(Tools.Select(t => t.Name));
             _maxRepairs = _settings.Providers?.MaxRepairs ?? ProvidersSettings.DefaultMaxRepairs;
             Gate = new ModeGate(
@@ -219,7 +226,7 @@ public partial class Repl : IAsyncDisposable
             // A failed map build never stops the session; its diagnostic is logged once the session is bound.
             // CreateAsync built the map unless this start defers it, which constructs with the empty placeholder.
             var snapshot = options.RepoMap ?? RepoMapSnapshot.Empty;
-            BuildStartupPrefix(placeholders, snapshot, earlyDiagnostics);
+            BuildStartupPrefix(placeholders, snapshot, earlyLog);
 
             // A new session's /diff baseline, captured by CreateAsync; a resume placeholder adopts the resumed
             // session's instead, and a background start supplies it on adoption, before the file exists.
@@ -231,7 +238,7 @@ public partial class Repl : IAsyncDisposable
             // discovered later go straight to this log. Only a resume placeholder waits for the adopted session.
             if (!options.DeferRepoMap)
             {
-                _mcpDiagnostics.Bind(_diagnostics);
+                _mcpDiagnostics.Bind(_diagnostics.Log);
             }
 
             _loadTask = options.BackgroundLoad ? StartBackgroundLoad() : null;
@@ -345,7 +352,7 @@ public partial class Repl : IAsyncDisposable
                 }
 
                 await _lspManager.DisposeAsync();
-                _diagnostics?.Dispose();
+                _diagnostics?.Log.Dispose();
             }
         }
 
@@ -454,12 +461,14 @@ public partial class Repl : IAsyncDisposable
         RejectBothClientFactories(options);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedHookDiagnostics();
+        var earlyDiagnostics = options.DiagnosticsBuffer ?? new BufferedDiagnostics();
         var mcpDiagnostics = new McpDiagnosticRouter(earlyDiagnostics);
+        var routerLoggers = DiagnosticsLogging.CreateFactory(mcpDiagnostics, services.LoggerFactory);
 
         // The REPL owns, and releases, only the connections made here.
         var ownsConnections = options.McpConnections is null;
-        var connections = options.McpConnections ?? await McpConnections.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, mcpDiagnostics, cancellationToken);
+        var connections = options.McpConnections ??
+                          await McpConnections.ConnectAsync(projectRoot, settings.Mcp, terminal.WriteError, routerLoggers.CreateLogger(typeof(McpConnections)), cancellationToken);
 
         Repl repl;
         try
@@ -497,7 +506,7 @@ public partial class Repl : IAsyncDisposable
                 terminal,
                 options with { RepoMap = snapshot, DiagnosticsBuffer = earlyDiagnostics, McpConnections = connections },
                 cancellationToken,
-                new AsyncStartup(mcpDiagnostics, repoMapFailure, ownsConnections, baselineTree));
+                new AsyncStartup(mcpDiagnostics, routerLoggers, repoMapFailure, ownsConnections, baselineTree));
         }
         catch (Exception ex)
         {
@@ -589,16 +598,16 @@ public partial class Repl : IAsyncDisposable
     ///     The session's tools parameter: the built-in tools, the Skill tool, the Agent tool for the agent types (discovered
     ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders) and the MCP servers' tools.
     /// </summary>
-    private IReadOnlyList<AITool> BuildStartupTools(bool placeholders, BufferedHookDiagnostics earlyDiagnostics)
+    private IReadOnlyList<AITool> BuildStartupTools(bool placeholders, ILogger earlyLog)
     {
         var skillTool = SkillToolFactory.Create(
             () => _skillCatalog,
             () => _toolSettings.EffectiveMaxResultChars,
-            message => SkillWarningSink(_diagnostics)(message),
+            message => SkillWarningSink(_diagnostics.Logger)(message),
             () => Session?.Transcript ?? [],
             SkillToolFactory.Description(_shellTool));
 
-        _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyDiagnostics);
+        _agentCatalog = placeholders ? AgentTypeCatalog.Default : DiscoverAgents(earlyLog);
         var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
@@ -608,15 +617,16 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     The startup skill catalog, the agent reference check and the stable prefix over <paramref name="snapshot" />; a
     ///     start with placeholders discovers nothing. Startup skill warnings stay off the terminal: they are buffered with
-    ///     the startup agent warnings, so they drain into the new session log when <see cref="_mcpDiagnostics" /> binds.
+    ///     the startup agent warnings (<paramref name="earlyLog" />), so they drain into the new session log when
+    ///     <see cref="_mcpDiagnostics" /> binds.
     /// </summary>
     [MemberNotNull(nameof(_prefixParts), nameof(_currentPrefix))]
-    private void BuildStartupPrefix(bool placeholders, RepoMapSnapshot snapshot, BufferedHookDiagnostics earlyDiagnostics)
+    private void BuildStartupPrefix(bool placeholders, RepoMapSnapshot snapshot, ILogger earlyLog)
     {
-        _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyDiagnostics));
+        _skillCatalog = placeholders ? SkillCatalog.Empty : DiscoverSkills(SkillWarningLog(earlyLog));
         if (!placeholders)
         {
-            WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyDiagnostics);
+            WarnUnknownAgentReferences(_agentCatalog, Tools, _skillCatalog, earlyLog);
         }
 
         _prefixParts = PromptAssembler.BuildPrefixParts(_projectRoot, CurrentProfile, _userHomeOverride, snapshot, _skillCatalog.Text, prompts: _prompts, shellTool: _shellTool);
@@ -682,7 +692,7 @@ public partial class Repl : IAsyncDisposable
         _provider = bound.Provider;
         if (repoMapFailure is not null)
         {
-            WriteRepoMapFailure(_diagnostics, repoMapFailure);
+            RepoMapHelper.WriteRepoMapFailure(_diagnostics.Logger, repoMapFailure);
         }
     }
 
@@ -997,7 +1007,7 @@ public partial class Repl : IAsyncDisposable
                 LogDeferredWarnings(parts);
                 if (baseline.Status == SnapshotStatus.Failed)
                 {
-                    _diagnostics.Write("baseline-warning", new JsonObject { ["message"] = $"/diff baseline not recorded: {baseline.Text}" });
+                    _diagnostics.Logger.BaselineWarning($"/diff baseline not recorded: {baseline.Text}");
                 }
             }
         }
@@ -1010,7 +1020,7 @@ public partial class Repl : IAsyncDisposable
             {
                 if (!_disposed)
                 {
-                    _diagnostics.Write("startupLoadFailed", new JsonObject { ["exception"] = ex.GetType().FullName, ["message"] = ex.Message });
+                    _diagnostics.Logger.StartupLoadFailed(ex.GetType().FullName, ex.Message);
                 }
             }
         }
@@ -1055,7 +1065,7 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task<AssistantExchangeUnit?> ActivateSkillAsync(string name, CancellationToken cancellationToken)
     {
-        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.EffectiveMaxResultChars, SkillWarningSink(_diagnostics));
+        var activation = new SkillActivation(() => _skillCatalog, () => _toolSettings.EffectiveMaxResultChars, SkillWarningSink(_diagnostics.Logger));
         var result = await activation.ActivateAsync(name, null, Session.Transcript, cancellationToken);
         if (result.StartsWith("error:", StringComparison.Ordinal))
         {
@@ -1181,7 +1191,7 @@ public partial class Repl : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _diagnostics?.Write("hook", new JsonObject { ["event"] = "SessionStart", ["error"] = ex.Message });
+            _diagnostics?.Logger.HookFailed("SessionStart", ex.Message);
         }
     }
 
@@ -1275,7 +1285,7 @@ public partial class Repl : IAsyncDisposable
         var stopHooks = new StopHookLoop<TurnResult>
         {
             Hooks = HookRunner,
-            Diagnostics = _diagnostics,
+            Logger = _diagnostics.Logger,
             HookEvent = "Stop",
             Context = stopHookActive => new HookContext(
                 Session.SessionId,
@@ -1497,7 +1507,7 @@ public partial class Repl : IAsyncDisposable
         Profile profile,
         ISet<string> callIds,
         ToolInvoker invoker,
-        DiagnosticsLog diagnostics,
+        ILogger logger,
         Action<ProviderCallRecord>? onProviderCall = null)
     {
         var provider = _clientFactory(profile, callIds)
@@ -1510,10 +1520,10 @@ public partial class Repl : IAsyncDisposable
                     new ProviderDiagnosticsChatClient(provider, r =>
                     {
                         onProviderCall?.Invoke(r);
-                        diagnostics.Write("provider", r);
+                        logger.ProviderCall(r);
                     }),
                     _maxRepairs,
-                    a => diagnostics.Write("retry", a)),
+                    a => logger.AttemptDiscarded(a)),
                 _toolSettings,
                 invoker,
                 [_invalidToolCall]);
@@ -1659,14 +1669,21 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private BoundSession BindSession(Session.Session session, Profile profile, string profileName, ISet<string> callIds)
     {
-        var diagnostics = new DiagnosticsLog(_sessionFolder, session.SessionId);
-        var hookRunner = new HookRunner(_settings, _hookExecutor, diagnostics, _askBrake);
-        var toolInvoker = new ToolInvoker(_sessionFolder, session.SessionId, _toolSettings, _displayReads, Gate, hookRunner, diagnostics: diagnostics);
+        var diagnostics = OpenDiagnostics(session.SessionId);
+        var hookRunner = new HookRunner(_settings, _hookExecutor, diagnostics.Loggers.CreateLogger<HookRunner>(), _askBrake);
+        var toolInvoker = new ToolInvoker(
+            _sessionFolder,
+            session.SessionId,
+            _toolSettings,
+            _displayReads,
+            Gate,
+            hookRunner,
+            logger: diagnostics.Loggers.CreateLogger<ToolInvoker>());
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
-        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics, RecordRootProviderCall);
+        var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, diagnostics.Logger, RecordRootProviderCall);
 
         return new BoundSession(diagnostics, hookRunner, toolInvoker, pipeline, provider);
     }
@@ -1704,7 +1721,7 @@ public partial class Repl : IAsyncDisposable
         committed = true;
         adopt?.Invoke();
 
-        _mcpDiagnostics.Bind(_diagnostics);
+        _mcpDiagnostics.Bind(_diagnostics.Log);
         previousStore.Dispose();
         if (!ReferenceEquals(previousProvider, _provider))
         {
@@ -1714,7 +1731,7 @@ public partial class Repl : IAsyncDisposable
         // A late write to the old log (a straggling hook or MCP stderr line) still reaches its file.
         if (!ReferenceEquals(previousDiagnostics, _diagnostics))
         {
-            previousDiagnostics?.Dispose();
+            previousDiagnostics?.Log.Dispose();
         }
     }
 
@@ -1723,9 +1740,9 @@ public partial class Repl : IAsyncDisposable
         return PrefixHashes.Compute(Tools, _prefixParts);
     }
 
-    private AgentTypeCatalog DiscoverAgents(IHookDiagnostics? diagnostics)
+    private AgentTypeCatalog DiscoverAgents(ILogger logger)
     {
-        return DiscoverAgents(AgentWarningLog(diagnostics));
+        return DiscoverAgents(AgentWarningLog(logger));
     }
 
     private AgentTypeCatalog DiscoverAgents(Action<string> warning)
@@ -1734,20 +1751,20 @@ public partial class Repl : IAsyncDisposable
     }
 
     // Discovery cannot see the tool registry or skill catalog, so references are checked once both exist.
-    private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools, SkillCatalog skills, IHookDiagnostics? diagnostics)
+    private void WarnUnknownAgentReferences(AgentTypeCatalog agents, IEnumerable<AITool> tools, SkillCatalog skills, ILogger logger)
     {
-        agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name), AgentWarningLog(diagnostics));
+        agents.WarnUnknownReferences(tools.Select(t => t.Name), skills.Entries.Select(s => s.Name), AgentWarningLog(logger));
     }
 
     // Discovery and reference warnings are written to the session log only, never to the terminal.
-    private static Action<string> AgentWarningLog(IHookDiagnostics? diagnostics)
+    private static Action<string> AgentWarningLog(ILogger logger)
     {
-        return message => diagnostics?.Write("agent-warning", new JsonObject { ["message"] = message });
+        return logger.AgentWarning;
     }
 
-    private static Action<string> SkillWarningLog(IHookDiagnostics? diagnostics)
+    private static Action<string> SkillWarningLog(ILogger logger)
     {
-        return message => diagnostics?.Write("skill-warning", new JsonObject { ["message"] = message });
+        return logger.SkillWarning;
     }
 
     private SkillCatalog DiscoverSkills(Action<string> warning)
@@ -1757,18 +1774,24 @@ public partial class Repl : IAsyncDisposable
 
     // The Skill tool's body-size warning only: it is printed and logged. A Skill call can warn while sibling calls
     // run, so the warning takes the tool activity lock.
-    private Action<string> SkillWarningSink(IHookDiagnostics? diagnostics)
+    private Action<string> SkillWarningSink(ILogger logger)
     {
         return message =>
         {
             _toolActivity.WriteStatus(message);
-            diagnostics?.Write("skill-warning", new JsonObject { ["message"] = message });
+            logger.SkillWarning(message);
         };
     }
 
-    private static void WriteRepoMapFailure(DiagnosticsLog diagnostics, Exception failure)
+    /// <summary>
+    ///     A session's diagnostics log, <c>&lt;sessionId&gt;.log.jsonl</c>, with its own logger factory, which also
+    ///     forwards to the container's.
+    /// </summary>
+    private SessionDiagnostics OpenDiagnostics(string sessionId)
     {
-        RepoMapHelper.WriteRepoMapFailure(diagnostics, failure);
+        var log = new DiagnosticsLog(_sessionFolder, sessionId);
+
+        return new SessionDiagnostics(log, DiagnosticsLogging.CreateFactory(log, _loggerFactory));
     }
 
     /// <summary>
@@ -1803,11 +1826,11 @@ public partial class Repl : IAsyncDisposable
     {
         if (parts.RepoMapFailure is not null)
         {
-            WriteRepoMapFailure(_diagnostics, parts.RepoMapFailure);
+            RepoMapHelper.WriteRepoMapFailure(_diagnostics.Logger, parts.RepoMapFailure);
         }
 
-        var skillWarning = SkillWarningLog(_diagnostics);
-        var agentWarning = AgentWarningLog(_diagnostics);
+        var skillWarning = SkillWarningLog(_diagnostics.Logger);
+        var agentWarning = AgentWarningLog(_diagnostics.Logger);
         foreach (var warning in parts.SkillWarnings)
         {
             skillWarning(warning);
@@ -1842,14 +1865,30 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     What <see cref="CreateAsync" /> prepares before it constructs the REPL: the MCP diagnostics router it connected
-    ///     through, the map's failure, whether the REPL owns the connections, and the new session's <c>/diff</c> baseline
-    ///     tree (null for a deferred start, outside a git work tree or after a failure).
+    ///     through with the logger factory that writes to it, the map's failure, whether the REPL owns the connections,
+    ///     and the new session's <c>/diff</c> baseline tree (null for a deferred start, outside a git work tree or after a
+    ///     failure).
     /// </summary>
-    private sealed record AsyncStartup(McpDiagnosticRouter McpDiagnostics, Exception? RepoMapFailure, bool OwnsMcpConnections, string? BaselineTree);
+    private sealed record AsyncStartup(
+        McpDiagnosticRouter McpDiagnostics,
+        ILoggerFactory RouterLoggers,
+        Exception? RepoMapFailure,
+        bool OwnsMcpConnections,
+        string? BaselineTree);
+
+    /// <summary>
+    ///     A session's diagnostics log, kept for the router's and the serialization fallback's de-duplication keys and for
+    ///     disposal, and the logger factory every event of that session is written through.
+    /// </summary>
+    private sealed record SessionDiagnostics(DiagnosticsLog Log, ILoggerFactory Loggers)
+    {
+        /// <summary>The logger of the REPL's own events.</summary>
+        public ILogger Logger { get; } = Loggers.CreateLogger<Repl>();
+    }
 
     /// <summary>What <see cref="BindSession" /> builds for one session, before any field holds it.</summary>
     private sealed record BoundSession(
-        DiagnosticsLog Diagnostics,
+        SessionDiagnostics Diagnostics,
         HookRunner HookRunner,
         ToolInvoker ToolInvoker,
         IChatClient Client,
@@ -1877,7 +1916,7 @@ public partial class Repl : IAsyncDisposable
         public static readonly InputOutcome End = new(EndsSession: true, PendingInput: null);
     }
 
-    internal sealed class McpDiagnosticRouter(BufferedHookDiagnostics buffer) : IHookDiagnostics
+    internal sealed class McpDiagnosticRouter(BufferedDiagnostics buffer) : IDiagnosticsSink
     {
         private readonly Lock _lock = new();
 
@@ -1887,7 +1926,7 @@ public partial class Repl : IAsyncDisposable
         private readonly Dictionary<object, HashSet<string>> _stderrServersByLog = [];
         private HashSet<string> _stderrServers = new(StringComparer.Ordinal);
         private int _stderrRecordsSeen;
-        private IHookDiagnostics? _target;
+        private IDiagnosticsSink? _target;
 
         /// <summary>Every stderr record written to this router, logged or de-duplicated (a test seam).</summary>
         internal int StderrRecordsSeen
@@ -1926,7 +1965,7 @@ public partial class Repl : IAsyncDisposable
             }
         }
 
-        internal void Bind(IHookDiagnostics target)
+        internal void Bind(IDiagnosticsSink target)
         {
             lock (_lock)
             {

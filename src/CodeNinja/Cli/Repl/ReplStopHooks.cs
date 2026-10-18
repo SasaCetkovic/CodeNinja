@@ -1,6 +1,6 @@
-using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Hooks;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -37,14 +37,7 @@ public partial class Repl
                           ?? (continuations >= maxStopContinuations ? new StopRefusal("cap_reached", "Max stop continuations reached") : null);
             if (refusal is { } stop)
             {
-                loop.Diagnostics?.Write("hook", new JsonObject
-                {
-                    ["event"] = loop.HookEvent,
-                    ["outcome"] = stop.Outcome,
-                    ["reason"] = stop.Reason,
-                    ["continuations"] = continuations,
-                    ["maxStopContinuations"] = maxStopContinuations
-                });
+                loop.Logger.StopContinuationRefused(loop.HookEvent, stop.Outcome, stop.Reason, continuations, maxStopContinuations);
 
                 break;
             }
@@ -75,8 +68,8 @@ public partial class Repl
         /// <summary>The hook runner whose hooks run after each result.</summary>
         public required HookRunner Hooks { get; init; }
 
-        /// <summary>The log a refused continuation is recorded in.</summary>
-        public required IHookDiagnostics? Diagnostics { get; init; }
+        /// <summary>The logger of the session log a refused continuation is recorded in.</summary>
+        public required ILogger Logger { get; init; }
 
         /// <summary>The hook event: <c>Stop</c> or <c>SubagentStop</c>.</summary>
         public required string HookEvent { get; init; }

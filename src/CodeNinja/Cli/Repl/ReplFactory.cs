@@ -2,15 +2,17 @@ using CodeNinja.Config;
 using CodeNinja.Hooks;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
 /// <summary>
 ///     Builds a <see cref="Repl" /> with the process's services: the provider-client factory, the ChatGPT sign-in
-///     factory, the runner lookup, the hook process executor, the repository map source, the display-read budget and the
-///     Jev <see cref="HttpClient" />. A REPL is built asynchronously and owns disposables, so it is never resolved from the
-///     container: the caller owns the result and disposes it with <c>await using</c>. A <see cref="ReplOptions" /> member
-///     that is set wins over the service it stands for.
+///     factory, the runner lookup, the hook process executor, the repository map source, the display-read budget, the
+///     Jev <see cref="HttpClient" /> and the logger factory every session's diagnostics forward to. A REPL is built
+///     asynchronously and owns disposables, so it is never resolved from the container: the caller owns the result and
+///     disposes it with <c>await using</c>. A <see cref="ReplOptions" /> member that is set wins over the service it
+///     stands for.
 /// </summary>
 internal sealed class ReplFactory(
     IChatClientFactory clientFactory,
@@ -19,7 +21,8 @@ internal sealed class ReplFactory(
     IHookProcessExecutor hookExecutor,
     IRepoMapSource repoMapSource,
     DisplayReadBudget displayReads,
-    [FromKeyedServices(CodeNinjaServices.JevHttpClient)] HttpClient jevHttpClient)
+    [FromKeyedServices(CodeNinjaServices.JevHttpClient)] HttpClient jevHttpClient,
+    ILoggerFactory loggerFactory)
 {
     private readonly ReplServices _services = new(
         clientFactory,
@@ -28,7 +31,8 @@ internal sealed class ReplFactory(
         hookExecutor,
         repoMapSource,
         displayReads,
-        jevHttpClient);
+        jevHttpClient,
+        loggerFactory);
 
     /// <summary>
     ///     Creates a <see cref="Repl" /> through <see cref="Repl.CreateAsync" />; see there for what it connects and builds.
@@ -58,4 +62,5 @@ internal sealed record ReplServices(
     IHookProcessExecutor HookExecutor,
     IRepoMapSource RepoMapSource,
     DisplayReadBudget DisplayReads,
-    HttpClient JevHttpClient);
+    HttpClient JevHttpClient,
+    ILoggerFactory LoggerFactory);

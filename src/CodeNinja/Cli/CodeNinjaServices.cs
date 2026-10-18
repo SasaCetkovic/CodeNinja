@@ -1,6 +1,7 @@
 using CodeNinja.Hooks;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -20,6 +21,10 @@ public static class CodeNinjaServices
     public static IServiceCollection AddCodeNinja(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+
+        // Logging with no provider: diagnostics go to each session's log through its own factory, which forwards here,
+        // so only a provider a caller adds sees them. stdout and stderr never get a log line.
+        services.AddLogging();
 
         // Singleton: shared mutable state, or a pooled resource the container disposes at shutdown.
         services.AddSingleton(TimeProvider.System);

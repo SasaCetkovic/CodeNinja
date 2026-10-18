@@ -3,10 +3,11 @@ using System.Text.RegularExpressions;
 namespace CodeNinja.Tests.Architecture;
 
 /// <summary>
-/// Diagnostics field names are spelled by hand in <c>JsonObject</c> initializers (reflection-based naming is off,
-/// docs/native-aot.md), so the camelCase rule (Conventions, Logging) is checked in the source: every <c>["key"]</c> in a
-/// <c>JsonObject</c> initializer passed straight to <c>Write(kind, new JsonObject { … })</c>, whatever the kind
-/// expression, in a <c>DiagnosticsFields: new JsonObject { … }</c> initializer, or in a <c>ToJsonObject()</c> block body.
+/// Diagnostics field names are spelled by hand in <c>JsonObject</c> initializers and message templates (reflection-based
+/// naming is off, docs/native-aot.md), so the camelCase rule (Conventions, Logging) is checked in the source: every
+/// <c>["key"]</c> in a <c>JsonObject</c> initializer passed straight to <c>Write(kind, new JsonObject { … })</c>, whatever
+/// the kind expression, in a <c>DiagnosticsFields: new JsonObject { … }</c> initializer, or in a <c>ToJsonObject()</c>
+/// block body, and every placeholder of a <c>[LoggerMessage]</c> template, which names a field of its event.
 /// </summary>
 public sealed partial class DiagnosticsKeyTests
 {
@@ -25,6 +26,13 @@ public sealed partial class DiagnosticsKeyTests
 
     [GeneratedRegex("""\[\s*"([^"]*)"\s*\]\s*=""")]
     private static partial Regex Key();
+
+    // A [LoggerMessage] attribute's template; its placeholders are the event's fields.
+    [GeneratedRegex("""\[LoggerMessage\([^\]]*?Message\s*=\s*"([^"]*)""")]
+    private static partial Regex Template();
+
+    [GeneratedRegex("""\{([^{}]*)\}""")]
+    private static partial Regex Placeholder();
 
     [GeneratedRegex("^[a-z][A-Za-z0-9]*$")]
     private static partial Regex CamelCase();
@@ -55,6 +63,12 @@ public sealed partial class DiagnosticsKeyTests
             {
                 foreach (Match key in Key().Matches(Block(text, start.Index + start.Length - 1)))
                     keys.Add((Path.GetRelativePath(src, path), key.Groups[1].Value));
+            }
+
+            foreach (Match template in Template().Matches(text))
+            {
+                foreach (Match placeholder in Placeholder().Matches(template.Groups[1].Value))
+                    keys.Add((Path.GetRelativePath(src, path), placeholder.Groups[1].Value));
             }
         }
 

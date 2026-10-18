@@ -6,10 +6,12 @@ using CodeNinja.Utilities;
 namespace CodeNinja.Config;
 
 /// <summary>
-///     Sink for hook diagnostic events (e.g. hook execution and configuration loading).
-///     Owned by Config as a shared interface; Session's <c>DiagnosticsLog</c> implements it.
+///     Where diagnostics events end up: Session's <c>DiagnosticsLog</c> (one session's <c>.log.jsonl</c>),
+///     <see cref="BufferedDiagnostics" /> before a session exists, and the REPL's router between them. Producers never
+///     write to a sink: they log <see cref="DiagnosticEvents" /> through an <c>ILogger</c>, and
+///     <see cref="DiagnosticsLoggerProvider" /> hands each event to its sink.
 /// </summary>
-public interface IHookDiagnostics
+public interface IDiagnosticsSink
 {
     /// <summary>
     ///     Records a diagnostic event of the given kind with the given fields, written in their order after <c>ts</c>,

@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.Config;
 using CodeNinja.Exceptions;
@@ -15,6 +14,7 @@ using CodeNinja.Skills;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -53,7 +53,7 @@ public partial class Repl
     ///     Consults the router as advisory input only: a router fault other than cancellation of this call, or a routed
     ///     model naming no configured profile, is logged to the parent diagnostics and treated as no opinion.
     /// </summary>
-    private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, DiagnosticsLog? diagnostics, CancellationToken cancellationToken)
+    private async Task<ChildRouteOpinion> RouteChildAsync(ChildRouteRequest request, ILogger logger, CancellationToken cancellationToken)
     {
         ChildRouteOpinion route;
         try
@@ -62,7 +62,7 @@ public partial class Repl
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
-            diagnostics?.Write("agent-route", new JsonObject { ["outcome"] = "router-fault", ["error"] = $"{ex.GetType().Name}: {ex.Message}" });
+            logger.AgentRouterFault("router-fault", $"{ex.GetType().Name}: {ex.Message}");
 
             return new ChildRouteOpinion();
         }
@@ -70,7 +70,7 @@ public partial class Repl
         if (route.Model is not null && _settings.Profiles?.Keys.Any(k =>
                 string.Equals(k, route.Model, StringComparison.OrdinalIgnoreCase)) != true)
         {
-            diagnostics?.Write("agent-route", new JsonObject { ["outcome"] = "unknown-model", ["model"] = route.Model });
+            logger.AgentRouteUnknownModel("unknown-model", route.Model);
 
             return new ChildRouteOpinion();
         }
@@ -257,7 +257,7 @@ public partial class Repl
     private async Task<ChildProfileResolution> ResolveChildProfileAsync(ChildCall call, ChildParent parent, CancellationToken cancellationToken)
     {
         var route = (call.Model ?? call.Type?.Model) is null
-            ? await RouteChildAsync(new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName), parent.Diagnostics, cancellationToken)
+            ? await RouteChildAsync(new ChildRouteRequest(call.Prompt, call.Type?.Name, parent.ProfileName), parent.Diagnostics.Logger, cancellationToken)
             : new ChildRouteOpinion();
 
         return ChildProfileResolver.Resolve(_settings, parent.ProfileName, parent.Profile, call.Model, call.Effort, call.Type, route);
@@ -319,14 +319,7 @@ public partial class Repl
             History: ForkExchangeUnits(ReasoningStripper.Strip(parent.Snapshot, ProtocolClientSupport.OriginFor(profile))),
             Mode: plan.Gate.Mode,
             AgentType: plan.Call.Type?.Name ?? "",
-            DiagnosticsKind: "agent-resolution",
-            DiagnosticsFields: new JsonObject
-            {
-                ["profile"] = profileName,
-                ["effort"] = profile.ReasoningEffort,
-                ["profileSource"] = plan.Resolution.ProfileSource,
-                ["effortSource"] = plan.Resolution.EffortSource
-            });
+            LogStart: logger => logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource));
 
         using var childScope = BeginChild(start, cancellationToken);
         var run = BuildChildRun(plan, childScope);
@@ -358,7 +351,7 @@ public partial class Repl
             plan.Gate,
             childScope.Hooks,
             agentIdentity: childScope.Identity,
-            diagnostics: diagnostics);
+            logger: diagnostics.Loggers.CreateLogger<ToolInvoker>());
 
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
 
@@ -375,7 +368,7 @@ public partial class Repl
             profile,
             SeedCallIds(child.ExchangeUnits),
             invoker,
-            diagnostics,
+            diagnostics.Logger,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
 
         return new ChildRun(plan, childScope, invoker, tools, client);
@@ -392,7 +385,7 @@ public partial class Repl
         var skillTool = SkillToolFactory.Create(
             () => catalog,
             () => _toolSettings.EffectiveMaxResultChars,
-            message => diagnostics.Write("skill-warning", new JsonObject { ["message"] = message }),
+            message => diagnostics.Logger.SkillWarning(message),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
 
@@ -430,7 +423,7 @@ public partial class Repl
         var stopHooks = new StopHookLoop<TurnResult>
         {
             Hooks = run.Scope.Hooks,
-            Diagnostics = run.Scope.Diagnostics,
+            Logger = run.Scope.Diagnostics.Logger,
             HookEvent = "SubagentStop",
             Context = stopHookActive => SubagentStopContext(run.Scope, stopHookActive),
             Settled = current => current.IsCanceled || !current.IsSuccess || cancellationToken.IsCancellationRequested ||
@@ -706,7 +699,7 @@ public partial class Repl
         ChatMessage Prefix,
         string ProfileName,
         Profile Profile,
-        DiagnosticsLog Diagnostics);
+        SessionDiagnostics Diagnostics);
 
     /// <summary>A CodeNinja child about to start: its call and parent, its resolved profile, write scope and gate, and its prefix parts.</summary>
     private sealed record ChildPlan(

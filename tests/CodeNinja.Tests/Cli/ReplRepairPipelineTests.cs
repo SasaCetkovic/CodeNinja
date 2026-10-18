@@ -167,6 +167,16 @@ public sealed class ReplRepairPipelineTests : IDisposable
         var committed = Assert.Single(Results(transcript));
         Assert.StartsWith("error:", committed.Result?.ToString());
         Assert.Equal("ok", transcript[^1].Text);
+
+        // The session log: one retry line for the discarded attempt (its reasoning and call_a), beside the three
+        // provider lines.
+        var lines = File.ReadAllLines(Assert.Single(Directory.GetFiles(_sessionFolder, "*.log.jsonl")))
+            .Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        var retry = Assert.Single(lines, l => l.GetProperty("kind").GetString() == "retry");
+        Assert.Equal(1, retry.GetProperty("attempt").GetInt32());
+        Assert.Equal(discardedReasoning, retry.GetProperty("reasoning").GetString());
+        Assert.Equal("call_a", Assert.Single(retry.GetProperty("calls").EnumerateArray()).GetProperty("callId").GetString());
+        Assert.Equal(3, lines.Count(l => l.GetProperty("kind").GetString() == "provider"));
     }
 
     [Fact]

@@ -17,7 +17,7 @@ public class JevDecisionsTests
 {
     private const string Key = "sk-jev-secret-key-value";
 
-    private sealed class CapturingDiagnostics : IHookDiagnostics
+    private sealed class CapturingDiagnostics : IDiagnosticsSink
     {
         public List<(string Kind, object Fields)> Events { get; } = [];
 
@@ -90,7 +90,7 @@ public class JevDecisionsTests
 
     /// <summary>An opted-in runner around a working client; tests of the opt-in gate build their runner directly.</summary>
     private static JevDecisions Runner(FakeJevHandler handler, CapturingDiagnostics diagnostics, JevSettings? settings = null) =>
-        new(Client(handler), OptedIn(settings), diagnostics);
+        new(Client(handler), OptedIn(settings), diagnostics.LoggerFor<JevDecisions>());
 
     private static string SetTestKey()
     {
@@ -132,7 +132,7 @@ public class JevDecisionsTests
             var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
             var log = new DiagnosticsLog(folder, "s1");
 
-            var decision = await new JevDecisions(Client(handler), OptedIn(), log)
+            var decision = await new JevDecisions(Client(handler), OptedIn(), log.LoggerFor<JevDecisions>())
                 .RunAsync(new TestPoint(), "fix the bug", CancellationToken.None);
             log.Dispose();
 
@@ -256,7 +256,7 @@ public class JevDecisionsTests
             Skill: new JevSkillSettings(new JevDecisionPointSettings(Enabled: true)),
             Hook: new JevHookSettings(new JevDecisionPointSettings(Enabled: true)),
             Enabled: enabled);
-        var decisions = new JevDecisions(Client(handler), settings, diagnostics);
+        var decisions = new JevDecisions(Client(handler), settings, diagnostics.LoggerFor<JevDecisions>());
 
         foreach (var point in Enum.GetValues<JevPoint>())
         {
@@ -311,7 +311,7 @@ public class JevDecisionsTests
             var handler = FakeJevHandler.Json(ChoiceResponse(0.9));
             var diagnostics = new CapturingDiagnostics();
 
-            var decisions = JevDecisions.Create(settings, diagnostics, new HttpClient(handler));
+            var decisions = JevDecisions.Create(settings, diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler));
             var decision = await decisions.RunAsync(new TestPoint(), "x", CancellationToken.None);
 
             if (inUserSettings)
@@ -378,8 +378,8 @@ public class JevDecisionsTests
         var decisions = failure switch
         {
             "no-key" => JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "${CN_JEV_TEST_DEFINITELY_UNSET_VAR}", Enabled: true)),
-                diagnostics, new HttpClient(handler)),
-            "blank-key" => JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "   ", Enabled: true)), diagnostics,
+                diagnostics.LoggerFor<JevDecisions>(), new HttpClient(handler)),
+            "blank-key" => JevDecisions.Create(new Settings(Jev: new JevSettings(ApiKey: "   ", Enabled: true)), diagnostics.LoggerFor<JevDecisions>(),
                 new HttpClient(handler)),
             "timeout" => Runner(handler, diagnostics, new JevSettings(Timeout: 1)),
             _ => Runner(handler, diagnostics)
@@ -419,7 +419,7 @@ public class JevDecisionsTests
         var decisions = when switch
         {
             "point-disabled" => Runner(handler, diagnostics, WithPointEnabled(JevPoint.SubagentRoute, false)),
-            "not-opted-in" => new JevDecisions(Client(handler), new JevSettings(), diagnostics),
+            "not-opted-in" => new JevDecisions(Client(handler), new JevSettings(), diagnostics.LoggerFor<JevDecisions>()),
             _ => Runner(handler, diagnostics, new JevSettings(Timeout: 30))
         };
 

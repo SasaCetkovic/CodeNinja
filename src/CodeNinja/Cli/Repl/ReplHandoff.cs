@@ -6,6 +6,7 @@ using CodeNinja.Session;
 using CodeNinja.Tools;
 using CodeNinja.Utilities;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -211,7 +212,7 @@ public partial class Repl
         var client = new ChatClientBuilder(new ProviderDiagnosticsChatClient(_provider, record =>
             {
                 RecordRootProviderCall(record);
-                _diagnostics.Write("provider", record);
+                _diagnostics.Logger.ProviderCall(record);
             }))
             .ConfigureOptions(options => options.ToolMode = ChatToolMode.None)
             .Build();

@@ -31,7 +31,7 @@ public sealed class JevSearchRankerTests
         RecordingJevClient client)
     {
         var diagnostics = new CapturingJevDiagnostics();
-        return (new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), diagnostics), Root), client, diagnostics);
+        return (new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), diagnostics.LoggerFor<JevDecisions>()), Root), client, diagnostics);
     }
 
     private static Task<SearchRankingResult> Rank(JevSearchRanker ranker) =>

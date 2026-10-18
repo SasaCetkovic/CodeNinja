@@ -35,7 +35,7 @@ public sealed class JevAskBrakeTests
         var diagnostics = new CapturingJevDiagnostics();
         var settings = new JevSettings(ApiKey: "", Hook: threshold is { } t ? new JevHookSettings(new JevDecisionPointSettings(t)) : null,
             Enabled: true);
-        return (new JevDecisions(client, settings, diagnostics), diagnostics);
+        return (new JevDecisions(client, settings, diagnostics.LoggerFor<JevDecisions>()), diagnostics);
     }
 
     private static void AssertWithinBudget(string state, IReadOnlyList<JevQuestion> questions) =>

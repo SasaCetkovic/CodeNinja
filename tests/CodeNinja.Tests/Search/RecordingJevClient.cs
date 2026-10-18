@@ -34,7 +34,7 @@ internal sealed class RecordingJevClient(Func<string, IReadOnlyList<JevQuestion>
 }
 
 /// <summary>Captures diagnostics events.</summary>
-internal sealed class CapturingJevDiagnostics : IHookDiagnostics
+internal sealed class CapturingJevDiagnostics : IDiagnosticsSink
 {
     public List<(string Kind, object Fields)> Events { get; } = [];
 

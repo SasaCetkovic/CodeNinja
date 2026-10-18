@@ -1,6 +1,6 @@
-using System.Text.Json.Nodes;
 using CodeNinja.Config;
 using CodeNinja.Utilities;
+using Microsoft.Extensions.Logging;
 
 namespace CodeNinja.Cli;
 
@@ -33,9 +33,9 @@ public partial class Repl
         var name = type.FullName ?? type.Name;
         lock (_fallbackLock)
         {
-            if (!_fallbackTypesByLog.TryGetValue(diagnostics.FilePath, out var types))
+            if (!_fallbackTypesByLog.TryGetValue(diagnostics.Log.FilePath, out var types))
             {
-                _fallbackTypesByLog[diagnostics.FilePath] = types = new HashSet<string>(StringComparer.Ordinal);
+                _fallbackTypesByLog[diagnostics.Log.FilePath] = types = new HashSet<string>(StringComparer.Ordinal);
             }
 
             if (!types.Add(name))
@@ -44,6 +44,6 @@ public partial class Repl
             }
         }
 
-        diagnostics.Write("serialization-fallback", new JsonObject { ["type"] = name });
+        diagnostics.Logger.SerializationFallback(name);
     }
 }
