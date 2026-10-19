@@ -32,7 +32,7 @@ public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string
 /// </summary>
 /// <remarks>
 ///     Printable characters insert at the cursor (not with Alt), one UTF-16 code unit per key; Backspace, Delete, ←/→,
-///     Home/End and Ctrl+A/Ctrl+E edit, Backspace (and Ctrl+H, the same <c>\b</c>), Delete, ← and → stepping over a whole
+///     Home/End and Ctrl+A/Ctrl+E edit, Backspace (also Ctrl+H, which sends <c>\b</c>), Delete, ← and → stepping over a whole
 ///     grapheme cluster of the line (a letter with its marks, an emoji sequence); Enter submits;
 ///     Ctrl+D on an empty line ends input and on a typed one deletes at the cursor; Ctrl+C clears a typed line and, on an
 ///     empty one, interrupts. The readline keys edit over the same clusters, the line being the whole input: Ctrl+T swaps

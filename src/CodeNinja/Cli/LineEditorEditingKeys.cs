@@ -59,7 +59,8 @@ public sealed partial class LineEditor
 
     /// <summary>
     ///     Ctrl+T: swaps the grapheme cluster before the cursor with the one at it and moves past both; at the end of the
-    ///     line, swaps the two before the cursor. A cursor inside a cluster counts from the next boundary.
+    ///     line, swaps the two before the cursor. A cursor inside a cluster counts from the next boundary. Two equal clusters
+    ///     at the end change nothing.
     /// </summary>
     private KeyEffect Transpose()
     {
@@ -75,7 +76,13 @@ public sealed partial class LineEditor
         var start = bounds[second - 1];
         var middle = bounds[second];
         var end = bounds[second + 1];
-        Text = Text[..start] + Text[middle..end] + Text[start..middle] + Text[end..];
+        var swapped = Text[..start] + Text[middle..end] + Text[start..middle] + Text[end..];
+        if (swapped == Text && Cursor == end)
+        {
+            return KeyEffect.Handled;
+        }
+
+        Text = swapped;
         Cursor = end;
 
         return KeyEffect.Edited;
@@ -188,7 +195,7 @@ public sealed partial class LineEditor
     /// </summary>
     private bool IsWordCluster(int start, bool shellWord)
     {
-        // A lone surrogate is neither.
+        // A lone surrogate reads as U+FFFD: part of a Ctrl+W word, a separator between Alt words.
         var rune = Rune.TryGetRuneAt(Text, start, out var first) ? first : Rune.ReplacementChar;
 
         return shellWord ? !Rune.IsWhiteSpace(rune) : Rune.IsLetterOrDigit(rune);

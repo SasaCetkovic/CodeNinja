@@ -249,11 +249,21 @@ public sealed class LineEditorTests : IDisposable
     [InlineData("abc", 3, "acb!")] // at the end: the two before the cursor
     [InlineData("ab", 0, "!ab")] // at the start: nothing
     [InlineData("a", 1, "a!")] // one cluster: nothing
+    [InlineData("aa", 2, "aa!")] // two equal clusters: nothing
     [InlineData("a\U0001F468\u200D\U0001F469\u200D\U0001F467b", 2, "ab\U0001F468\u200D\U0001F469\u200D\U0001F467!")] // over clusters
     public void CtrlTTransposesTheClustersAroundTheCursor(string text, int clusters, string expected)
     {
         object[] rights = [.. Enumerable.Repeat<object>(Right, clusters)];
         Assert.Equal(expected, Keys(null, text, Home, rights, CtrlT, "!", Enter).Read().Line);
+    }
+
+    [Fact]
+    public void CtrlTAndCtrlDWithNothingToChangeRedrawNothing()
+    {
+        Assert.Single(Keys(null, "ab", Home, CtrlT).Pause().Split("\r> ab\u001b[K\u001b[J\r\u001b[2C")[1..]);
+        Assert.Single(Keys(null, "a", CtrlT).Pause().Split("\r> a\u001b[K\u001b[J\r\u001b[3C")[1..]);
+        Assert.Single(Keys(null, "aa", CtrlT).Pause().Split("\r> aa\u001b[K\u001b[J\r\u001b[4C")[1..]);
+        Assert.Single(Keys(null, "ab", CtrlD).Pause().Split("\r> ab\u001b[K\u001b[J\r\u001b[4C")[1..]);
     }
 
     [Fact]
@@ -311,6 +321,17 @@ public sealed class LineEditorTests : IDisposable
         {
             Assert.Single(Keys(null, "ab cd", Home, key).Pause().Split("\r> ab cd\u001b[K\u001b[J\r\u001b[2C")[1..]);
         }
+    }
+
+    [Fact]
+    public void AWordKeyWithTheCursorInsideAClusterCountsTheCursorsCluster()
+    {
+        // A letter typed before a bare mark joins it, leaving the cursor inside "e\u0301": the backward keys count the
+        // cluster as before the cursor and the forward keys as after it, deleting up to the cursor as Backspace and Delete do.
+        Assert.Equal("!\u0301", Keys(null, "\u0301", Home, "e", CtrlW, "!", Enter).Read().Line);
+        Assert.Equal("!e\u0301", Keys(null, "\u0301", Home, "e", AltB, "!", Enter).Read().Line);
+        Assert.Equal("e!", Keys(null, "\u0301", Home, "e", AltD, "!", Enter).Read().Line);
+        Assert.Equal("e\u0301!", Keys(null, "\u0301", Home, "e", AltF, "!", Enter).Read().Line);
     }
 
     [Fact]
@@ -423,8 +444,11 @@ public sealed class LineEditorTests : IDisposable
     }
 
     [Fact]
-    public void AKillOrWordDeleteUpdatesTheSuggestionList()
+    public void AKillOrWordKeyUpdatesTheSuggestionList()
     {
+        // A word move redraws and asks for the list at the new cursor: back in the command word, the commands show.
+        Assert.Contains("/profile", Rows(Keys(Suggestions(), "/profile al", AltB, AltB).Pause())[0]);
+        Assert.Contains("alpha", Rows(Keys(Suggestions(), "/profile al", AltB, AltB, AltF, AltF).Pause())[0]);
         Assert.Equal(["alpha  alpha-model", "beta   beta-model"], Rows(Keys(Suggestions(), "/profile alpha", CtrlW).Pause()));
         Assert.Equal("/profile beta ", Keys(Suggestions(), "/profile al", CtrlW, "b", Tab, Enter).Read().Line);
         Assert.Equal("/help ", Keys(Suggestions(), "/hexx", AltBackspace, "he", Tab, Enter).Read().Line);

@@ -6,7 +6,8 @@ handler (the only code that switches bracketed paste off when SIGINT ends the pr
 and SIGHUP registrations (the only code that switches it off when those signals end the process during a read, which
 they still do by the signal; DW-236). A signal outside a read writes nothing, and a terminal that goes away at the
 prompt still lets the process end. The line editor's readline keys (Ctrl+W/H/T/K/U/D/A/E, the ESC b/f/DEL/d Alt keys,
-Alt and Ctrl with the arrows and Delete) are pinned as they arrive through Console.ReadKey, one key at a time.
+Alt and Ctrl with the arrows and Delete) are pinned as they arrive through Console.ReadKey, one key at a time, and an
+Esc with no key ready after it stays an Esc.
 
 Run: CODENINJA_CMD=/path/to/codeninja python3 -m unittest discover -s tests/e2e/harness -p test_console_paste.py -v
 Set E2E_KEEP_OUT=1 to keep the temporary output folders for inspection.
@@ -69,6 +70,14 @@ class RealConsolePasteTests(TempDirTestCase):
             session._read(0.1)
 
     @staticmethod
+    def read_for(session, seconds):
+        """Reads the pty for seconds. A pty nobody reads fills up and blocks the REPL's redraw, and the keys written
+        meanwhile queue up and arrive together, as one read."""
+        deadline = time.monotonic() + seconds
+        while (left := deadline - time.monotonic()) > 0:
+            session._read(left)
+
+    @staticmethod
     def tail(session):
         return f"raw output tail: {bytes(session.raw)[-200:]!r}"
 
@@ -122,29 +131,36 @@ class RealConsolePasteTests(TempDirTestCase):
             b"\x1bb",  # Alt+B: one |two foru
             b"\x1bf",  # Alt+F: one two| foru
             b"\x1b\x7f",  # Alt+Backspace: one | foru
-            b"2",  # one 2| foru
-            b"\x1bb",  # Alt+B: one |2 foru
-            b"\x15",  # Ctrl+U: |2 foru
-            b"x",  # x|2 foru
-            b"\x1bd",  # Alt+D: x| foru
-            b"\x05",  # Ctrl+E: x foru|
-            b"\x1b[1;3D",  # Alt+Left: x |foru
-            b"\x04",  # Ctrl+D: x |oru
-            b"\x1b[1;5C",  # Ctrl+Right: x oru|
-            b" end tail",  # x oru end tail|
-            b"\x1b[1;5D",  # Ctrl+Left: x oru end |tail
-            b"\x0b",  # Ctrl+K: x oru end |
-            b"\x1b[1;5D",  # Ctrl+Left: x oru |end
-            b"\x1b[3;5~",  # Ctrl+Delete: x oru |  (two spaces)
-            b"\x01",  # Ctrl+A: |x oru
-            b"y",  # y|x oru
+            b"23",  # one 23| foru
+            b"\x1bb",  # Alt+B: one |23 foru
+            b"\x15",  # Ctrl+U: |23 foru
+            b"xw",  # xw|23 foru
+            b"\x1bd",  # Alt+D: xw| foru
+            b"\x05",  # Ctrl+E: xw foru|
+            b"\x1b[1;3D",  # Alt+Left: xw |foru
+            b"\x04",  # Ctrl+D: xw |oru
+            b"\x1b[1;5C",  # Ctrl+Right: xw oru|
+            b" end tail",  # xw oru end tail|
+            b"\x1b[1;5D",  # Ctrl+Left: xw oru end |tail
+            b"\x0b",  # Ctrl+K: xw oru end |
+            b"\x1b[1;5D",  # Ctrl+Left: xw oru |end
+            b"\x1b[3;5~",  # Ctrl+Delete: xw oru |  (two spaces)
+            b"\x01",  # Ctrl+A: |xw oru
+            b"y",  # y|xw oru
             b"\x1b[3;3~",  # Alt+Delete: y| oru
-            b"\x05",  # Ctrl+E: y oru  |
-            b"ok",  # y oru  ok|
+            b"\x1b[1;3C",  # Alt+Right: y oru|
+            b"k",  # y oruk|
+            b"\x05",  # Ctrl+E: y oruk  |
+            b"ok",  # y oruk  ok|
         ]
         for key in keys:
             session.write(key)
-            time.sleep(KEY_GAP)
+            self.read_for(session, KEY_GAP)
+        # An Esc with no key after it for a while stays an Esc (Console.KeyAvailable is false), so the b is typed.
+        session.write(b"\x1b")
+        self.read_for(session, SETTLE)
+        session.write(b"b")  # y oruk  okb|
+        self.read_for(session, KEY_GAP)
         session.send("")
         try:
             session.expect(TURN_TIMEOUT, SETTLE)
@@ -160,7 +176,7 @@ class RealConsolePasteTests(TempDirTestCase):
         if isinstance(content, list):
             content = "".join(part.get("text", "") for part in content)
         # The edited line is the whole prompt: whatever the REPL puts before it ends a line of its own.
-        self.assertTrue(content == "y oru  ok" or content.endswith("\ny oru  ok"),
+        self.assertTrue(content == "y oruk  okb" or content.endswith("\ny oruk  okb"),
                         f"the last user message must end with the edited line, got {content[-200:]!r}; "
                         f"{self.tail(session)}")
 

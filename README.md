@@ -93,7 +93,7 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | Backspace (or Ctrl+H), Delete | Delete before or at the cursor. |
 | ←, →, Home, End, Ctrl+A, Ctrl+E | Move the cursor; Home and Ctrl+A to the start of the input, End and Ctrl+E to its end. |
 | Alt+B, Alt+←, Ctrl+← / Alt+F, Alt+→, Ctrl+→ | Move to the start of the word before the cursor / the end of the word after it. |
-| Ctrl+T | Swap the character before the cursor with the one at it and move past both; at the end of the line, swap the last two. |
+| Ctrl+T | Swap the character before the cursor with the one at it and move past both; at the end of the input, swap the last two. |
 | Ctrl+K, Ctrl+U | Delete from the cursor to the end of the input, or from its start to the cursor. |
 | Ctrl+W | Delete the word before the cursor, a word being everything up to the previous whitespace (`git commit -m` loses `-m`). |
 | Alt+Backspace / Alt+D, Alt+Delete, Ctrl+Delete | Delete the word before / after the cursor, a word being a run of letters and digits (`src/foo_bar` loses `bar`). |
@@ -104,12 +104,12 @@ wide character (CJK, most emoji) takes two and a combining mark none.
 | Ctrl+D | On a typed line, delete the character at the cursor. On an empty line at the prompt, end the session with exit code 0; at the plan or handoff offer, decline the offer. |
 | Ctrl+C | Clear the line; on an empty line, at the prompt or at either offer, end the session with exit code 1. During a turn it cancels the turn, as before. |
 
-Ctrl+D at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff offer) both end the
-session cleanly, like `/exit`: work still running in the background, such as the startup repository map build or the
-file listing for `@` suggestions, is canceled, and the exit waits only until it stops; the session file is released
-and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C sent as a signal while no turn
-is running (with the plain reader, for example) still exits with code 1 at once, and SIGTERM and SIGHUP still end the
-process by the signal.
+Ctrl+D on an empty line at the prompt and Ctrl+C on an empty line (at the prompt, the plan offer or the handoff
+offer) both end the session cleanly, like `/exit`: work still running in the background, such as the startup
+repository map build or the file listing for `@` suggestions, is canceled, and the exit waits only until it stops;
+the session file is released and the MCP servers the session started are shut down before CodeNinja exits. A Ctrl+C
+sent as a signal while no turn is running (with the plain reader, for example) still exits with code 1 at once, and
+SIGTERM and SIGHUP still end the process by the signal.
 
 ← and → move over, and Backspace and Delete delete, a whole character: a letter with its combining marks, or an emoji
 sequence such as 👨‍👩‍👧, counts as one; so do Ctrl+T and the word keys. The word and line keys work on the whole input,
@@ -121,7 +121,8 @@ iTerm2's "Esc+") or maps the Option keys to their `ESC b`, `ESC f`, `ESC DEL` an
 those keys arriving together count as the Alt key, and an Esc on its own still hides the suggestion list. Where the
 terminal maps ⌥⌫ to Ctrl+W instead, it deletes the Ctrl+W word, up to the previous whitespace. The Cmd keys
 work where the terminal maps them to control keys (iTerm2's Natural Text Editing preset, for example): ⌘← to Ctrl+A,
-⌘→ to Ctrl+E, ⌘⌫ to Ctrl+U and ⌘⌦ to Ctrl+K.
+⌘→ to Ctrl+E, ⌘⌫ to Ctrl+U and ⌘⌦ to Ctrl+K. Ctrl+← and Ctrl+→ switch Spaces in macOS by default (Mission Control's
+keyboard shortcuts), so they reach the terminal only with those shortcuts turned off.
 
 Press ↑ to recall inputs submitted in this session (newest first), regardless of what is currently typed; any in-progress
 typing is preserved as a draft that ↓ returns to. Recalled inputs can be edited and submitted like typed text, but moving
