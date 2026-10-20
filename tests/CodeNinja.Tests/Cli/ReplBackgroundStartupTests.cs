@@ -200,7 +200,7 @@ public sealed class ReplBackgroundStartupTests : IDisposable
             {
                 // The build may not even have started yet; it has certainly not finished.
                 promptShownWhileBlocked = !factory.Released
-                    && _stdout.ToString().Contains("CodeNinja interactive session started")
+                    && _stdout.ToString().Contains($"CodeNinja v{ProductVersion.Current} interactive session started (")
                     && _stdout.ToString().EndsWith("> ", StringComparison.Ordinal);
             },
             firstLine, "again", "/exit");

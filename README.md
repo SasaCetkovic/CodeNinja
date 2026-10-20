@@ -819,7 +819,7 @@ profile '<name>' is not set.`, `no model profile is usable: …`, the `note: no 
 a failed `/profile` switch in the REPL keeps the current profile. The same replacement applies to the settings text
 printed by the profile listing (`codeninja profiles`, `codeninja profiles list` and `codeninja --list-profiles`),
 after secret redaction. In the
-interactive REPL the same replacement applies to the model id in the `CodeNinja interactive session started` banner
+interactive REPL the same replacement applies to the model id in the `CodeNinja v<version> interactive session started` banner
 and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
 and to the session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the
 child id in every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its

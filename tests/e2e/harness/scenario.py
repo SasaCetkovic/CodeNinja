@@ -47,7 +47,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_FIXTURE = os.path.normpath(os.path.join(HERE, "..", "fixture"))
 
-BANNER = "CodeNinja interactive session started"
+BANNER = re.compile(r"CodeNinja v\S+ interactive session started \(")
 PLAN_OFFER = "Implement in edit mode? [Y/n or type instructions]"
 EXIT_TIMEOUT = 60.0
 # The least time the startup prompt gets, whatever --turn-timeout says: a short turn timeout bounds turns, not startup.
@@ -397,7 +397,7 @@ class Scenario:
         session = self.start(extra_args)
         session.expect(max(self.args.turn_timeout, STARTUP_TIMEOUT), self.args.settle)
         text = strip_ansi(session.text)
-        if BANNER not in text:
+        if not BANNER.search(text):
             raise StepFailure("prompt appeared without the interactive banner")
         if expect_text and expect_text not in text:
             raise StepFailure(f"expected '{expect_text}' before the prompt")

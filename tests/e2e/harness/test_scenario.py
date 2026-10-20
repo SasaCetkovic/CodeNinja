@@ -203,7 +203,7 @@ class SmokeTests(TempDirTestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["exit_codes"], [0])
         with open(os.path.join(out, "session-1.stdout.txt"), encoding="utf-8") as f:
-            self.assertIn("CodeNinja interactive session started", f.read())
+            self.assertRegex(f.read(), scenario.BANNER)
 
 
 # ---------------------------------------------------------------------------------------------------------------
