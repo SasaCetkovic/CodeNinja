@@ -318,6 +318,38 @@ public sealed class ReplClearTests : IDisposable
     }
 
     [Fact]
+    public async Task ASessionAHandoffJustStarted_IsCleared_OfItsHandoffBlockAndGoal_AndTheFileStays()
+    {
+        // The directive's check gives no verdict, so the goal stays set and the handoff carries it.
+        var handler = new ScriptedHandler(Answer("working"), Answer("garbage"), Answer("### Next steps\n- Go on."), Answer("fresh"));
+        string oldId = "";
+        string handoffId = "";
+        await using (var repl = await CreateReplAsync(handler, new ScriptedInput("/goal tests pass",
+            CaptureSessionId(id => oldId = id), "/handoff", "y",
+            (Action)(() => handoffId = SessionFiles.IdOf(OtherSessionFile(oldId))),
+            "/clear", "/goal", "go on", "/exit")))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        var stdout = StdoutLines();
+        Assert.DoesNotContain("Nothing to clear: this session has no messages yet.", stdout);
+        Assert.Contains(stdout, line => line.StartsWith("Cleared: started session ", StringComparison.Ordinal)
+                                        && line.EndsWith($"/resume {handoffId} returns to the previous one.", StringComparison.Ordinal));
+        Assert.Contains("No goal set. Usage: /goal <condition>, /goal clear", stdout);
+
+        // The cleared session's prompt carries neither the handoff block nor the goal block, and gets no check.
+        Assert.Equal(4, handler.Bodies.Count);
+        var fresh = Messages(handler.Bodies[3]);
+        Assert.Equal(2, fresh.Count);
+        Assert.Equal(AgentMode.Edit.ContextBlock() + "\ngo on", Text(fresh[1]));
+        Assert.Equal(3, SessionFiles.All(Sessions).Count);
+
+        // The handoff file is still there to use again.
+        Assert.Single(Directory.GetFiles(Path.Combine(Project, ".agents", "handoffs"), "*.md"));
+    }
+
+    [Fact]
     public async Task AnAchievedGoal_IsNotTheFreshSessionsLastAchievedGoal()
     {
         var handler = new ScriptedHandler(Answer("working"), Verdict("met", "Done."));

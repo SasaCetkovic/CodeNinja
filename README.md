@@ -1483,8 +1483,10 @@ without a reason, or `goal paused: <why>`), and an achieved one with `result`. A
 
 `/clear` in the interactive REPL drops the conversation and continues in a fresh session. Unlike
 [`/handoff`](#handoff), it writes no handoff file and sends no request. It takes no argument: any argument prints
-`Usage: /clear` and does nothing else. In a session with no messages yet, it prints
-`Nothing to clear: this session has no messages yet.` and keeps the session. There is no `/clear` in a one-shot run:
+`Usage: /clear` and does nothing else. In a session with no messages yet, no pending handoff and no goal, it prints
+`Nothing to clear: this session has no messages yet.` and keeps the session. A session that `/handoff` just started has
+no messages, but its first prompt would carry the `handoff` block and the carried goal: `/clear` drops both, and the
+handoff file stays in `.agents/handoffs/` for later use. There is no `/clear` in a one-shot run:
 `-p "/clear"` is sent to the model as a prompt.
 
 The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
