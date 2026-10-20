@@ -34,6 +34,10 @@ public class UserSettingsFileTests : IDisposable
             var editor = doc.RootElement.GetProperty("editor");
             Assert.Equal(["variable"], editor.EnumerateObject().Select(p => p.Name));
             Assert.Equal("EDITOR", editor.GetProperty("variable").GetString());
+            // So is the tmux switch: "tmux": { "enabled": false }.
+            var tmux = doc.RootElement.GetProperty("tmux");
+            Assert.Equal(["enabled"], tmux.EnumerateObject().Select(p => p.Name));
+            Assert.Equal(JsonValueKind.False, tmux.GetProperty("enabled").ValueKind);
         }
         Assert.Equal(string.Empty, stderr.ToString());
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(SettingsPath)!, ".*.tmp"));
@@ -90,7 +94,7 @@ public class UserSettingsFileTests : IDisposable
 
     // The seeded file holds the built-in defaults with the constant-backed ones (tools.bash.*, tools.powershell.*, providers.maxRepairs,
     // context.warnPercent, context.handoffPercent, context.maxHandoffs, handoff.testCommands, mcp.connectTimeout,
-    // lsp.timeout, jev.enabled, editor.variable) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
+    // lsp.timeout, jev.enabled, editor.variable, tmux.enabled) spelled out; the in-memory default tree leaves those null and every consumer falls back to the same
     // constant. So the loaded tree equals the no-user-file tree with exactly those constants filled in, and nothing
     // else differs.
     [Fact]
@@ -126,7 +130,8 @@ public class UserSettingsFileTests : IDisposable
                 HandoffPercent: ContextSettings.DefaultHandoffPercent,
                 MaxHandoffs: ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(TestCommands: HandoffSettings.DefaultTestCommands),
-            Editor = new EditorSettings(Variable: EditorSettings.DefaultVariable)
+            Editor = new EditorSettings(Variable: EditorSettings.DefaultVariable),
+            Tmux = new TmuxSettings(Enabled: false)
         };
         Assert.Equal(JsonSerializer.Serialize(expected, TestJson.Options), JsonSerializer.Serialize(seeded, TestJson.Options));
         Assert.Equal(string.Empty, stderr.ToString());

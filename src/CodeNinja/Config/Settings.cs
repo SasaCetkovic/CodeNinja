@@ -38,4 +38,6 @@ public record Settings(
     [property: JsonPropertyName("logging")]
     LoggingSettings? Logging = null,
     [property: JsonPropertyName("editor")]
-    EditorSettings? Editor = null);
+    EditorSettings? Editor = null,
+    [property: JsonPropertyName("tmux")]
+    TmuxSettings? Tmux = null);

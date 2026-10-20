@@ -20,5 +20,6 @@ public sealed class SettingsCatalogTests
         Assert.Equal("[\"dotnet test\",\"npm test\",\"pytest\",\"go test\",\"cargo test\"]", SettingsEditor.Find("handoff.testCommands")!.Default);
         Assert.Equal("0.7", SettingsEditor.Find("jev.search.rerank.threshold")!.Default);
         Assert.Equal("\"EDITOR\"", SettingsEditor.Find("editor.variable")!.Default);
+        Assert.Equal("false", SettingsEditor.Find("tmux.enabled")!.Default);
     }
 }

@@ -12,7 +12,7 @@ namespace CodeNinja.Config;
 ///     except <c>profiles</c>, <c>defaultProfile</c>, <c>mcp.servers</c>, <c>lsp.servers</c>, the hook event lists,
 ///     <c>agents.runners</c> and <c>tools.shell</c> (whose default depends on the OS), with the constant-backed values
 ///     (<c>tools.bash.*</c>, <c>tools.powershell.*</c>, <c>providers.maxRepairs</c>, <c>context.warnPercent</c>,
-///     <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>, <c>editor.variable</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
+///     <c>handoff.testCommands</c>, <c>mcp.connectTimeout</c>, <c>lsp.timeout</c>, <c>editor.variable</c>, <c>tmux.enabled</c>) spelled out, so loading it over the defaults changes no behaviour. Built-in profiles stay built in so tuning updates keep
 ///     reaching the user.
 /// </summary>
 public static class UserSettingsFile
@@ -91,7 +91,8 @@ public static class UserSettingsFile
                 ContextSettings.DefaultHandoffPercent,
                 ContextSettings.DefaultMaxHandoffs),
             Handoff = new HandoffSettings(HandoffSettings.DefaultTestCommands),
-            Editor = new EditorSettings(EditorSettings.DefaultVariable)
+            Editor = new EditorSettings(EditorSettings.DefaultVariable),
+            Tmux = new TmuxSettings(false)
         };
 
         return JsonSerializer.Serialize(settings, _writeOptions.TypeInfo<Settings>()) + "\n";

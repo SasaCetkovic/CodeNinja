@@ -1,0 +1,608 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+
+namespace CodeNinja.Cli;
+
+/// <summary>
+///     The outcome of one tmux command: whether it succeeded, its stdout, and, for a failure, why: the first line of its
+///     stderr, or the reason it did not finish (a timeout, a tmux that could not start).
+/// </summary>
+public sealed record TmuxResult(bool Succeeded, string Output, string? Error)
+{
+    /// <summary>A command that exited with code 0 and printed <paramref name="output" />.</summary>
+    public static TmuxResult Success(string output = "")
+    {
+        return new TmuxResult(true, output, null);
+    }
+
+    /// <summary>A command that failed for <paramref name="error" />.</summary>
+    public static TmuxResult Failure(string error)
+    {
+        return new TmuxResult(false, string.Empty, error);
+    }
+}
+
+/// <summary>
+///     Runs one tmux command for the sub-agent panes: an argument list after the executable (<c>split-window …</c>,
+///     <c>select-pane …</c>, <c>kill-pane …</c>), never through a shell.
+/// </summary>
+public interface ITmuxRunner
+{
+    /// <summary>
+    ///     Runs <c>tmux &lt;arguments&gt;</c>. A failure (a non-zero exit, a timeout, a tmux that cannot start) is a
+    ///     result; only a cancellation of <paramref name="cancellationToken" /> throws.
+    /// </summary>
+    Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken);
+}
+
+/// <summary>
+///     The <c>tmux</c> executable as an <see cref="ITmuxRunner" />: each command runs as an argument list with stdin
+///     closed, under <see cref="Timeout" />, after which its process tree is killed.
+/// </summary>
+internal sealed class TmuxProcessRunner(string executable) : ITmuxRunner
+{
+    /// <summary>How long one tmux command may run.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    private const int _MaxCapturedChars = 16_384;
+
+    public async Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+        var start = new ProcessStartInfo(executable) { CreateNoWindow = true };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        ProcessRunResult run;
+        try
+        {
+            run = await ProcessRunner.RunAsync(start, new ProcessRunOptions(Timeout, _MaxCapturedChars), cancellationToken);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return TmuxResult.Failure("cannot start tmux: " + DisplayText.OneLine(ex.Message));
+        }
+
+        if (run.TimedOut)
+        {
+            return TmuxResult.Failure($"timed out after {Timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s");
+        }
+
+        if (run.ExitCode != 0)
+        {
+            return TmuxResult.Failure(TmuxPanes.FirstLine(run.StandardError) ?? $"exited with code {run.ExitCode?.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        return TmuxResult.Success(run.StandardOutput);
+    }
+}
+
+/// <summary>One tmux command that failed: its subcommand (<c>split-window</c>, <c>select-pane</c>, <c>kill-pane</c>) and why.</summary>
+internal sealed record TmuxFailure(string Command, string Error);
+
+/// <summary>
+///     What <see cref="TmuxPanes.OpenAsync" /> opens a pane with: the child's feed file (in the session folder), the
+///     pane's title, whether the pane shows reasoning, and the root its tool activity shows paths relative to.
+/// </summary>
+internal sealed record TmuxPaneRequest(string FeedPath, string Title, bool ReasoningVisible, string ProjectRoot);
+
+/// <summary>The pane <see cref="TmuxPanes.OpenAsync" /> opened, null when none, and the tmux commands that failed on the way.</summary>
+internal sealed record TmuxPaneOpening(TmuxPane? Pane, IReadOnlyList<TmuxFailure> Failures);
+
+/// <summary>
+///     The outcome of the startup check (<see cref="TmuxPanes.Check" />): the panes, or the <c>startup-note</c> text that
+///     says which check failed.
+/// </summary>
+internal sealed record TmuxCheck(TmuxPanes? Panes, string? Note);
+
+/// <summary>
+///     The sub-agent tmux panes of one REPL (<c>tmux.enabled</c>): each sub-agent gets a pane split from the window
+///     CodeNinja runs in, running the hidden <c>codeninja tmux-pane &lt;feed&gt; &lt;pid&gt;</c> viewer (<see cref="TmuxPaneCommand" />)
+///     over a feed file that the sub-agent's output is appended to. tmux is driven only with <c>split-window</c>,
+///     <c>select-pane -T</c> and <c>kill-pane</c> (all of which psmux takes too); no server, session or layout is ever
+///     made or changed.
+/// </summary>
+/// <remarks>
+///     Layout: when no other pane is open, a pane splits the main pane side by side (<c>-h</c>); while another is still
+///     open, it splits the one opened last, stacked (<c>-v</c>). Lifetime: opening a pane first closes every finished one,
+///     and <see cref="CloseAllAsync" /> closes the rest; closing runs <c>kill-pane</c>, then deletes the feed. Opening and
+///     closing are serialized by one async lock. Nothing here logs: failed tmux commands are returned for the caller to log.
+/// </remarks>
+internal sealed class TmuxPanes
+{
+    private readonly SemaphoreSlim _lock = new(1, 1);
+
+    private readonly string? _mainPane;
+
+    // The open panes, in the order they were opened.
+    private readonly List<TmuxPane> _panes = [];
+    private readonly string _parentPid;
+    private readonly ITmuxRunner _runner;
+    private readonly IReadOnlyList<string> _viewer;
+
+    /// <param name="runner">Runs every tmux command.</param>
+    /// <param name="mainPane">The pane CodeNinja runs in (<c>TMUX_PANE</c>), which the first pane splits; tmux's current pane when null.</param>
+    /// <param name="viewer">The command line that starts this CodeNinja (<see cref="ViewerCommand" />), before <c>tmux-pane</c>.</param>
+    /// <param name="parentPid">This process's id, which each viewer watches so it ends when CodeNinja is gone.</param>
+    public TmuxPanes(ITmuxRunner runner, string? mainPane, IReadOnlyList<string> viewer, int parentPid)
+    {
+        _runner = runner ?? throw new ArgumentNullException(nameof(runner));
+        _mainPane = string.IsNullOrEmpty(mainPane) ? null : mainPane;
+        _viewer = viewer ?? throw new ArgumentNullException(nameof(viewer));
+        _parentPid = parentPid.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    ///     Whether sub-agent panes can open, checked once at startup with <c>tmux.enabled</c> on: <c>TMUX</c> is set and not
+    ///     empty, <paramref name="resolveExecutable" /> finds <c>tmux</c>, and <paramref name="processPath" /> (this process's
+    ///     executable) is known. The panes, run by <paramref name="runner" /> or else by that executable, or the note naming
+    ///     the first check that failed.
+    /// </summary>
+    /// <param name="environment">Reads <c>TMUX</c> and <c>TMUX_PANE</c> (the main pane).</param>
+    /// <param name="entryPath">The entry assembly, which the viewer command line names after a <c>dotnet</c> host.</param>
+    public static TmuxCheck Check(
+        Func<string, string?> environment,
+        Func<string, string?> resolveExecutable,
+        string? processPath,
+        string? entryPath,
+        ITmuxRunner? runner = null)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(resolveExecutable);
+
+        const string noPanes = ", so sub-agents get no panes";
+        if (string.IsNullOrEmpty(environment("TMUX")))
+        {
+            return new TmuxCheck(null, "tmux.enabled is on, but CodeNinja is not running inside tmux (TMUX is not set)" + noPanes);
+        }
+
+        var executable = resolveExecutable("tmux");
+        if (string.IsNullOrEmpty(executable))
+        {
+            return new TmuxCheck(null, "tmux.enabled is on, but no tmux executable was found on PATH" + noPanes);
+        }
+
+        if (string.IsNullOrEmpty(processPath))
+        {
+            return new TmuxCheck(null, "tmux.enabled is on, but the path of CodeNinja's own executable is unknown" + noPanes);
+        }
+
+        var panes = new TmuxPanes(runner ?? new TmuxProcessRunner(executable), environment("TMUX_PANE"), ViewerCommand(processPath, entryPath), Environment.ProcessId);
+
+        return new TmuxCheck(panes, null);
+    }
+
+    /// <summary>
+    ///     The command line that starts this CodeNinja again: <paramref name="processPath" />, followed by
+    ///     <paramref name="entryPath" /> when the host is <c>dotnet</c> (<c>dotnet CodeNinja.dll</c>) and that path names a
+    ///     <c>.dll</c>.
+    /// </summary>
+    public static IReadOnlyList<string> ViewerCommand(string processPath, string? entryPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(processPath);
+        var host = Path.GetFileNameWithoutExtension(processPath);
+
+        return string.Equals(host, "dotnet", StringComparison.OrdinalIgnoreCase) &&
+               entryPath is not null && entryPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+            ? [processPath, entryPath]
+            : [processPath];
+    }
+
+    /// <summary>
+    ///     Opens a pane for a child: closes every finished pane, creates the feed file, splits the main pane (<c>-h</c>) or,
+    ///     while another pane is open, the one opened last (<c>-v</c>), and titles the new pane (each <c>#</c> doubled, as
+    ///     tmux expands formats in a title). A split that fails (or a
+    ///     feed that cannot be created) opens no pane and leaves no feed; a failed title keeps the pane. Never throws: a
+    ///     cancellation of <paramref name="cancellationToken" /> opens no pane.
+    /// </summary>
+    public async Task<TmuxPaneOpening> OpenAsync(TmuxPaneRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return new TmuxPaneOpening(null, failures);
+        }
+
+        try
+        {
+            if (!await CloseAsync(_panes.Where(p => p.Finished).ToList(), failures, cancellationToken))
+            {
+                return new TmuxPaneOpening(null, failures);
+            }
+
+            return new TmuxPaneOpening(await SplitAsync(request, failures, cancellationToken), failures);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Closes every open pane: its feed is closed, then <c>kill-pane</c> runs and the feed file is deleted, whether or
+    ///     not the kill succeeded. Returns the commands that failed. Never throws: a cancellation of
+    ///     <paramref name="cancellationToken" /> leaves the panes not yet closed for a later call.
+    /// </summary>
+    public async Task<IReadOnlyList<TmuxFailure>> CloseAllAsync(CancellationToken cancellationToken)
+    {
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return failures;
+        }
+
+        try
+        {
+            await CloseAsync(_panes.ToList(), failures, cancellationToken);
+
+            return failures;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>The first non-blank line of <paramref name="text" />, trimmed; null when there is none.</summary>
+    internal static string? FirstLine(string? text)
+    {
+        return text?.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+    }
+
+    /// <summary>
+    ///     Closes <paramref name="panes" /> in order, under the lock. False when a cancellation stopped it; the panes not
+    ///     yet closed stay open.
+    /// </summary>
+    private async Task<bool> CloseAsync(List<TmuxPane> panes, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        foreach (var pane in panes)
+        {
+            pane.CloseFeed();
+            var kill = await RunAsync(["kill-pane", "-t", pane.Id], cancellationToken);
+            if (kill is null)
+            {
+                return false;
+            }
+
+            if (!kill.Succeeded)
+            {
+                failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
+            }
+
+            DeleteFeed(pane.FeedPath);
+            _panes.Remove(pane);
+        }
+
+        return true;
+    }
+
+    /// <summary>Splits a pane for <paramref name="request" /> and titles it, under the lock; null when the split failed.</summary>
+    private async Task<TmuxPane?> SplitAsync(TmuxPaneRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        FileStream feed;
+        try
+        {
+            feed = new FileStream(request.FeedPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FeedPath}: {DisplayText.OneLine(ex.Message)}"));
+
+            return null;
+        }
+
+        var stacked = _panes.LastOrDefault();
+        List<string> split = ["split-window", "-d", stacked is null ? "-h" : "-v"];
+        if ((stacked?.Id ?? _mainPane) is { } target)
+        {
+            split.AddRange(["-t", target]);
+        }
+
+        split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
+        split.AddRange(_viewer);
+        split.AddRange([TmuxPaneCommand.Name, request.FeedPath, _parentPid]);
+
+        var result = await RunAsync(split, cancellationToken);
+        if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out var width))
+        {
+            if (result is not null)
+            {
+                failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
+            }
+
+            feed.Dispose();
+            DeleteFeed(request.FeedPath);
+
+            return null;
+        }
+
+        var pane = new TmuxPane(id, request.FeedPath, feed, width, request.ReasoningVisible, request.ProjectRoot);
+        _panes.Add(pane);
+
+        // tmux expands formats in a title, so each # is doubled to show it as written.
+        var title = await RunAsync(["select-pane", "-t", id, "-T", request.Title.Replace("#", "##", StringComparison.Ordinal)], cancellationToken);
+        if (title is { Succeeded: false })
+        {
+            failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
+        }
+
+        return pane;
+    }
+
+    /// <summary>Runs one command; null when <paramref name="cancellationToken" /> canceled it.</summary>
+    private async Task<TmuxResult?> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _runner.RunAsync(arguments, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Reads <c>#{pane_id} #{pane_width}</c>: an id starting with <c>%</c>, and a width (80 when missing).</summary>
+    private static bool TryParsePane(string output, out string id, out int width)
+    {
+        var fields = output.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        id = fields.Length > 0 ? fields[0] : string.Empty;
+        width = fields.Length > 1 && int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) && parsed > 0
+            ? parsed
+            : TerminalWidth.Default;
+
+        return id.StartsWith('%');
+    }
+
+    private static void DeleteFeed(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A feed that cannot be deleted stays; the pane is closed anyway.
+        }
+    }
+}
+
+/// <summary>
+///     One sub-agent's pane, as CodeNinja writes it: a feed file viewed through a <see cref="ConsoleTerminal" /> as wide as
+///     the pane (dimmed reasoning, <c>thought for</c>, retries, errors, lines rewritten in place) and a
+///     <see cref="ToolActivityRenderer" /> over it (activity lines, diffs, the runner's count line). A write that fails
+///     is dropped, so a pane never fails its sub-agent.
+/// </summary>
+internal sealed class TmuxPane
+{
+    private readonly FeedWriter _feed;
+    private readonly Lock _lock = new();
+
+    // The key of the count line the next count and the finish line rewrite in place.
+    private object _countKey = new();
+
+    // The runner child's count line as last drawn; null before its first count.
+    private string? _countLine;
+
+    private volatile bool _finished;
+
+    public TmuxPane(string id, string feedPath, FileStream feed, int width, bool reasoningVisible, string projectRoot)
+    {
+        Id = id;
+        FeedPath = feedPath;
+        _feed = new FeedWriter(feed);
+        View = new ConsoleTerminal(TextReader.Null, _feed, _feed, _ => { }, width, rewritableError: true) { ReasoningVisible = reasoningVisible };
+        Renderer = new ToolActivityRenderer(View, projectRoot);
+    }
+
+    /// <summary>The pane's tmux id, such as <c>%7</c>.</summary>
+    public string Id { get; }
+
+    /// <summary>The feed file the pane's viewer prints.</summary>
+    public string FeedPath { get; }
+
+    /// <summary>Whether the child has finished, so the next pane to open closes this one.</summary>
+    public bool Finished => _finished;
+
+    /// <summary>The pane's terminal: a CodeNinja child's text, reasoning, retries and errors go here.</summary>
+    public ConsoleTerminal View { get; }
+
+    /// <summary>The pane's tool activity: a CodeNinja child's calls and diffs.</summary>
+    public ToolActivityRenderer Renderer { get; }
+
+    /// <summary>
+    ///     The header: the child's start line, a blank line, the task line by line (each through
+    ///     <see cref="DisplayText.Safe" />), and a blank line.
+    /// </summary>
+    public void WriteHeader(string startLine, string task)
+    {
+        View.WriteLine(startLine);
+        View.WriteLine();
+        foreach (var line in task.ReplaceLineEndings("\n").Split('\n'))
+        {
+            View.WriteLine(DisplayText.Safe(line));
+        }
+
+        View.WriteLine();
+    }
+
+    /// <summary>
+    ///     A runner child's tool-call count: one line, the pane's last, that the next count and the finish line rewrite
+    ///     in place.
+    /// </summary>
+    public void WriteCount(string line)
+    {
+        lock (_lock)
+        {
+            Renderer.WriteProgress(_countKey, line);
+            _countLine = line;
+        }
+    }
+
+    /// <summary>
+    ///     One successful run's answer text, written as it is. Once the count line is drawn, the answer takes its place
+    ///     and the count line is drawn again under it, so the count stays the last line and the finish line still
+    ///     replaces it.
+    /// </summary>
+    public void WriteAnswer(string text)
+    {
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_countLine is { } count)
+            {
+                View.ReplaceErrorLine(text.EndsWith('\n') ? text[..^1] : text);
+                _countKey = new object();
+                Renderer.WriteProgress(_countKey, count);
+
+                return;
+            }
+
+            View.Write(text);
+            if (!text.EndsWith('\n'))
+            {
+                View.WriteLine();
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The finish line, which replaces the count line while that is the last line; then the feed is closed and the
+    ///     pane is finished.
+    /// </summary>
+    public void Finish(string line)
+    {
+        lock (_lock)
+        {
+            Renderer.WriteStatus(line, _countKey);
+            _finished = true;
+            _feed.Dispose();
+        }
+    }
+
+    /// <summary>Closes the feed; anything written after this is dropped.</summary>
+    public void CloseFeed()
+    {
+        _feed.Dispose();
+    }
+
+    /// <summary>
+    ///     The feed's writer: UTF-8 without a byte order mark, flushed at every write. A write or flush that fails (a full
+    ///     disk) and anything written once it is closed are dropped.
+    /// </summary>
+    private sealed class FeedWriter(FileStream stream) : TextWriter
+    {
+        private readonly Lock _lock = new();
+        private readonly StreamWriter _writer = new(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        private bool _closed;
+
+        public override Encoding Encoding => _writer.Encoding;
+
+        public override void Write(char value)
+        {
+            lock (_lock)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _writer.Write(value);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+
+        public override void Write(string? value)
+        {
+            lock (_lock)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _writer.Write(value);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+
+        public override void Write(char[] buffer, int index, int count)
+        {
+            Write(new string(buffer, index, count));
+        }
+
+        public override void Write(ReadOnlySpan<char> buffer)
+        {
+            Write(buffer.ToString());
+        }
+
+        public override void Flush()
+        {
+            lock (_lock)
+            {
+                if (_closed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    _writer.Flush();
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                lock (_lock)
+                {
+                    if (!_closed)
+                    {
+                        _closed = true;
+                        try
+                        {
+                            _writer.Dispose();
+                        }
+                        catch (IOException)
+                        {
+                        }
+                    }
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+}

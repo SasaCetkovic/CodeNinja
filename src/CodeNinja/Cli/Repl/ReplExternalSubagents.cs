@@ -81,6 +81,7 @@ public partial class Repl
         return await RunChildScopeAsync(
             childScope,
             call.Description,
+            call.Prompt,
             $"runner '{runner}'",
             runner,
             () => RunExternalTurnsAsync(request, childScope, cancellationToken),
@@ -96,13 +97,15 @@ public partial class Repl
     {
         var child = childScope.Child;
 
-        // Each answer is committed as the child's assistant message before its SubagentStop hooks run.
+        // Each answer is committed as the child's assistant message before its SubagentStop hooks run. The child's tmux
+        // pane shows the count, which the CLI's calls raise, and each answer.
         async Task<ExternalRunResult> RunAsync(string text, string? resumeId)
         {
-            var run = await ExternalRunner.RunAsync(request with { Prompt = text, ResumeId = resumeId }, () => CountChildCall(childScope), cancellationToken);
+            var run = await ExternalRunner.RunAsync(request with { Prompt = text, ResumeId = resumeId }, () => CountChildCall(childScope, inPane: true), cancellationToken);
             if (run.Succeeded)
             {
                 child.CommitUnit(new AssistantExchangeUnit(new ChatMessage(ChatRole.Assistant, run.Text)));
+                childScope.Pane?.WriteAnswer(run.Text);
             }
 
             return run;

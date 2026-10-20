@@ -43,6 +43,8 @@ public class SettingsValidationTests
     [InlineData("""{ "hooks": { "askDefault": "block" } }""", "hooks.askDefault")]
     [InlineData("""{ "agents": { "runners": { "reviewer": "claude", "*": "codex" } } }""", "agents.runners.*")]
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
+    [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
+    [InlineData("""{ "tmux": { "panes": true } }""", "tmux.panes")]
     // A path through an array names the index.
     [InlineData("""{ "hooks": { "preToolUse": [ { "matcher": "bash", "hooks": [ { "type": "command", "command": "x", "timout": 5 } ] } ] } }""",
         "hooks.preToolUse[0].hooks[0].timout")]
@@ -75,6 +77,29 @@ public class SettingsValidationTests
         {
             File.Delete(tempFile);
         }
+    }
+
+    // tmux.enabled is a boolean: a string, a number or null is the usual settings error.
+    [Theory]
+    [InlineData("\"yes\"")]
+    [InlineData("\"true\"")]
+    [InlineData("1")]
+    [InlineData("null")]
+    public void TmuxEnabled_NotABoolean_IsRejected(string value)
+    {
+        var ex = Assert.Throws<SettingsValidationException>(() => LoadFile($$"""{ "tmux": { "enabled": {{value}} } }"""));
+
+        Assert.Equal("Expected boolean value for key 'tmux.enabled'", ex.Reason);
+        Assert.Equal("tmux.enabled", ex.Key);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TmuxEnabled_ABoolean_Loads(bool value)
+    {
+        Assert.Equal(value, LoadFile($$"""{ "tmux": { "enabled": {{(value ? "true" : "false")}} } }""").Tmux!.Enabled);
+        Assert.Null(LoadFile("""{ "tmux": {} }""").Tmux!.Enabled);
     }
 
     // editor.variable takes the two variable names exactly as they are spelled.

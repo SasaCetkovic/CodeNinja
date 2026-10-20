@@ -218,6 +218,7 @@ public partial class Repl : IAsyncDisposable
         _mcpConnections = options.McpConnections ?? throw new ArgumentException("CreateAsync connects the MCP servers first.", nameof(options));
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _lspManager = new LspManager(_projectRoot, _settings.Lsp);
+        _tmuxPanes = CreateTmuxPanes(options);
 
         // Both deferred starts construct with placeholders; only the background one fills them in itself.
         var placeholders = options.DeferRepoMap || options.BackgroundLoad;
@@ -314,8 +315,8 @@ public partial class Repl : IAsyncDisposable
     /// <summary>
     ///     Ends the session, once: cancels the session-lifetime token (the background load and the file listing stop),
     ///     waits for a background load (it never faults; a canceled one is observed here, so no exception goes unobserved),
-    ///     then disposes the provider client, the session store (releasing the file lock), owned MCP connections, the
-    ///     language servers and the diagnostics log.
+    ///     closes the sub-agent tmux panes, then disposes the provider client, the session store (releasing the file lock),
+    ///     owned MCP connections, the language servers and the diagnostics log.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -336,6 +337,8 @@ public partial class Repl : IAsyncDisposable
             }
         }
 
+        // Before the store is released; a failed tmux command is logged and changes nothing else.
+        await CloseTmuxPanesAtDisposeAsync();
         _lifetime.Dispose();
 
         try
@@ -691,6 +694,9 @@ public partial class Repl : IAsyncDisposable
             }
 
             var outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+
+            // A finished sub-agent's tmux pane stays open only while its input line is handled.
+            await CloseTmuxPanesAsync(_lifetime.Token);
             if (outcome.EndsSession)
             {
                 break;

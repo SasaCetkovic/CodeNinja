@@ -71,11 +71,13 @@ public partial class Repl
     ///     <paramref name="startedBy" /> in parentheses) and jsonl <c>subagentStart</c> event (labelled
     ///     <paramref name="jsonLabel" />) first, then the finish line with <see cref="ChildScope.Outcome" /> and the tool
     ///     call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the
-    ///     call makes the outcome <c>canceled</c>.
+    ///     call makes the outcome <c>canceled</c>. With tmux panes on, the child's pane opens first, with the start line and
+    ///     <paramref name="task" /> as its header, and gets the finish line last, which finishes it.
     /// </summary>
     private async Task<string> RunChildScopeAsync(
         ChildScope scope,
         string description,
+        string task,
         string startedBy,
         string jsonLabel,
         Func<Task<string>> body,
@@ -85,7 +87,9 @@ public partial class Repl
         var id = scope.Child.SessionId;
         try
         {
-            ChildStatus(id, $"started: {DisplayText.Safe(description)} ({startedBy})");
+            var started = $"started: {DisplayText.Safe(description)} ({startedBy})";
+            scope.Pane = await OpenChildPaneAsync(scope, description, $"Agent {DisplayText.Safe(id)}: {started}", task, cancellationToken);
+            ChildStatus(id, started);
             JsonLines?.SubagentStart(id, scope.SpawnCallId, description, jsonLabel);
 
             return await body();
@@ -98,26 +102,36 @@ public partial class Repl
         }
         finally
         {
+            var finished = $"{scope.Outcome} ({ToolCalls(Volatile.Read(ref scope.ToolCount))})";
             try
             {
-                ChildStatus(id, $"{scope.Outcome} ({ToolCalls(Volatile.Read(ref scope.ToolCount))})", scope.CountLine);
+                ChildStatus(id, finished, scope.CountLine);
                 JsonLines?.SubagentFinish(id, scope.Outcome, Volatile.Read(ref scope.ToolCount));
             }
             finally
             {
+                scope.Pane?.Finish($"Agent {DisplayText.Safe(id)}: {finished}");
                 _logger.ChildFinished(id, scope.Outcome);
                 finish?.Invoke();
             }
         }
     }
 
-    /// <summary>Counts one of the child's tool calls and redraws its count line.</summary>
-    private void CountChildCall(ChildScope scope)
+    /// <summary>
+    ///     Counts one of the child's tool calls and redraws its count line; with <paramref name="inPane" /> (a runner
+    ///     child, whose calls its pane cannot show), in the child's pane too.
+    /// </summary>
+    private void CountChildCall(ChildScope scope, bool inPane = false)
     {
         // One child's calls can run concurrently; counting and drawing together keeps the drawn count rising.
         lock (scope.CountLock)
         {
-            ChildProgress(scope.Child.SessionId, scope.CountLine, ToolCalls(Interlocked.Increment(ref scope.ToolCount)));
+            var calls = ToolCalls(Interlocked.Increment(ref scope.ToolCount));
+            ChildProgress(scope.Child.SessionId, scope.CountLine, calls);
+            if (inPane)
+            {
+                scope.Pane?.WriteCount($"Agent {DisplayText.Safe(scope.Child.SessionId)}: {calls}");
+            }
         }
     }
 
@@ -192,6 +206,9 @@ public partial class Repl
 
         /// <summary>How the child ended, for its finish line: <c>failed</c> until it completes or is canceled.</summary>
         public string Outcome { get; set; } = "failed";
+
+        /// <summary>The child's tmux pane, set when it starts; null when panes are off or its pane did not open.</summary>
+        public TmuxPane? Pane { get; set; }
 
         public void Dispose()
         {

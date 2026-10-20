@@ -783,6 +783,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "agents", _booleanValue }
     });
 
+    private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue } });
+
     private static readonly FrozenDictionary<string, Rule> _contextRules = Rules(new()
     {
         { "warnpercent", IntRange(1, 100) },
@@ -1139,7 +1141,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "agents", Section("agents", _agentsRules) },
         { "lsp", Section("lsp", _lspRules) },
         { "logging", Section("logging", _loggingRules) },
-        { "editor", Section("editor", _editorRules) }
+        { "editor", Section("editor", _editorRules) },
+        { "tmux", Section("tmux", _tmuxRules) }
     });
 
     /// <summary>
@@ -1580,7 +1583,10 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeObjects(lower.Logging, higher.Logging, (l, h) => new LoggingSettings(MergeDictionary(l.LogLevel, h.LogLevel), h.File ?? l.File)),
 
             // Editor: variable is a scalar, so a higher layer's replaces the lower one
-            MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable))
+            MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable)),
+
+            // Tmux: enabled is a scalar, so a higher layer's replaces the lower one
+            MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled))
         );
     }
 

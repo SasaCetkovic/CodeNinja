@@ -323,6 +323,7 @@ public partial class Repl
         return await RunChildScopeAsync(
             childScope,
             plan.Call.Description,
+            plan.Call.Prompt,
             $"profile '{DisplayText.Safe(profileName)}'",
             profileName,
             () => RunChildTurnsAsync(run, cancellationToken),
@@ -332,7 +333,7 @@ public partial class Repl
 
     /// <summary>
     ///     The started child's invoker (behind its own gate, counting repeats against its own profile's limit, which it logs
-    ///     in the child's scope), its tools and its client pipeline.
+    ///     in the child's scope, and reporting its calls to the child's tmux pane), its tools and its client pipeline.
     /// </summary>
     private ChildRun BuildChildRun(ChildPlan plan, ChildScope childScope)
     {
@@ -350,6 +351,7 @@ public partial class Repl
             invoker.CallCompleted += call => jsonLines.ToolCallCompleted(call, child.SessionId);
         }
 
+        ShowCallsInPane(invoker, childScope);
         var tools = CreateChildTools(plan.Parent.Catalog, childScope);
         var client = CreateClient(
             profile,
@@ -392,7 +394,7 @@ public partial class Repl
         };
 
         var blocks = await ChildContextBlocksAsync(plan, cancellationToken);
-        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, ChildTerminal(run.Scope.Child.SessionId), run.Tools, run.Invoker);
+        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, ChildTerminal(run.Scope), run.Tools, run.Invoker);
         var prefix = plan.Call.Fork ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
 
         // Escape only the model-facing prompt; routing above keeps the original text.
@@ -445,14 +447,19 @@ public partial class Repl
         return blocks;
     }
 
-    /// <summary>A child's silent terminal; in a jsonl run the child's calls that never ran are events too, tagged like its other calls.</summary>
-    private SilentChildTerminal ChildTerminal(string childId)
+    /// <summary>
+    ///     A child's terminal: silent on the main terminal, and the child's tmux pane, when it has one, shows what it writes;
+    ///     in a jsonl run the child's calls that never ran are events too, tagged like its other calls.
+    /// </summary>
+    private SilentChildTerminal ChildTerminal(ChildScope scope)
     {
         var jsonLines = JsonLines;
+        var childId = scope.Child.SessionId;
+        var view = scope.Pane?.View;
 
-        return jsonLines == null
+        return jsonLines == null && view == null
             ? SilentChildTerminal.Instance
-            : new SilentChildTerminal(call => jsonLines.CallNotExecuted(call, childId));
+            : new SilentChildTerminal(jsonLines == null ? null : call => jsonLines.CallNotExecuted(call, childId), view);
     }
 
     /// <summary>
@@ -693,8 +700,14 @@ public partial class Repl
         IReadOnlyList<AITool> Tools,
         ClientPipeline Client);
 
+    /// <summary>
+    ///     A child's terminal, which writes nothing to the main terminal: the child's text, reasoning, retries and errors go
+    ///     to <paramref name="view" /> (its tmux pane) when there is one. It never registers the turn's cancellation, which
+    ///     reaches the child through the parent's token.
+    /// </summary>
     /// <param name="callNotExecuted">Receives each call the child's loop commits as not executed; null drops it.</param>
-    private sealed class SilentChildTerminal(Action<FunctionCallContent>? callNotExecuted = null) : ITurnTerminal, IDisposable
+    /// <param name="view">The child's tmux pane view; null shows nothing.</param>
+    private sealed class SilentChildTerminal(Action<FunctionCallContent>? callNotExecuted = null, ITurnTerminal? view = null) : ITurnTerminal, IDisposable
     {
         internal static readonly SilentChildTerminal Instance = new();
 
@@ -709,26 +722,32 @@ public partial class Repl
 
         public void Write(string text)
         {
+            view?.Write(text);
         }
 
         public void WriteLine(string? line = null)
         {
+            view?.WriteLine(line);
         }
 
         public void WriteReasoningDelta(string delta)
         {
+            view?.WriteReasoningDelta(delta);
         }
 
         public void CollapseReasoning(TimeSpan duration)
         {
+            view?.CollapseReasoning(duration);
         }
 
         public void WriteRetry(string reason)
         {
+            view?.WriteRetry(reason);
         }
 
         public void WriteError(string error)
         {
+            view?.WriteError(error);
         }
 
         public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)

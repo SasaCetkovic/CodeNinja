@@ -25,7 +25,7 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "serialization-fallback"
+        "loop", "serialization-fallback", "tmux"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary><c>jev</c>: one decision of a Jev decision point (<c>JevDecisionLogEntry</c>).</summary>
@@ -136,6 +136,13 @@ public static partial class DiagnosticEvents
     /// </summary>
     [LoggerMessage(EventId = 24, EventName = "serialization-fallback", Level = LogLevel.Warning, Message = "a value was written as text")]
     public static partial void SerializationFallback(this ILogger logger, IOncePerLogFields record);
+
+    /// <summary>
+    ///     <c>tmux</c>: a tmux command of the sub-agent panes failed (a non-zero exit, a timeout, or tmux could not start):
+    ///     its subcommand and the first line of its stderr or the reason. The sub-agent and the session go on.
+    /// </summary>
+    [LoggerMessage(EventId = 25, EventName = "tmux", Level = LogLevel.Warning, Message = "tmux {command} failed: {error}")]
+    public static partial void TmuxCommandFailed(this ILogger logger, string command, string error);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025

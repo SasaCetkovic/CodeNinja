@@ -100,6 +100,9 @@ internal sealed partial class CommandLineBuilder
         rootCommand.Add(loginCommand);
         rootCommand.Add(logoutCommand);
 
+        // Hidden subcommand: tmux-pane, the viewer a sub-agent's tmux pane runs (tmux.enabled). It needs no settings or scope.
+        rootCommand.Add(TmuxPaneCommand.Create(_streams));
+
         // The session runs on the SessionCommand of the action's scope.
         rootCommand.SetAction((parseResult, cancellationToken) => _scopes.RunAsync<SessionCommand>(session => CommandFailures.RunAsync(
             () => RunRootAsync(parseResult, options, session, cancellationToken),

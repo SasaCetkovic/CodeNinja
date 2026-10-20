@@ -122,4 +122,17 @@ public sealed record ReplOptions
     ///     (<see cref="JevChildRouter" />) when null.
     /// </summary>
     public IChildRouter? ChildRouter { get; init; }
+
+    /// <summary>
+    ///     Test seam for the sub-agent tmux panes (<c>tmux.enabled</c>): the runner every tmux command goes through. Null
+    ///     means the <c>tmux</c> executable that <see cref="ResolveExecutable" /> finds.
+    /// </summary>
+    public ITmuxRunner? TmuxRunner { get; init; }
+
+    /// <summary>
+    ///     Test seam for the sub-agent tmux panes: what the startup check reads for <c>TMUX</c> (whether CodeNinja runs
+    ///     inside tmux) and <c>TMUX_PANE</c> (the main pane, which the first pane splits). Null means: detect both from the
+    ///     process environment.
+    /// </summary>
+    public Func<string, string?>? TmuxEnvironment { get; init; }
 }

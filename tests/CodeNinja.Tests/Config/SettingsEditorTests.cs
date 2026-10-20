@@ -86,6 +86,25 @@ public sealed class SettingsEditorTests : IDisposable
     }
 
     [Fact]
+    public void TmuxEnabled_IsANonLiveKey_DefaultsToFalse_AndOnlyABooleanIsAccepted()
+    {
+        var row = Row("tmux.enabled");
+        Assert.Equal("false", row.Key.Default);
+        Assert.Equal(("false", SettingsLayer.Default), (row.Value, row.Source));
+        Assert.False(row.Key.Live);
+
+        var ex = Assert.Throws<SettingsEditException>(() => Editor.Set(SettingsLayer.User, "tmux.enabled", "yes"));
+        Assert.Equal("cannot set tmux.enabled: Expected boolean value for key 'tmux.enabled'", ex.Message);
+        Assert.False(File.Exists(UserPath));
+
+        Editor.Set(SettingsLayer.User, "tmux.enabled", "true");
+
+        Assert.True(SettingsLoader.LoadAndValidateSettingsFile(UserPath).Tmux!.Enabled);
+        Assert.Equal(("true", SettingsLayer.User), (Row("tmux.enabled").Value, Row("tmux.enabled").Source));
+        Assert.True(Editor.Effective().Tmux!.Enabled);
+    }
+
+    [Fact]
     public void EditorVariable_IsALiveKey_DefaultsToEDITOR_AndOnlyEDITORAndVISUALAreAccepted()
     {
         var row = Row("editor.variable");

@@ -686,6 +686,7 @@ public sealed partial class SettingsEditor
             new SettingsKey("context.maxHandoffs", Live: false, Json(ContextSettings.DefaultMaxHandoffs)),
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
+            new SettingsKey("tmux.enabled", Live: false, Json(false)),
             new SettingsKey("logging.logLevel.default", Live: false, Json(LoggingSettings.Levels[(int)LoggingSettings.DefaultLevel])),
             new SettingsKey("logging.file", Live: false, _None)
         ]);
