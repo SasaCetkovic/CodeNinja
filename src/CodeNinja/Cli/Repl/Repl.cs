@@ -693,10 +693,10 @@ public partial class Repl : IAsyncDisposable
                 break;
             }
 
-            var outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
-
-            // A finished sub-agent's tmux pane stays open only while its input line is handled.
+            // A finished sub-agent's tmux pane stays open at the prompt, until the next line is submitted.
             await CloseTmuxPanesAsync(_lifetime.Token);
+
+            var outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
             if (outcome.EndsSession)
             {
                 break;

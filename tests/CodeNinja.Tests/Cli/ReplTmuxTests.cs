@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -11,8 +12,8 @@ namespace CodeNinja.Tests.Cli;
 /// Sub-agents in tmux panes (<c>tmux.enabled</c>) through real <c>Agent</c> calls on <see cref="TestRepl"/>, with a fake
 /// tmux that records each command's argument list, answers <c>split-window</c> with <c>%N 100</c> and snapshots the
 /// pane's feed file on <c>kill-pane</c>: the layout (side by side, stacked, a finished pane closed before the next
-/// opens), the feed's content for a CodeNinja and a runner child, the lifetime (closed after the input line, at
-/// dispose), the startup check, failed tmux commands, and a main terminal that is the same with panes on and off.
+/// opens), the feed's content for a CodeNinja and a runner child, the lifetime (open at the prompt, closed when the
+/// next line is submitted and at dispose), the startup check, failed tmux commands, and a main terminal that is the same with panes on and off.
 /// </summary>
 public sealed class ReplTmuxTests : IDisposable
 {
@@ -541,7 +542,7 @@ public sealed class ReplTmuxTests : IDisposable
             feedAfterRun = File.Exists(Feed(1));
         }
 
-        // The one kill-pane ran after the first input line; the REPL disposed with no pane left to close.
+        // The one kill-pane ran when the next line was submitted; the REPL disposed with no pane left to close.
         Assert.False(feedAfterRun);
         Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
         var line = Assert.Single(LogLines(RootLog(), "tmux"));
@@ -552,7 +553,49 @@ public sealed class ReplTmuxTests : IDisposable
     }
 
     [Fact]
-    public async Task CanceledChild_TheFeedEndsWithTheCanceledLine_AndThePaneClosesOnceTheInputIsHandled()
+    public async Task FinishedPane_StaysOpenAtThePrompt_AndClosesWhenTheNextLineIsSubmitted_BeforeItRuns()
+    {
+        var tmux = new FakeTmux();
+        // The kill-pane commands run so far, at each of the parent's requests.
+        var killsAtRequest = new List<int>();
+        var parent = new Handler(Agent(), Text("first answer"), Text("second answer"))
+        {
+            OnRequestAsync = _ =>
+            {
+                killsAtRequest.Add(tmux.Named("kill-pane").Length);
+                return Task.CompletedTask;
+            }
+        };
+        using var input = new GatedInput("delegate it");
+        using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, new Handler(Text("child answer"))], tmux, terminal))
+        {
+            var running = repl.RunAsync();
+
+            // The parent has answered and the prompt waits: the finished child's pane is still open.
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("first answer", _stdout.ToString());
+            Assert.Equal(["split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.True(File.Exists(Feed(1)));
+
+            // The next line closes it before that line's turn sends its request.
+            input.Give("and now?");
+            await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.False(File.Exists(Feed(1)));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Equal([0, 0, 1], killsAtRequest);
+        Assert.Contains("second answer", _stdout.ToString());
+        Assert.Equal(3, tmux.Commands.Count);
+        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", Screen(tmux.Snapshots["%1"])[^1]);
+        Assert.Empty(PaneFiles());
+    }
+
+    [Fact]
+    public async Task CanceledChild_TheFeedEndsWithTheCanceledLine_AndThePaneStaysOpenAtThePrompt()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var child = new Handler(Text("MUST NOT SHOW"))
@@ -565,7 +608,7 @@ public sealed class ReplTmuxTests : IDisposable
         };
         var tmux = new FakeTmux();
         var parent = new Handler(Agent(), Text("after cancel"));
-        using var input = new BlockingInput("delegate it");
+        using var input = new GatedInput("delegate it");
         using var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
         await using (var repl = await CreateAsync([parent, child], tmux, terminal))
         {
@@ -573,12 +616,14 @@ public sealed class ReplTmuxTests : IDisposable
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             terminal.HandleCancelKey();
 
-            // The input line is handled: its pane closes before the next line is read.
-            await input.Reading.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
-            input.End();
+            // Back at the prompt, the canceled child's pane is still open; the end of the input closes it.
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(["split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
+            input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
+
+        Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
 
         var screen = Screen(tmux.Snapshots["%1"]);
         Assert.Equal($"Agent {ParentId()}.1: canceled (0 tool calls)", screen[^1]);
@@ -607,35 +652,39 @@ public sealed class ReplTmuxTests : IDisposable
     }
 
     /// <summary>
-    /// Input that gives one line, then blocks the next read until <see cref="End"/> (end of input); <see cref="Reading"/>
-    /// completes when that next read begins, which is once the first line has been handled.
+    /// Input that gives its first line at once and each later one only once <see cref="Give"/> supplies it (null for the
+    /// end of input). <see cref="Reading"/> of n completes when read n (counting from 1) begins, which is once the line
+    /// before it has been handled.
     /// </summary>
-    private sealed class BlockingInput(string line) : TextReader
+    private sealed class GatedInput(string first) : TextReader
     {
-        private readonly TaskCompletionSource _reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly ManualResetEventSlim _ended = new();
-        private bool _given;
+        private readonly ConcurrentQueue<string?> _lines = new();
+        private readonly SemaphoreSlim _given = new(0);
+        private readonly TaskCompletionSource[] _reads = Enumerable.Range(0, 8)
+            .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        private int _count;
 
-        public Task Reading => _reading.Task;
+        public Task Reading(int read) => _reads[read - 1].Task;
 
-        public void End() => _ended.Set();
+        public void Give(string? line)
+        {
+            _lines.Enqueue(line);
+            _given.Release();
+        }
 
         public override string? ReadLine()
         {
-            if (!_given)
-            {
-                _given = true;
-                return line;
-            }
-
-            _reading.TrySetResult();
-            _ended.Wait(TimeSpan.FromSeconds(10));
-            return null;
+            int read = ++_count;
+            _reads[read - 1].TrySetResult();
+            if (read == 1) return first;
+            if (!_given.Wait(TimeSpan.FromSeconds(10))) return null;
+            _lines.TryDequeue(out var line);
+            return line;
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _ended.Dispose();
+            if (disposing) _given.Dispose();
             base.Dispose(disposing);
         }
     }

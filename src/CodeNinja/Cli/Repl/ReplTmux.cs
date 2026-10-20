@@ -8,7 +8,7 @@ namespace CodeNinja.Cli;
 ///     Panes are additive: the main terminal, the jsonl events, the transcripts, the results, <c>SubagentStop</c>,
 ///     cancellation and exit codes stay what they are without them. A failed tmux command never fails the child or the
 ///     session; it logs one <c>tmux</c> diagnostic in the log scope current at that moment. A finished child's pane stays
-///     open until the next pane opens or the REPL has handled the current input line; disposing the REPL closes every pane.
+///     open until the next pane opens or the REPL gets its next input line; disposing the REPL closes every pane.
 /// </summary>
 public partial class Repl
 {

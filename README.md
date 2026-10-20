@@ -2070,8 +2070,9 @@ shows output: what you type into it reaches neither the child nor CodeNinja, tho
 disturb a line it rewrites in place. Ctrl+C in a pane ends its viewer and closes the pane while the child goes on; the
 pane's later `kill-pane` then fails and logs a `tmux` diagnostic.
 
-A finished child's pane stays open until the next sub-agent's pane opens or, in the REPL, until CodeNinja has handled
-the input line that started the child; a one-shot run keeps it until the run ends. Ending CodeNinja (the end of a
+A finished child's pane stays open until the next sub-agent's pane opens or, in the REPL, until you submit the next
+line at the prompt, so you can read it next to the answer: any line, a prompt, a command such as `/help` or an empty
+one, closes the panes before it is handled. A one-shot run keeps them until the run ends. Ending CodeNinja (the end of a
 one-shot run, `/exit`, Ctrl+D, Ctrl+C at the prompt) closes every pane. Closing a pane runs `kill-pane` and then deletes
 its feed file. A run that ends without closing its panes (a crash, a kill, a second Ctrl+C during a turn) can leave
 `<childId>.pane` files in the session folder.
@@ -2090,9 +2091,9 @@ open the lines CodeNinja cuts to the terminal width are cut to that narrower wid
 non-zero exit, no answer within 5 seconds, or a `tmux` that cannot start) never fails the child or the session; it logs
 one `tmux` diagnostic, `{"kind":"tmux","command":"<subcommand>","error":"<first stderr line or reason>"}`, in the log
 current when it runs: the sub-agent's own log for the commands that open its pane (and close finished panes first), and
-the session's log for those that close panes after an input line or at the end. When `split-window` fails, for example
-with `no space for new pane` in a small window, that child runs without a pane. When you close a pane yourself, its
-`kill-pane` fails later and its feed file is still deleted.
+the session's log for those that close panes at the next input line or at the end. When `split-window` fails, for
+example with `no space for new pane` in a small window, that child runs without a pane. When you close a pane yourself,
+its `kill-pane` fails later and its feed file is still deleted.
 
 psmux, a tmux for PowerShell on Windows, takes the same commands: its documentation lists `split-window` with `-d`,
 `-h`, `-v`, `-t`, `-P`, `-F` and `--`, `select-pane -T` and `kill-pane -t` as tmux-compatible, and it sets `TMUX` and
