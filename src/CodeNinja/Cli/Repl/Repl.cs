@@ -656,7 +656,8 @@ public partial class Repl : IAsyncDisposable
 
         // Handoffs written by unattended runs come first.
         ShowUnreviewedHandoffs();
-        _terminal.WriteLine($"CodeNinja interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+D or /exit to quit.");
+        _terminal.WriteLine($"CodeNinja v{BuildInfo.Version} interactive session started ({DisplayText.Safe(CurrentProfile.ModelId ?? string.Empty)}). Type /help for commands, Ctrl+C or /exit to quit.");
+        _terminal.WriteLine();
 
         await EnsureSessionStartAsync("startup", cancellationToken);
 
