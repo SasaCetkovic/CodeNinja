@@ -41,8 +41,7 @@ public partial class Repl
         if (fileText != null)
         {
             await StartFreshSessionAsync(
-                relative,
-                fileText,
+                new HandoffFile(relative, fileText),
                 sessionId => _terminal.WriteLine($"Started session {sessionId} from {DisplayText.Safe(relative)} (profile '{DisplayText.Safe(CurrentProfileName)}', mode '{Mode.ToWire()}'). Your next prompt carries the handoff."),
                 cancellationToken);
         }
@@ -123,8 +122,7 @@ public partial class Repl
 
         var from = Session.SessionId;
         var failure = await StartFreshSessionAsync(
-            relative,
-            content,
+            new HandoffFile(relative, content),
             to =>
             {
                 if (jsonLines != null)
@@ -316,21 +314,24 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Binds a fresh session in this REPL: a new UUIDv7 id with the same profile, mode, tools and prefix (no
-    ///     rebuild), the current repository map, its own <c>/diff</c> baseline, call-id set, hook runner, tool invoker,
-    ///     client and diagnostics log. Its file is created at once with a <c>handoff</c> event after the header and
-    ///     baseline, followed by the active goal's set event (the goal carries over, counters kept); then the current
-    ///     session's file gets the same <c>handoff</c> event. Only after both writes does the REPL switch over
-    ///     and release the old store. A failure before that keeps the current session, and the new file is deleted. The
-    ///     handoff block rides on the fresh session's first user message, after its <c>mode</c> block, and
-    ///     <c>SessionStart</c> runs with source <c>startup</c>.
+    ///     Binds a fresh session in this REPL, for a handoff or for <c>/clear</c>: a new UUIDv7 id with the same profile,
+    ///     mode, tools and prefix (no rebuild), the current repository map, its own <c>/diff</c> baseline, call-id set, hook
+    ///     runner, tool invoker, client and diagnostics log. For a handoff, its file is created at once with a
+    ///     <c>handoff</c> event after the header and baseline, followed by the active goal's set event (the goal carries
+    ///     over, counters kept); then the current session's file gets the same <c>handoff</c> event. Only after both writes
+    ///     does the REPL switch over and release the old store. A failure before that keeps the current session, and the
+    ///     new file is deleted. The handoff block rides on the fresh session's first user message, after its <c>mode</c>
+    ///     block, and <c>SessionStart</c> runs with source <c>startup</c>. For <c>/clear</c>, nothing is written to either
+    ///     file (the fresh one is created by its first prompt, as a new session's is, with a header built then), the fresh
+    ///     session starts without a goal, and <c>SessionStart</c> runs with source <c>clear</c>.
     /// </summary>
+    /// <param name="handoff">The handoff file the fresh session carries; null for <c>/clear</c>.</param>
     /// <param name="announce">
     ///     Called with the fresh session's id right after the switch, before <c>SessionStart</c>
     ///     runs, to print its status line (a one-shot terminal's stdout lines are suppressed, so it picks its own output).
     /// </param>
     /// <returns>Null once switched; otherwise the reason it printed, and the current session stays.</returns>
-    private async Task<string?> StartFreshSessionAsync(string relative, string fileText, Action<string> announce, CancellationToken cancellationToken)
+    private async Task<string?> StartFreshSessionAsync(HandoffFile? handoff, Action<string> announce, CancellationToken cancellationToken)
     {
         var baselineTree = await CaptureBaselineAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -339,7 +340,19 @@ public partial class Repl
         var sessionId = Guid.CreateVersion7().ToString();
         var profileName = CurrentProfileName;
         var hashes = CurrentPrefixHashes();
-        var store = SessionStore.Create(_sessionFolder, sessionId, () => new SessionHeader(sessionId, _projectRoot, profileName, hashes), baselineTree);
+
+        // A cleared session's file is created by its first prompt, so, like the startup session's, its header describes
+        // the state then (a /profile switch before it records nothing else).
+        Func<SessionHeader> header = handoff != null
+            ? () => new SessionHeader(sessionId, _projectRoot, profileName, hashes)
+            : () =>
+            {
+                var created = CurrentPrefixHashes();
+                _recordedPrefix = created;
+
+                return new SessionHeader(sessionId, _projectRoot, CurrentProfileName, created);
+            };
+        var store = SessionStore.Create(_sessionFolder, sessionId, header, baselineTree);
 
         var session = new Session.Session(_projectRoot, CurrentProfile, sessionId, store, Session.RepoMap);
         var callIds = new HashSet<string>(StringComparer.Ordinal);
@@ -352,22 +365,29 @@ public partial class Repl
             var bound = BindSession(session, CurrentProfile, profileName, callIds);
             newProvider = bound.Provider;
 
-            // The fresh file is ours from here, unless a file of that name already existed.
-            deleteFile = true;
-            if (WriteHandoffEvents(store, previousId, relative, out var freshFileInUse) is { } failure)
+            if (handoff != null)
             {
-                deleteFile = !freshFileInUse;
+                // The fresh file is ours from here, unless a file of that name already existed.
+                deleteFile = true;
+                if (WriteHandoffEvents(store, previousId, handoff.Relative, out var freshFileInUse) is { } failure)
+                {
+                    deleteFile = !freshFileInUse;
 
-                return failure;
+                    return failure;
+                }
             }
 
             // Switch over: bind the fresh session, then release what it replaced.
-            var handoffContext = Handoff.ContextBlock(fileText);
+            var handoffContext = handoff is null ? null : Handoff.ContextBlock(handoff.Text);
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
-                // Its first prompt announces the mode, then carries the handoff.
+                // Its first prompt announces the mode, then carries the handoff; a cleared session has none, nor a goal.
                 _announcedMode = null;
                 _pendingHandoffContext = handoffContext;
+                if (handoff is null)
+                {
+                    RestoreGoal(null);
+                }
             });
         }
         catch (Exception ex) when (!committed && ex is not OperationCanceledException)
@@ -390,7 +410,7 @@ public partial class Repl
         announce(sessionId);
 
         _sessionStartExecuted = false;
-        await EnsureSessionStartAsync("startup", cancellationToken);
+        await EnsureSessionStartAsync(handoff is null ? "clear" : "startup", cancellationToken);
 
         return null;
     }
@@ -600,6 +620,9 @@ public partial class Repl
     {
         public static readonly HandoffWritten WasCanceled = new(Path: null, Relative: null, Content: null, Failure: null, Canceled: true);
     }
+
+    /// <summary>The handoff a fresh session carries: the file's project-relative path and its text as read.</summary>
+    private sealed record HandoffFile(string Relative, string Text);
 
     /// <summary>How an automatic handoff ended: <see cref="Continued" /> in a fresh session, or not, with the reason.</summary>
     private sealed record AutoHandoffOutcome(bool Continued, string? Failure, bool Canceled);

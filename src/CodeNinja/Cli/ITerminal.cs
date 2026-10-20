@@ -57,4 +57,12 @@ public interface ITerminal : ITurnTerminal
     {
         WriteError(line);
     }
+
+    /// <summary>
+    ///     Clears the screen and moves the cursor to its top-left corner (<c>ESC[H</c> <c>ESC[2J</c>, leaving the scrollback
+    ///     as it is) where <see cref="IsInteractive" />; elsewhere, a one-shot run's terminal included, it does nothing.
+    /// </summary>
+    void ClearScreen()
+    {
+    }
 }

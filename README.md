@@ -821,7 +821,8 @@ printed by the profile listing (`codeninja profiles`, `codeninja profiles list` 
 after secret redaction. In the
 interactive REPL the same replacement applies to the model id in the `CodeNinja v<version> interactive session started` banner
 and the bare `/profile` reply, to the profile name in that reply (`Current profile:`) and in `Switched to profile`,
-and to the session id and profile name in the `Resumed session` line. On stderr, the same replacement applies to the
+to the session id and profile name in the `Resumed session` line, and to the profile name and the previous session id
+in the `Cleared:` line. On stderr, the same replacement applies to the
 child id in every sub-agent `Agent <id>:` status line, to the description and the child's profile name in its
 `started:` line, and to the header `schema`, line type and message role that a `session file corrupt:` resume error
 quotes from the session file and to the exception text after that error's `unreadable message:`.
@@ -970,7 +971,7 @@ and each command has a `command` and an optional `type` and `timeout`. This sett
 
 - `matcher`: a string compared with the tool name for `PreToolUse` and `PostToolUse` (`Read`, `Write`, `Edit`,
   `Delete`, `Bash` or `PowerShell` (the session's [shell tool](#shell-tool)), `Grep`, `Glob`, `Search`, `Symbols`,
-  `LSP`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session) or `resume` (a resumed one) for `SessionStart`, and
+  `LSP`, `Skill`, `Agent`, or `mcp__<server>__<tool>` for an MCP tool; see [docs/mcp.md](docs/mcp.md)), with `startup` (a new session), `resume` (a resumed one) or `clear` (one started by [`/clear`](#clear)) for `SessionStart`, and
   with the agent type for `SubagentStop` (an empty string for an unnamed child). `UserPromptSubmit` and `Stop`
   entries run whatever their matcher. A missing or blank matcher, or `*`, matches everything. Any other matcher is a
   regular expression that must match the whole name, ignoring case, so `Write|Edit` matches either tool. A matcher
@@ -1021,7 +1022,7 @@ Each event adds its own fields and acts on a deny and on additional context as f
 
 | Event | Extra fields | A deny | Additional context |
 |---|---|---|---|
-| `SessionStart` | `source`: `startup`, or `resume` after `--resume` or `/resume`. A session started by [`/handoff`](#handoff) or an [automatic handoff](#automatic-handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
+| `SessionStart` | `source`: `startup`, `resume` after `--resume` or `/resume`, or `clear` after [`/clear`](#clear). A session started by [`/handoff`](#handoff) or an [automatic handoff](#automatic-handoff) uses `startup`. | Ignored. | Added to the user message of the next prompt. |
 | `UserPromptSubmit` | `prompt`: the prompt, trimmed. Runs for typed prompts, the one-shot prompt, the plan handoff prompt and the condition a [`/goal`](#goals) runs as its first prompt, not for slash commands, `Stop` continuations, goal continuations or the prompt that continues an [automatic handoff](#automatic-handoff). | The prompt is not sent. The reason, or `Prompt blocked by hook.` without one, is printed to stderr. The REPL waits for the next prompt, and a one-shot run exits with code 1. | Added to that prompt's user message. |
 | `PreToolUse` | `tool_name`; `tool_input`, the arguments as a JSON object. | The call does not run, and its result is `tool call blocked: <reason>`, or `tool call blocked: Hook execution blocked` without a reason. | Appended to the tool result. |
 | `PostToolUse` | `tool_name`; `tool_input`, the arguments that ran; `tool_response`, the result after truncation and syntax feedback, before hook additions, sent as JSON when the text is a JSON object or array. | The tool has already run. The reason, or `Hook execution blocked`, is appended to its result, and for a successful `Skill` activation the combined result then starts with `tool call blocked: `. | Appended to the tool result. |
@@ -1466,6 +1467,8 @@ checked. Resuming a session without an active goal clears the goal. [`/handoff`]
 [automatic handoff](#automatic-handoff) carry the goal into the fresh session, counts kept: its first user message
 carries the `goal` block after the `handoff` block (the goal set when that prompt is sent, so none after a
 `/goal clear`, and only the new goal's after a new `/goal`), and the old session's file keeps the goal as set.
+[`/clear`](#clear) starts its fresh session without the goal, and without a last achieved goal; the old session's file
+keeps the goal as set, so `/resume <old id>` restores it.
 
 In a one-shot run, `-p "/goal <condition>"` (the command word `/goal` in any letter case) sets the goal and runs the loop
 to its end. An achieved goal exits with code 0 and delivers the last turn's answer; an impossible or paused goal exits
@@ -1475,6 +1478,29 @@ and a condition over 4,000 characters prints the too-long line, both on stderr w
 With `--output-format jsonl`, each check that gives a verdict writes a [`goal` event](docs/jsonl-output.md#goal), an
 impossible or paused goal ends the stream with an `error` event (`goal impossible: <reason>`, or `goal impossible`
 without a reason, or `goal paused: <why>`), and an achieved one with `result`. A one-shot `--resume` of a session with an active goal checks its prompt's turn the same way.
+
+### Clear
+
+`/clear` in the interactive REPL drops the conversation and continues in a fresh session. Unlike
+[`/handoff`](#handoff), it writes no handoff file and sends no request. It takes no argument: any argument prints
+`Usage: /clear` and does nothing else. In a session with no messages yet, it prints
+`Nothing to clear: this session has no messages yet.` and keeps the session. There is no `/clear` in a one-shot run:
+`-p "/clear"` is sent to the model as a prompt.
+
+The fresh session gets a new id, the same profile and mode, the same system prompt and tools (not rebuilt, so the
+provider cache stays warm) and the current repository map. It records its own [`/diff`](#session-diff) baseline,
+starts with an unreported context fill and an armed context warning, and runs `SessionStart` hooks with source
+`clear`. It has no [goal](#goals) and no last achieved goal. On an interactive terminal (stdin and stdout a terminal,
+`TERM` not `dumb`; see [Interactive input](#interactive-input)) the screen is cleared with `ESC[H` `ESC[2J` (not
+`ESC[3J`, so most terminals keep the scrollback); then the REPL prints
+`Cleared: started session <new id> (profile '<p>', mode '<m>'). /resume <old id> returns to the previous one.` It does
+not run a turn by itself: your next prompt is sent after the system prompt as the only user message, with the `mode`
+block (and any hook context) before it, and nothing of the old conversation.
+
+The old session's file is left exactly as it was: `/clear` adds no line to it, and the two session files are not
+linked. `/resume <old id>` restores its history, and its goal when one was active. The fresh session's file is
+created with its first prompt, as a new session's is. If the fresh session cannot start, CodeNinja prints
+`cannot start a fresh session: <reason>` to stderr, keeps the current session and leaves the screen as it is.
 
 ### Handoff
 

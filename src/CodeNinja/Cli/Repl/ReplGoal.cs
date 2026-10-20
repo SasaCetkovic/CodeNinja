@@ -14,7 +14,8 @@ namespace CodeNinja.Cli;
 ///     condition from the conversation alone; while it is not met, a continuation turn starts with the check's reason.
 ///     It ends as achieved or impossible, and pauses (staying set) on a failed or canceled turn or check, a check without a
 ///     verdict, or three checked turns in a row without a tool call. The goal is recorded in the session file, restored by
-///     a resume and carried by a handoff; a one-shot <c>-p "/goal &lt;condition&gt;"</c> runs the loop to its end.
+///     a resume, carried by a handoff and dropped by <c>/clear</c>; a one-shot <c>-p "/goal &lt;condition&gt;"</c> runs
+///     the loop to its end.
 /// </summary>
 public partial class Repl
 {
@@ -23,13 +24,14 @@ public partial class Repl
     // Checked turns in a row without a tool call after which a not-met verdict pauses the goal instead of continuing.
     private const int _GoalStallTurns = 3;
 
-    // The session's goal, or null. A resume replaces it with the resumed session's (counters reset); a handoff keeps it.
+    // The session's goal, or null. A resume replaces it with the resumed session's (counters reset); a handoff keeps it;
+    // /clear drops it.
     private GoalState? _goal;
 
     // The condition /goal queued as the next prompt; RunAsync takes it at the top of its loop, never as a command.
     private string? _goalDirective;
 
-    // The goal achieved last since the start or the last resume, for /goal without an argument.
+    // The goal achieved last since the start or the last resume or /clear, for /goal without an argument.
     private AchievedGoal? _lastAchievedGoal;
 
     /// <summary>
@@ -171,7 +173,8 @@ public partial class Repl
 
     /// <summary>
     ///     A resume: the resumed session's active goal with its counters and timer reset, or none; the last achieved goal
-    ///     and a queued directive belong to the session that was left.
+    ///     and a queued directive belong to the session that was left. <c>/clear</c> passes null: its fresh session has no
+    ///     goal and no last achieved goal.
     /// </summary>
     private void RestoreGoal(string? condition)
     {

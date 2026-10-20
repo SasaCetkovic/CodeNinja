@@ -1477,7 +1477,7 @@ public partial class Repl : IAsyncDisposable
         return result.Status == SnapshotStatus.Ok ? result.Text : null;
     }
 
-    /// <summary>This project's <see cref="CaptureBaselineAsync(string, string, ITerminal, CancellationToken)" />, for a session started by <c>/handoff</c>.</summary>
+    /// <summary>This project's <see cref="CaptureBaselineAsync(string, string, ITerminal, CancellationToken)" />, for a fresh session started by <c>/handoff</c> or <c>/clear</c>.</summary>
     private Task<string?> CaptureBaselineAsync(CancellationToken cancellationToken)
     {
         return CaptureBaselineAsync(_projectRoot, _sessionFolder, _terminal, cancellationToken);

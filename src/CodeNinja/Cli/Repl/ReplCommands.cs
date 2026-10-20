@@ -112,6 +112,12 @@ public partial class Repl
             static (repl, input, ct) => repl.McpServersCommandAsync(input.Input, ct),
             Arguments: SlashArguments.McpSubcommands),
         new(
+            "/clear",
+            "Clear the conversation and start a fresh session",
+            ["  /clear                Clear the conversation and continue in a fresh session"],
+            RunsBeforeLoad: false,
+            static (repl, input, ct) => repl.ClearCommandAsync(input, ct)),
+        new(
             "/handoff",
             "Write a handoff and offer a fresh session",
             [

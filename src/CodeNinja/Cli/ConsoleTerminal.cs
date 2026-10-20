@@ -25,6 +25,7 @@ public class ConsoleTerminal : ITerminal, IDisposable
 {
     private const string _PasteModeOn = "\u001b[?2004h";
     private const string _PasteModeOff = "\u001b[?2004l";
+    private const string _ClearScreen = "\u001b[H\u001b[2J";
     private const int _MaxCurrentLine = 1024;
     private readonly TurnCancellation _cancellation;
 
@@ -291,6 +292,26 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
             _error.Write(TerminalText.ReplacedErrorLine(line));
             _error.Flush();
+            _atLineStart = true;
+            _currentLine = string.Empty;
+        }
+    }
+
+    /// <summary>
+    ///     With the line editor in use, writes <c>ESC[H</c> <c>ESC[2J</c> to stdout, leaving the cursor at a line start
+    ///     with no prompt for the editor to redraw; otherwise writes nothing.
+    /// </summary>
+    public void ClearScreen()
+    {
+        if (!_useLineEditor)
+        {
+            return;
+        }
+
+        lock (_writeLock)
+        {
+            _out.Write(_ClearScreen);
+            _out.Flush();
             _atLineStart = true;
             _currentLine = string.Empty;
         }
