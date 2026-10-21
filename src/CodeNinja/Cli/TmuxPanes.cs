@@ -94,6 +94,15 @@ internal sealed record TmuxPaneRequest(string FeedPath, string Title, bool Reaso
 internal sealed record TmuxPaneOpening(TmuxPane? Pane, IReadOnlyList<TmuxFailure> Failures);
 
 /// <summary>
+///     What <see cref="TmuxPanes.OpenChatAsync" /> opens the chat pane with: its feed file, which the REPL appends the chat
+///     to, and its inbox file, which the pane appends the lines typed in it to (both in the session folder).
+/// </summary>
+internal sealed record TmuxChatRequest(string FeedPath, string InboxPath);
+
+/// <summary>The chat pane <see cref="TmuxPanes.OpenChatAsync" /> opened, null when none, and the tmux commands that failed.</summary>
+internal sealed record TmuxChatOpening(TmuxChatPane? Pane, IReadOnlyList<TmuxFailure> Failures);
+
+/// <summary>
 ///     The outcome of the startup check (<see cref="TmuxPanes.Check" />): the panes, or the <c>startup-note</c> text that
 ///     says which check failed.
 /// </summary>
@@ -108,9 +117,12 @@ internal sealed record TmuxCheck(TmuxPanes? Panes, string? Note);
 /// </summary>
 /// <remarks>
 ///     Layout: when no other pane is open, a pane splits the main pane side by side (<c>-h</c>); while another is still
-///     open, it splits the one opened last, stacked (<c>-v</c>). Lifetime: opening a pane first closes every finished one,
-///     and <see cref="CloseAllAsync" /> closes the rest; closing runs <c>kill-pane</c>, then deletes the feed. Opening and
-///     closing are serialized by one async lock. Nothing here logs: failed tmux commands are returned for the caller to log.
+///     open, it splits the one opened last, stacked (<c>-v</c>). The session chat's pane (<see cref="OpenChatAsync" />), opened
+///     before the first prompt, is the first pane: while no sub-agent pane is open, the next one stacks under it.
+///     Lifetime: opening a pane first closes every finished sub-agent pane, and <see cref="CloseAllAsync" /> closes the
+///     rest; closing runs <c>kill-pane</c>, then deletes the feed. The chat pane is never part of those sweeps: only
+///     <see cref="CloseChatAsync" /> closes it. Opening and closing are serialized by one async lock. Nothing here logs:
+///     failed tmux commands are returned for the caller to log.
 /// </remarks>
 internal sealed class TmuxPanes
 {
@@ -120,6 +132,9 @@ internal sealed class TmuxPanes
 
     // The open panes, in the order they were opened.
     private readonly List<TmuxPane> _panes = [];
+
+    // The session chat's pane; null while none is open.
+    private TmuxChatPane? _chat;
     private readonly string _parentPid;
     private readonly ITmuxRunner _runner;
     private readonly IReadOnlyList<string> _viewer;
@@ -256,6 +271,68 @@ internal sealed class TmuxPanes
         }
     }
 
+    /// <summary>
+    ///     Opens the session chat's pane: creates its feed and inbox files, splits the main pane side by side (<c>-h</c>), runs
+    ///     the hidden <c>codeninja tmux-chat &lt;feed&gt; &lt;inbox&gt; &lt;pid&gt;</c> viewer in it and titles it <c>Chat</c>.
+    ///     Files a killed run left are emptied. An open chat pane is closed first. A split that fails (or a file that cannot be created) opens no pane and leaves no
+    ///     file; a failed title keeps the pane. Never throws: a cancellation opens no pane.
+    /// </summary>
+    public async Task<TmuxChatOpening> OpenChatAsync(TmuxChatRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return new TmuxChatOpening(null, failures);
+        }
+
+        try
+        {
+            if (_chat is not null && !await CloseChatPaneAsync(failures, cancellationToken))
+            {
+                return new TmuxChatOpening(null, failures);
+            }
+
+            return new TmuxChatOpening(await SplitChatAsync(request, failures, cancellationToken), failures);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    ///     Closes the chat pane, when one is open: its feed is closed, <c>kill-pane</c> runs, and the feed and inbox files are
+    ///     deleted, whether or not the kill succeeded. Returns the commands that failed. Never throws.
+    /// </summary>
+    public async Task<IReadOnlyList<TmuxFailure>> CloseChatAsync(CancellationToken cancellationToken)
+    {
+        var failures = new List<TmuxFailure>();
+        try
+        {
+            await _lock.WaitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return failures;
+        }
+
+        try
+        {
+            await CloseChatPaneAsync(failures, cancellationToken);
+
+            return failures;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     /// <summary>The first non-blank line of <paramref name="text" />, trimmed; null when there is none.</summary>
     internal static string? FirstLine(string? text)
     {
@@ -289,6 +366,99 @@ internal sealed class TmuxPanes
         return true;
     }
 
+    /// <summary>Closes the chat pane, under the lock. False when a cancellation stopped it; the pane stays open.</summary>
+    private async Task<bool> CloseChatPaneAsync(List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        if (_chat is not { } chat)
+        {
+            return true;
+        }
+
+        chat.CloseFeed();
+        var kill = await RunAsync(["kill-pane", "-t", chat.Id], cancellationToken);
+        if (kill is null)
+        {
+            return false;
+        }
+
+        if (!kill.Succeeded)
+        {
+            failures.Add(new TmuxFailure("kill-pane", kill.Error ?? "failed"));
+        }
+
+        DeleteFeed(chat.FeedPath);
+        DeleteFeed(chat.InboxPath);
+        _chat = null;
+
+        return true;
+    }
+
+    /// <summary>Splits the chat pane from the main pane and titles it, under the lock; null when the split failed.</summary>
+    private async Task<TmuxChatPane?> SplitChatAsync(TmuxChatRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
+    {
+        FileStream feed;
+        try
+        {
+            // Create, not CreateNew: a killed run can leave this session's files, and the session lock makes them ours.
+            feed = new FileStream(request.FeedPath, FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failures.Add(new TmuxFailure("split-window", $"cannot create {request.FeedPath}: {DisplayText.OneLine(ex.Message)}"));
+
+            return null;
+        }
+
+        try
+        {
+            using (new FileStream(request.InboxPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            failures.Add(new TmuxFailure("split-window", $"cannot create {request.InboxPath}: {DisplayText.OneLine(ex.Message)}"));
+            feed.Dispose();
+            DeleteFeed(request.FeedPath);
+
+            return null;
+        }
+
+        List<string> split = ["split-window", "-d", "-h"];
+        if (_mainPane is { } target)
+        {
+            split.AddRange(["-t", target]);
+        }
+
+        split.AddRange(["-P", "-F", "#{pane_id} #{pane_width}", "--"]);
+        split.AddRange(_viewer);
+        split.AddRange([TmuxChatCommand.Name, request.FeedPath, request.InboxPath, _parentPid]);
+
+        var result = await RunAsync(split, cancellationToken);
+        if (result is not { Succeeded: true } || !TryParsePane(result.Output, out var id, out _))
+        {
+            if (result is not null)
+            {
+                failures.Add(new TmuxFailure("split-window", result.Succeeded ? "no pane id in its output" : result.Error ?? "failed"));
+            }
+
+            feed.Dispose();
+            DeleteFeed(request.FeedPath);
+            DeleteFeed(request.InboxPath);
+
+            return null;
+        }
+
+        _chat = new TmuxChatPane(id, request.FeedPath, request.InboxPath, feed);
+        var title = await RunAsync(["select-pane", "-t", id, "-T", "Chat"], cancellationToken);
+        if (title is { Succeeded: false })
+        {
+            failures.Add(new TmuxFailure("select-pane", title.Error ?? "failed"));
+        }
+
+        return _chat;
+    }
+
     /// <summary>Splits a pane for <paramref name="request" /> and titles it, under the lock; null when the split failed.</summary>
     private async Task<TmuxPane?> SplitAsync(TmuxPaneRequest request, List<TmuxFailure> failures, CancellationToken cancellationToken)
     {
@@ -304,9 +474,10 @@ internal sealed class TmuxPanes
             return null;
         }
 
-        var stacked = _panes.LastOrDefault();
+        // Under the pane opened last: the last sub-agent pane, else the chat pane, else beside the main pane.
+        var stacked = _panes.LastOrDefault()?.Id ?? _chat?.Id;
         List<string> split = ["split-window", "-d", stacked is null ? "-h" : "-v"];
-        if ((stacked?.Id ?? _mainPane) is { } target)
+        if ((stacked ?? _mainPane) is { } target)
         {
             split.AddRange(["-t", target]);
         }
@@ -376,6 +547,75 @@ internal sealed class TmuxPanes
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // A feed that cannot be deleted stays; the pane is closed anyway.
+        }
+    }
+}
+
+/// <summary>
+///     The session chat's pane, as CodeNinja writes it: its tmux id, its feed (the chat's lines, written whole and flushed;
+///     a write that fails is dropped) and the inbox file its viewer appends the typed lines to.
+/// </summary>
+internal sealed class TmuxChatPane
+{
+    private readonly Lock _lock = new();
+    private readonly StreamWriter _writer;
+    private bool _closed;
+
+    public TmuxChatPane(string id, string feedPath, string inboxPath, FileStream feed)
+    {
+        Id = id;
+        FeedPath = feedPath;
+        InboxPath = inboxPath;
+        _writer = new StreamWriter(feed, new UTF8Encoding(false)) { AutoFlush = true };
+    }
+
+    /// <summary>The pane's tmux id, such as <c>%1</c>.</summary>
+    public string Id { get; }
+
+    /// <summary>The feed file the pane's viewer prints.</summary>
+    public string FeedPath { get; }
+
+    /// <summary>The file the pane's viewer appends each typed line to.</summary>
+    public string InboxPath { get; }
+
+    /// <summary>Appends <paramref name="line" /> and a line break to the feed; dropped once the feed is closed or when it fails.</summary>
+    public void WriteLine(string line)
+    {
+        lock (_lock)
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            try
+            {
+                _writer.Write(line + "\n");
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    /// <summary>Closes the feed; anything written after this is dropped.</summary>
+    public void CloseFeed()
+    {
+        lock (_lock)
+        {
+            if (_closed)
+            {
+                return;
+            }
+
+            _closed = true;
+            try
+            {
+                _writer.Dispose();
+            }
+            catch (IOException)
+            {
+            }
         }
     }
 }

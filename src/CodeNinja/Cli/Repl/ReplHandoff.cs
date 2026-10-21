@@ -37,6 +37,8 @@ public partial class Repl
 
         _terminal.WriteLine($"Handoff written to {DisplayText.Safe(relative)}");
 
+        // The offer is never preempted: a child's wake run ends before it is asked.
+        await WaitForChildWakeRunsAsync();
         var fileText = OfferFreshSession(path, relative);
         if (fileText != null)
         {
@@ -323,7 +325,9 @@ public partial class Repl
     ///     new file is deleted. The handoff block rides on the fresh session's first user message, after its <c>mode</c>
     ///     block, and <c>SessionStart</c> runs with source <c>startup</c>. For <c>/clear</c>, nothing is written to either
     ///     file (the fresh one is created by its first prompt, as a new session's is, with a header built then), the fresh
-    ///     session starts without a goal, and <c>SessionStart</c> runs with source <c>clear</c>.
+    ///     session starts without a goal, and <c>SessionStart</c> runs with source <c>clear</c>. Either way the old session's
+    ///     wake runs end, its chat closes and its children are disposed, and the fresh session starts with an empty chat (and,
+    ///     in the REPL with tmux panes on, a new chat pane).
     /// </summary>
     /// <param name="handoff">The handoff file the fresh session carries; null for <c>/clear</c>.</param>
     /// <param name="announce">
@@ -377,8 +381,9 @@ public partial class Repl
                 }
             }
 
-            // Switch over: bind the fresh session, then release what it replaced.
+            // Switch over: end the old chat's wake runs, bind the fresh session, then release what it replaced.
             var handoffContext = handoff is null ? null : Handoff.ContextBlock(handoff.Text);
+            await StopChatWakeRunsAsync();
             SwitchSession(store, session, callIds, hashes, bound, ref committed, () =>
             {
                 // Its first prompt announces the mode, then carries the handoff; a cleared session has none, nor a goal.
@@ -408,6 +413,7 @@ public partial class Repl
         }
 
         announce(sessionId);
+        await ReplaceChatPaneAsync(cancellationToken);
 
         _sessionStartExecuted = false;
         await EnsureSessionStartAsync(handoff is null ? "clear" : "startup", cancellationToken);

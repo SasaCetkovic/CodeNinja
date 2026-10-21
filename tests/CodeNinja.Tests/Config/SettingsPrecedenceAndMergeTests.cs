@@ -157,6 +157,7 @@ public class SettingsPrecedenceAndMergeTests
         { """{"editor":{"variable":"VISUAL"}}""", """{"editor":{}}""", "editor.variable", "\"VISUAL\"" },
         { """{"tmux":{"enabled":true}}""", """{"tmux":{}}""", "tmux.enabled", "true" },
         { """{"tmux":{"enabled":true}}""", """{"editor":{"variable":"VISUAL"}}""", "tmux.enabled", "true" },
+        { """{"chat":{"maxMessages":50,"maxWakeRuns":3}}""", """{"chat":{"maxWakeRuns":0}}""", "chat", """{"maxMessages":50,"maxWakeRuns":0}""" },
         // An explicit false or 0 overrides the lower value.
         { """{"search":{"respectIgnore":true}}""", """{"search":{"respectIgnore":false}}""", "search.respectIgnore", "false" },
         { """{"jev":{"preview":true}}""", """{"jev":{"preview":false}}""", "jev.preview", "false" },

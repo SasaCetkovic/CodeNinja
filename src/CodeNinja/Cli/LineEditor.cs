@@ -23,8 +23,15 @@ public interface ISuggestionSource
     SuggestionList? Suggest(string line, int cursor);
 }
 
-/// <summary>What <see cref="LineEditor.ReadLine" /> read: how it ended, and the line when it was submitted.</summary>
-public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string? Line);
+/// <summary>
+///     What <see cref="LineEditor.ReadLine" /> read: how it ended, and the line when it was submitted. A preempted read
+///     carries the draft instead, its text in <see cref="Line" /> and its cursor in <see cref="Cursor" />.
+/// </summary>
+public readonly record struct LineEditorResult(LineEditorOutcome Outcome, string? Line)
+{
+    /// <summary>The cursor's index in a preempted read's draft; 0 otherwise.</summary>
+    public int Cursor { get; init; }
+}
 
 /// <summary>
 ///     A one-row line editor for an interactive terminal, with a live suggestion list under the input. It reads keys from
@@ -97,6 +104,9 @@ public sealed partial class LineEditor
 
     // The fewest input columns kept beside a long prompt.
     private const int _MinInputColumns = 8;
+
+    // How often a preemptible read looks for a key or for its preemption while it waits.
+    private static readonly TimeSpan _PreemptPoll = TimeSpan.FromMilliseconds(20);
 
     private const string _Inverse = "\u001b[7m";
     private const string _Dim = "\u001b[2m";
@@ -200,14 +210,32 @@ public sealed partial class LineEditor
     ///     Reads one line after <paramref name="prompt" />, which is already on screen at the start of the cursor's row and is
     ///     redrawn with the input. Returns the line for <see cref="LineEditorOutcome.Submitted" />, otherwise null. Calls the
     ///     source's <see cref="ISuggestionSource.BeginPrompt" /> first; an exception from the source shows no list.
+    ///     <para>
+    ///         The read starts with <paramref name="initialText" /> typed and the cursor at <paramref name="initialCursor" />
+    ///         (clamped to the text), shown at once. With <paramref name="preempt" /> and a key-availability check, while no
+    ///         key is ready (and no paste is in progress) the editor asks <paramref name="preempt" /> every 20 ms: true ends
+    ///         the read as <see cref="LineEditorOutcome.Preempted" />, with the prompt row and the list under it cleared, the
+    ///         cursor at the row's start, and the draft and its cursor in the result.
+    ///     </para>
     /// </summary>
-    public LineEditorResult ReadLine(string prompt)
+    public LineEditorResult ReadLine(string prompt, string initialText = "", int initialCursor = 0, Func<bool>? preempt = null)
     {
-        Reset(prompt);
+        Reset(prompt, initialText ?? string.Empty, initialCursor);
         BeginSuggestions();
+        if (Text.Length > 0)
+        {
+            Render();
+        }
 
         while (true)
         {
+            if (preempt is not null && WaitForKeyOrPreemption(preempt))
+            {
+                _write("\r" + _ClearScreenEnd);
+
+                return new LineEditorResult(LineEditorOutcome.Preempted, Text) { Cursor = Cursor };
+            }
+
             switch (HandleKey(Next()))
             {
                 case KeyEffect.Edited:
@@ -225,12 +253,39 @@ public sealed partial class LineEditor
         }
     }
 
-    /// <summary>Starts a read: an empty line after <paramref name="prompt" />, no list, no paste and no history navigation.</summary>
-    private void Reset(string prompt)
+    /// <summary>
+    ///     Waits, polling, until a key is ready (false) or <paramref name="preempt" /> says the read must end (true). Keys read
+    ///     ahead, a paste in progress and an editor without a key-availability check never wait here.
+    /// </summary>
+    private bool WaitForKeyOrPreemption(Func<bool> preempt)
+    {
+        if (_keyAvailable is null || _replay.Count > 0 || _pasting)
+        {
+            return false;
+        }
+
+        while (!_keyAvailable())
+        {
+            if (preempt())
+            {
+                return true;
+            }
+
+            Thread.Sleep(_PreemptPoll);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    ///     Starts a read: <paramref name="text" /> after <paramref name="prompt" /> with the cursor at
+    ///     <paramref name="cursor" />, no list, no paste and no history navigation.
+    /// </summary>
+    private void Reset(string prompt, string text, int cursor)
     {
         _prompt = prompt;
-        Text = string.Empty;
-        Cursor = 0;
+        Text = text;
+        Cursor = Math.Clamp(cursor, 0, text.Length);
         _scroll = 0;
         List = null;
         _listToken = null;

@@ -8,7 +8,9 @@ namespace CodeNinja.Cli;
 ///     Panes are additive: the main terminal, the jsonl events, the transcripts, the results, <c>SubagentStop</c>,
 ///     cancellation and exit codes stay what they are without them. A failed tmux command never fails the child or the
 ///     session; it logs one <c>tmux</c> diagnostic in the log scope current at that moment. A finished child's pane stays
-///     open until the next pane opens or the REPL gets its next input line; disposing the REPL closes every pane.
+///     open until the next pane opens or the REPL gets its next input line; disposing the REPL closes every pane. The
+///     interactive REPL also shows the session chat in a pane of its own (<c>ReplChat</c>), opened before the first
+///     prompt, replaced at each session switch and closed only at disposal.
 /// </summary>
 public partial class Repl
 {
@@ -82,7 +84,7 @@ public partial class Repl
         invoker.CallCompleted += call => scope.Pane?.Renderer.Completed(call);
     }
 
-    /// <summary>Closes every pane, logging its failed tmux commands in the current log scope.</summary>
+    /// <summary>Closes every sub-agent pane (never the chat pane), logging its failed tmux commands in the current log scope.</summary>
     private async Task CloseTmuxPanesAsync(CancellationToken cancellationToken)
     {
         if (_tmuxPanes is null)
@@ -94,8 +96,8 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Closes every pane while the REPL is disposed, best effort: the session-lifetime token is canceled by then, so the
-    ///     close runs under one of its own, bounded by the tmux commands' own timeouts.
+    ///     Closes every pane while the REPL is disposed, the chat pane included, best effort: the session-lifetime token is
+    ///     canceled by then, so the close runs under one of its own, bounded by the tmux commands' own timeouts.
     /// </summary>
     private async Task CloseTmuxPanesAtDisposeAsync()
     {
@@ -106,6 +108,7 @@ public partial class Repl
 
         using var closing = new CancellationTokenSource();
         await CloseTmuxPanesAsync(closing.Token);
+        LogTmuxFailures(await _tmuxPanes.CloseChatAsync(closing.Token));
     }
 
     private void LogTmuxFailures(IReadOnlyList<TmuxFailure> failures)

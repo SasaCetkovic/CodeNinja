@@ -246,6 +246,7 @@ public partial class Repl : IAsyncDisposable
             // A new session's /diff baseline, captured by CreateAsync; a resume placeholder adopts the resumed
             // session's instead, and a background start supplies it on adoption, before the file exists.
             CreateStartupSession(snapshot, placeholders ? null : startup.BaselineTree);
+            CreateStartupChat();
             AttachLineEditor();
 
             // A background start is a normal new session: its log binds now, and the startup warnings discovered later
@@ -336,6 +337,9 @@ public partial class Repl : IAsyncDisposable
             {
             }
         }
+
+        // Before the stores are released: the wake runs end, the chat closes and its children are disposed.
+        await CloseChatAtDisposeAsync();
 
         // Before the store is released; a failed tmux command is logged and changes nothing else.
         await CloseTmuxPanesAtDisposeAsync();
@@ -514,7 +518,7 @@ public partial class Repl : IAsyncDisposable
 
     /// <summary>
     ///     The session's tools parameter: the built-in tools, the Skill tool, the Agent tool for the agent types (discovered
-    ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders) and the MCP servers' tools.
+    ///     now into <see cref="_agentCatalog" />, unless the start uses placeholders), the chat tools and the MCP servers' tools.
     /// </summary>
     private IReadOnlyList<AITool> BuildStartupTools(bool placeholders)
     {
@@ -527,7 +531,8 @@ public partial class Repl : IAsyncDisposable
         var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
-        return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(McpTools.Create(_mcpConnections)));
+        return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(RootChatTools())
+            .Concat(McpTools.Create(_mcpConnections)));
     }
 
     /// <summary>
@@ -663,6 +668,7 @@ public partial class Repl : IAsyncDisposable
         _terminal.WriteLine();
 
         await EnsureSessionStartAsync("startup", cancellationToken);
+        await StartInteractiveChatAsync(cancellationToken);
 
         // The next input when it is not typed: a skill command answered at the plan offer, run once the turn it answered has finished.
         string? pending = null;
@@ -683,7 +689,18 @@ public partial class Repl : IAsyncDisposable
             }
             else
             {
-                line = ReadPromptLine();
+                // Wake runs come first: the prompt is drawn once none is running or startable, and one preempts its read.
+                await RunWakeRunsBeforePromptAsync(cancellationToken);
+                line = ReadPromptLine(out var preempted);
+                if (preempted)
+                {
+                    continue;
+                }
+
+                if (line != null)
+                {
+                    StartChatWindow();
+                }
             }
 
             // Null input indicates EOF / Ctrl+D
@@ -696,7 +713,17 @@ public partial class Repl : IAsyncDisposable
             // A finished sub-agent's tmux pane stays open at the prompt, until the next line is submitted.
             await CloseTmuxPanesAsync(_lifetime.Token);
 
-            var outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+            InputOutcome outcome;
+            BeginRootRun();
+            try
+            {
+                outcome = await HandleInputAsync(line.Trim(), directive, cancellationToken);
+            }
+            finally
+            {
+                EndRootRun();
+            }
+
             if (outcome.EndsSession)
             {
                 break;
@@ -706,17 +733,6 @@ public partial class Repl : IAsyncDisposable
         }
 
         return 0;
-    }
-
-    /// <summary>Reads one line at the REPL prompt, the only place where Shift+Tab rotates the mode (<see cref="RotatePrompt" />).</summary>
-    private string? ReadPromptLine()
-    {
-        _atPrompt = true;
-        _terminal.Write(Prompt);
-        var line = _terminal.ReadLine();
-        _atPrompt = false;
-
-        return line;
     }
 
     /// <summary>
@@ -793,8 +809,7 @@ public partial class Repl : IAsyncDisposable
             ShowSkillCall(skillUnit);
         }
 
-        var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
+        var result = await RootTurnLoop().RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks, skillUnit);
 
         return await FinishTurnAsync(result, cancellationToken);
     }
@@ -1224,7 +1239,7 @@ public partial class Repl : IAsyncDisposable
             ContinueAsync = async (_, stopResult) =>
             {
                 var continuationPrompt = StopContinuationPrompt(stopResult, "Stop hook continuation");
-                var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
+                var turnLoop = RootTurnLoop(_handOffAfterRound);
 
                 // The blocking Stop result's additionalContext rides only on this continuation turn,
                 // after any mode block from BeginTurn(); it is rebuilt fresh on every iteration.
@@ -1261,6 +1276,8 @@ public partial class Repl : IAsyncDisposable
     /// </summary>
     private async Task<PlanHandoff> OfferPlanHandoffAsync(string planPath, CancellationToken cancellationToken)
     {
+        // The offer is never preempted: a child's wake run ends before it is asked.
+        await WaitForChildWakeRunsAsync();
         _terminal.Write(_PlanOffer + " ");
         var answer = _terminal.ReadLine();
 
@@ -1296,8 +1313,7 @@ public partial class Repl : IAsyncDisposable
             _terminal.WriteError($"cannot record planAccepted in {_store.FilePath}: {ex.Message}");
         }
 
-        var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker);
-        var result = await turnLoop.RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
+        var result = await RootTurnLoop().RunTurnAsync(prompt, _currentPrefix, cancellationToken, contextBlocks);
 
         return new PlanHandoff(result, null);
     }
@@ -1592,6 +1608,7 @@ public partial class Repl : IAsyncDisposable
         var toolInvoker = _toolInvokers.Create(_sessionFolder, session.SessionId, _toolSettings, Gate, hookRunner);
 
         toolInvoker.SetLoopLimit(profile.LoopLimit, profileName);
+        toolInvoker.ResultSuffix = RootChatBlock;
         toolInvoker.CallStarted += _toolActivity.Started;
         toolInvoker.CallCompleted += _toolActivity.Completed;
         var (pipeline, provider) = CreateClient(profile, callIds, toolInvoker, RecordRootProviderCall);
@@ -1614,8 +1631,9 @@ public partial class Repl : IAsyncDisposable
     ///     the commit point it only assigns fields: the store, session, call-id set, recorded prefix and the
     ///     <paramref name="bound" /> pipeline, then a fill that starts unreported and an armed warning. Then
     ///     <paramref name="committed" /> turns true, the root log context binds the new session's log (closing the old one,
-    ///     after which the lines go to the new file), <paramref name="adopt" /> sets the caller's own fields, and the old
-    ///     store and the provider it replaced are released.
+    ///     after which the lines go to the new file), the old session's chat closes and the new one's is opened (loaded from
+    ///     its file when it has one), <paramref name="adopt" /> sets the caller's own fields, and the old store and the
+    ///     provider it replaced are released. The caller has ended the old chat's wake runs (<see cref="StopChatWakeRunsAsync" />).
     /// </summary>
     private void SwitchSession(
         SessionStore store,
@@ -1648,6 +1666,8 @@ public partial class Repl : IAsyncDisposable
             // Diagnostics never break a turn: the switch completes even when its log cannot be bound.
         }
 
+        // The old session's chat closes (its wake runs have ended), and the new one's takes its place.
+        SwapChat(session.SessionId);
         adopt?.Invoke();
 
         previousStore.Dispose();

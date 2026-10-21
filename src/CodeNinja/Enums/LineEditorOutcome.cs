@@ -10,5 +10,8 @@ public enum LineEditorOutcome
     EndOfInput,
 
     /// <summary>Ctrl+C on an empty line.</summary>
-    Interrupted
+    Interrupted,
+
+    /// <summary>The read was preempted while it waited for a key; the draft is kept for the next read.</summary>
+    Preempted
 }

@@ -10,7 +10,8 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     Sub-agents run by an external CLI (<c>claude -p</c> or <c>agy -p</c>) for agent types with a <c>runner</c>. The CLI
 ///     uses its own tools, models and sign-in; CodeNinja keeps the child id and transcript, the status lines, the jsonl
-///     events and <c>SubagentStop</c>.
+///     events and <c>SubagentStop</c>. Such a child is one-shot: it is no member of the session chat, and its file is
+///     released when its run ends.
 /// </summary>
 public partial class Repl
 {
@@ -78,15 +79,9 @@ public partial class Repl
             effort,
             string.IsNullOrWhiteSpace(type.Body) ? null : type.Body.Trim());
 
-        return await RunChildScopeAsync(
-            childScope,
-            call.Description,
-            call.Prompt,
-            $"runner '{runner}'",
-            runner,
-            () => RunExternalTurnsAsync(request, childScope, cancellationToken),
-            null,
-            cancellationToken);
+        var label = new ChildRunLabel(call.Description, call.Prompt, $"started: {DisplayText.Safe(call.Description)} (runner '{runner}')", runner, childScope.SpawnCallId);
+
+        return await RunChildScopeAsync(childScope, label, () => RunExternalTurnsAsync(request, childScope, cancellationToken), null, cancellationToken);
     }
 
     /// <summary>

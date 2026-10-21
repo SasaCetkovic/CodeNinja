@@ -62,6 +62,9 @@ public class TurnLoop
 {
     public const string NotExecutedResult = "error: not executed";
     private readonly IChatClient _chatClient;
+
+    // The agent's unread session-chat messages as a context block, taken when its user message is built; null for none.
+    private readonly Func<string?>? _chatBlock;
     private readonly Func<bool>? _handOffAfterRound;
 
     private readonly Session _session;
@@ -75,16 +78,23 @@ public class TurnLoop
     ///     called again: true stops the turn there, before the next request, with <see cref="TurnResult.HandedOff" />. A
     ///     response without calls ends the turn and never asks. Null never stops.
     /// </param>
+    /// <param name="chatBlock">
+    ///     Called once as each turn's user message is built: the agent's unread session-chat messages as a
+    ///     <c>&lt;cn-context kind="chat"&gt;</c> block, put last before the prompt text, or null when there are none. Null
+    ///     adds nothing.
+    /// </param>
     public TurnLoop(
         Session session,
         IChatClient chatClient,
         ITurnTerminal terminal,
         IReadOnlyList<AITool>? tools = null,
         ToolInvoker? toolInvoker = null,
-        Func<bool>? handOffAfterRound = null)
+        Func<bool>? handOffAfterRound = null,
+        Func<string?>? chatBlock = null)
     {
         _toolInvoker = toolInvoker;
         _handOffAfterRound = handOffAfterRound;
+        _chatBlock = chatBlock;
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _terminal = terminal ?? throw new ArgumentNullException(nameof(terminal));
@@ -171,11 +181,20 @@ public class TurnLoop
         }
     }
 
-    /// <summary>Commits the user message (the context blocks, each on its own line, before the prompt) and the leading unit.</summary>
+    /// <summary>
+    ///     Commits the user message (the context blocks, each on its own line, then the chat block, before the prompt) and
+    ///     the leading unit.
+    /// </summary>
     private void CommitPrompt(string userPrompt, IReadOnlyList<string>? contextBlocks, AssistantExchangeUnit? leadingUnit)
     {
-        var userText = contextBlocks is { Count: > 0 }
-            ? string.Concat(contextBlocks.Select(block => block + "\n")) + userPrompt
+        var blocks = contextBlocks ?? [];
+        if (_chatBlock?.Invoke() is { } chat)
+        {
+            blocks = [..blocks, chat];
+        }
+
+        var userText = blocks.Count > 0
+            ? string.Concat(blocks.Select(block => block + "\n")) + userPrompt
             : userPrompt;
 
         var userMessage = new ChatMessage(ChatRole.User, userText);

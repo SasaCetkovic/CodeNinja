@@ -200,10 +200,43 @@ public sealed class ToolActivityRenderer
             BashTool.Name or PowerShellTool.Name => FirstLine(ToolArgs.GetString(arguments, "command")?.TrimStart()),
             SkillActivation.Name => ToolArgs.GetString(arguments, "name"),
             "Agent" => ToolArgs.GetString(arguments, "description"),
+            ChatTools.PostName => ChatPostArgument(arguments),
+            ChatTools.ReadName => "after_id " + (ToolArgs.GetInt(arguments, "after_id") ?? 0).ToString(CultureInfo.InvariantCulture),
 
             // MCP tools (mcp__…) and any other tool, such as InvalidToolCall.
             _ => FirstArgument(arguments)
         };
+    }
+
+    /// <summary>
+    ///     A <c>ChatPost</c>'s mentions, each with its <c>@</c>, then the first line of its text, for example
+    ///     <c>@main @agent-2 Parser.cs:88 drops the BOM</c>.
+    /// </summary>
+    private static string? ChatPostArgument(AIFunctionArguments arguments)
+    {
+        var mentions = new List<string>();
+        if (arguments.TryGetValue("mentions", out var value) && value is not null)
+        {
+            try
+            {
+                var element = JsonFreeForm.ToElement(value);
+                if (element.ValueKind == JsonValueKind.Array)
+                {
+                    mentions.AddRange(element.EnumerateArray()
+                        .Where(item => item.ValueKind == JsonValueKind.String)
+                        .Select(item => "@" + item.GetString()!.TrimStart('@')));
+                }
+            }
+            catch (NotSupportedException)
+            {
+                // A value with no JSON form shows no mentions.
+            }
+        }
+
+        var text = FirstLine(ToolArgs.GetString(arguments, "text")?.TrimStart());
+        mentions.Add(text ?? string.Empty);
+
+        return string.Join(' ', mentions).Trim();
     }
 
     /// <summary><c>&lt;operation&gt; &lt;relative path&gt;[:&lt;line&gt;]</c>, for example <c>findReferences src/greet.go:4</c>.</summary>

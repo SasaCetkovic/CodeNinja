@@ -1,0 +1,105 @@
+using System.Globalization;
+using System.Text;
+using CodeNinja.Session;
+
+namespace CodeNinja.Cli;
+
+/// <summary>
+///     One root session's chat as its agents use it: the stored <see cref="SessionChat" /> and its
+///     <see cref="ChatScheduler" />, joined so that every stored message reaches the scheduler, and the texts the tools and
+///     the delivery boundaries give the model (the roster line with each member's state, the delivery block, the
+///     <c>ChatPost</c> and <c>ChatRead</c> results).
+/// </summary>
+internal sealed class ChatRoom
+{
+    /// <param name="chat">The session's chat, which this room owns from now on.</param>
+    /// <param name="maxWakeRuns"><c>chat.maxWakeRuns</c>.</param>
+    /// <param name="lifetime">The session's lifetime, which every wake run's token is linked to.</param>
+    public ChatRoom(SessionChat chat, int maxWakeRuns, CancellationToken lifetime)
+    {
+        Chat = chat ?? throw new ArgumentNullException(nameof(chat));
+        Scheduler = new ChatScheduler(chat.HasUnread, maxWakeRuns, lifetime);
+        chat.MessageAdded += Scheduler.OnMessage;
+    }
+
+    public SessionChat Chat { get; }
+
+    public ChatScheduler Scheduler { get; }
+
+    /// <summary>Raised with the sender and the reason when a post could not be written to the chat file.</summary>
+    public event Action<string, string>? WriteFailed;
+
+    /// <summary>The roster line for <paramref name="viewer" />, with each member's running or idle state now.</summary>
+    public string RosterLine(string viewer)
+    {
+        return SessionChat.RosterLine(Chat.Members, viewer, Scheduler.IsRunning);
+    }
+
+    /// <summary>
+    ///     <paramref name="agent" />'s unread messages as a <c>&lt;cn-context kind="chat"&gt;</c> block, taken now (its cursor
+    ///     moves past them); null when it has none.
+    /// </summary>
+    public string? TakeDeliveryBlock(string agent)
+    {
+        // The states are read before the messages are taken: the scheduler's lock is never taken under the chat's.
+        var roster = RosterLine(agent);
+
+        return Chat.TakeUnread(agent) is { } delivery ? SessionChat.DeliveryBlock(agent, roster, delivery) : null;
+    }
+
+    /// <summary>
+    ///     <c>ChatPost</c> for <paramref name="agent" />: <c>posted message #&lt;id&gt; as &lt;agent&gt;; it is stored, not yet
+    ///     read.</c>, or the <c>error:</c> line that says why nothing was stored.
+    /// </summary>
+    public string Post(string agent, string text, IReadOnlyList<string>? mentions)
+    {
+        var result = Chat.Post(agent, text, mentions);
+        if (result.Message is { } message)
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"posted message #{message.Id} as {agent}; it is stored, not yet read.");
+        }
+
+        if (result.WriteFailed)
+        {
+            WriteFailed?.Invoke(agent, result.Error ?? string.Empty);
+        }
+
+        return result.Error ?? "error: the message was not posted";
+    }
+
+    /// <summary>
+    ///     <c>ChatRead</c> for <paramref name="agent" />: the roster line, then the messages after <paramref name="afterId" />,
+    ///     oldest first and at most <paramref name="limit" />, then <c>… &lt;k&gt; more; call ChatRead with after_id
+    ///     &lt;last&gt;</c> when more remain.
+    /// </summary>
+    public string Read(string agent, long afterId, int limit)
+    {
+        var roster = RosterLine(agent);
+        if (Chat.Read(agent, afterId, limit) is not { } read)
+        {
+            return "error: the session chat is closed";
+        }
+
+        var text = new StringBuilder(roster).Append('\n');
+        if (read.Messages.Count == 0)
+        {
+            text.Append(afterId == 0
+                ? "The session chat has no messages yet."
+                : string.Create(CultureInfo.InvariantCulture, $"No messages after #{afterId}."));
+
+            return text.ToString();
+        }
+
+        foreach (var message in read.Messages)
+        {
+            text.Append(SessionChat.MessageJson(message)).Append('\n');
+        }
+
+        if (read.Remaining > 0)
+        {
+            text.Append(CultureInfo.InvariantCulture, $"… {read.Remaining} more; call ChatRead with after_id {read.Messages[^1].Id}\n");
+        }
+
+        return text.ToString().TrimEnd('\n');
+    }
+}

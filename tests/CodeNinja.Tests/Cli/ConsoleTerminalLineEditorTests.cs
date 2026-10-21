@@ -31,6 +31,12 @@ public sealed class ConsoleTerminalLineEditorTests
         public ConsoleKeyInfo Read() => _keys.Count > 0 ? _keys.Dequeue() : throw new InvalidOperationException("stdin closed");
 
         public bool Available() => _keys.Count > 0;
+
+        /// <summary>Every key still queued, in order.</summary>
+        public IEnumerable<ConsoleKeyInfo> Drain()
+        {
+            while (_keys.Count > 0) yield return _keys.Dequeue();
+        }
     }
 
     /// <summary>A terminal whose line editor takes bracketed paste, as on a real console.</summary>
@@ -131,5 +137,26 @@ public sealed class ConsoleTerminalLineEditorTests
         }
 
         Assert.Empty(exits);
+    }
+
+    [Fact]
+    public void APreemptedPromptRead_KeepsTheDraft_WhichOnlyTheNextPromptReadStartsWith()
+    {
+        var keys = new Queue<ConsoleKeyInfo>(new Keys("fix").Drain());
+        var output = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader(""), output, new StringWriter(), onExit: _ => { }, width: 80,
+            readKey: () => keys.Count > 0 ? keys.Dequeue() : throw new InvalidOperationException("stdin closed"), keyAvailable: () => keys.Count > 0);
+
+        terminal.Write("> ");
+        var preempted = terminal.ReadPromptLine(() => keys.Count == 0);
+        Assert.Equal(new PromptRead(null, Preempted: true), preempted);
+
+        // An offer's read does not take the draft.
+        foreach (var key in new Keys("y", Enter).Drain()) keys.Enqueue(key);
+        Assert.Equal("y", terminal.ReadLine());
+
+        foreach (var key in new Keys(" it", Enter).Drain()) keys.Enqueue(key);
+        terminal.Write("> ");
+        Assert.Equal(new PromptRead("fix it", Preempted: false), terminal.ReadPromptLine(() => false));
     }
 }

@@ -222,6 +222,57 @@ public sealed class CommandLineWorktreeTests : IDisposable
         Assert.True(BranchExists("feat"));
     }
 
+    // The chat folder ignores itself, so git status is clean, but a run that posted to its session chat keeps the worktree.
+    [Fact]
+    public async Task NewWorktree_WithASessionChat_IsKept_SayingWhy()
+    {
+        string path = WorktreePath("feat");
+
+        var (exitCode, stdout, stderr) = await RunAsync(["-w", "feat", "-p", "q"], PostThenAnswer);
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.Equal("ok\n", stdout);
+        Assert.EndsWith($"worktree: kept {path} (it holds a session chat)\n", stderr);
+        Assert.Single(Directory.GetFiles(Path.Combine(path, ".codeninja", "chats"), "*.jsonl"));
+        Assert.Equal("", TestGit.Run(path, "status", "--porcelain"));
+        Assert.Contains(path, WorktreeList());
+    }
+
+    // An empty chat file, what a failed first write leaves, holds no chat: the unchanged worktree is removed.
+    [Fact]
+    public async Task NewWorktree_WithOnlyAnEmptyChatFile_IsRemoved()
+    {
+        string path = WorktreePath("feat");
+
+        var (exitCode, _, stderr) = await RunAsync(["-w", "feat", "-p", "q"], _ =>
+        {
+            string chats = Path.Combine(path, ".codeninja", "chats");
+            Directory.CreateDirectory(chats);
+            File.WriteAllText(Path.Combine(chats, ".gitignore"), "*\n");
+            File.WriteAllText(Path.Combine(chats, "0199f3a2-0000-7000-8000-000000000001.jsonl"), "");
+            return Answer("ok");
+        });
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.EndsWith($"worktree: removed {path} (no changes)\n", stderr);
+        Assert.DoesNotContain(path, WorktreeList());
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> PostThenAnswer(IEnumerable<ChatMessage> messages)
+    {
+        await Task.Yield();
+        if (!messages.Any(m => m.Role == ChatRole.Tool))
+        {
+            yield return new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                Contents = [new FunctionCallContent("call_p", "ChatPost", new Dictionary<string, object?> { ["text"] = "note" })]
+            };
+            yield break;
+        }
+        yield return new ChatResponseUpdate { Role = ChatRole.Assistant, Contents = [new TextContent("ok")] };
+    }
+
     // A cleanup git command that fails keeps the worktree, says why, and leaves the exit code alone.
     [Fact]
     public async Task CleanupGitFailure_KeepsTheWorktreeWithTheReason_ExitCodeUnchanged()

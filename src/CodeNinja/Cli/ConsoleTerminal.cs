@@ -64,6 +64,10 @@ public class ConsoleTerminal : ITerminal, IDisposable
     // With the line editor in use, the end of stdout's current line (the prompt it redraws); empty at a line start.
     private string _currentLine = string.Empty;
 
+    // The draft a preempted prompt read kept, and its cursor, which the next prompt read starts with.
+    private string _draft = string.Empty;
+    private int _draftCursor;
+
     // Whether bracketed paste is on now, so the process-exit and signal handlers switch it off.
     private volatile bool _pasteModeOn;
     private bool _reasoningRendered;
@@ -343,16 +347,50 @@ public class ConsoleTerminal : ITerminal, IDisposable
 
     public string? ReadLine()
     {
-        var line = _useLineEditor ? ReadEditedLine() : _in.ReadLine();
+        var line = _useLineEditor ? ReadEditedLine(null).Line : _in.ReadLine();
 
         // The user's Enter (or the REPL's own line break at end of input) ends the prompt line.
+        EndPromptLine();
+
+        return line;
+    }
+
+    /// <summary>
+    ///     With the line editor and a key-availability check, a prompt read that <paramref name="preempt" /> can end while it
+    ///     waits for a key: the prompt row is cleared and the draft kept, and the next prompt read starts with it, its cursor
+    ///     where it was. Otherwise a plain <see cref="ReadLine" />, which is never preempted.
+    /// </summary>
+    public PromptRead ReadPromptLine(Func<bool> preempt)
+    {
+        ArgumentNullException.ThrowIfNull(preempt);
+        if (!_useLineEditor || _keyAvailable is null)
+        {
+            return new PromptRead(ReadLine(), Preempted: false);
+        }
+
+        var result = ReadEditedLine(preempt);
+        EndPromptLine();
+
+        return result;
+    }
+
+    /// <summary>The first Ctrl+C also cancels the session chat's wake runs (<see cref="TurnCancellation.WakeCancellation" />).</summary>
+    public void SetWakeCancellation(Func<bool> cancel)
+    {
+        lock (_cancellation.Gate)
+        {
+            _cancellation.WakeCancellation = cancel;
+        }
+    }
+
+    /// <summary>A read ended the prompt's row: the cursor is at a line start with nothing on it to redraw.</summary>
+    private void EndPromptLine()
+    {
         lock (_writeLock)
         {
             _atLineStart = true;
             _currentLine = string.Empty;
         }
-
-        return line;
     }
 
     public IDisposable RegisterTurnCancellation(CancellationTokenSource cts)
@@ -393,8 +431,9 @@ public class ConsoleTerminal : ITerminal, IDisposable
     ///     Bracketed paste, when taken, is on only during the read: it is switched off before that exception. A submitted line
     ///     joins the history the next read recalls, unless it is blank or equal to the last entry.
     /// </summary>
+    /// <param name="preempt">For a prompt read: ends it early (<see cref="LineEditor.ReadLine" />), keeping the draft; null for none.</param>
     /// <exception cref="SessionInterruptedException">Ctrl+C was pressed on an empty line.</exception>
-    private string? ReadEditedLine()
+    private PromptRead ReadEditedLine(Func<bool>? preempt)
     {
         string prompt;
         lock (_writeLock)
@@ -418,30 +457,40 @@ public class ConsoleTerminal : ITerminal, IDisposable
             Rotate,
             editorHook);
 
+        // Only a prompt read starts with the draft a preempted one kept.
+        var (draft, cursor) = preempt is null ? (string.Empty, 0) : (_draft, _draftCursor);
         LineEditorResult result;
         try
         {
             SwitchPasteOn();
-            result = editor.ReadLine(prompt);
+            result = editor.ReadLine(prompt, draft, cursor, preempt);
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException)
         {
             // The terminal went away (stdin closed, hang-up): end of input, as for a plain read.
-            return null;
+            return new PromptRead(null, Preempted: false);
         }
         finally
         {
             EndRead(treatControlCAsInput);
         }
 
-        if (result.Outcome == LineEditorOutcome.Interrupted)
+        if (preempt is not null)
         {
-            throw new SessionInterruptedException();
+            (_draft, _draftCursor) = result.Outcome == LineEditorOutcome.Preempted ? (result.Line ?? string.Empty, result.Cursor) : (string.Empty, 0);
+        }
+
+        switch (result.Outcome)
+        {
+            case LineEditorOutcome.Interrupted:
+                throw new SessionInterruptedException();
+            case LineEditorOutcome.Preempted:
+                return new PromptRead(null, Preempted: true);
         }
 
         AddToHistory(result);
 
-        return result.Line;
+        return new PromptRead(result.Line, Preempted: false);
     }
 
     /// <summary>

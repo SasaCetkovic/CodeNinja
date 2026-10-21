@@ -298,7 +298,9 @@ public partial class Repl
 
     /// <summary>
     ///     Starts the planned CodeNinja child (its file, events, log and hook runner), builds its invoker, tools and client,
-    ///     and runs its turns between its status lines.
+    ///     makes it a member of the session chat (<c>agent-&lt;n&gt;</c>), and runs its turns between its status lines. The
+    ///     child then stays alive, idle, until its session ends, so a mention can wake it; one that could not join is
+    ///     released at once.
     /// </summary>
     private async Task<string> RunCodeNinjaChildAsync(ChildPlan plan, CancellationToken cancellationToken)
     {
@@ -316,32 +318,54 @@ public partial class Repl
             Mode: plan.Gate.Mode,
             AgentType: plan.Call.Type?.Name ?? "");
 
-        using var childScope = BeginChild(start, cancellationToken);
-        _logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
-        var run = BuildChildRun(plan, childScope);
+        var childScope = BeginChild(start, cancellationToken);
+        var chat = _chat;
+        ChildRun? run = null;
+        LiveChild? live = null;
+        try
+        {
+            _logger.AgentResolved(profileName, profile.ReasoningEffort, plan.Resolution.ProfileSource, plan.Resolution.EffortSource);
+            run = BuildChildRun(plan, childScope, ChatAgentId(childScope.Child.SessionId), chat.Room);
+            live = JoinChat(chat, run, profileName);
+            var label = new ChildRunLabel(
+                plan.Call.Description,
+                plan.Call.Prompt,
+                $"started: {DisplayText.Safe(plan.Call.Description)} (profile '{DisplayText.Safe(profileName)}')",
+                profileName,
+                childScope.SpawnCallId);
 
-        return await RunChildScopeAsync(
-            childScope,
-            plan.Call.Description,
-            plan.Call.Prompt,
-            $"profile '{DisplayText.Safe(profileName)}'",
-            profileName,
-            () => RunChildTurnsAsync(run, cancellationToken),
-            () => DisposeIfNotCurrent(run.Client.Provider),
-            cancellationToken);
+            return await RunChildScopeAsync(childScope, label, () => RunChildTurnsAsync(live, cancellationToken), null, cancellationToken);
+        }
+        finally
+        {
+            // The first run's log closes in the flow that began it; the child itself lives on as a chat member.
+            childScope.CloseLog();
+            if (live is null)
+            {
+                DisposeIfNotCurrent(run?.Client.Provider);
+                childScope.Dispose();
+            }
+            else
+            {
+                EndAgentRun(chat, live);
+            }
+        }
     }
 
     /// <summary>
     ///     The started child's invoker (behind its own gate, counting repeats against its own profile's limit, which it logs
-    ///     in the child's scope, and reporting its calls to the child's tmux pane), its tools and its client pipeline.
+    ///     in the child's scope, reporting its calls to the child's tmux pane, and ending each result with the chat messages
+    ///     <paramref name="agent" /> has not read), its tools and its client pipeline, whose calls are counted on its status
+    ///     line.
     /// </summary>
-    private ChildRun BuildChildRun(ChildPlan plan, ChildScope childScope)
+    private ChildRun BuildChildRun(ChildPlan plan, ChildScope childScope, string agent, ChatRoom room)
     {
         var child = childScope.Child;
         var profile = plan.Resolution.Profile;
         var invoker = _toolInvokers.Create(_sessionFolder, child.SessionId, _toolSettings, plan.Gate, childScope.Hooks, childScope.Identity);
 
         invoker.SetLoopLimit(profile.LoopLimit, plan.Resolution.ProfileName);
+        invoker.ResultSuffix = () => room.TakeDeliveryBlock(agent);
 
         // In a jsonl one-shot run, the child's calls and requests are events tagged with its id; its text is not.
         var jsonLines = JsonLines;
@@ -352,21 +376,30 @@ public partial class Repl
         }
 
         ShowCallsInPane(invoker, childScope);
-        var tools = CreateChildTools(plan.Parent.Catalog, childScope);
+        var tools = CreateChildTools(plan.Parent.Catalog, childScope, agent, room);
         var client = CreateClient(
             profile,
             SeedCallIds(child.ExchangeUnits),
             invoker,
             jsonLines == null ? null : record => jsonLines.Usage(record, child.SessionId));
 
-        return new ChildRun(plan, childScope, invoker, tools, client);
+        var ficc = (FunctionInvokingChatClient)client.Pipeline;
+        ficc.FunctionInvoker = async (call, ct) =>
+        {
+            CountChildCall(childScope);
+
+            return await invoker.InvokeAsync(call, ct);
+        };
+
+        return new ChildRun(plan, childScope, invoker, tools, client, agent, room);
     }
 
     /// <summary>
     ///     The child's tools: the same schemas and shared MCP handles are retained; only the stateful Skill delegate (over
-    ///     <paramref name="catalog" />) is replaced. The Search tool's ranker logs in the scope it runs in, the child's.
+    ///     <paramref name="catalog" />) and the chat tools, bound to <paramref name="agent" />, are replaced. The Search tool's
+    ///     ranker logs in the scope it runs in, the child's.
     /// </summary>
-    private IReadOnlyList<AITool> CreateChildTools(SkillCatalog catalog, ChildScope childScope)
+    private IReadOnlyList<AITool> CreateChildTools(SkillCatalog catalog, ChildScope childScope, string agent, ChatRoom room)
     {
         var child = childScope.Child;
         // A child's body-size warning is logged (in its scope), never printed.
@@ -374,31 +407,50 @@ public partial class Repl
             _skillActivations.Create(() => catalog, () => _toolSettings.EffectiveMaxResultChars),
             () => child.Transcript,
             Tools.FirstOrDefault(t => t.Name == SkillActivation.Name)?.Description);
+        var post = ChatTools.Post(agent, () => room);
+        var read = ChatTools.Read(agent, () => room);
 
-        return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name == SkillActivation.Name ? skillTool : t));
+        return PromptAssembler.BuildToolsParameter(Tools.Select(t => t.Name switch
+        {
+            SkillActivation.Name => skillTool,
+            ChatTools.PostName => post,
+            ChatTools.ReadName => read,
+            _ => t
+        }));
     }
 
     /// <summary>
-    ///     The child's turn and its <c>SubagentStop</c> continuations: its answer, or an <c>error:</c> result when it failed,
-    ///     was canceled or reached the tool-iteration limit.
+    ///     The child's first run, its <c>Agent</c> run: its task and its <c>SubagentStop</c> continuations: its answer, or an
+    ///     <c>error:</c> result when it failed, was canceled or reached the tool-iteration limit. The task message carries a
+    ///     chat block when the chat already held messages as it joined.
     /// </summary>
-    private async Task<string> RunChildTurnsAsync(ChildRun run, CancellationToken cancellationToken)
+    private async Task<string> RunChildTurnsAsync(LiveChild live, CancellationToken cancellationToken)
     {
-        var plan = run.Plan;
-        var ficc = (FunctionInvokingChatClient)run.Client.Pipeline;
-        ficc.FunctionInvoker = async (call, ct) =>
+        var run = live.Run;
+        var blocks = await ChildContextBlocksAsync(run.Plan, cancellationToken);
+        if (live.EarlierMessages > 0)
         {
-            CountChildCall(run.Scope);
-
-            return await run.Invoker.InvokeAsync(call, ct);
-        };
-
-        var blocks = await ChildContextBlocksAsync(plan, cancellationToken);
-        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, ChildTerminal(run.Scope), run.Tools, run.Invoker);
-        var prefix = plan.Call.Fork ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
+            blocks.Add(SessionChat.JoinBlock(run.AgentId, run.Room.RosterLine(run.AgentId), live.EarlierMessages));
+        }
 
         // Escape only the model-facing prompt; routing above keeps the original text.
-        var result = await loop.RunTurnAsync(HookModels.EscapeContextTags(plan.Call.Prompt), prefix, cancellationToken, blocks);
+        var result = await RunChildLoopAsync(run, HookModels.EscapeContextTags(run.Plan.Call.Prompt), blocks, cancellationToken);
+
+        return ChildAnswer(run.Scope, result, cancellationToken);
+    }
+
+    /// <summary>
+    ///     One turn of a CodeNinja child, its first or a wake turn, on the child's own session, client, tools, gate and
+    ///     prefix, then its <c>SubagentStop</c> continuations. Each user message ends with the chat messages the child has
+    ///     not read.
+    /// </summary>
+    private async Task<TurnResult> RunChildLoopAsync(ChildRun run, string prompt, List<string> blocks, CancellationToken cancellationToken)
+    {
+        var plan = run.Plan;
+        var loop = new TurnLoop(run.Scope.Child, run.Client.Pipeline, ChildTerminal(run.Scope), run.Tools, run.Invoker, chatBlock: () => run.Room.TakeDeliveryBlock(run.AgentId));
+        var prefix = plan.Call.Fork ? plan.Parent.Prefix : PromptAssembler.BuildStablePrefix(plan.Parts);
+
+        var result = await loop.RunTurnAsync(prompt, prefix, cancellationToken, blocks);
         var stopHooks = new StopHookLoop<TurnResult>
         {
             Hooks = run.Scope.Hooks,
@@ -421,9 +473,7 @@ public partial class Repl
             }
         };
 
-        result = await RunStopHookLoopAsync(result, stopHooks, cancellationToken);
-
-        return ChildAnswer(run.Scope, result, cancellationToken);
+        return await RunStopHookLoopAsync(result, stopHooks, cancellationToken);
     }
 
     /// <summary>
@@ -692,13 +742,18 @@ public partial class Repl
         ModeGate Gate,
         PrefixParts Parts);
 
-    /// <summary>A started CodeNinja child: its plan and scope, its invoker and tools, and its client pipeline.</summary>
+    /// <summary>
+    ///     A started CodeNinja child: its plan and scope, its invoker and tools, its client pipeline, and its roster id in the
+    ///     session chat <see cref="Room" />.
+    /// </summary>
     private sealed record ChildRun(
         ChildPlan Plan,
         ChildScope Scope,
         ToolInvoker Invoker,
         IReadOnlyList<AITool> Tools,
-        ClientPipeline Client);
+        ClientPipeline Client,
+        string AgentId,
+        ChatRoom Room);
 
     /// <summary>
     ///     A child's terminal, which writes nothing to the main terminal: the child's text, reasoning, retries and errors go

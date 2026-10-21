@@ -176,7 +176,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.DoesNotContain("CHILD", _stderr.ToString());
         Assert.EndsWith("root answer" + Environment.NewLine, _stdout.ToString());
         Assert.Contains("completed (1 tool call)", _stderr.ToString());
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         Assert.False(parent.Disposed);
 
         string parentId = ParentId;
@@ -210,7 +211,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.StartsWith("error:", result);
         Assert.DoesNotContain("INTERMEDIATE", result + _stdout + _stderr);
         Assert.DoesNotContain("completed", _stderr.ToString());
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         Assert.Empty(executor.Calls);
         // The last round's call never ran; it is still committed with a result, so the child transcript is complete.
         var unanswered = Assert.Single(SessionFiles.Transcript(ChildPath()).SelectMany(m => m.Contents).OfType<FunctionResultContent>(),
@@ -319,7 +321,8 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Equal(3, Messages(handler.Requests[^1], "tool").Length);
             Assert.All(Messages(handler.Requests[^1], "tool"), result =>
                 Assert.False(Blocked(result.GetProperty("content").GetString()!), result.GetProperty("content").GetString()));
-            Assert.True(handler.Disposed);
+            // A finished child stays alive, idle, until its session ends.
+            Assert.False(handler.Disposed);
         }
         var results = Messages(parent.Requests[^1], "tool").Where(m => m.GetProperty("tool_call_id").GetString()!.StartsWith("spawn-"))
             .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString());
@@ -371,7 +374,8 @@ public sealed class ReplSubagentTests : IDisposable
         var rootHooks = executor.Calls.Except(childHooks).ToArray();
         Assert.Equal(new[] { "pre", "post" }, rootHooks.Select(c => c.Command));
         Assert.All(rootHooks, c => Assert.False(c.Payload.TryGetProperty("agent_id", out _)));
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         Assert.False(parent.Disposed);
         await repl.DisposeAsync();
         Assert.False(fixture.Running);
@@ -502,7 +506,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.EndsWith("fork task", transcript[7].Text);
         Assert.Equal("fork final", transcript[^1].Text);
         Assert.Equal(Header(ParentPath).GetProperty("prefix").GetRawText(), Header(ChildPath()).GetProperty("prefix").GetRawText());
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         Assert.False(parent.Disposed);
         Assert.DoesNotContain("fork final", _stdout.ToString() + _stderr.ToString());
     }
@@ -543,7 +548,8 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.DoesNotContain("SPAWNING", request.GetRawText());
             Assert.DoesNotContain("spawn-", request.GetProperty("messages").GetRawText());
             Assert.DoesNotContain("in-progress-glob", request.GetProperty("messages").GetRawText());
-            Assert.True(handler.Disposed);
+            // A finished child stays alive, idle, until its session ends.
+            Assert.False(handler.Disposed);
         }
         var results = Messages(parent.Requests[^1], "tool").Where(m => m.GetProperty("tool_call_id").GetString()!.StartsWith("spawn-", StringComparison.Ordinal))
             .ToDictionary(m => m.GetProperty("tool_call_id").GetString()!, m => m.GetProperty("content").GetString());
@@ -627,7 +633,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Contains("scripted child failure", Result(parent.Requests[^1]));
         Assert.DoesNotContain("PARTIAL ANSWER", _stdout.ToString() + _stderr.ToString());
         Assert.DoesNotContain("PRIVATE REASONING", _stdout.ToString() + _stderr.ToString());
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         Assert.Contains("failed (1 tool call)", _stderr.ToString());
     }
 
@@ -712,7 +719,7 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.DoesNotContain(transcript, m => m.Text.Contains("MUST NOT LEAK"));
         }
         Assert.Equal(2, toolChildren);
-        Assert.All(new[] { first, second, waiting }, handler => Assert.True(handler.Disposed));
+        Assert.All(new[] { first, second, waiting }, handler => Assert.False(handler.Disposed));
         Assert.False(parent.Disposed);
         foreach (int pid in pids)
         {
@@ -723,6 +730,8 @@ public sealed class ReplSubagentTests : IDisposable
         Assert.Empty(_stdout.ToString());
         await repl.DisposeAsync();
         Assert.True(parent.Disposed);
+        // The children are released with their session.
+        Assert.All(new[] { first, second, waiting }, handler => Assert.True(handler.Disposed));
         var savedResults = SessionFiles.Transcript(ParentPath).SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToArray();
         Assert.Equal(new[] { "spawn-a", "spawn-b", "spawn-c" }, savedResults.Select(r => r.CallId).Order());
         Assert.All(savedResults, result => Assert.Equal("error: canceled", result.Result?.ToString()));
@@ -942,7 +951,8 @@ public sealed class ReplSubagentTests : IDisposable
             Assert.Contains("child hook details <\\/cn-context>", continuation);
         }
         Assert.DoesNotContain("CHILD FINAL", _stdout.ToString() + _stderr.ToString());
-        Assert.True(child.Disposed);
+        // A finished child stays alive, idle, until its session ends.
+        Assert.False(child.Disposed);
         var capLog = Assert.Single(SessionFiles.Lines(ChildLog(childPath)),
             line => line.TryGetProperty("outcome", out var outcome) && outcome.GetString() == "cap_reached");
         Assert.Equal("SubagentStop", capLog.GetProperty("event").GetString());

@@ -45,6 +45,13 @@ public class SettingsValidationTests
     [InlineData("""{ "editor": { "variable": "visual" } }""", "editor.variable")]
     [InlineData("""{ "tmux": { "enabled": "yes" } }""", "tmux.enabled")]
     [InlineData("""{ "tmux": { "panes": true } }""", "tmux.panes")]
+    // The chat limits: positive integers, and a wake budget from 0 to 1000.
+    [InlineData("""{ "chat": { "maxMessageChars": 0 } }""", "chat.maxMessageChars")]
+    [InlineData("""{ "chat": { "maxMessages": -1 } }""", "chat.maxMessages")]
+    [InlineData("""{ "chat": { "maxDeliveryMessages": "20" } }""", "chat.maxDeliveryMessages")]
+    [InlineData("""{ "chat": { "maxWakeRuns": 1001 } }""", "chat.maxWakeRuns")]
+    [InlineData("""{ "chat": { "maxWakeRuns": -1 } }""", "chat.maxWakeRuns")]
+    [InlineData("""{ "chat": { "wakeRuns": 1 } }""", "chat.wakeRuns")]
     // A path through an array names the index.
     [InlineData("""{ "hooks": { "preToolUse": [ { "matcher": "bash", "hooks": [ { "type": "command", "command": "x", "timout": 5 } ] } ] } }""",
         "hooks.preToolUse[0].hooks[0].timout")]
@@ -77,6 +84,16 @@ public class SettingsValidationTests
         {
             File.Delete(tempFile);
         }
+    }
+
+    [Fact]
+    public void ChatLimits_InRange_Load_AndZeroWakeRunsIsAllowed()
+    {
+        var chat = LoadFile("""{ "chat": { "maxMessageChars": 1, "maxMessages": 2, "maxDeliveryMessages": 3, "maxWakeRuns": 0 } }""").Chat!;
+
+        Assert.Equal(new ChatSettings(1, 2, 3, 0), chat);
+        Assert.Equal(1000, LoadFile("""{ "chat": { "maxWakeRuns": 1000 } }""").Chat!.EffectiveMaxWakeRuns);
+        Assert.Equal(ChatSettings.DefaultMaxDeliveryMessages, LoadFile("""{ "chat": {} }""").Chat!.EffectiveMaxDeliveryMessages);
     }
 
     // tmux.enabled is a boolean: a string, a number or null is the usual settings error.

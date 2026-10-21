@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
@@ -277,12 +278,37 @@ internal sealed partial class WorktreeSession
         _lock = null;
     }
 
+    /// <summary>
+    ///     Whether the worktree's <c>.codeninja/chats/</c> holds a <c>.jsonl</c> file that is not empty: a session chat, which
+    ///     is kept. An empty one is what a failed first write leaves.
+    /// </summary>
+    private bool HoldsSessionChat()
+    {
+        try
+        {
+            var folder = SessionChat.FolderFor(ProjectRoot.Length > 0 ? ProjectRoot : _path);
+
+            return Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*.jsonl").Any(file => new FileInfo(file).Length > 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An unreadable folder may hold a chat: keep the worktree.
+            return true;
+        }
+    }
+
     /// <summary>The cleanup rule of <see cref="LeaveAsync" /> for a worktree this run created.</summary>
     private async Task<Removal> RemoveIfUnchangedAsync(CancellationToken cancellationToken)
     {
         if (_startCommit == null)
         {
             return Removal.Kept("its start commit is unknown");
+        }
+
+        // The chat folder ignores itself (.gitignore *), so git status cannot see a session chat.
+        if (HoldsSessionChat())
+        {
+            return Removal.Kept("it holds a session chat");
         }
 
         var status = await RunGitAsync(_path, ["status", "--porcelain", "--untracked-files=all"], cancellationToken);

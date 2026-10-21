@@ -191,6 +191,15 @@ public class OneShotTerminal : ITerminal, IDisposable
         return _cancellation.Register(cts);
     }
 
+    /// <summary>The first Ctrl+C also cancels the session chat's wake runs (<see cref="TurnCancellation.WakeCancellation" />).</summary>
+    public void SetWakeCancellation(Func<bool> cancel)
+    {
+        lock (_cancellation.Gate)
+        {
+            _cancellation.WakeCancellation = cancel;
+        }
+    }
+
     /// <summary>
     ///     Handles one Ctrl+C: the first cancels the running turn; a second, or one with no turn running, exits.
     /// </summary>

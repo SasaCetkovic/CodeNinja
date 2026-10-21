@@ -39,8 +39,8 @@ codeninja -p "Read README.md and tell me its first heading" --output-format json
 | `toolCall` | `id`, `name`, `input` (the arguments object the call ran with, after any `PreToolUse` hook's `updatedInput`; for a call that never ran, the arguments the transcript records for it), `agentId` for a child | When a call starts. A call that never started still gets one, just before its `toolResult`. |
 | `toolResult` | `id`, `outcome` (`succeeded`, `failed`, `blockedByGate`, `blockedByHook`, `stoppedRepeated` or `notExecuted`), `result` (the text the model received), `agentId` for a child | When a call ends, on every path, and for a call that never ran when its round is saved. |
 | `assistant` | `text` (possibly empty), `reasoning` (null when the response had no reasoning text) | Once per committed root model response. |
-| `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call), `description`, `profile` (`claude` or `agy` for an [external runner](../README.md#external-runners-claude-and-agy)) | When a child starts. |
-| `subagentFinish` | `agentId`, `outcome` (`completed`, `canceled` or `failed`), `toolCalls` (the calls handed to a tool; `notExecuted` calls are not counted) | When a child that started ends. |
+| `subagentStart` | `agentId`, `parentCallId` (the id of the parent's `Agent` call; `null` for a wake run), `description`, `profile` (`claude` or `agy` for an [external runner](../README.md#external-runners-claude-and-agy)), and for a wake run `wokenBy` (the id of the [session chat](../README.md#session-chat) message that woke it) | When a child starts a run: its `Agent` run, or a wake run. |
+| `subagentFinish` | `agentId`, `outcome` (`completed`, `canceled` or `failed`), `toolCalls` (the calls handed to a tool in that run; `notExecuted` calls are not counted) | When a child's run that started ends. |
 | `usage` | `model`, `outcome` (`ok` or `error`), `finishReason`, `inputTokens`, `cachedInputTokens`, `outputTokens`, `reasoningTokens`, `agentId` for a child | Once per provider request, including failed requests and repair attempts. |
 | `result` | `text` (the final answer text mode prints: the text of the last committed response; possibly empty) | Last, when the run succeeds. |
 | `error` | `message`, `canceled` (`true` for a cancellation) | Last, when the run fails or is canceled. |
@@ -63,7 +63,10 @@ Field notes:
   `input` names the tool the model asked for (`{"name": "Read", "raw": …}`). A turn canceled or failed before any
   call of its last response ran does not save that response, so those calls get no events. `result` is the whole text
   the model got: truncated to `tools.maxResultChars` with the spill-file note, followed by any syntax report and hook
-  context.
+  context, then, on a line of its own, the agent's unread [session chat](../README.md#session-chat) messages as a
+  `<cn-context kind="chat">` block when it had any. That holds for every result a tool call returned, whatever its
+  outcome; a `notExecuted` call's `result` is only `error: not executed`, and the messages stay unread for the agent's
+  next result or message.
 - `usage` fields are what the provider reported for that request. A count the provider did not report is `null`.
   `model` is the model id the request was sent with. `outcome` is `error` when the request failed. A request cut off by
   Ctrl+C writes no `usage`. A goal check's request writes a `usage` too, but no `assistant`.
@@ -114,6 +117,29 @@ the stream as the `result` of the parent's `Agent` call.
   no `usage`, `toolCall` or `toolResult` events of its own; its `subagentFinish` counts the tool calls the CLI
   reported. An `Agent` call that fails before the child starts (an unknown type or an unusable profile, for example)
   writes no `subagentStart`.
+- A CodeNinja child stays alive after its `Agent` call, and a mention in the session chat can wake it for another run.
+  A wake run writes `subagentStart` with `parentCallId` `null` and `wokenBy`, then the child's `usage`, `toolCall` and
+  `toolResult` events, then `subagentFinish`, and no parent `toolResult`: no parent call waits for it. It runs
+  alongside anything else, so its events can come between the root's. The root is never woken in a one-shot run.
+- `result` or `error` comes after every wake run's `subagentFinish`: the run waits for its children's wake runs before it
+  ends. A Ctrl+C while it waits cancels them and ends the run with `error` (`Turn canceled.`, `canceled: true`).
+
+Wake runs came with the session chat and left `schemaVersion` at `1`: they add events of the kinds above and one
+optional field, and the stream's other rules are unchanged. A reader should know one thing: a wake run repeats
+`subagentStart` and `subagentFinish` for an `agentId` it has seen already, with `parentCallId` `null` and `wokenBy`, so a
+reader that pairs each `subagentStart` with the parent's `Agent` `toolCall` must accept `null` there and treat that
+start as another run of the same child. A child woken by a root `ChatPost`, its wake run answering with `ChatPost` too:
+
+```
+{"type":"toolCall","id":"call_7","name":"ChatPost","input":{"text":"please check","mentions":["agent-1"]}}
+{"type":"toolResult","id":"call_7","outcome":"succeeded","result":"posted message #1 as main; it is stored, not yet read."}
+{"type":"subagentStart","agentId":"0199….1","parentCallId":null,"description":"inspect repository","profile":"fireworks/kimi-k3","wokenBy":1}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"tool_calls","inputTokens":4100,"cachedInputTokens":0,"outputTokens":30,"reasoningTokens":null,"agentId":"0199….1"}
+{"type":"toolCall","id":"call_8","name":"ChatPost","input":{"text":"done checking","mentions":["main"]},"agentId":"0199….1"}
+{"type":"toolResult","id":"call_8","outcome":"succeeded","result":"posted message #2 as agent-1; it is stored, not yet read.","agentId":"0199….1"}
+{"type":"usage","model":"accounts/fireworks/models/kimi-k3","outcome":"ok","finishReason":"stop","inputTokens":4180,"cachedInputTokens":4100,"outputTokens":5,"reasoningTokens":null,"agentId":"0199….1"}
+{"type":"subagentFinish","agentId":"0199….1","outcome":"completed","toolCalls":1}
+```
 
 A run where the model reads one file and then answers:
 

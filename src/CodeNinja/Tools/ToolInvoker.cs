@@ -24,7 +24,9 @@ namespace CodeNinja.Tools;
 ///     truncate/spill ordinary output → append syntax feedback → PostToolUse hooks →
 ///     report a successful plan-mode write inside the plan scope (<see cref="PlanWritten" />) only if PostToolUse did not block →
 ///     append block reason and additionalContext → the tool's <see cref="ToolFunction.InvocationCompleted" /> → report the
-///     final result (<see cref="CallCompleted" />), on every path.
+///     final result (<see cref="CallCompleted" />), on every path. With a <see cref="ResultSuffix" />, its text (the agent's
+///     unread session-chat messages) is appended to every result, on every path, after truncation and before
+///     <see cref="CallCompleted" />.
 ///     Every failure becomes a result string starting with <c>error:</c>, while gate blocks, PreToolUse hook blocks and
 ///     stopped repeats return <c>tool call blocked:</c>; nothing throws into FICC and
 ///     <see cref="FunctionInvocationContext.Terminate" /> is never set.
@@ -127,6 +129,14 @@ public sealed class ToolInvoker
     }
 
     /// <summary>
+    ///     Called once as each call's result is final, on every path (success, error, a gate or hook block, a stopped repeat,
+    ///     a timeout, a cancellation): text to append to the result on a line of its own (the agent's unread session-chat
+    ///     messages as a context block), or null to add nothing. It is appended after truncation and before
+    ///     <see cref="CallCompleted" />, so observers see it. Concurrent calls ask it concurrently; an exception adds nothing.
+    /// </summary>
+    public Func<string?>? ResultSuffix { get; set; }
+
+    /// <summary>
     ///     Raised with the plan's full path after a plan-mode <c>write</c> call inside <see cref="ModeGate.PlanScope" /> ran and its
     ///     result does not start with <c>error:</c>. Write calls are sequenced, so raises are serial.
     /// </summary>
@@ -179,12 +189,40 @@ public sealed class ToolInvoker
             result = $"error: {DisplayText.OneLine(ex.Message)}";
         }
 
+        result = AppendSuffix(result);
         if (report != null)
         {
             Finish(context, report, result, finished, debug, started);
         }
 
         return result;
+    }
+
+    /// <summary>
+    ///     The result with <see cref="ResultSuffix" />'s text on a line of its own after it; the result as it is when there
+    ///     is no suffix, or asking for it fails.
+    /// </summary>
+    private object? AppendSuffix(object? result)
+    {
+        string? suffix;
+        try
+        {
+            suffix = ResultSuffix?.Invoke();
+        }
+        catch
+        {
+            // The suffix never changes a call.
+            return result;
+        }
+
+        if (string.IsNullOrEmpty(suffix))
+        {
+            return result;
+        }
+
+        var text = ResultToString(result);
+
+        return text.Length == 0 ? suffix : text.EndsWith('\n') ? text + suffix : text + "\n" + suffix;
     }
 
     /// <summary>

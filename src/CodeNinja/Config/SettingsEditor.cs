@@ -687,6 +687,10 @@ public sealed partial class SettingsEditor
             new SettingsKey("handoff.testCommands", Live: true, Json(HandoffSettings.DefaultTestCommands)),
             new SettingsKey("editor.variable", Live: true, Json(EditorSettings.DefaultVariable)),
             new SettingsKey("tmux.enabled", Live: false, Json(false)),
+            new SettingsKey("chat.maxMessageChars", Live: false, Json(ChatSettings.DefaultMaxMessageChars)),
+            new SettingsKey("chat.maxMessages", Live: false, Json(ChatSettings.DefaultMaxMessages)),
+            new SettingsKey("chat.maxDeliveryMessages", Live: false, Json(ChatSettings.DefaultMaxDeliveryMessages)),
+            new SettingsKey("chat.maxWakeRuns", Live: false, Json(ChatSettings.DefaultMaxWakeRuns)),
             new SettingsKey("logging.logLevel.default", Live: false, Json(LoggingSettings.Levels[(int)LoggingSettings.DefaultLevel])),
             new SettingsKey("logging.file", Live: false, _None)
         ]);

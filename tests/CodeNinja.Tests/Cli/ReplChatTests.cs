@@ -1,0 +1,1023 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using CodeNinja.Cli;
+using CodeNinja.Config;
+using CodeNinja.Hooks;
+using CodeNinja.Providers;
+using CodeNinja.Session;
+
+namespace CodeNinja.Tests.Cli;
+
+/// <summary>
+/// The session chat through <see cref="TestRepl"/>, with a scripted provider per session and child: delivery between
+/// siblings in tool results (and the jsonl <c>toolResult</c>), a child's mention reaching <c>main</c> in its
+/// <c>Agent</c> result, the new child's note, a finished child's wake run and the root's wake turn before the prompt, a
+/// fresh chat after <c>/clear</c> and <c>/handoff</c>, the chat restored by a resume, a one-shot run that ends only
+/// after its wake runs, and an operator line from the chat pane's inbox preempting a prompt read, whose draft comes back.
+/// </summary>
+public sealed class ReplChatTests : IDisposable
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
+    private readonly string _root = Directory.CreateTempSubdirectory("cn-chat-repl-").FullName;
+    private readonly StringWriter _stdout = new();
+    private readonly StringWriter _stderr = new();
+
+    private string Project => Path.Combine(_root, "project");
+    private string Home => Path.Combine(_root, "home");
+    private string Sessions => Path.Combine(_root, "sessions");
+    private string Chats => SessionChat.FolderFor(Project);
+
+    public ReplChatTests()
+    {
+        Directory.CreateDirectory(Project);
+        Directory.CreateDirectory(Home);
+    }
+
+    public void Dispose() => Directory.Delete(_root, true);
+
+    private const string TooLongBody = "{\"error\":{\"message\":\"This model's maximum context length is 1000 tokens\"}}";
+
+    /// <summary>A response that the provider rejects as too long (HTTP 400), for an automatic handoff.</summary>
+    private const string Reject = "REJECT";
+
+    private static Settings Settings(int maxWakeRuns = 10, bool? tmux = null, ChatSettings? chat = null, HookSettings? hooks = null) => new(
+        DefaultProfile: "parent", Profiles: new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["parent"] = new(ModelId: "parent-model", Provider: new("https://example.com/v1", "key"), PromptVariant: "glm")
+        },
+        // Hermetic: the default router is Jev; an empty key keeps it offline even when TYPESAFE_API_KEY is set.
+        Jev: new JevSettings(ApiKey: ""),
+        Tmux: tmux is null ? null : new TmuxSettings(tmux),
+        Chat: chat ?? new ChatSettings(MaxWakeRuns: maxWakeRuns),
+        Hooks: hooks);
+
+    private async Task<Repl> CreateAsync(Handler[] handlers, ITerminal? terminal = null, JsonLinesOutput? jsonLines = null,
+        Settings? settings = null, FakeTmux? tmux = null, AgentMode mode = AgentMode.Ask, IHookProcessExecutor? hooks = null)
+    {
+        settings ??= Settings();
+        var queue = new Queue<Handler>(handlers);
+        return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["parent"],
+            terminal ?? new OneShotTerminal(_stdout, _stderr, jsonLines: jsonLines),
+            new ReplOptions
+            {
+                SessionClientFactory = (profile, ids) =>
+                {
+                    lock (queue) return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
+                },
+                SessionFolder = Sessions, ProfileName = "parent", JsonLines = jsonLines, UserHomeOverride = Home, InitialMode = mode,
+                HookExecutor = hooks,
+                XdgConfigHomeOverride = Path.Combine(_root, "config"),
+                ResolveExecutable = name => tmux is not null && name == "tmux" ? "/usr/bin/tmux" : null,
+                TmuxRunner = tmux,
+                TmuxEnvironment = name => tmux is null ? null : name switch { "TMUX" => "/tmp/tmux-1/default,1,0", "TMUX_PANE" => "%0", _ => null }
+            });
+    }
+
+    /// <summary>
+    /// A provider: <c>respond</c> gets the request number (from 1) and the request, and returns one SSE chunk. Requests are
+    /// recorded in order.
+    /// </summary>
+    private sealed class Handler(Func<int, JsonElement, CancellationToken, Task<string>> respond) : HttpMessageHandler
+    {
+        private readonly List<JsonElement> _requests = [];
+
+        public Handler(params string[] rounds) : this(Rounds(rounds))
+        {
+        }
+
+        public bool Disposed { get; private set; }
+
+        public JsonElement[] Requests
+        {
+            get
+            {
+                lock (_requests) return _requests.ToArray();
+            }
+        }
+
+        private static Func<int, JsonElement, CancellationToken, Task<string>> Rounds(string[] rounds)
+        {
+            var queue = new ConcurrentQueue<string>(rounds);
+            return (_, _, _) => Task.FromResult(queue.TryDequeue(out var next) ? next : Text("default answer"));
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken)).RootElement.Clone();
+            int number;
+            lock (_requests)
+            {
+                _requests.Add(body);
+                number = _requests.Count;
+            }
+
+            string response = await respond(number, body, cancellationToken);
+            if (response == Reject)
+            {
+                return new(HttpStatusCode.BadRequest) { Content = new StringContent(TooLongBody, Encoding.UTF8, "application/json") };
+            }
+
+            return new(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: " + response + "\n\ndata: [DONE]\n\n", Encoding.UTF8, "text/event-stream")
+            };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private static string Text(string content) => JsonSerializer.Serialize(new { choices = new[] { new { delta = new { content } } } }, TestJson.Options);
+
+    private static string Call(string name, object arguments, string id) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
+        {
+            tool_calls = new[] { new { index = 0, id, type = "function", function = new { name, arguments = JsonSerializer.Serialize(arguments, TestJson.Options) } } }
+        } } } }, TestJson.Options);
+
+    private static string Batch(params (string Name, object Arguments, string Id)[] calls) =>
+        JsonSerializer.Serialize(new { choices = new[] { new { delta = new
+        {
+            tool_calls = calls.Select((call, index) => new
+            {
+                index, id = call.Id, type = "function",
+                function = new { name = call.Name, arguments = JsonSerializer.Serialize(call.Arguments, TestJson.Options) }
+            }).ToArray()
+        } } } }, TestJson.Options);
+
+    private static string Agent(string prompt = "independent task", string id = "spawn", string description = "inspect repository") =>
+        Call("Agent", new { description, prompt }, id);
+
+    private static string[] Contents(JsonElement request, string role) => request.GetProperty("messages").EnumerateArray()
+        .Where(m => m.GetProperty("role").GetString() == role).Select(m => m.GetProperty("content").GetString() ?? "").ToArray();
+
+    private static string LastUser(JsonElement request) => Contents(request, "user")[^1];
+
+    private static string ToolResult(JsonElement request, string callId) => request.GetProperty("messages").EnumerateArray()
+        .Single(m => m.GetProperty("role").GetString() == "tool" && m.GetProperty("tool_call_id").GetString() == callId)
+        .GetProperty("content").GetString()!;
+
+    private string ParentId => SessionFiles.IdOf(SessionFiles.Latest(Sessions));
+
+    [Fact]
+    public async Task ASiblingsPost_ReachesTheRunningSibling_AtTheEndOfItsNextToolResult_InTheJsonlToo_AndWakesNoOne()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.md"), "x");
+        var bJoined = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aPosted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? bResult = null;
+
+        // Both children run concurrently, so each learns its role from its task. A posts once B runs; B's tool call
+        // finishes after A's post.
+        async Task<string> Child(int number, JsonElement request, CancellationToken token)
+        {
+            bool isA = Contents(request, "user")[0].EndsWith("TASK-A", StringComparison.Ordinal);
+            switch (isA, number)
+            {
+                case (true, 1):
+                    await bJoined.Task.WaitAsync(Wait, token);
+                    // A mentions both siblings: its own id wakes nothing, the other's sets a wakeup.
+                    return Call("ChatPost", new { text = "A to B", mentions = new[] { "agent-1", "@agent-2" } }, "post-a");
+                case (true, _):
+                    aPosted.TrySetResult();
+                    return Text("A done");
+                case (false, 1):
+                    bJoined.TrySetResult();
+                    await aPosted.Task.WaitAsync(Wait, token);
+                    return Call("Glob", new { pattern = "*.md" }, "glob-b");
+                default:
+                    bResult = ToolResult(request, "glob-b");
+                    return Text("B done");
+            }
+        }
+
+        var parent = new Handler(Batch(("Agent", new { description = "a", prompt = "TASK-A" }, "spawn-a"), ("Agent", new { description = "b", prompt = "TASK-B" }, "spawn-b")),
+            Text("root answer"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([parent, new Handler(Child), new Handler(Child)], jsonLines: jsonLines))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.NotNull(bResult);
+        Assert.Contains("notes.md", bResult);
+        Assert.Contains("\n<cn-context kind=\"chat\">\nSession chat messages for agent-", bResult);
+        Assert.Contains("\"text\":\"A to B\"", bResult);
+        Assert.EndsWith("</cn-context>", bResult);
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        var globResult = events.Single(e => e.GetProperty("type").GetString() == "toolResult" && e.GetProperty("id").GetString() == "glob-b");
+        Assert.Contains("\"text\":\"A to B\"", globResult.GetProperty("result").GetString());
+        var postResult = events.Single(e => e.GetProperty("type").GetString() == "toolResult" && e.GetProperty("id").GetString() == "post-a");
+        Assert.Matches(@"^posted message #1 as agent-[12]; it is stored, not yet read\.$", postResult.GetProperty("result").GetString());
+        // B read it at its boundary: no wake run followed its Agent run.
+        Assert.DoesNotContain("woken by", _stderr.ToString());
+        Assert.Equal(2, events.Count(e => e.GetProperty("type").GetString() == "subagentStart"));
+        Assert.Equal("result", events[^1].GetProperty("type").GetString());
+    }
+
+    private static string PostedThen(TaskCompletionSource posted, string answer)
+    {
+        posted.TrySetResult();
+        return answer;
+    }
+
+    [Fact]
+    public async Task ANewChild_GetsTheJoinNote_ReadsTheEarlierMessages_AndItsMentionReachesMainInTheAgentResult()
+    {
+        var parent = new Handler(
+            Call("ChatPost", new { text = "first note" }, "p1"),
+            Call("ChatPost", new { text = "second note" }, "p2"),
+            Agent(),
+            Text("root answer"));
+        var child = new Handler(Call("ChatRead", new { }, "read"), Call("ChatPost", new { text = "for main", mentions = new[] { "main" } }, "post"),
+            Text("child answer"));
+        await using (var repl = await CreateAsync([parent, child]))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        string task = LastUser(child.Requests[0]);
+        Assert.Contains("<cn-context kind=\"chat\">\nSession chat messages for agent-1,", task);
+        Assert.Contains("Agents: main (running), agent-1 (you, running): inspect repository", task);
+        Assert.Contains("You are agent-1. The session chat holds 2 earlier messages; ChatRead returns them.", task);
+        Assert.EndsWith("independent task", task);
+
+        string read = ToolResult(child.Requests[1], "read");
+        Assert.StartsWith("Agents: main (running), agent-1 (you, running): inspect repository\n{\"id\":1,", read);
+        Assert.Contains("\"text\":\"first note\"", read);
+        Assert.Contains("\"text\":\"second note\"", read);
+
+        string agentResult = ToolResult(parent.Requests[3], "spawn");
+        Assert.StartsWith("child answer\n<cn-context kind=\"chat\">\nSession chat messages for main,", agentResult);
+        Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[\"main\"],\"text\":\"for main\"", agentResult);
+        // A one-shot run never wakes the root.
+        Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+
+        var lines = SessionFiles.Lines(SessionChat.PathFor(Chats, ParentId));
+        Assert.Equal(["header", "msg", "msg", "msg", "cursor"], lines.Select(l => l.GetProperty("t").GetString()));
+        Assert.Equal("*\n", File.ReadAllText(Path.Combine(Chats, ".gitignore")));
+    }
+
+    [Fact]
+    public async Task AFinishedChild_IsWokenByAMention_RepliesWithChatPost_AndTheRootIsWokenBeforeThePrompt()
+    {
+        var rootServed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler((number, _, _) => Task.FromResult(number switch
+        {
+            1 => Agent(),
+            2 => Text("root 1"),
+            3 => Call("ChatPost", new { text = "please check", mentions = new[] { "@agent-1" } }, "ping"),
+            4 => PostedThen(rootServed, Text("root 2")),
+            _ => Text("root woke")
+        }));
+        var child = new Handler(async (number, _, token) => number switch
+        {
+            1 => Text("child done"),
+            2 => await rootServed.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("ChatPost", new { text = "done checking", mentions = new[] { "main" } }, "reply"), token),
+            _ => Text("child wake done")
+        });
+
+        var terminal = new ConsoleTerminal(new StringReader("delegate\nping it\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string id = ParentId;
+        string stderr = _stderr.ToString();
+        Assert.Contains($"Agent {id}.1: woken by chat message #1 (profile 'parent')", stderr);
+        Assert.Contains($"Agent {id}.1: completed (1 tool call)", stderr);
+        Assert.Contains("chat: main woken by message #2 from agent-1", stderr);
+        Assert.True(stderr.IndexOf("woken by chat message #1", StringComparison.Ordinal) < stderr.IndexOf("chat: main woken", StringComparison.Ordinal));
+
+        Assert.Equal(3, child.Requests.Length);
+        string wake = LastUser(child.Requests[1]);
+        Assert.StartsWith("<cn-context kind=\"chat\">\nSession chat messages for agent-1,", wake);
+        Assert.Contains("\"sender\":\"main\",\"mentions\":[\"agent-1\"],\"text\":\"please check\"", wake);
+        Assert.EndsWith("</cn-context>\n" + Repl.WakePrompt, wake);
+        // The wake run is a turn on the child's own session file.
+        Assert.Contains(SessionFiles.Transcript(Path.Combine(Sessions, id + ".1.jsonl")), m => m.Text.EndsWith(Repl.WakePrompt, StringComparison.Ordinal));
+
+        Assert.Equal(5, parent.Requests.Length);
+        string rootWake = LastUser(parent.Requests[4]);
+        Assert.Contains("\"sender\":\"agent-1\",\"mentions\":[\"main\"],\"text\":\"done checking\"", rootWake);
+        Assert.EndsWith(Repl.WakePrompt, rootWake);
+        Assert.Contains("root woke", _stdout.ToString());
+        Assert.Equal("posted message #1 as main; it is stored, not yet read.", ToolResult(parent.Requests[3], "ping"));
+
+        var log = SessionFiles.Lines(Path.Combine(Sessions, id + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat").ToList();
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "wake" && l.GetProperty("agent").GetString() == "agent-1" && l.GetProperty("messageId").GetInt64() == 1);
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "wake" && l.GetProperty("agent").GetString() == "main" && l.GetProperty("messageId").GetInt64() == 2);
+
+        // The child lived until the session ended.
+        Assert.True(child.Disposed);
+    }
+
+    [Fact]
+    public async Task TheWakeBudget_StopsAgentsThatKeepMentioningEachOther_WithOneLine()
+    {
+        var rootDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler((number, _, _) => Task.FromResult(number switch
+        {
+            1 => Agent(),
+            2 => Call("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "go"),
+            _ => PostedThen(rootDone, Text("root done"))
+        }));
+        // The child's wake run, the window's one, mentions main back once the root's turn has answered.
+        var child = new Handler(async (number, _, token) => number switch
+        {
+            1 => Text("child done"),
+            2 => await rootDone.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("ChatPost", new { text = "back to main", mentions = new[] { "main" } }, "back"), token),
+            _ => Text("child replied")
+        });
+
+        var terminal = new ConsoleTerminal(new StringReader("start\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(maxWakeRuns: 1)))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string stderr = _stderr.ToString();
+        Assert.Single(stderr.Split('\n'), l => l.Contains("woken by chat message", StringComparison.Ordinal));
+        Assert.DoesNotContain("chat: main woken", stderr);
+        Assert.Single(stderr.Split('\n'), l => l == "chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt");
+        var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat");
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "wakeBudget" && l.GetProperty("agent").GetString() == "main");
+    }
+
+    [Theory]
+    [InlineData("/clear")]
+    [InlineData("/handoff")]
+    public async Task ClearAndHandoff_StartAFreshChat_WithNoFileUntilAPost_AndDisposeTheOldChildren(string command)
+    {
+        var parent = new Handler(Call("ChatPost", new { text = "before" }, "p1"), Text("ok"), Agent(), Text("ok 2"), Text("## Notes\nnothing"));
+        var child = new Handler(Text("child answer"));
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Text("read done"));
+        string lines = command == "/handoff" ? "post\ndelegate\n/handoff\ny\nread it\n" : "post\ndelegate\n/clear\nread it\n";
+        var terminal = new ConsoleTerminal(new StringReader(lines), _stdout, _stderr, onExit: _ => { }, width: 200);
+        string oldId;
+        bool childDisposedBeforeTheEnd;
+        await using (var repl = await CreateAsync([parent, child, fresh], terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+            childDisposedBeforeTheEnd = child.Disposed;
+            oldId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Order(StringComparer.Ordinal).First();
+        }
+
+        Assert.True(childDisposedBeforeTheEnd);
+        string read = ToolResult(fresh.Requests[1], "read");
+        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", read);
+        string freshId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != oldId);
+        Assert.False(File.Exists(SessionChat.PathFor(Chats, freshId)));
+        Assert.True(File.Exists(SessionChat.PathFor(Chats, oldId)));
+    }
+
+    [Fact]
+    public async Task Resume_LoadsTheChat_DeliversWhatMainHadNotRead_AndChatReadReturnsTheHistory()
+    {
+        await using (var first = await CreateAsync([new Handler(Text("hi"))]))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("hello"));
+        }
+
+        string id = ParentId;
+        Directory.CreateDirectory(Chats);
+        var file = new StringBuilder("{\"t\":\"header\",\"ts\":\"2026-10-21T10:40:00.000Z\",\"schema\":\"codeninja.chat\",\"version\":1,\"sessionId\":\"" + id + "\"}\n");
+        for (int i = 1; i <= 8; i++)
+        {
+            file.Append("{\"t\":\"msg\",\"ts\":\"2026-10-21T10:42:0" + i + ".000Z\",\"sessionId\":\"" + id + "\",\"id\":" + i +
+                        ",\"sender\":\"agent-1\",\"text\":\"m" + i + "\",\"mentions\":[]}\n");
+            if (i == 5) file.Append("{\"t\":\"cursor\",\"ts\":\"2026-10-21T10:42:09.000Z\",\"agent\":\"main\",\"id\":5}\n");
+            if (i == 6) file.Append("garbage\n");
+        }
+
+        File.WriteAllText(SessionChat.PathFor(Chats, id), file + "{\"t\":\"msg\",\"id\":9,");
+
+        var parent = new Handler(Call("ChatRead", new { }, "read"), Text("done"));
+        await using (var second = await CreateAsync([new Handler(), parent]))
+        {
+            Assert.True(await second.ResumeAsync(id, null));
+            Assert.Equal(0, await second.RunOneShotAsync("check"));
+        }
+
+        Assert.Contains($"warning: chat {SessionChat.PathFor(Chats, id)}: skipped 1 unreadable lines", _stderr.ToString());
+        string prompt = LastUser(parent.Requests[0]);
+        Assert.Contains("Agents: main (you, running)\n{\"id\":6,", prompt);
+        Assert.DoesNotContain("\"text\":\"m5\"", prompt);
+        Assert.Contains("\"text\":\"m8\"", prompt);
+        Assert.EndsWith("check", prompt);
+        string read = ToolResult(parent.Requests[1], "read");
+        Assert.StartsWith("Agents: main (you, running)\n{\"id\":1,", read);
+        Assert.Equal(Enumerable.Range(1, 8).Select(i => (long)i),
+            read.Split('\n').Skip(1).Select(l => JsonDocument.Parse(l).RootElement.GetProperty("id").GetInt64()));
+    }
+
+    [Fact]
+    public async Task OneShot_EndsOnlyAfterTheWakeRuns_AndNeverWakesTheRoot()
+    {
+        var parentFinal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler((number, _, _) => Task.FromResult(number switch
+        {
+            1 => Agent(),
+            2 => Call("ChatPost", new { text = "wake up", mentions = new[] { "agent-1" } }, "wake"),
+            _ => PostedThen(parentFinal, Text("final"))
+        }));
+        var child = new Handler(async (number, _, token) => number switch
+        {
+            1 => Text("first answer"),
+            2 => await parentFinal.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("ChatPost", new { text = "awake", mentions = new[] { "main" } }, "awake"), token),
+            _ => await Task.Delay(200, token).ContinueWith(_ => Text("woke"), token)
+        });
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([parent, child], jsonLines: jsonLines))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        var types = events.Select(e => e.GetProperty("type").GetString()).ToList();
+        Assert.Equal("result", types[^1]);
+        Assert.Equal("final", events[^1].GetProperty("text").GetString());
+        var starts = events.Where(e => e.GetProperty("type").GetString() == "subagentStart").ToList();
+        Assert.Equal(2, starts.Count);
+        Assert.Equal("spawn", starts[0].GetProperty("parentCallId").GetString());
+        Assert.False(starts[0].TryGetProperty("wokenBy", out _));
+        Assert.Equal(JsonValueKind.Null, starts[1].GetProperty("parentCallId").ValueKind);
+        Assert.Equal(1, starts[1].GetProperty("wokenBy").GetInt64());
+        Assert.Equal(types.Count - 2, types.LastIndexOf("subagentFinish"));
+        Assert.Contains(events, e => e.GetProperty("type").GetString() == "toolResult" && e.GetProperty("id").GetString() == "awake");
+        Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+        Assert.Equal(3, parent.Requests.Length);
+    }
+
+    [Fact]
+    public async Task OneShot_CtrlC_WhileItWaitsForAWakeRun_CancelsIt_AndEndsWithACanceledError()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(Agent(), Call("ChatPost", new { text = "wake up", mentions = new[] { "agent-1" } }, "wake"), Text("final"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("first answer");
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Text("MUST NOT SHOW");
+        });
+        var jsonLines = new JsonLinesOutput(_stdout);
+        var exits = new List<int>();
+        using var terminal = new OneShotTerminal(_stdout, _stderr, onExit: exits.Add, jsonLines: jsonLines);
+        await using (var repl = await CreateAsync([parent, child], terminal, jsonLines))
+        {
+            var running = repl.RunOneShotAsync("go");
+            await entered.Task.WaitAsync(Wait);
+            // The root's last response is committed; the run now waits for the child's wake run.
+            await Until(() => _stdout.ToString().Contains("\"text\":\"final\"", StringComparison.Ordinal));
+            await Task.Delay(300);
+            Assert.False(running.IsCompleted);
+
+            terminal.HandleCancelKey();
+            Assert.Equal(1, await running.WaitAsync(Wait));
+            Assert.Empty(exits);
+        }
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        Assert.Equal("error", events[^1].GetProperty("type").GetString());
+        Assert.True(events[^1].GetProperty("canceled").GetBoolean());
+        Assert.DoesNotContain(events, e => e.GetProperty("type").GetString() == "result");
+        var finish = events.Last(e => e.GetProperty("type").GetString() == "subagentFinish");
+        Assert.Equal("canceled", finish.GetProperty("outcome").GetString());
+        Assert.DoesNotContain("MUST NOT SHOW", _stdout.ToString() + _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task APostWhoseChatFileCannotBeWritten_Fails_StoresNothing_AndLogsWriteFailed()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Chats)!);
+        File.WriteAllText(Chats, "a file where the chats folder should be");
+        var parent = new Handler(Call("ChatPost", new { text = "lost" }, "post"), Call("ChatRead", new { }, "read"), Text("done"));
+        await using (var repl = await CreateAsync([parent]))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go"));
+        }
+
+        Assert.StartsWith("error: cannot save the chat message: ", ToolResult(parent.Requests[1], "post"));
+        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(parent.Requests[2], "read"));
+        var log = SessionFiles.Lines(Path.Combine(Sessions, ParentId + ".log.jsonl")).Where(l => l.GetProperty("kind").GetString() == "chat");
+        Assert.Contains(log, l => l.GetProperty("event").GetString() == "writeFailed" && l.GetProperty("agent").GetString() == "main"
+                                  && l.GetProperty("detail").GetString()!.StartsWith("error: cannot save the chat message: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CtrlC_WhileOnlyAWakeRunRuns_CancelsIt_AndTheNextPressExitsWithCode1()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(Agent(), Text("root 1"), Call("ChatPost", new { text = "wake", mentions = new[] { "agent-1" } }, "w"), Text("root 2"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("child done");
+            entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Text("MUST NOT SHOW");
+        });
+        var exits = new List<int>();
+        var terminal = new ConsoleTerminal(new StringReader("delegate\nping\n"), _stdout, _stderr, onExit: exits.Add, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal))
+        {
+            var running = repl.RunAsync();
+            await entered.Task.WaitAsync(Wait);
+            await Until(() => _stdout.ToString().Contains("root 2", StringComparison.Ordinal));
+
+            // The first press cancels the wake run (and the root turn, were one running); the REPL goes on to its prompt.
+            terminal.HandleCancelKey();
+            Assert.Equal(0, await running.WaitAsync(Wait));
+            Assert.Empty(exits);
+
+            // Nothing is left to cancel: the next press exits.
+            terminal.HandleCancelKey();
+            Assert.Equal([1], exits);
+        }
+
+        Assert.Contains($"Agent {ParentId}.1: canceled (0 tool calls)", _stderr.ToString());
+        Assert.DoesNotContain("MUST NOT SHOW", _stdout.ToString() + _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task AnOperatorLineInTheChatPane_PreemptsThePromptRead_WakesTheRoot_AndTheDraftComesBack()
+    {
+        var keys = new LiveKeys();
+        var tmux = new FakeTmux();
+        var woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler((number, _, _) => Task.FromResult(number == 1 ? PostedThen(woken, Text("looked")) : Text("fixed")));
+        var terminal = new ConsoleTerminal(new StringReader(""), _stdout, _stderr, onExit: _ => { }, width: 200, readKey: keys.Read, keyAvailable: keys.Available);
+        await using (var repl = await CreateAsync([parent], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            // The prompt read blocks its thread: the REPL runs on one of its own.
+            var running = Task.Run(() => repl.RunAsync());
+            keys.Type("fix the");
+            await keys.Drained().WaitAsync(Wait);
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+
+            // A rejected line is no post: its notice shows in the pane, and the read goes on.
+            File.AppendAllText(inbox, "@nobody hi\n");
+            await Until(() => ReadShared(feed).Contains("! not posted:", StringComparison.Ordinal));
+            Assert.Contains("! not posted: unknown mention '@nobody'; the session's agents are: main", ReadShared(feed));
+            Assert.Empty(parent.Requests);
+
+            File.AppendAllText(inbox, "@main look at Foo\n");
+            await woken.Task.WaitAsync(Wait);
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => parent.Requests.Length == 2);
+            keys.Press(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
+            Assert.Equal(0, await running.WaitAsync(Wait));
+            Assert.Matches(@"#1 \d\d:\d\d:\d\d operator → @main: @main look at Foo", ReadShared(feed));
+        }
+
+        Assert.Contains("chat: main woken by message #1 from operator", _stderr.ToString());
+        string wake = LastUser(parent.Requests[0]);
+        Assert.Contains("\"sender\":\"operator\",\"mentions\":[\"main\"],\"text\":\"@main look at Foo\"", wake);
+        Assert.EndsWith(Repl.WakePrompt, wake);
+        // The typed draft came back and was submitted as the next prompt.
+        Assert.EndsWith("fix the", LastUser(parent.Requests[1]));
+        Assert.Contains("\r\u001b[J", _stdout.ToString());
+        Assert.Equal(["kill-pane"], tmux.Commands.Where(c => c[0] == "kill-pane").Select(c => c[0]));
+    }
+
+    [Fact]
+    public async Task AnOperatorMentionOfAFinishedChild_AtThePrompt_ClearsThePromptRowBeforeTheChildsStatusLines()
+    {
+        var keys = new LiveKeys();
+        var tmux = new FakeTmux();
+        var parent = new Handler(Agent(), Text("done"), Text("submitted"));
+        var childWoken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var child = new Handler((number, _, _) => Task.FromResult(number == 1 ? Text("ready") : PostedThen(childWoken, Text("pong"))));
+        // One writer for stdout and stderr, so their order shows as on a screen.
+        var screen = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader(""), screen, screen, onExit: _ => { }, width: 200, readKey: keys.Read, keyAvailable: keys.Available);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            keys.Type("delegate");
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => parent.Requests.Length == 2 && screen.ToString().Contains("done", StringComparison.Ordinal));
+            keys.Type("draft");
+            await keys.Drained().WaitAsync(Wait);
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@agent-1 ping\n");
+
+            await childWoken.Task.WaitAsync(Wait);
+            await Until(() => screen.ToString().Contains("completed (0 tool calls)", StringComparison.Ordinal)
+                              && screen.ToString().LastIndexOf("woken by chat message", StringComparison.Ordinal) > 0);
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => parent.Requests.Length == 3);
+            keys.Press(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        string output = screen.ToString();
+        int cleared = output.IndexOf("\r\u001b[J", StringComparison.Ordinal);
+        int woken = output.IndexOf($"Agent {ParentId}.1: woken by chat message #1 (profile 'parent')", StringComparison.Ordinal);
+        Assert.True(cleared > 0 && woken > cleared, output);
+        Assert.EndsWith("draft", LastUser(parent.Requests[2]));
+        Assert.Contains("\"text\":\"@agent-1 ping\"", LastUser(child.Requests[1]));
+    }
+
+    [Fact]
+    public async Task AWakeRun_TakesTheParentsCurrentMode_SoAChildSpawnedInEditCannotWriteAfterAsk()
+    {
+        string target = Path.Combine(Project, "woken.txt");
+        var parent = new Handler(Agent(), Text("spawned"), Call("ChatPost", new { text = "write it", mentions = new[] { "agent-1" } }, "ping"), Text("pinged"));
+        var child = new Handler(Text("ready"), Call("Write", new { file_path = target, content = "x" }, "write"), Text("could not"));
+        var terminal = new ConsoleTerminal(new StringReader("spawn\n/ask\nping\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, mode: AgentMode.Edit))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string childPath = Path.Combine(Sessions, ParentId + ".1.jsonl");
+        Assert.StartsWith("<cn-context kind=\"mode\">edit", LastUser(child.Requests[0]));
+        string wake = LastUser(child.Requests[1]);
+        Assert.StartsWith("<cn-context kind=\"mode\">ask", wake);
+        Assert.Contains("</cn-context>\n<cn-context kind=\"chat\">", wake);
+        Assert.EndsWith(Repl.WakePrompt, wake);
+        Assert.StartsWith("tool call blocked: not available in ask mode", ToolResult(child.Requests[2], "write"));
+        Assert.False(File.Exists(target));
+        Assert.Equal(["edit", "ask"], SessionFiles.Events(childPath, "mode").Select(e => e.GetProperty("mode").GetString()));
+    }
+
+    [Fact]
+    public async Task AWakeRun_CountsOnlyItsOwnToolCalls()
+    {
+        File.WriteAllText(Path.Combine(Project, "notes.md"), "x");
+        var parent = new Handler(Agent(), Call("ChatPost", new { text = "wake", mentions = new[] { "agent-1" } }, "wake"), Text("final"));
+        var child = new Handler(Call("Glob", new { pattern = "*.md" }, "glob"), Text("found"), Call("ChatPost", new { text = "pong" }, "pong"), Text("woke"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([parent, child], jsonLines: jsonLines))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        string id = ParentId;
+        var finishes = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement)
+            .Where(e => e.GetProperty("type").GetString() == "subagentFinish").ToList();
+        Assert.Equal([1, 1], finishes.Select(f => f.GetProperty("toolCalls").GetInt32()));
+        Assert.Equal(2, _stderr.ToString().Split('\n').Count(l => l == $"Agent {id}.1: completed (1 tool call)"));
+        Assert.DoesNotContain("2 tool calls", _stderr.ToString());
+    }
+
+    [Fact]
+    public async Task TheChatLimits_ReachTheChat_TooLongFullAndTheDeliveryCap()
+    {
+        var parent = new Handler(Agent(), Call("ChatPost", new { text = "c" }, "full"), Text("end"));
+        var child = new Handler(Call("ChatPost", new { text = "toolong" }, "long"), Call("ChatPost", new { text = "a" }, "a"),
+            Call("ChatPost", new { text = "b" }, "b"), Text("done"));
+        await using (var repl = await CreateAsync([parent, child], settings: Settings(chat: new ChatSettings(MaxMessageChars: 5, MaxMessages: 2, MaxDeliveryMessages: 1))))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        Assert.Equal("error: the message has 7 characters; chat.maxMessageChars allows 5", ToolResult(child.Requests[1], "long"));
+        string agentResult = ToolResult(parent.Requests[1], "spawn");
+        Assert.Contains("\"text\":\"a\"", agentResult);
+        Assert.DoesNotContain("\"text\":\"b\"", agentResult);
+        Assert.Contains("\n1 more unread", agentResult);
+        string full = ToolResult(parent.Requests[2], "full");
+        Assert.StartsWith("error: the session chat is full (chat.maxMessages = 2)", full);
+        // The rest comes with the next result.
+        Assert.Contains("\"text\":\"b\"", full);
+    }
+
+    [Fact]
+    public async Task TheWakeBudgetWindow_StartsAgainWithATypedLine_AndAStoredOperatorPost_ButNotARejectedOne()
+    {
+        var tmux = new FakeTmux();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(Agent(), Text("spawned"), Call("ChatPost", new { text = "w1", mentions = new[] { "agent-1" } }, "w1"), Text("pinged"),
+            Call("ChatPost", new { text = "w4", mentions = new[] { "agent-1" } }, "w4"), Text("pinged again"));
+        var child = new Handler(async (number, _, token) => number switch
+        {
+            1 => Text("ready"),
+            2 => await release.Task.WaitAsync(Wait, token).ContinueWith(_ => Call("ChatPost", new { text = "back", mentions = new[] { "main" } }, "back"), token),
+            _ => Text("woke " + number)
+        });
+        using var input = new GatedInput("spawn");
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(maxWakeRuns: 1, tmux: true), tmux: tmux))
+        {
+            var running = repl.RunAsync();
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            string feed = split[Array.IndexOf(split, "tmux-chat") + 1];
+            string inbox = split[Array.IndexOf(split, "tmux-chat") + 2];
+            await input.Reading(2).WaitAsync(Wait);
+
+            // The line's wake run (#1) uses up its window; while it runs, a rejected operator line starts no new one, so
+            // the child's mention of main (#2) is dropped once the wake run ends.
+            input.Give("ping");
+            await Until(() => _stderr.ToString().Contains("woken by chat message #1", StringComparison.Ordinal));
+            File.AppendAllText(inbox, "@agent-1 @nobody x\n");
+            await Until(() => ReadShared(feed).Contains("! not posted:", StringComparison.Ordinal));
+            release.TrySetResult();
+            await input.Reading(3).WaitAsync(Wait);
+            Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1); mentions wake no agent until the next prompt", _stderr.ToString());
+            Assert.DoesNotContain("chat: main woken", _stderr.ToString());
+
+            // A stored operator post (#3) starts a new window: its mention wakes the child again.
+            File.AppendAllText(inbox, "@agent-1 again\n");
+            await Until(() => _stderr.ToString().Contains("woken by chat message #3", StringComparison.Ordinal));
+            await Until(() => _stderr.ToString().Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)) == 2);
+
+            // So does a typed line: the root's mention (#4) wakes it once more.
+            input.Give("ping again");
+            await Until(() => _stderr.ToString().Contains("woken by chat message #4", StringComparison.Ordinal));
+            await input.Reading(4).WaitAsync(Wait);
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Single(_stderr.ToString().Split('\n'), l => l.StartsWith("chat: wake budget used up", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARootWakeTurn_RunsItsStopHooksAndContinuation_NoUserPromptSubmit_AndAnnouncesAChangedMode()
+    {
+        var keys = new LiveKeys();
+        var tmux = new FakeTmux();
+        var hooks = new RecordingHooks(stopCall => stopCall == 2 ? """{"decision":"block","reason":"check again"}""" : "{}");
+        var parent = new Handler(Text("hi"), Text("looked"), Text("checked"));
+        var settings = Settings(tmux: true, hooks: new HookSettings(
+            UserPromptSubmit: [new(null, [new(Command: "ups")])],
+            Stop: [new(null, [new(Command: "stop")])]));
+        var terminal = new ConsoleTerminal(new StringReader(""), _stdout, _stderr, onExit: _ => { }, width: 200, readKey: keys.Read, keyAvailable: keys.Available);
+        await using (var repl = await CreateAsync([parent], terminal, settings: settings, tmux: tmux, hooks: hooks))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            keys.Type("hello");
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => parent.Requests.Length == 1 && hooks.Events.Count(e => e == "Stop") == 1);
+            keys.Type("/plan");
+            keys.Press(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+            await Until(() => _stdout.ToString().Contains("plan> ", StringComparison.Ordinal));
+            var split = await tmux.ChatSplit().WaitAsync(Wait);
+            File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@main look\n");
+            await Until(() => parent.Requests.Length == 3 && hooks.Events.Count(e => e == "Stop") == 3);
+            keys.Press(new ConsoleKeyInfo('\u0004', ConsoleKey.D, false, false, true));
+            Assert.Equal(0, await running.WaitAsync(Wait));
+        }
+
+        Assert.Equal(["UserPromptSubmit", "Stop", "Stop", "Stop"], hooks.Events.Where(e => e != "SessionStart"));
+        string wake = LastUser(parent.Requests[1]);
+        Assert.StartsWith("<cn-context kind=\"mode\">plan", wake);
+        Assert.Contains("\"text\":\"@main look\"", wake);
+        Assert.EndsWith(Repl.WakePrompt, wake);
+        Assert.EndsWith("check again", LastUser(parent.Requests[2]));
+    }
+
+    [Fact]
+    public async Task TheHandoffOffer_WaitsForAChildsWakeRun()
+    {
+        var tmux = new FakeTmux();
+        var wakeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var parent = new Handler(async (number, _, token) =>
+        {
+            switch (number)
+            {
+                case 1:
+                    return Agent();
+                case 2:
+                    return Text("spawned");
+                default:
+                    // The notes request: the operator wakes the child meanwhile.
+                    var split = await tmux.ChatSplit().WaitAsync(Wait, token);
+                    File.AppendAllText(split[Array.IndexOf(split, "tmux-chat") + 2], "@agent-1 go\n");
+                    await wakeStarted.Task.WaitAsync(Wait, token);
+                    return Text("### Next steps\n- Finish.");
+            }
+        });
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("ready");
+            wakeStarted.TrySetResult();
+            await Task.Delay(300, token);
+            return Text("woke");
+        });
+        var screen = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader("spawn\n/handoff\nn\n"), screen, screen, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, settings: Settings(tmux: true), tmux: tmux))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string output = screen.ToString();
+        int offer = output.IndexOf("Start a fresh session from it?", StringComparison.Ordinal);
+        Assert.True(offer > output.IndexOf("woken by chat message #1", StringComparison.Ordinal), output);
+        Assert.True(offer > output.LastIndexOf("completed (0 tool calls)", StringComparison.Ordinal), output);
+        Assert.Equal(2, output.Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ThePlanOffer_WaitsForAChildsWakeRun()
+    {
+        string plan = Path.Combine(Project, ".agents", "plans", "p.md");
+        var parent = new Handler(Agent(), Text("spawned"),
+            Batch(("Write", new { file_path = plan, content = "# Plan" }, "w"), ("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "p")),
+            Text("planned"));
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("ready");
+            await Task.Delay(300, token);
+            return Text("woke");
+        });
+        var screen = new StringWriter();
+        var terminal = new ConsoleTerminal(new StringReader("spawn\nplan it\nn\n"), screen, screen, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([parent, child], terminal, mode: AgentMode.Plan))
+        {
+            Assert.Equal(0, await repl.RunAsync().WaitAsync(Wait));
+        }
+
+        string output = screen.ToString();
+        int offer = output.IndexOf("Implement in edit mode?", StringComparison.Ordinal);
+        Assert.True(offer > 0, output);
+        Assert.True(offer > output.LastIndexOf("completed (0 tool calls)", StringComparison.Ordinal), output);
+        Assert.Equal(2, output.Split('\n').Count(l => l.EndsWith("completed (0 tool calls)", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AnAutomaticHandoff_EndsTheWakeRunsFirst_CarriesTheBudgetWindowOver_AndStartsAFreshChat()
+    {
+        var parent = new Handler(Agent(), Call("ChatPost", new { text = "go", mentions = new[] { "agent-1" } }, "go"), Reject);
+        var child = new Handler(async (number, _, token) =>
+        {
+            if (number == 1) return Text("ready");
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return Text("MUST NOT SHOW");
+        });
+        var fresh = new Handler(Call("ChatRead", new { }, "read"), Agent(), Call("ChatPost", new { text = "again", mentions = new[] { "agent-1" } }, "again"), Text("final"));
+        var freshChild = new Handler(Text("ready 2"));
+        var jsonLines = new JsonLinesOutput(_stdout);
+        await using (var repl = await CreateAsync([parent, child, fresh, freshChild], jsonLines: jsonLines, settings: Settings(maxWakeRuns: 1)))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        var events = _stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement).ToList();
+        var types = events.Select(e => e.GetProperty("type").GetString()).ToList();
+        int handoff = types.IndexOf("handoff");
+        Assert.True(handoff > 0);
+        var wake = events.Single(e => e.GetProperty("type").GetString() == "subagentStart" && e.TryGetProperty("wokenBy", out _));
+        string wakeAgent = wake.GetProperty("agentId").GetString()!;
+        int wakeFinish = events.FindLastIndex(e => e.GetProperty("type").GetString() == "subagentFinish" && e.GetProperty("agentId").GetString() == wakeAgent);
+        Assert.True(wakeFinish < handoff);
+        Assert.Equal("canceled", events[wakeFinish].GetProperty("outcome").GetString());
+        Assert.Equal("Agents: main (you, running)\nThe session chat has no messages yet.", ToolResult(fresh.Requests[1], "read"));
+        // The run is one window: the fresh session's mention is over the budget.
+        Assert.Single(_stderr.ToString().Split('\n'), l => l.Contains("woken by chat message", StringComparison.Ordinal));
+        Assert.Contains("chat: wake budget used up (chat.maxWakeRuns = 1)", _stderr.ToString());
+        Assert.Equal("result", types[^1]);
+        Assert.Equal("final", events[^1].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task AWakeRunsDiagnostics_GoToTheChildsOwnLog()
+    {
+        var hooks = new RecordingHooks(_ => "{}");
+        var parent = new Handler(Agent(), Call("ChatPost", new { text = "wake", mentions = new[] { "agent-1" } }, "wake"), Text("final"));
+        var child = new Handler(Text("ready"), Text("woke"));
+        var settings = Settings(hooks: new HookSettings(SubagentStop: [new(null, [new(Command: "sub")])]));
+        await using (var repl = await CreateAsync([parent, child], settings: settings, hooks: hooks))
+        {
+            Assert.Equal(0, await repl.RunOneShotAsync("go").WaitAsync(Wait));
+        }
+
+        static int Hooks(string path) => SessionFiles.Lines(path).Count(l => l.GetProperty("kind").GetString() == "hook");
+        Assert.Equal(["SubagentStop", "SubagentStop"], hooks.Events);
+        Assert.Equal(2, Hooks(Path.Combine(Sessions, ParentId + ".1.log.jsonl")));
+        Assert.Equal(0, Hooks(Path.Combine(Sessions, ParentId + ".log.jsonl")));
+    }
+
+    /// <summary>Records each hook's event; <c>stop</c> gets the number of Stop hooks run so far, this one included.</summary>
+    private sealed class RecordingHooks(Func<int, string> stopOutput) : IHookProcessExecutor
+    {
+        private readonly List<string> _events = [];
+
+        public string[] Events
+        {
+            get
+            {
+                lock (_events) return _events.ToArray();
+            }
+        }
+
+        public Task<HookProcessOutput> ExecuteAsync(string command, string cwd, string stdinPayload, int? timeoutSeconds,
+            CancellationToken cancellationToken = default)
+        {
+            string name = JsonDocument.Parse(stdinPayload).RootElement.GetProperty("hook_event_name").GetString()!;
+            int stops;
+            lock (_events)
+            {
+                _events.Add(name);
+                stops = _events.Count(e => e == "Stop");
+            }
+
+            string output = name == "Stop" ? stopOutput(stops) : "{}";
+            return Task.FromResult(new HookProcessOutput(0, output, "", false, TimeSpan.Zero));
+        }
+    }
+
+    /// <summary>
+    /// Input that gives its first line at once and each later one only once <see cref="Give"/> supplies it (null for the
+    /// end of input). <see cref="Reading"/> of n completes when read n (counting from 1) begins.
+    /// </summary>
+    private sealed class GatedInput(string first) : TextReader
+    {
+        private readonly ConcurrentQueue<string?> _lines = new();
+        private readonly SemaphoreSlim _given = new(0);
+        private readonly TaskCompletionSource[] _reads = Enumerable.Range(0, 8)
+            .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        private int _count;
+
+        public Task Reading(int read) => _reads[read - 1].Task;
+
+        public void Give(string? line)
+        {
+            _lines.Enqueue(line);
+            _given.Release();
+        }
+
+        public override string? ReadLine()
+        {
+            int read = ++_count;
+            _reads[read - 1].TrySetResult();
+            if (read == 1) return first;
+            if (!_given.Wait(Wait)) return null;
+            _lines.TryDequeue(out var line);
+            return line;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _given.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + Wait;
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("condition not met");
+            await Task.Delay(20);
+        }
+    }
+
+    private static string ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>Keys typed while the test runs: <see cref="Available"/> only once typed; a read waits for one.</summary>
+    private sealed class LiveKeys
+    {
+        private readonly BlockingCollection<ConsoleKeyInfo> _keys = new();
+
+        public void Type(string text)
+        {
+            foreach (char c in text) _keys.Add(new ConsoleKeyInfo(c, 0, false, false, false));
+        }
+
+        public void Press(ConsoleKeyInfo key) => _keys.Add(key);
+
+        public bool Available() => _keys.Count > 0;
+
+        public ConsoleKeyInfo Read() => _keys.TryTake(out var key, Wait) ? key : throw new InvalidOperationException("no key");
+
+        public Task Drained() => Until(() => _keys.Count == 0);
+    }
+
+    /// <summary>A tmux whose <c>split-window</c> opens <c>%1</c>, <c>%2</c>, …; every command is recorded.</summary>
+    private sealed class FakeTmux : ITmuxRunner
+    {
+        private readonly TaskCompletionSource<string[]> _chat = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _opened;
+
+        public ConcurrentQueue<string[]> Commands { get; } = new();
+
+        public Task<string[]> ChatSplit() => _chat.Task;
+
+        public Task<TmuxResult> RunAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            var args = arguments.ToArray();
+            Commands.Enqueue(args);
+            if (args[0] != "split-window") return Task.FromResult(TmuxResult.Success());
+            if (args.Contains("tmux-chat")) _chat.TrySetResult(args);
+            return Task.FromResult(TmuxResult.Success("%" + Interlocked.Increment(ref _opened) + " 100\n"));
+        }
+    }
+}

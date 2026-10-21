@@ -2,6 +2,9 @@ using CodeNinja.Session;
 
 namespace CodeNinja.Cli;
 
+/// <summary>A line read at the input prompt, or none because the read was preempted (<see cref="ITerminal.ReadPromptLine" />).</summary>
+public readonly record struct PromptRead(string? Line, bool Preempted);
+
 /// <summary>
 ///     Abstraction for terminal I/O, live streaming, dimmed reasoning, and cancellation.
 ///     The turn-loop members are inherited from <see cref="ITurnTerminal" />.
@@ -39,6 +42,30 @@ public interface ITerminal : ITurnTerminal
     ///     The user ended the session with Ctrl+C on an empty line (an interactive terminal only).
     /// </exception>
     string? ReadLine();
+
+    /// <summary>
+    ///     Reads a line at the REPL's input prompt, as <see cref="ReadLine" /> does, except that an interactive terminal also
+    ///     asks <paramref name="preempt" /> while it waits for a key: true ends the read early, clears the prompt row and
+    ///     keeps the typed draft and its cursor, which the next prompt read starts with. A terminal that cannot be
+    ///     preempted reads as <see cref="ReadLine" /> does and never asks.
+    /// </summary>
+    /// <exception cref="SessionInterruptedException">
+    ///     The user ended the session with Ctrl+C on an empty line (an interactive terminal only).
+    /// </exception>
+    PromptRead ReadPromptLine(Func<bool> preempt)
+    {
+        return new PromptRead(ReadLine(), Preempted: false);
+    }
+
+    /// <summary>
+    ///     What a first Ctrl+C also does besides cancelling the registered turn: <paramref name="cancel" /> cancels the
+    ///     session chat's wake runs and drops its pending wakeups, and returns whether there was any. A press with no turn to
+    ///     cancel that cancels some counts as a first press, so only a second one exits. Ignored by a terminal without
+    ///     Ctrl+C handling.
+    /// </summary>
+    void SetWakeCancellation(Func<bool> cancel)
+    {
+    }
 
     /// <summary>
     ///     Writes one block of tool activity: whole lines, each ending in <c>\n</c>, written in one piece. It is

@@ -21,5 +21,10 @@ public sealed class SettingsCatalogTests
         Assert.Equal("0.7", SettingsEditor.Find("jev.search.rerank.threshold")!.Default);
         Assert.Equal("\"EDITOR\"", SettingsEditor.Find("editor.variable")!.Default);
         Assert.Equal("false", SettingsEditor.Find("tmux.enabled")!.Default);
+        Assert.Equal("4000", SettingsEditor.Find("chat.maxMessageChars")!.Default);
+        Assert.Equal("500", SettingsEditor.Find("chat.maxMessages")!.Default);
+        Assert.Equal("20", SettingsEditor.Find("chat.maxDeliveryMessages")!.Default);
+        Assert.Equal("10", SettingsEditor.Find("chat.maxWakeRuns")!.Default);
+        Assert.False(SettingsEditor.Find("chat.maxWakeRuns")!.Live);
     }
 }

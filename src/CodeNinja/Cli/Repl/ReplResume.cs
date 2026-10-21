@@ -12,8 +12,9 @@ public partial class Repl
     /// <summary>
     ///     Resumes a saved session of this project: the latest one when <paramref name="id" /> is null
     ///     (excluding the currently open session). Restores its history with reasoning, strips the reasoning the target
-    ///     origin cannot replay, rebuilds the prefix, reports changed prefix parts and runs the SessionStart hooks. On
-    ///     failure an error is written to stderr and the current session is kept.
+    ///     origin cannot replay, rebuilds the prefix, reports changed prefix parts and runs the SessionStart hooks. Its chat
+    ///     is loaded from its file (messages, next id and <c>main</c>'s cursor); the earlier session's children are not
+    ///     brought back. On failure an error is written to stderr and the current session is kept.
     /// </summary>
     /// <param name="id">The unique identifier of the session to resume, or null for the latest session.</param>
     /// <param name="profileOverride">An explicit profile name (<c>--profile</c>); otherwise the recorded profile is used.</param>
@@ -45,6 +46,7 @@ public partial class Repl
         }
 
         var session = resumed.Session;
+        await ReplaceChatPaneAsync(cancellationToken);
         _terminal.WriteLine($"Resumed session {DisplayText.Safe(session.SessionId)} ({session.Transcript.Count} messages, profile '{DisplayText.Safe(resumed.ProfileName)}', mode '{Mode.ToWire()}').");
         ShowRestoredGoal();
 
@@ -162,7 +164,8 @@ public partial class Repl
                 string.Equals(target.Name, loaded.ProfileName, StringComparison.Ordinal) ? null : target.Name,
                 changed.Count > 0 ? deferred.Hashes : null);
 
-            // Switch over: bind the resumed session, then release what it replaced.
+            // Switch over: end the old chat's wake runs, bind the resumed session (its chat loaded), then release what it replaced.
+            await StopChatWakeRunsAsync();
             SwitchSession(
                 store,
                 session,

@@ -67,19 +67,17 @@ public partial class Repl
     }
 
     /// <summary>
-    ///     Runs a started child's <paramref name="body" /> between its status lines: the <c>started:</c> line (with
-    ///     <paramref name="startedBy" /> in parentheses) and jsonl <c>subagentStart</c> event (labelled
-    ///     <paramref name="jsonLabel" />) first, then the finish line with <see cref="ChildScope.Outcome" /> and the tool
-    ///     call count, and <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the
-    ///     call makes the outcome <c>canceled</c>. With tmux panes on, the child's pane opens first, with the start line and
-    ///     <paramref name="task" /> as its header, and gets the finish line last, which finishes it.
+    ///     Runs one run of a started child (its first run, or a CodeNinja child's wake run): <paramref name="body" /> between
+    ///     its status lines: the <see cref="ChildRunLabel.Started" /> line and the jsonl <c>subagentStart</c> event (labelled
+    ///     <see cref="ChildRunLabel.JsonLabel" />, with the spawning call's id, or with no call and the waking message's id)
+    ///     first, then the finish line with <see cref="ChildScope.Outcome" /> and the run's tool call count, and
+    ///     <c>subagentFinish</c>, then <paramref name="finish" />, whatever happens. A cancellation of the run makes the
+    ///     outcome <c>canceled</c>. With tmux panes on, the run's pane opens first, with the start line and
+    ///     <see cref="ChildRunLabel.Task" /> as its header, and gets the finish line last, which finishes it.
     /// </summary>
     private async Task<string> RunChildScopeAsync(
         ChildScope scope,
-        string description,
-        string task,
-        string startedBy,
-        string jsonLabel,
+        ChildRunLabel label,
         Func<Task<string>> body,
         Action? finish,
         CancellationToken cancellationToken)
@@ -87,10 +85,9 @@ public partial class Repl
         var id = scope.Child.SessionId;
         try
         {
-            var started = $"started: {DisplayText.Safe(description)} ({startedBy})";
-            scope.Pane = await OpenChildPaneAsync(scope, description, $"Agent {DisplayText.Safe(id)}: {started}", task, cancellationToken);
-            ChildStatus(id, started);
-            JsonLines?.SubagentStart(id, scope.SpawnCallId, description, jsonLabel);
+            scope.Pane = await OpenChildPaneAsync(scope, label.Description, $"Agent {DisplayText.Safe(id)}: {label.Started}", label.Task, cancellationToken);
+            ChildStatus(id, label.Started);
+            JsonLines?.SubagentStart(id, label.ParentCallId, label.Description, label.JsonLabel, label.WokenBy);
 
             return await body();
         }
@@ -171,8 +168,17 @@ public partial class Repl
         string AgentType);
 
     /// <summary>
-    ///     One child from spawn to finish; disposing it ends its log scope, closes its log, then its session file. It is
-    ///     disposed in the flow that began it.
+    ///     How one run of a child is announced: the <c>Agent</c> call's description, the text its pane's header shows, the
+    ///     text after <c>Agent &lt;id&gt;: </c> in its start line, the profile or runner its <c>subagentStart</c> event names,
+    ///     and either the spawning call's id (its first run) or the id of the chat message that woke it (a wake run).
+    /// </summary>
+    private sealed record ChildRunLabel(string Description, string Task, string Started, string JsonLabel, string? ParentCallId, long? WokenBy = null);
+
+    /// <summary>
+    ///     One child from spawn to the end of its life, and its current run. Its first run's log scope (from
+    ///     <see cref="BeginChild" />) is closed with <see cref="CloseLog" /> in the flow that began it; disposing it closes that
+    ///     log if still open, then its session file. An external runner's child is disposed when its run ends, a CodeNinja
+    ///     child when its session ends.
     /// </summary>
     private sealed class ChildScope(
         Session.Session child,
@@ -184,7 +190,10 @@ public partial class Repl
         HookAgentIdentity identity,
         AgentMode mode) : IDisposable
     {
-        /// <summary>The tool calls the child has made so far.</summary>
+        private SessionLogContext? _logContext = logContext;
+        private IDisposable? _logScope = logScope;
+
+        /// <summary>The tool calls the child has made in its current run.</summary>
         public int ToolCount;
 
         public Session.Session Child { get; } = child;
@@ -195,27 +204,50 @@ public partial class Repl
         /// <summary>The parent's and the child's session and file, and the agent type, as the child's hooks see them.</summary>
         public HookAgentIdentity Identity { get; } = identity;
 
-        /// <summary>The mode the child runs in.</summary>
-        public AgentMode Mode { get; } = mode;
+        /// <summary>The mode the child runs in: set at spawn, and again by a wake run when the parent's mode changed it.</summary>
+        public AgentMode Mode { get; set; } = mode;
 
-        /// <summary>Identifies this child's count line, which each call rewrites in place on a terminal that can.</summary>
-        public object CountLine { get; } = new();
+        /// <summary>Identifies this run's count line, which each call rewrites in place on a terminal that can.</summary>
+        public object CountLine { get; private set; } = new();
 
         /// <summary>Orders the count updates, so the drawn count only rises.</summary>
         public Lock CountLock { get; } = new();
 
-        /// <summary>How the child ended, for its finish line: <c>failed</c> until it completes or is canceled.</summary>
+        /// <summary>How the run ended, for its finish line: <c>failed</c> until it completes or is canceled.</summary>
         public string Outcome { get; set; } = "failed";
 
-        /// <summary>The child's tmux pane, set when it starts; null when panes are off or its pane did not open.</summary>
+        /// <summary>The run's tmux pane, set when it starts; null when panes are off or its pane did not open.</summary>
         public TmuxPane? Pane { get; set; }
+
+        /// <summary>Starts another run (a wake run): no calls counted, a new count line, no outcome and no pane yet.</summary>
+        public void ResetRun()
+        {
+            Volatile.Write(ref ToolCount, 0);
+            CountLine = new object();
+            Outcome = "failed";
+            Pane = null;
+        }
+
+        /// <summary>Ends the first run's log scope and closes its log; called in the flow that began it, once.</summary>
+        public void CloseLog()
+        {
+            try
+            {
+                _logScope?.Dispose();
+                _logContext?.Dispose();
+            }
+            finally
+            {
+                _logScope = null;
+                _logContext = null;
+            }
+        }
 
         public void Dispose()
         {
             try
             {
-                logScope?.Dispose();
-                logContext.Dispose();
+                CloseLog();
             }
             finally
             {

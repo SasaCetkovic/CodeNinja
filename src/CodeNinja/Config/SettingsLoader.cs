@@ -785,6 +785,14 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
 
     private static readonly FrozenDictionary<string, Rule> _tmuxRules = Rules(new() { { "enabled", _booleanValue } });
 
+    private static readonly FrozenDictionary<string, Rule> _chatRules = Rules(new()
+    {
+        { "maxmessagechars", PositiveInt("") },
+        { "maxmessages", PositiveInt("") },
+        { "maxdeliverymessages", PositiveInt("") },
+        { "maxwakeruns", IntRange(0, 1000) }
+    });
+
     private static readonly FrozenDictionary<string, Rule> _contextRules = Rules(new()
     {
         { "warnpercent", IntRange(1, 100) },
@@ -1142,7 +1150,8 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
         { "lsp", Section("lsp", _lspRules) },
         { "logging", Section("logging", _loggingRules) },
         { "editor", Section("editor", _editorRules) },
-        { "tmux", Section("tmux", _tmuxRules) }
+        { "tmux", Section("tmux", _tmuxRules) },
+        { "chat", Section("chat", _chatRules) }
     });
 
     /// <summary>
@@ -1586,7 +1595,14 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             MergeObjects(lower.Editor, higher.Editor, (l, h) => new EditorSettings(h.Variable ?? l.Variable)),
 
             // Tmux: enabled is a scalar, so a higher layer's replaces the lower one
-            MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled))
+            MergeObjects(lower.Tmux, higher.Tmux, (l, h) => new TmuxSettings(h.Enabled ?? l.Enabled)),
+
+            // Chat: every key is a scalar, so a higher layer's replaces the lower one
+            MergeObjects(lower.Chat, higher.Chat, (l, h) => new ChatSettings(
+                h.MaxMessageChars ?? l.MaxMessageChars,
+                h.MaxMessages ?? l.MaxMessages,
+                h.MaxDeliveryMessages ?? l.MaxDeliveryMessages,
+                h.MaxWakeRuns ?? l.MaxWakeRuns))
         );
     }
 

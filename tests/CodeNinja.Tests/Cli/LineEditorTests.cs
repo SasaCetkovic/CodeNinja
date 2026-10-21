@@ -621,4 +621,45 @@ public sealed class LineEditorTests : IDisposable
             HookKeys(Suggestions(), null, _ => null, "/pro", CtrlG).Pause("ask> "));
         Assert.Equal("/pro!", HookKeys(null, null, _ => null, "/pro", CtrlG, "!", Enter).Read("ask> ").Line);
     }
+
+    [Fact]
+    public void Preempt_WhileWaitingForAKey_EndsTheRead_ClearsTheRow_AndReturnsTheDraftAndCursor()
+    {
+        var keys = new Queue<ConsoleKeyInfo>(Type("ab").Append(Left));
+        var output = new StringBuilder();
+        int asked = 0;
+        var editor = new LineEditor(() => keys.Dequeue(), text => output.Append(text), () => 80, keyAvailable: () => keys.Count > 0);
+
+        var result = editor.ReadLine("> ", preempt: () => ++asked > 0 && keys.Count == 0);
+
+        Assert.Equal(LineEditorOutcome.Preempted, result.Outcome);
+        Assert.Equal("ab", result.Line);
+        Assert.Equal(1, result.Cursor);
+        Assert.EndsWith("\r\u001b[J", output.ToString());
+        Assert.True(asked > 0);
+    }
+
+    [Fact]
+    public void ARead_StartsWithTheInitialTextAndCursor_ShownAtOnce()
+    {
+        var keys = new Queue<ConsoleKeyInfo>(Type("X").Append(Enter));
+        var output = new StringBuilder();
+        var editor = new LineEditor(() => keys.Dequeue(), text => output.Append(text), () => 80, keyAvailable: () => keys.Count > 0);
+
+        var result = editor.ReadLine("> ", "abc", 1, preempt: () => false);
+
+        Assert.Equal((LineEditorOutcome.Submitted, "aXbc"), (result.Outcome, result.Line));
+        Assert.StartsWith("\r> abc", output.ToString());
+    }
+
+    [Fact]
+    public void Preempt_WithoutAKeyAvailabilityCheck_IsNeverAsked()
+    {
+        var keys = new Queue<ConsoleKeyInfo>(Type("hi").Append(Enter));
+        var editor = new LineEditor(() => keys.Dequeue(), _ => { }, () => 80);
+
+        var result = editor.ReadLine("> ", preempt: () => throw new InvalidOperationException("asked"));
+
+        Assert.Equal((LineEditorOutcome.Submitted, "hi"), (result.Outcome, result.Line));
+    }
 }

@@ -18,6 +18,8 @@ public partial class Repl
     ///     <c>error</c>, also when an exception escapes. A run whose context fills up hands off to a fresh session and
     ///     continues there; the stream's tool events follow it. A prompt whose command word is <c>/goal</c> sets the
     ///     goal and runs it to its end; a missing, clear-word or too-long condition returns 2 before the stream starts.
+    ///     The root is never woken by the session chat, and the answer, <c>result</c> or <c>error</c> comes only once every
+    ///     child's wake run has ended.
     /// </summary>
     public async Task<int> RunOneShotAsync(string prompt, CancellationToken cancellationToken = default)
     {
@@ -122,6 +124,7 @@ public partial class Repl
         // Only a one-shot run's turns, Stop-hook continuations included, stop for a handoff, and only below the limit.
         _handOffAfterRound = () => run.Handoffs < run.MaxHandoffs && IsOverHandoffPercent();
 
+        BeginRootRun();
         try
         {
             result = await RunOneShotTurnsAsync(run, cancellationToken);
@@ -129,10 +132,25 @@ public partial class Repl
         finally
         {
             _handOffAfterRound = null;
+            EndRootRun();
         }
 
-        // A run that ended early has printed its error and closed the stream.
-        return result == null ? 1 : FinishOneShotRun(run, result);
+        // A run that ended early has waited for the wake runs, printed its error and closed the stream.
+        if (result == null)
+        {
+            return 1;
+        }
+
+        // The answer comes once every wake run has ended; a Ctrl+C that canceled them ends the run as canceled.
+        if (await WaitForChildWakeRunsAsync())
+        {
+            _terminal.WriteError("Turn canceled.");
+            EndOneShotRun(run, "the turn was canceled", "Turn canceled.", canceled: true);
+
+            return 1;
+        }
+
+        return FinishOneShotRun(run, result);
     }
 
     /// <summary>
@@ -143,8 +161,7 @@ public partial class Repl
     {
         while (true)
         {
-            var turnLoop = new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, _handOffAfterRound);
-            var result = await turnLoop.RunTurnAsync(run.Prompt, _currentPrefix, cancellationToken, run.ContextBlocks);
+            var result = await RootTurnLoop(_handOffAfterRound).RunTurnAsync(run.Prompt, _currentPrefix, cancellationToken, run.ContextBlocks);
             result = await HandleStopHooksAsync(result, cancellationToken);
 
             var tooLong = !result.IsSuccess && !result.IsCanceled && ContextOverflow.IsContextTooLong(result.Error);
@@ -211,6 +228,7 @@ public partial class Repl
                 $"the run reached context.maxHandoffs ({run.MaxHandoffs}) and cannot hand off again");
 
             _terminal.WriteError("Error: " + message);
+            await WaitForChildWakeRunsAsync();
             EndOneShotRun(run, TurnPause(result), message, canceled: false);
 
             return false;
@@ -229,6 +247,7 @@ public partial class Repl
 
         if (outcome.Canceled)
         {
+            await WaitForChildWakeRunsAsync();
             EndOneShotRun(run, "the turn was canceled", "Handoff canceled.", canceled: true);
 
             return false;
@@ -236,6 +255,7 @@ public partial class Repl
 
         if (!outcome.Continued)
         {
+            await WaitForChildWakeRunsAsync();
             EndOneShotRun(run, "the turn failed", outcome.Failure ?? "Handoff failed.", canceled: false);
 
             return false;

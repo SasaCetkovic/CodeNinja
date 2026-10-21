@@ -5,6 +5,7 @@ using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
 using CodeNinja.Providers;
+using CodeNinja.Session;
 
 namespace CodeNinja.Tests.Cli;
 
@@ -123,7 +124,8 @@ public sealed class ReplTmuxTests : IDisposable
                 if (args[0] != "split-window")
                     return Task.FromResult(TmuxResult.Success());
                 string id = "%" + ++_opened;
-                _feeds[id] = args[^2];
+                // The feed follows the viewer's name: tmux-pane <feed> <pid>, or tmux-chat <feed> <inbox> <pid>.
+                _feeds[id] = args[Array.FindIndex(args, a => a is "tmux-pane" or "tmux-chat") + 1];
                 return Task.FromResult(TmuxResult.Success(id + " 100\n"));
             }
         }
@@ -542,12 +544,13 @@ public sealed class ReplTmuxTests : IDisposable
             feedAfterRun = File.Exists(Feed(1));
         }
 
-        // The one kill-pane ran when the next line was submitted; the REPL disposed with no pane left to close.
+        // The child's kill-pane ran when the next line was submitted; the REPL disposed with only the chat pane (%1) left to close.
         Assert.False(feedAfterRun);
-        Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
-        var line = Assert.Single(LogLines(RootLog(), "tmux"));
-        Assert.Equal("kill-pane", line.GetProperty("command").GetString());
-        Assert.Equal("can't find pane: %1", line.GetProperty("error").GetString());
+        Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+        Assert.Equal(["%2", "%1"], tmux.Named("kill-pane").Select(c => c[2]));
+        var lines = LogLines(RootLog(), "tmux");
+        Assert.Equal(["kill-pane", "kill-pane"], lines.Select(l => l.GetProperty("command").GetString()));
+        Assert.Equal(["can't find pane: %2", "can't find pane: %1"], lines.Select(l => l.GetProperty("error").GetString()));
         Assert.Contains("second answer", _stdout.ToString());
         Assert.Empty(PaneFiles());
     }
@@ -572,16 +575,17 @@ public sealed class ReplTmuxTests : IDisposable
         {
             var running = repl.RunAsync();
 
-            // The parent has answered and the prompt waits: the finished child's pane is still open.
+            // The parent has answered and the prompt waits: the finished child's pane (%2, under the chat pane %1) is still open.
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Contains("first answer", _stdout.ToString());
-            Assert.Equal(["split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.Equal(["split-window", "select-pane", "split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
             Assert.True(File.Exists(Feed(1)));
 
-            // The next line closes it before that line's turn sends its request.
+            // The next line closes it before that line's turn sends its request; the chat pane stays.
             input.Give("and now?");
             await input.Reading(3).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.Equal("%2", tmux.Named("kill-pane")[0][2]);
             Assert.False(File.Exists(Feed(1)));
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -589,8 +593,10 @@ public sealed class ReplTmuxTests : IDisposable
 
         Assert.Equal([0, 0, 1], killsAtRequest);
         Assert.Contains("second answer", _stdout.ToString());
-        Assert.Equal(3, tmux.Commands.Count);
-        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", Screen(tmux.Snapshots["%1"])[^1]);
+        // Disposal kills the chat pane last.
+        Assert.Equal(6, tmux.Commands.Count);
+        Assert.Equal(["%2", "%1"], tmux.Named("kill-pane").Select(c => c[2]));
+        Assert.Equal($"Agent {ParentId()}.1: completed (0 tool calls)", Screen(tmux.Snapshots["%2"])[^1]);
         Assert.Empty(PaneFiles());
     }
 
@@ -618,18 +624,158 @@ public sealed class ReplTmuxTests : IDisposable
 
             // Back at the prompt, the canceled child's pane is still open; the end of the input closes it.
             await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(["split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
+            Assert.Equal(["split-window", "select-pane", "split-window", "select-pane"], tmux.Commands.Select(c => c[0]));
             input.Give(null);
             Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        Assert.Equal(["split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+        Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
 
-        var screen = Screen(tmux.Snapshots["%1"]);
+        var screen = Screen(tmux.Snapshots["%2"]);
         Assert.Equal($"Agent {ParentId()}.1: canceled (0 tool calls)", screen[^1]);
         Assert.Equal("Turn canceled.", screen[^2]);
         Assert.DoesNotContain("MUST NOT SHOW", string.Join("\n", screen));
         Assert.Empty(PaneFiles());
+    }
+
+    [Fact]
+    public async Task ChatPane_OpensFirst_ChildPanesStackUnderIt_TheSweepSparesIt_ClearReplacesIt_AndDisposeKillsIt()
+    {
+        var tmux = new FakeTmux();
+        var parent = new Handler(Agent(), Text("first answer"));
+        var terminal = new ConsoleTerminal(new StringReader("delegate it\n/clear\nhi\n"), _stdout, _stderr, width: 200);
+        string? firstId = null;
+        await using (var repl = await CreateAsync([parent, new Handler(Text("child answer")), new Handler(Text("after clear"))], tmux,
+                         terminal, settings: Settings()))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+            firstId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Order(StringComparer.Ordinal).First();
+        }
+
+        string secondId = SessionFiles.All(Sessions).Select(SessionFiles.IdOf).Single(id => id != firstId);
+        string pid = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string[] viewer = [.. TmuxPanes.ViewerCommand(Environment.ProcessPath!, Environment.GetCommandLineArgs()[0])];
+        string[] ChatSplit(string id) =>
+        [
+            "split-window", "-d", "-h", "-t", "%0", "-P", "-F", "#{pane_id} #{pane_width}", "--", .. viewer,
+            "tmux-chat", Path.Combine(Sessions, id + ".chat.pane"), Path.Combine(Sessions, id + ".chat.inbox"), pid
+        ];
+
+        // The chat pane (%1) opens before the first prompt, beside the main pane; the child's (%2) stacks under it.
+        Assert.Equal(["split-window", "select-pane", "split-window", "select-pane", "kill-pane", "kill-pane", "split-window", "select-pane", "kill-pane"],
+            tmux.Commands.Select(c => c[0]));
+        var splits = tmux.Named("split-window");
+        Assert.Equal(ChatSplit(firstId!), splits[0]);
+        Assert.Equal(SplitCommand("%1", "-v", Path.Combine(Sessions, firstId + ".1.pane")), splits[1]);
+        Assert.Equal(["select-pane", "-t", "%1", "-T", "Chat"], tmux.Named("select-pane")[0]);
+
+        // The next line's sweep closes only the child's pane; /clear replaces the chat pane (%3), which disposal kills.
+        Assert.Equal(["%2", "%1", "%3"], tmux.Named("kill-pane").Select(c => c[2]));
+        Assert.Equal(ChatSplit(secondId), splits[2]);
+        Assert.Equal(["select-pane", "-t", "%3", "-T", "Chat"], tmux.Named("select-pane")[2]);
+        Assert.Contains("* agent-1 joined: inspect repository", tmux.Snapshots["%1"]);
+        Assert.Empty(PaneFiles());
+        Assert.Empty(Directory.GetFiles(Sessions, "*.inbox"));
+    }
+
+    /// <summary>Records a session with a one-shot run, panes off, and returns its id.</summary>
+    private async Task<string> RecordSessionAsync()
+    {
+        await using (var first = await CreateAsync([new Handler(Text("hi"))], null, settings: Settings(false)))
+        {
+            Assert.Equal(0, await first.RunOneShotAsync("hello"));
+        }
+
+        return ParentId();
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!condition()) await Task.Delay(20, deadline.Token);
+    }
+
+    [Fact]
+    public async Task ChatPane_OfAResumedSession_OpensOverTheStaleFilesAKilledRunLeft()
+    {
+        string id = await RecordSessionAsync();
+        string feed = Path.Combine(Sessions, id + ".chat.pane");
+        string inbox = Path.Combine(Sessions, id + ".chat.inbox");
+        File.WriteAllText(feed, "STALE FEED\n");
+        File.WriteAllText(inbox, "STALE INBOX\n");
+        var tmux = new FakeTmux();
+        // The prompt read ends only after the inbox has been read a few times.
+        var terminal = new ConsoleTerminal(new SlowEndOfInput(TimeSpan.FromMilliseconds(700)), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal))
+        {
+            Assert.True(await repl.ResumeAsync(id, null));
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        var split = Assert.Single(tmux.Named("split-window"));
+        Assert.Equal([feed, inbox], split[^3..^1]);
+        Assert.Equal("", tmux.Snapshots["%1"]);
+        Assert.False(File.Exists(SessionChat.PathFor(SessionChat.FolderFor(Project), id)));
+        Assert.False(File.Exists(feed));
+        Assert.False(File.Exists(inbox));
+    }
+
+    [Fact]
+    public async Task Resume_ReplacesTheChatPane_AndAnInboxLinePostsToTheResumedChat()
+    {
+        string id = await RecordSessionAsync();
+        string inbox = Path.Combine(Sessions, id + ".chat.inbox");
+        string chat = SessionChat.PathFor(SessionChat.FolderFor(Project), id);
+        var tmux = new FakeTmux();
+        using var input = new GatedInput("/resume " + id);
+        var terminal = new ConsoleTerminal(input, _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(), new Handler()], tmux, terminal))
+        {
+            var running = Task.Run(() => repl.RunAsync());
+            await input.Reading(2).WaitAsync(TimeSpan.FromSeconds(10));
+            var splits = tmux.Named("split-window");
+            Assert.Equal(2, splits.Length);
+            Assert.Equal([Path.Combine(Sessions, id + ".chat.pane"), inbox], splits[1][^3..^1]);
+
+            File.AppendAllText(inbox, "hello resumed\n");
+            await Until(() => File.Exists(chat) && LockedFile.Read(chat).Contains("hello resumed", StringComparison.Ordinal));
+            input.Give(null);
+            Assert.Equal(0, await running.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        // The startup session's pane (%1) closes at the switch; the resumed session's (%2) at the end.
+        Assert.Equal(["split-window", "select-pane", "kill-pane", "split-window", "select-pane", "kill-pane"], tmux.Commands.Select(c => c[0]));
+        Assert.Equal(["%1", "%2"], tmux.Named("kill-pane").Select(c => c[2]));
+        Assert.Equal(["select-pane", "-t", "%2", "-T", "Chat"], tmux.Named("select-pane")[1]);
+        Assert.Contains("\"sender\":\"operator\"", LockedFile.Read(chat));
+    }
+
+    [Fact]
+    public async Task ChatPaneSplitFailure_LeavesNoChatFiles_LogsOneTmuxRecord_AndTheSessionRuns()
+    {
+        var tmux = new FakeTmux { Answer = args => args.Contains("tmux-chat") ? TmuxResult.Failure("no space for new pane") : null };
+        var terminal = new ConsoleTerminal(new StringReader("hi\n"), _stdout, _stderr, onExit: _ => { }, width: 200);
+        await using (var repl = await CreateAsync([new Handler(Text("hello back"))], tmux, terminal))
+        {
+            Assert.Equal(0, await repl.RunAsync());
+        }
+
+        Assert.Equal(["split-window"], tmux.Commands.Select(c => c[0]));
+        Assert.Empty(Directory.GetFiles(Sessions, "*.chat.*"));
+        var line = Assert.Single(LogLines(RootLog(), "tmux"));
+        Assert.Equal("split-window", line.GetProperty("command").GetString());
+        Assert.Equal("no space for new pane", line.GetProperty("error").GetString());
+        Assert.Contains("hello back", _stdout.ToString());
+    }
+
+    /// <summary>Input that ends after a pause, so the REPL waits at its first prompt for that long.</summary>
+    private sealed class SlowEndOfInput(TimeSpan pause) : TextReader
+    {
+        public override string? ReadLine()
+        {
+            Thread.Sleep(pause);
+            return null;
+        }
     }
 
     [Fact]

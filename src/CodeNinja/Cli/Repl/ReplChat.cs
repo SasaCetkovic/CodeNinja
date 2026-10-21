@@ -1,0 +1,789 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using CodeNinja.Session;
+using CodeNinja.Tools;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+
+namespace CodeNinja.Cli;
+
+/// <summary>
+///     The session chat: every root session has one shared chat (<see cref="SessionChat" />, saved as
+///     <c>.codeninja/chats/&lt;sessionId&gt;.jsonl</c>) that <c>main</c> and each CodeNinja child (<c>agent-&lt;n&gt;</c>) post to
+///     and read with <c>ChatPost</c> and <c>ChatRead</c>. Each agent gets its unread messages at its next boundary: the end of
+///     its next tool result, or its next user message. A mention wakes an idle agent for one wake run
+///     (<see cref="ChatScheduler" />): a child's starts at once, the root's at the REPL's input prompt, preempting a prompt
+///     read in progress. Children stay alive, idle, until their session ends. A session switch or the REPL's end cancels
+///     and awaits the wake runs, closes the chat and disposes its children; the next session gets a chat of its own. With
+///     tmux panes on, the interactive REPL shows the chat in a pane of its own, and posts each line typed there as
+///     <c>operator</c>.
+/// </summary>
+public partial class Repl
+{
+    /// <summary>The fixed prompt of a wake turn, after the chat block that delivers what woke the agent.</summary>
+    internal const string WakePrompt = "You were mentioned in the session chat. The messages above are from other agents or the operator: " +
+                                       "decide what, within your task and permissions, they need from you, and answer with ChatPost if someone needs a reply.";
+
+    // How often the chat pane's inbox is read for the lines the operator typed.
+    private static readonly TimeSpan _InboxPoll = TimeSpan.FromMilliseconds(200);
+
+    // The current session's chat; replaced at each session switch.
+    private ChatState _chat = null!;
+
+    // Whether the chat pane is shown: the interactive REPL started it, with tmux panes on.
+    private bool _chatPaneOn;
+
+    // Guards _promptRead.
+    private readonly Lock _promptReadLock = new();
+
+    // A prompt read that a wake run can preempt, while it runs: completed when it ends. A child's wake run waits for it,
+    // so nothing it prints lands on the prompt row before the line editor has cleared it.
+    private TaskCompletionSource? _promptRead;
+
+    // Whether mentions may wake the root: only in the interactive REPL.
+    private bool _rootWakes;
+
+    /// <summary>The <c>chat.*</c> settings in effect.</summary>
+    private ChatSettings ChatLimits => _settings.Chat ?? new ChatSettings();
+
+    /// <summary>The root's tools for the chat, bound to <c>main</c> and to the current session's chat.</summary>
+    private IEnumerable<AITool> RootChatTools()
+    {
+        return [ChatTools.Post(SessionChat.MainAgent, () => _chat?.Room), ChatTools.Read(SessionChat.MainAgent, () => _chat?.Room)];
+    }
+
+    /// <summary>The root's unread chat messages as a block for its next tool result or user message; null when there are none.</summary>
+    private string? RootChatBlock()
+    {
+        return _chat?.Room.TakeDeliveryBlock(SessionChat.MainAgent);
+    }
+
+    /// <summary>A turn loop for the root session, whose user messages carry the root's unread chat messages.</summary>
+    private TurnLoop RootTurnLoop(Func<bool>? handOffAfterRound = null)
+    {
+        return new TurnLoop(Session, Client, _terminal, Tools, ToolInvoker, handOffAfterRound, RootChatBlock);
+    }
+
+    /// <summary>
+    ///     The startup session's chat, empty, and the terminal's first Ctrl+C cancelling its wake runs from now on, in the
+    ///     REPL and in a one-shot run alike.
+    /// </summary>
+    private void CreateStartupChat()
+    {
+        _chat = OpenChat(Session.SessionId);
+        _terminal.SetWakeCancellation(() => _chat.Room.Scheduler.CancelAll());
+    }
+
+    /// <summary>
+    ///     The chat of <paramref name="sessionId" />: its file loaded when it has one (a resume), otherwise empty. Skipped
+    ///     unreadable lines print one warning and log one <c>loadSkipped</c>; a file that cannot be read at all prints one
+    ///     warning and leaves the chat empty.
+    /// </summary>
+    private ChatState OpenChat(string sessionId)
+    {
+        var settings = ChatLimits;
+        var folder = SessionChat.FolderFor(_projectRoot);
+        var limits = new SessionChatLimits(settings.EffectiveMaxMessageChars, settings.EffectiveMaxMessages, settings.EffectiveMaxDeliveryMessages);
+        SessionChat chat;
+        try
+        {
+            chat = SessionChat.Open(folder, sessionId, limits, out var skipped);
+            if (skipped > 0)
+            {
+                _terminal.WriteError(DisplayText.Safe(string.Create(CultureInfo.InvariantCulture, $"warning: chat {chat.FilePath}: skipped {skipped} unreadable lines")));
+                LogChat("loadSkipped", null, null, string.Create(CultureInfo.InvariantCulture, $"{chat.FilePath}: {skipped} lines"));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            chat = new SessionChat(folder, sessionId, limits);
+            _terminal.WriteError(DisplayText.Safe($"warning: chat {chat.FilePath}: cannot read it: {ex.Message}"));
+            LogChat("loadSkipped", null, null, $"{chat.FilePath}: {DisplayText.OneLine(ex.Message)}");
+        }
+
+        var room = new ChatRoom(chat, settings.EffectiveMaxWakeRuns, _lifetime.Token);
+        room.Scheduler.RootWakes = _rootWakes;
+        var state = new ChatState(room);
+        room.Scheduler.BudgetExhausted += (agent, messageId) => ReportWakeBudget(agent, messageId);
+        room.WriteFailed += (agent, reason) => LogChat("writeFailed", agent, null, reason);
+        chat.CursorWriteFailed += reason => LogChat("writeFailed", SessionChat.MainAgent, null, reason);
+        chat.MessageAdded += _ => WriteFeed(state);
+
+        return state;
+    }
+
+    /// <summary>
+    ///     The chat side of a session switch (<see cref="SwitchSession" />), whose wake runs <see cref="StopChatWakeRunsAsync" />
+    ///     has already ended: the old chat is closed and its idle children disposed, and <paramref name="sessionId" />'s chat,
+    ///     loaded from its file when there is one, takes its place. The root stays running when it was, and the wake budget's
+    ///     window goes on.
+    /// </summary>
+    private void SwapChat(string sessionId)
+    {
+        var previous = _chat;
+        var rootRunning = previous.Room.Scheduler.IsRunning(SessionChat.MainAgent);
+        CloseChat(previous);
+        _chat = OpenChat(sessionId);
+        _chat.Room.Scheduler.ContinueWindow(previous.Room.Scheduler);
+        if (rootRunning)
+        {
+            _chat.Room.Scheduler.BeginRun(SessionChat.MainAgent);
+        }
+    }
+
+    /// <summary>
+    ///     Before a session switch: the current chat's wake runs are canceled and awaited, and its pending wakeups dropped;
+    ///     no wakeup starts in it any more.
+    /// </summary>
+    private Task StopChatWakeRunsAsync()
+    {
+        return _chat.Room.Scheduler.CloseAsync();
+    }
+
+    /// <summary>
+    ///     Closes <paramref name="state" />: its chat accepts no post and delivers nothing, its inbox is no longer read, and
+    ///     its idle children are disposed (file locks released, providers disposed); a child still in its <c>Agent</c> run
+    ///     disposes itself when that run ends.
+    /// </summary>
+    private void CloseChat(ChatState state)
+    {
+        List<LiveChild> idle;
+        lock (state.Lock)
+        {
+            state.Closed = true;
+            idle = state.Children.Where(c => !c.InAgentRun).ToList();
+            state.Children.Clear();
+        }
+
+        state.Room.Chat.Close();
+        state.StopInbox();
+        foreach (var child in idle)
+        {
+            DisposeChild(child);
+        }
+    }
+
+    /// <summary>
+    ///     The REPL's end: the chat's wake runs are canceled and awaited, the chat is closed, its children disposed and its
+    ///     pane closed.
+    /// </summary>
+    private async Task CloseChatAtDisposeAsync()
+    {
+        if (_chat is not { } state)
+        {
+            return;
+        }
+
+        await state.Room.Scheduler.CloseAsync();
+        CloseChat(state);
+    }
+
+    /// <summary>Releases a child that will not run again: its provider client, then its session file and log.</summary>
+    private void DisposeChild(LiveChild child)
+    {
+        try
+        {
+            DisposeIfNotCurrent(child.Run.Client.Provider);
+        }
+        finally
+        {
+            child.Run.Scope.Dispose();
+        }
+    }
+
+    /// <summary><c>agent-&lt;n&gt;</c> for the child <c>&lt;parentId&gt;.&lt;n&gt;</c>.</summary>
+    private static string ChatAgentId(string childId)
+    {
+        return SessionChat.AgentPrefix + childId[(childId.LastIndexOf('.') + 1)..];
+    }
+
+    /// <summary>
+    ///     Makes a CodeNinja child a member of <paramref name="state" />'s chat, running (its <c>Agent</c> run), with its cursor
+    ///     at the chat's last message, and shows <c>* agent-&lt;n&gt; joined: &lt;description&gt;</c> in the chat pane. Its wake
+    ///     runs run through <see cref="RunChildWakeAsync" />.
+    /// </summary>
+    private LiveChild JoinChat(ChatState state, ChildRun run, string profileName)
+    {
+        var description = run.Plan.Call.Description;
+        var live = new LiveChild(run, profileName) { InAgentRun = true };
+        lock (state.Lock)
+        {
+            state.Children.Add(live);
+        }
+
+        // On the schedule first, so a mention as it joins already wakes it.
+        state.Room.Scheduler.AddChild(run.AgentId, (messageId, token) => RunChildWakeAsync(live, messageId, token));
+        live.EarlierMessages = state.Room.Chat.AddMember(run.AgentId, description);
+        WriteFeedLine(state, $"* {run.AgentId} joined: {description}");
+
+        return live;
+    }
+
+    /// <summary>
+    ///     The end of a child's <c>Agent</c> run: it becomes idle, and a pending wakeup starts its first wake run; when its
+    ///     session's chat was closed meanwhile, it is disposed instead.
+    /// </summary>
+    private void EndAgentRun(ChatState state, LiveChild live)
+    {
+        bool dispose;
+        lock (state.Lock)
+        {
+            live.InAgentRun = false;
+            dispose = state.Closed;
+        }
+
+        if (dispose)
+        {
+            DisposeChild(live);
+        }
+        else
+        {
+            state.Room.Scheduler.EndRun(live.Run.AgentId);
+        }
+    }
+
+    /// <summary>
+    ///     One wake run of an idle child, on the thread pool: <c>Agent &lt;id&gt;: woken by chat message #&lt;id&gt; (profile
+    ///     '&lt;name&gt;')</c>, a turn whose user message is the chat block and <see cref="WakePrompt" />, its
+    ///     <c>SubagentStop</c> continuations, then the usual count and finish lines (and the jsonl <c>subagentStart</c> with
+    ///     <c>wokenBy</c> and <c>subagentFinish</c>). It runs on the child's own session file, client, tools, gate and
+    ///     profile, and logs to the child's log; its <c>wake</c> record goes to the session's. Its mode is derived again, as
+    ///     at spawn (its type's, capped by the parent's current one): when that changed it, the gate takes the new mode, the
+    ///     child's file records a <c>mode</c> event, and the mode block comes first in the wake message.
+    /// </summary>
+    private async Task RunChildWakeAsync(LiveChild live, long messageId, CancellationToken cancellationToken)
+    {
+        var run = live.Run;
+        var scope = run.Scope;
+        using var rootScope = _logger.BeginScope(_logContext);
+        _logger.ChatEvent("wake", run.AgentId, messageId, null);
+        try
+        {
+            // A wake the operator started at the prompt: the line editor clears its row before the status lines come.
+            await WaitForPromptReadAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        scope.ResetRun();
+        using var logContext = SessionLogContext.Bound(_sessionFolder, scope.Child.SessionId);
+        using var logScope = _logger.BeginScope(logContext);
+        var blocks = WakeModeBlocks(run);
+        var label = new ChildRunLabel(
+            run.Plan.Call.Description,
+            WakePrompt,
+            string.Create(CultureInfo.InvariantCulture, $"woken by chat message #{messageId} (profile '{DisplayText.Safe(live.ProfileName)}')"),
+            live.ProfileName,
+            ParentCallId: null,
+            WokenBy: messageId);
+
+        try
+        {
+            await RunChildScopeAsync(scope, label, async () =>
+            {
+                var result = await RunChildLoopAsync(run, WakePrompt, blocks, cancellationToken);
+
+                return ChildAnswer(scope, result, cancellationToken);
+            }, null, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Canceled with its session or by Ctrl+C; its finish line says so.
+        }
+    }
+
+    /// <summary>
+    ///     A wake run's leading blocks: none while the child's mode stands; otherwise its gate, scope and file take the mode
+    ///     the parent's current one caps its type's at, and the block announces it (a fork's with its effective scopes).
+    /// </summary>
+    private List<string> WakeModeBlocks(ChildRun run)
+    {
+        var plan = run.Plan;
+        var mode = ChildMode(plan.Call.Type);
+        if (mode == plan.Gate.Mode)
+        {
+            return [];
+        }
+
+        plan.Gate.Mode = mode;
+        run.Scope.Mode = mode;
+        try
+        {
+            run.Scope.Store.AppendModeEvent(mode.ToWire());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The block still tells the model; the file misses the event, as a root turn's does when it cannot write it.
+        }
+
+        return [plan.Call.Fork ? ForkModeContext(plan.Gate) : mode.ContextBlock(_shellTool)];
+    }
+
+    /// <summary>
+    ///     The interactive REPL's chat: mentions may wake the root from now on, and with tmux panes on, the chat pane opens,
+    ///     before the first prompt.
+    /// </summary>
+    private async Task StartInteractiveChatAsync(CancellationToken cancellationToken)
+    {
+        _rootWakes = true;
+        _chat.Room.Scheduler.RootWakes = true;
+        if (_tmuxPanes is not null)
+        {
+            _chatPaneOn = true;
+            await OpenChatPaneAsync(_chat, cancellationToken);
+        }
+    }
+
+    /// <summary>The root becomes running for a line of input: its turn, a command, or a wake turn.</summary>
+    private void BeginRootRun()
+    {
+        _chat.Room.Scheduler.BeginRun(SessionChat.MainAgent);
+    }
+
+    /// <summary>The root is idle again, in the current session's chat (a line may have switched sessions).</summary>
+    private void EndRootRun()
+    {
+        _chat.Room.Scheduler.EndRun(SessionChat.MainAgent);
+    }
+
+    /// <summary>A line was submitted at the input prompt: the wake budget starts a new window.</summary>
+    private void StartChatWindow()
+    {
+        _chat.Room.Scheduler.NewWindow();
+    }
+
+    /// <summary>
+    ///     Reads one line at the REPL prompt, the only place where Shift+Tab rotates the mode (<see cref="RotatePrompt" />).
+    ///     On an interactive terminal a wake run that becomes startable while it waits for a key ends the read
+    ///     (<paramref name="preempted" />), with the prompt row cleared and the draft kept for the next read.
+    /// </summary>
+    private string? ReadPromptLine(out bool preempted)
+    {
+        _atPrompt = true;
+        _terminal.Write(Prompt);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PromptRead read;
+        try
+        {
+            // The editor asks only while a read can be preempted: the first ask marks it so.
+            read = _terminal.ReadPromptLine(() =>
+            {
+                MarkPromptRead(reading);
+
+                return _chat.Room.Scheduler.HasWakeWork;
+            });
+        }
+        finally
+        {
+            lock (_promptReadLock)
+            {
+                if (_promptRead == reading)
+                {
+                    _promptRead = null;
+                }
+            }
+
+            reading.TrySetResult();
+            _atPrompt = false;
+        }
+
+        preempted = read.Preempted;
+
+        return read.Line;
+    }
+
+    /// <summary>Marks <paramref name="reading" /> as the prompt read in progress that a wake run will preempt.</summary>
+    private void MarkPromptRead(TaskCompletionSource reading)
+    {
+        lock (_promptReadLock)
+        {
+            if (!reading.Task.IsCompleted)
+            {
+                _promptRead ??= reading;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Waits until no preemptible prompt read is in progress: a wake run that has just started preempts it within
+    ///     moments, and only then may write to the main terminal.
+    /// </summary>
+    private async Task WaitForPromptReadAsync(CancellationToken cancellationToken)
+    {
+        Task? reading;
+        lock (_promptReadLock)
+        {
+            reading = _promptRead?.Task;
+        }
+
+        if (reading is not null)
+        {
+            await reading.WaitAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    ///     The REPL's step before it draws its input prompt: while a child wake run runs, it waits; while the root's wake run
+    ///     is startable, it runs it. It returns once no wake run is running or startable.
+    /// </summary>
+    private async Task RunWakeRunsBeforePromptAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var scheduler = _chat.Room.Scheduler;
+            if (scheduler.ChildWakeRunning)
+            {
+                await WaitForChildWakeRunsAsync();
+
+                continue;
+            }
+
+            if (!scheduler.TryTakeRootWake(out var messageId, out var sender))
+            {
+                return;
+            }
+
+            await RunRootWakeAsync(messageId, sender, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    ///     Waits until no child wake run is running. A first Ctrl+C meanwhile cancels them (and a second exits): true when
+    ///     it did.
+    /// </summary>
+    private async Task<bool> WaitForChildWakeRunsAsync()
+    {
+        var scheduler = _chat.Room.Scheduler;
+        if (!scheduler.ChildWakeRunning)
+        {
+            return false;
+        }
+
+        using var cancel = new CancellationTokenSource();
+        using (_terminal.RegisterTurnCancellation(cancel))
+        {
+            await scheduler.WaitForChildWakesAsync();
+        }
+
+        return cancel.IsCancellationRequested;
+    }
+
+    /// <summary>
+    ///     The root's wake turn: <c>chat: main woken by message #&lt;id&gt; from &lt;sender&gt;</c> on stderr, then one user
+    ///     message with the mode block (when the mode changed), the chat block and <see cref="WakePrompt" />. No
+    ///     UserPromptSubmit hook and no skill hint run; the Stop hooks and their continuations do, then the context meter is
+    ///     shown. There is no goal check and no plan offer.
+    /// </summary>
+    private async Task RunRootWakeAsync(long messageId, string sender, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await EnsureLoadedAsync(cancellationToken);
+            _terminal.WriteError(DisplayText.Safe(string.Create(CultureInfo.InvariantCulture, $"chat: main woken by message #{messageId} from {sender}")));
+            LogChat("wake", SessionChat.MainAgent, messageId, sender);
+
+            var result = await RootTurnLoop().RunTurnAsync(WakePrompt, _currentPrefix, cancellationToken, BeginTurn().ToList());
+            result = await HandleStopHooksAsync(result, cancellationToken);
+            ShowTurnEnd(result);
+        }
+        finally
+        {
+            EndRootRun();
+        }
+    }
+
+    /// <summary>
+    ///     The first wakeup a window's budget drops: one stderr line and one <c>wakeBudget</c> record. Later mentions are stored
+    ///     and wait, unread, for their members' boundaries.
+    /// </summary>
+    private void ReportWakeBudget(string agent, long messageId)
+    {
+        // Under the tool activity lock, as it can come from any agent's tool call while others write their lines.
+        _toolActivity.WriteStatus(string.Create(CultureInfo.InvariantCulture,
+            $"chat: wake budget used up (chat.maxWakeRuns = {ChatLimits.EffectiveMaxWakeRuns}); mentions wake no agent until the next prompt"));
+        LogChat("wakeBudget", agent, messageId, null);
+    }
+
+    /// <summary>One <c>chat</c> record in the session's own log, whichever flow it happens in.</summary>
+    private void LogChat(string @event, string? agent, long? messageId, string? detail)
+    {
+        using var scope = _logger.BeginScope(_logContext);
+        _logger.ChatEvent(@event, agent, messageId, detail);
+    }
+
+    /// <summary>
+    ///     Opens <paramref name="state" />'s chat pane, writes its history, and starts reading its inbox. A failed tmux command
+    ///     logs a <c>tmux</c> record and opens no pane.
+    /// </summary>
+    private async Task OpenChatPaneAsync(ChatState state, CancellationToken cancellationToken)
+    {
+        if (_tmuxPanes is null)
+        {
+            return;
+        }
+
+        var sessionId = state.Room.Chat.SessionId;
+        var request = new TmuxChatRequest(
+            Path.Combine(_sessionFolder, sessionId + ".chat.pane"),
+            Path.Combine(_sessionFolder, sessionId + ".chat.inbox"));
+        try
+        {
+            Directory.CreateDirectory(_sessionFolder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogTmuxFailures([new TmuxFailure("split-window", $"cannot create {_sessionFolder}: {DisplayText.OneLine(ex.Message)}")]);
+
+            return;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        var opening = await _tmuxPanes.OpenChatAsync(request, linked.Token);
+        LogTmuxFailures(opening.Failures);
+        if (opening.Pane is not { } pane)
+        {
+            return;
+        }
+
+        lock (state.FeedLock)
+        {
+            state.Pane = pane;
+        }
+
+        WriteFeed(state);
+        state.StartInbox(token => PollInboxAsync(state, pane.InboxPath, token), _lifetime.Token);
+    }
+
+    /// <summary>
+    ///     After a session switch in the interactive REPL: the old session's chat pane is killed (its feed and inbox deleted)
+    ///     and a new one shows the new session's chat.
+    /// </summary>
+    private async Task ReplaceChatPaneAsync(CancellationToken cancellationToken)
+    {
+        if (!_chatPaneOn || _tmuxPanes is null)
+        {
+            return;
+        }
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        LogTmuxFailures(await _tmuxPanes.CloseChatAsync(linked.Token));
+        await OpenChatPaneAsync(_chat, cancellationToken);
+    }
+
+    /// <summary>Appends the messages the chat pane has not shown yet, in id order.</summary>
+    private static void WriteFeed(ChatState state)
+    {
+        lock (state.FeedLock)
+        {
+            if (state.Pane is not { } pane)
+            {
+                return;
+            }
+
+            foreach (var message in state.Room.Chat.Messages.Where(m => m.Id > state.FeedId))
+            {
+                foreach (var line in FeedLines(message))
+                {
+                    pane.WriteLine(line);
+                }
+
+                state.FeedId = message.Id;
+            }
+        }
+    }
+
+    /// <summary>Appends one notice line (a member joined, a line not posted) to the chat pane, made safe to show.</summary>
+    private static void WriteFeedLine(ChatState state, string line)
+    {
+        lock (state.FeedLock)
+        {
+            state.Pane?.WriteLine(DisplayText.Safe(line));
+        }
+    }
+
+    /// <summary>
+    ///     A message as the chat pane shows it: <c>#&lt;id&gt; &lt;HH:mm:ss&gt; &lt;sender&gt;[ → @a @b]: &lt;text&gt;</c>, local
+    ///     time, each further line of the text indented two spaces, every line made safe to show.
+    /// </summary>
+    internal static IEnumerable<string> FeedLines(SessionChatMessage message)
+    {
+        var head = string.Create(CultureInfo.InvariantCulture, $"#{message.Id} {message.Timestamp.ToLocalTime():HH:mm:ss} {message.Sender}") +
+                   (message.Mentions.Count > 0 ? " → " + string.Join(' ', message.Mentions.Select(m => "@" + m)) : string.Empty) + ": ";
+        var lines = message.Text.ReplaceLineEndings("\n").Split('\n');
+        yield return DisplayText.Safe(head + lines[0]);
+        foreach (var line in lines.Skip(1))
+        {
+            yield return "  " + DisplayText.Safe(line);
+        }
+    }
+
+    /// <summary>
+    ///     Reads the chat pane's inbox every 200 ms while the pane is open: each complete, non-blank line is posted as
+    ///     <c>operator</c>. A failed read logs one <c>inboxFailed</c> record and is tried again.
+    /// </summary>
+    private async Task PollInboxAsync(ChatState state, string inboxPath, CancellationToken cancellationToken)
+    {
+        long offset = 0;
+        var partial = new List<byte>();
+        var reported = false;
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(_InboxPoll, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            byte[] read;
+            try
+            {
+                await using var inbox = new FileStream(inboxPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (inbox.Length <= offset)
+                {
+                    continue;
+                }
+
+                inbox.Seek(offset, SeekOrigin.Begin);
+                read = new byte[inbox.Length - offset];
+                await inbox.ReadExactlyAsync(read, cancellationToken);
+                offset += read.Length;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!reported)
+                {
+                    reported = true;
+                    LogChat("inboxFailed", SessionChat.OperatorSender, null, $"{inboxPath}: {DisplayText.OneLine(ex.Message)}");
+                }
+
+                continue;
+            }
+
+            partial.AddRange(read);
+            int newline;
+            while ((newline = partial.IndexOf((byte)'\n')) >= 0)
+            {
+                var line = Encoding.UTF8.GetString(partial.GetRange(0, newline).ToArray()).TrimEnd('\r');
+                partial.RemoveRange(0, newline + 1);
+                PostOperatorLine(state, line);
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Posts one line the operator typed in the chat pane, with the same limits as an agent's post; its <c>@&lt;id&gt;</c>
+    ///     tokens (at the line's start or after whitespace) are its mentions. Once stored, it starts a new wake budget window.
+    ///     A rejected line shows <c>! not posted: &lt;reason&gt;</c> in the pane and starts none; a line is never a prompt.
+    /// </summary>
+    private void PostOperatorLine(ChatState state, string line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        // A stored operator post starts a new wake budget window (ChatScheduler.OnMessage); a rejected line does not.
+        var mentions = OperatorMention().Matches(line).Select(m => m.Groups[1].Value).ToList();
+        var result = state.Room.Chat.Post(SessionChat.OperatorSender, line, mentions);
+        if (result.Error is not { } error)
+        {
+            return;
+        }
+
+        if (result.WriteFailed)
+        {
+            LogChat("writeFailed", SessionChat.OperatorSender, null, error);
+        }
+
+        const string prefix = "error: ";
+        WriteFeedLine(state, "! not posted: " + (error.StartsWith(prefix, StringComparison.Ordinal) ? error[prefix.Length..] : error));
+    }
+
+    /// <summary>An <c>@&lt;id&gt;</c> token at the start of a line or after whitespace; group 1 is the token with its <c>@</c>.</summary>
+    [GeneratedRegex(@"(?:^|(?<=\s))(@[A-Za-z0-9_-]+)")]
+    private static partial Regex OperatorMention();
+
+    /// <summary>
+    ///     A CodeNinja child alive in a session chat: its run (session, client, tools, gate), the profile its status lines
+    ///     name, how many messages the chat held when it joined, and whether its <c>Agent</c> run is still going.
+    /// </summary>
+    private sealed class LiveChild(ChildRun run, string profileName)
+    {
+        public ChildRun Run { get; } = run;
+
+        public string ProfileName { get; } = profileName;
+
+        public int EarlierMessages { get; set; }
+
+        /// <summary>True during its <c>Agent</c> run; guarded by its chat's <see cref="ChatState.Lock" />.</summary>
+        public bool InAgentRun { get; set; }
+    }
+
+    /// <summary>
+    ///     One session's chat in the REPL: the room (chat and scheduler), its live children, and its pane with the feed's
+    ///     progress and the inbox reader.
+    /// </summary>
+    private sealed class ChatState(ChatRoom room)
+    {
+        private CancellationTokenSource? _inboxStop;
+
+        public ChatRoom Room { get; } = room;
+
+        /// <summary>Guards <see cref="Children" /> and <see cref="Closed" />.</summary>
+        public Lock Lock { get; } = new();
+
+        public List<LiveChild> Children { get; } = [];
+
+        public bool Closed { get; set; }
+
+        /// <summary>Guards the pane and the feed's progress, so lines reach the feed whole and in order.</summary>
+        public Lock FeedLock { get; } = new();
+
+        /// <summary>The chat pane; null while none is open.</summary>
+        public TmuxChatPane? Pane { get; set; }
+
+        /// <summary>The highest message id the pane shows.</summary>
+        public long FeedId { get; set; }
+
+        /// <summary>Starts reading the pane's inbox on the thread pool, without the caller's flow, until it is stopped.</summary>
+        public void StartInbox(Func<CancellationToken, Task> poll, CancellationToken lifetime)
+        {
+            var stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+            _inboxStop = stop;
+            using (ExecutionContext.SuppressFlow())
+            {
+                _ = Task.Run(() => poll(stop.Token), stop.Token);
+            }
+        }
+
+        /// <summary>Stops reading the inbox, and lets the feed go: the pane is closed by its owner.</summary>
+        public void StopInbox()
+        {
+            try
+            {
+                _inboxStop?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            _inboxStop?.Dispose();
+            _inboxStop = null;
+
+            lock (FeedLock)
+            {
+                Pane = null;
+            }
+        }
+    }
+}

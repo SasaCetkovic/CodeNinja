@@ -104,6 +104,14 @@ public sealed class ToolActivityRendererTests : IDisposable
             ["file_path"] = Path.Combine(Project, "src", "greet.go"), ["operation"] = "documentSymbol"
         }));
 
+        // ChatPost shows its mentions and the start of its text; ChatRead its after_id.
+        var post = JsonSerializer.Deserialize<Dictionary<string, object?>>(
+            """{ "text": "  Parser.cs:88 drops the BOM\nmore", "mentions": ["@main", "agent-2"] }""", TestJson.Options)!;
+        Assert.Equal("ChatPost @main @agent-2 Parser.cs:88 drops the BOM", Line("ChatPost", post));
+        Assert.Equal("ChatPost hi", Line("ChatPost", new Dictionary<string, object?> { ["text"] = "hi" }));
+        Assert.Equal("ChatRead after_id 12", Line("ChatRead", new Dictionary<string, object?> { ["after_id"] = 12, ["limit"] = 5 }));
+        Assert.Equal("ChatRead after_id 0", Line("ChatRead", new Dictionary<string, object?>()));
+
         // MCP and other tools show their first argument, a JSON value as compact JSON, or just their name.
         Assert.Equal("mcp__fs__read x", Line("mcp__fs__read", new Dictionary<string, object?> { ["path"] = "x", ["n"] = 2 }));
         var query = JsonSerializer.Deserialize<Dictionary<string, object?>>("""{ "filter": { "a": [1, 2] }, "path": "x" }""", TestJson.Options)!;

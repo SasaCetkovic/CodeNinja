@@ -40,4 +40,6 @@ public record Settings(
     [property: JsonPropertyName("editor")]
     EditorSettings? Editor = null,
     [property: JsonPropertyName("tmux")]
-    TmuxSettings? Tmux = null);
+    TmuxSettings? Tmux = null,
+    [property: JsonPropertyName("chat")]
+    ChatSettings? Chat = null);

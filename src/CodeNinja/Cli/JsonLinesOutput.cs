@@ -189,16 +189,27 @@ public sealed class JsonLinesOutput
         }
     }
 
-    public void SubagentStart(string agentId, string parentCallId, string description, string profile)
+    /// <summary>
+    ///     A child's run starts: its <c>Agent</c> run, with the spawning call's id, or a wake run, with
+    ///     <paramref name="parentCallId" /> null and <paramref name="wokenBy" />, the id of the chat message that woke it.
+    /// </summary>
+    public void SubagentStart(string agentId, string? parentCallId, string description, string profile, long? wokenBy = null)
     {
-        Write(new JsonObject
+        var start = new JsonObject
         {
             ["type"] = "subagentStart",
             ["agentId"] = agentId,
             ["parentCallId"] = parentCallId,
             ["description"] = description,
             ["profile"] = profile
-        });
+        };
+
+        if (wokenBy is { } messageId)
+        {
+            start["wokenBy"] = messageId;
+        }
+
+        Write(start);
     }
 
     /// <param name="outcome"><c>completed</c>, <c>canceled</c> or <c>failed</c>.</param>

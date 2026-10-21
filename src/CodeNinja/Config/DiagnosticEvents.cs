@@ -25,7 +25,7 @@ public static partial class DiagnosticEvents
     {
         "jev", "hook", "retry", "provider", "cache", "mcp", "settings-warning", "baseline-warning", "startupLoadFailed",
         "skill-warning", "agent-warning", "agent-resolution", "agent-runner", "agent-route", "repoMapFailed", "startup-note",
-        "loop", "serialization-fallback", "tmux"
+        "loop", "serialization-fallback", "tmux", "chat"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary><c>jev</c>: one decision of a Jev decision point (<c>JevDecisionLogEntry</c>).</summary>
@@ -143,6 +143,17 @@ public static partial class DiagnosticEvents
     /// </summary>
     [LoggerMessage(EventId = 25, EventName = "tmux", Level = LogLevel.Warning, Message = "tmux {command} failed: {error}")]
     public static partial void TmuxCommandFailed(this ILogger logger, string command, string error);
+
+    /// <summary>
+    ///     <c>chat</c>: something about the session chat worth tracing: its <c>event</c> (<c>wake</c>, a wake run started;
+    ///     <c>wakeBudget</c>, the first wakeup a window's <c>chat.maxWakeRuns</c> dropped; <c>writeFailed</c>, a post or
+    ///     cursor that could not be saved; <c>inboxFailed</c>, the chat pane's inbox could not be read; <c>loadSkipped</c>,
+    ///     unreadable lines a loaded chat file skipped), the agent it concerns, the message id and a detail. The chat and
+    ///     the session go on.
+    /// </summary>
+    [LoggerMessage(EventId = 26, EventName = "chat", Level = LogLevel.Information,
+        Message = "chat {event}: agent {agent}, message {messageId}: {detail}")]
+    public static partial void ChatEvent(this ILogger logger, string @event, string? agent, long? messageId, string? detail);
 }
 #pragma warning restore SYSLIB1015
 #pragma warning restore SYSLIB1025
