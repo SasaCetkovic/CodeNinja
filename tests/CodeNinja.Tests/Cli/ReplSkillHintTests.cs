@@ -3,8 +3,8 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Providers;
 using CodeNinja.Skills;
 using CodeNinja.Tests.Search;
@@ -69,7 +69,7 @@ public sealed class ReplSkillHintTests : IDisposable
     private string Sessions(string name) => Path.Combine(_root, "sessions-" + name);
 
     /// <summary>A one-shot REPL whose session files go to <see cref="Sessions"/>(<paramref name="name"/>).</summary>
-    private async Task<Repl> CreateAsync(string name, Handler handler, Settings? settings = null, IJevClient? jev = null,
+    private async Task<Repl> CreateAsync(string name, Handler handler, Settings? settings = null, IDecisionEngine? jev = null,
         IHookProcessExecutor? hooks = null)
     {
         Directory.CreateDirectory(Project);
@@ -77,18 +77,18 @@ public sealed class ReplSkillHintTests : IDisposable
         return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
             new ReplOptions { ClientFactory = profile => new ChatCompletionsClient(new HttpClient(handler), profile),
             SessionFolder = Sessions(name), ProfileName = "p", HookExecutor = hooks,
-            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev });
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, DecisionEngine = jev });
     }
 
-    private static RecordingJevClient Jev(double choiceConfidence, double fits)
+    private static RecordingDecisionEngine Jev(double choiceConfidence, double fits)
     {
-        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
+        var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal)
         {
             ["skill"] = new("choice", Choice: "pdf", Confidence: choiceConfidence),
             ["fits"] = new("noul", Noul: fits)
         };
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
-        return RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        return RecordingDecisionEngine.Answering(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     }
 
     /// <summary>The <c>jev</c> records of the diagnostics logs in a REPL's sessions folder.</summary>

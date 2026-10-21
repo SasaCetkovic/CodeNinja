@@ -285,7 +285,7 @@ public sealed class SettingsLoader(ILogger<SettingsLoader> logger)
             WarnIgnoredJevKey(filePath, "jev.apiKey", "set the Jev key", stderr, ignoredKeys);
         }
 
-        // Points in JevPoint order: search.rerank, subagent.route, skill.hint, hook.askBrake.
+        // Points in DecisionPointId order: search.rerank, subagent.route, skill.hint, hook.askBrake.
         if (jev.Search?.Rerank?.Enabled == true)
         {
             jev = jev with { Search = jev.Search with { Rerank = jev.Search.Rerank with { Enabled = null } } };

@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
@@ -9,8 +9,8 @@ namespace CodeNinja.Agents;
 [JsonSerializable(typeof(ChildRouteOpinion))]
 internal sealed partial class AgentsJsonContext : JsonSerializerContext
 {
-    /// <summary>The Jev wire options with this context's metadata.</summary>
-    public static JsonSerializerOptions Wire => field ??= JevWire.OptionsWith(Default);
+    /// <summary>The decision request options with this context's metadata.</summary>
+    public static JsonSerializerOptions Wire => field ??= DecisionJson.OptionsWith(Default);
 
     /// <summary>The diagnostics field settings with this context's metadata.</summary>
     public static JsonSerializerOptions Diagnostics => field ??= DiagnosticFields.OptionsWith(Default);

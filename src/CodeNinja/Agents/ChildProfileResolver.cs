@@ -10,7 +10,7 @@ public sealed record ChildRouteOpinion(string? Model = null, string? Effort = nu
 public sealed record ChildRouteRequest(string Prompt, string? AgentType, string ParentProfile);
 
 /// <summary>
-///     The routing seam for delegated tasks: the Jev-backed <see cref="JevChildRouter" /> (<c>subagent.route</c>).
+///     The routing seam for delegated tasks: the decision-backed <see cref="DecisionChildRouter" /> (<c>subagent.route</c>).
 /// </summary>
 public interface IChildRouter
 {

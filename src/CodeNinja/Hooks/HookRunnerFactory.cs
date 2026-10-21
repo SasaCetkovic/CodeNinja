@@ -9,7 +9,7 @@ namespace CodeNinja.Hooks;
 public sealed class HookRunnerFactory(ILogger<HookRunner> logger, IHookProcessExecutor executor)
 {
     /// <param name="executorOverride">An executor to run the hooks with instead of the container's (a test seam).</param>
-    public HookRunner Create(Settings settings, JevAskBrake? askBrake = null, IHookProcessExecutor? executorOverride = null)
+    public HookRunner Create(Settings settings, IAskBrake? askBrake = null, IHookProcessExecutor? executorOverride = null)
     {
         return new HookRunner(settings, executorOverride ?? executor, logger, askBrake);
     }

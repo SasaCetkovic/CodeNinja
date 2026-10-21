@@ -1,11 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 
 namespace CodeNinja.Agents;
 
-/// <summary>One profile Jev may route a child to: its configured name, its model id and its default effort.</summary>
+/// <summary>One profile a child may be routed to: its configured name, its model id and its default effort.</summary>
 public sealed record SubagentRouteCandidate(string Name, string? ModelId, string? DefaultEffort);
 
 /// <summary>The <c>subagent.route</c> input: the routing request and the candidate profiles, in settings order.</summary>
@@ -13,24 +13,39 @@ public sealed record SubagentRouteInput(ChildRouteRequest Request, IReadOnlyList
 
 /// <summary>
 ///     The <c>subagent.route</c> decision point: one request holding a <c>profile</c> choice over the candidate
-///     profile names and an <c>effort</c> score over <c>low/medium/high</c>. A confident answer is a
-///     <see cref="ChildRouteOpinion" /> naming both; every other outcome is an empty opinion, so the resolver falls through
-///     to the parent's profile and the profile's default effort.
+///     profile names and an <c>effort</c> score over three task descriptions, lowest first, whose index is
+///     <c>low/medium/high</c>. A confident profile pick is a <see cref="ChildRouteOpinion" /> naming it, with the effort only
+///     when that score is confident too and the profile has a default effort; every other outcome is an empty opinion, so
+///     the resolver falls through to the parent's profile and the profile's default effort.
 /// </summary>
-public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, ChildRouteOpinion>
+public sealed class SubagentRoutePoint : DecisionPoint<SubagentRouteInput, ChildRouteOpinion>
 {
     private const string _ProfileQuestionId = "profile";
     private const string _EffortQuestionId = "effort";
     public const string Ellipsis = "…";
 
-    private const string _ProfileInstructions =
-        "Pick the model profile best suited to the delegated task in the state: the cheapest, fastest one that can still do it well.";
+    private const string _Preamble =
+        "The state is a task a coding agent delegates to a sub-agent: `task` is the delegated prompt, `agentType` the " +
+        "sub-agent's type (or null) and `parentProfile` the model profile the delegating agent runs on.";
 
-    private const string _EffortInstructions = "How much reasoning effort does the delegated task in the state need?";
+    private const string _ProfileInstructions =
+        _Preamble + " Pick the model profile best suited to `task`: the cheapest, fastest one that can still do it well.";
+
+    private const string _EffortInstructions = _Preamble + " How much reasoning effort does `task` need?";
+
+    /// <summary>The effort score's levels, lowest first; level <c>i</c> is the effort <see cref="_effortLevels" />[i].</summary>
+    private static readonly IReadOnlyList<string> _effortCriteria =
+    [
+        "A quick, mechanical task with a clear answer: look something up, read or summarize a few files, or make a small, " +
+        "well-specified edit.",
+        "A typical task: a contained change, a focused investigation, or a fix whose cause is known, touching a few files.",
+        "A hard or open-ended task: design work, debugging an unknown cause, a change across many files, or careful " +
+        "reasoning about correctness."
+    ];
 
     private static readonly IReadOnlyList<string> _effortLevels = ["low", "medium", "high"];
 
-    public SubagentRoutePoint() : base(JevPoint.SubagentRoute)
+    public SubagentRoutePoint() : base(DecisionPointId.SubagentRoute)
     {
     }
 
@@ -40,7 +55,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     ///     The candidate profiles, deterministically from <see cref="Settings.Profiles" /> in enumeration order: aliases of an
     ///     earlier entry, profiles that do not resolve (e.g. an unset API-key variable) and resolved profiles
     ///     <paramref name="isUsable" /> rejects (e.g. a missing ChatGPT sign-in) are skipped, and the list is capped at
-    ///     <see cref="JevLimits.MaxChoiceOptions" />.
+    ///     <see cref="DecisionLimits.MaxChoiceOptions" />.
     /// </summary>
     /// <param name="isUsable">Asked for each resolved profile; null accepts every one.</param>
     public static IReadOnlyList<SubagentRouteCandidate> Candidates(Settings settings, Func<Profile, bool>? isUsable = null)
@@ -56,7 +71,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         var earlier = new List<Profile>();
         foreach (var (name, profile) in settings.Profiles)
         {
-            if (candidates.Count >= JevLimits.MaxChoiceOptions)
+            if (candidates.Count >= DecisionLimits.MaxChoiceOptions)
             {
                 break;
             }
@@ -93,25 +108,25 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         return candidates;
     }
 
-    public override JevRequest BuildRequest(SubagentRouteInput input)
+    public override DecisionRequest BuildRequest(SubagentRouteInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        var options = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var candidate in input.Candidates)
         {
             options[candidate.Name] = "model " + (candidate.ModelId ?? "unspecified") +
                                       ", default reasoning effort " + (candidate.DefaultEffort ?? "none");
         }
 
-        JevQuestion[] questions =
+        DecisionQuestion[] questions =
         [
             new ChoiceQuestion(_ProfileQuestionId, _ProfileInstructions, options),
-            new ScoreQuestion(_EffortQuestionId, _EffortInstructions, _effortLevels)
+            new ScoreQuestion(_EffortQuestionId, _EffortInstructions, _effortCriteria)
         ];
 
-        var budget = JevLimits.MaxStateAndQuestionBytes - questions.Max(JevLimits.QuestionBytes);
+        var budget = DecisionLimits.MaxStateAndQuestionBytes - questions.Max(DecisionLimits.QuestionBytes);
 
-        return new JevRequest(BuildState(input.Request, budget), questions);
+        return new DecisionRequest(BuildState(input.Request, budget), questions);
     }
 
     public override ChildRouteOpinion Fallback(SubagentRouteInput input)
@@ -119,31 +134,35 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
         return new ChildRouteOpinion();
     }
 
-    public override JevInterpretation<ChildRouteOpinion>? Interpret(SubagentRouteInput input, JevResult result)
+    public override DecisionInterpretation<ChildRouteOpinion>? Interpret(SubagentRouteInput input, DecisionResult result, double threshold)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Answers == null
             || !result.Answers.TryGetValue(_ProfileQuestionId, out var profile) || profile == null
-            || !result.Answers.TryGetValue(_EffortQuestionId, out var effort) || effort == null
             || profile.Confidence is not { } profileConfidence || double.IsNaN(profileConfidence)
-            || effort.Confidence is not { } effortConfidence || double.IsNaN(effortConfidence)
-            || effort.Score is not { } score || double.IsNaN(score)
             || profile.Choice is not { } choice
             || !input.Candidates.Any(c => string.Equals(c.Name, choice, StringComparison.Ordinal)))
         {
             return null;
         }
 
-        // A profile with no default effort (e.g. a non-reasoning model) gets no effort opinion, so no reasoning_effort is sent.
+        // The decision is the profile's, so its confidence is the profile's. The effort rides along only when its own score
+        // is confident and the profile has a default effort: a profile without one (e.g. a non-reasoning model) gets no
+        // effort opinion, so no reasoning_effort is sent, and an unsure score leaves the effort to the profile default.
         var chosen = input.Candidates.First(c => string.Equals(c.Name, choice, StringComparison.Ordinal));
-        var effortOpinion = chosen.DefaultEffort is null ? null : EffortFor(score);
+        var effortOpinion = chosen.DefaultEffort is not null
+                            && result.Answers.TryGetValue(_EffortQuestionId, out var effort) && effort != null
+                            && effort.Confidence is { } effortConfidence && effortConfidence >= threshold
+                            && effort.Score is { } score && !double.IsNaN(score)
+            ? EffortFor(score)
+            : null;
 
-        return new JevInterpretation<ChildRouteOpinion>(new ChildRouteOpinion(choice, effortOpinion), Math.Min(profileConfidence, effortConfidence));
+        return new DecisionInterpretation<ChildRouteOpinion>(new ChildRouteOpinion(choice, effortOpinion), profileConfidence);
     }
 
-    /// <summary>Maps Jev's 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
+    /// <summary>Maps the 0-based, probability-weighted level index to an effort: round half up, clamped to the scale.</summary>
     private static string EffortFor(double score)
     {
         return _effortLevels[(int)Math.Floor(Math.Clamp(score, 0, _effortLevels.Count - 1) + 0.5)];
@@ -155,7 +174,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
     /// </summary>
     private static string BuildState(ChildRouteRequest request, int budgetBytes)
     {
-        var task = JevText.Collapse(request.Prompt);
+        var task = DecisionText.Collapse(request.Prompt);
 
         string Serialize(string t)
         {
@@ -164,7 +183,7 @@ public sealed class SubagentRoutePoint : JevDecisionPoint<SubagentRouteInput, Ch
 
         bool Fits(string state)
         {
-            return JevText.FitsUtf8(state, budgetBytes);
+            return DecisionText.FitsUtf8(state, budgetBytes);
         }
 
         var full = Serialize(task);

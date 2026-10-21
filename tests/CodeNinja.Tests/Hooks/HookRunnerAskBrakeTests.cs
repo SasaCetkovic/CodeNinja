@@ -1,8 +1,8 @@
 using System.Text.Json;
 using CodeNinja.Config;
+using CodeNinja.Decisions;
 using CodeNinja.Exceptions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Tests.Search;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -35,12 +35,12 @@ public sealed class HookRunnerAskBrakeTests
         ToolName: "Bash",
         ToolInput: new Dictionary<string, object?> { ["command"] = JsonSerializer.SerializeToElement("./deploy.sh --prod", TestJson.Options) });
 
-    private static (HookRunner Runner, RecordingJevClient Client, CapturingJevDiagnostics Diagnostics) Create(
-        HookSettings settings, Func<string, string> stdout, RecordingJevClient? client = null)
+    private static (HookRunner Runner, RecordingDecisionEngine Client, CapturingJevDiagnostics Diagnostics) Create(
+        HookSettings settings, Func<string, string> stdout, RecordingDecisionEngine? client = null)
     {
-        client ??= RecordingJevClient.Answering(JevAskBrakeTests.Result(0.9));
+        client ??= RecordingDecisionEngine.Answering(AskBrakeTests.Result(0.9));
         var diagnostics = new CapturingJevDiagnostics();
-        var brake = new JevAskBrake(new JevDecisions(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics.LoggerFor<JevDecisions>()));
+        var brake = new AskBrake(new DecisionRunner(client, new JevSettings(ApiKey: "", Enabled: true), diagnostics.LoggerFor<DecisionRunner>(), TimeProvider.System));
         return (new HookRunner(settings, new Executor(stdout), NullLogger<HookRunner>.Instance, askBrake: brake), client, diagnostics);
     }
 
@@ -60,11 +60,11 @@ public sealed class HookRunnerAskBrakeTests
         Assert.True(result.IsBlocked);
         Assert.Equal(HookDecision.Deny, result.EffectiveDecision);
         Assert.Equal(HookDecision.Ask, result.RawDecision);
-        Assert.Equal(AskBrakePoint.DenyReason("Confirm deploy"), result.Reason);
+        Assert.Equal(AskBrakePoint.DenyReason("dataLoss", "Confirm deploy"), result.Reason);
         Assert.Single(result.Results);
 
         var (state, questions) = Assert.Single(client.Requests);
-        Assert.Equal("risky", Assert.Single(questions).Id);
+        Assert.Equal(["dataLoss", "secrets", "outsideProject", "hardToUndo"], questions.Select(q => q.Id));
         using var doc = JsonDocument.Parse(state);
         Assert.Equal("Bash", doc.RootElement.GetProperty("tool").GetString());
         Assert.Equal("Confirm deploy", doc.RootElement.GetProperty("hookReason").GetString());
@@ -99,7 +99,7 @@ public sealed class HookRunnerAskBrakeTests
             "no-decision" => _ => "{}",
             _ => _ => AskOutput
         };
-        var (runner, client, diagnostics) = Create(settings, stdout, RecordingJevClient.Answering(JevAskBrakeTests.Result(0.01)));
+        var (runner, client, diagnostics) = Create(settings, stdout, RecordingDecisionEngine.Answering(AskBrakeTests.Result(0.01)));
         string eventName = scenario == "post-tool-use-ask" ? "PostToolUse" : "PreToolUse";
 
         var result = await runner.RunHooksAsync(eventName, Context());
@@ -122,8 +122,8 @@ public sealed class HookRunnerAskBrakeTests
     public async Task NotConfidentlyRisky_LeavesAllow(double? risky)
     {
         var client = risky is { } answer
-            ? RecordingJevClient.Answering(JevAskBrakeTests.Result(answer))
-            : RecordingJevClient.Throwing(new JevException("overloaded", 529));
+            ? RecordingDecisionEngine.Answering(AskBrakeTests.Result(answer))
+            : RecordingDecisionEngine.Throwing(new DecisionEngineException("overloaded", 529));
         var (runner, _, diagnostics) = Create(Pre(null, "ask"), _ => AskOutput, client);
 
         var result = await runner.RunHooksAsync("PreToolUse", Context());
@@ -132,6 +132,6 @@ public sealed class HookRunnerAskBrakeTests
         Assert.Equal(HookDecision.Allow, result.EffectiveDecision);
         Assert.Null(result.Reason);
         Assert.Single(client.Requests);
-        if (risky is null) Assert.Equal(JevFallbackReasons.HttpError, diagnostics.Single().FallbackReason);
+        if (risky is null) Assert.Equal(DecisionFallbackReasons.HttpError, diagnostics.Single().FallbackReason);
     }
 }

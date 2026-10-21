@@ -1,6 +1,6 @@
 using CodeNinja.Agents;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Providers;
 using CodeNinja.Session;
@@ -13,7 +13,7 @@ namespace CodeNinja.Cli;
 /// <summary>
 ///     Builds a <see cref="Repl" /> with the process's services: the provider-client factory, the ChatGPT sign-in
 ///     factory, the runner lookup, the repository map source, the services and factories of everything that logs (hook
-///     runners, tool invokers, Jev decisions, provider decorators, skill activations, agent and skill discovery), the MCP
+///     runners, tool invokers, decision runners, provider decorators, skill activations, agent and skill discovery), the MCP
 ///     connector, and the REPL's own logger. A REPL is built asynchronously and owns
 ///     disposables, so it is never resolved from the container: the caller owns the result and disposes it with
 ///     <c>await using</c>. A <see cref="ReplOptions" /> member that is set wins over the service it stands for.
@@ -25,7 +25,7 @@ internal sealed class ReplFactory(
     IRepoMapSource repoMapSource,
     HookRunnerFactory hookRunners,
     ToolInvokerFactory toolInvokers,
-    JevDecisionsFactory jevDecisions,
+    DecisionRunnerFactory decisions,
     ProviderPipelineFactory providerPipelines,
     SkillActivationFactory skillActivations,
     SkillDiscovery skillDiscovery,
@@ -40,7 +40,7 @@ internal sealed class ReplFactory(
         repoMapSource,
         hookRunners,
         toolInvokers,
-        jevDecisions,
+        decisions,
         providerPipelines,
         skillActivations,
         skillDiscovery,
@@ -161,7 +161,7 @@ internal sealed record ReplServices(
     IRepoMapSource RepoMapSource,
     HookRunnerFactory HookRunners,
     ToolInvokerFactory ToolInvokers,
-    JevDecisionsFactory JevDecisions,
+    DecisionRunnerFactory Decisions,
     ProviderPipelineFactory ProviderPipelines,
     SkillActivationFactory SkillActivations,
     SkillDiscovery SkillDiscovery,

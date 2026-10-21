@@ -1,8 +1,8 @@
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Providers.ChatGpt;
 using CodeNinja.Tests.Providers;
 using CodeNinja.Tests.Providers.ChatGpt;
@@ -70,7 +70,7 @@ public sealed class ReplResponsesTests : IDisposable
     private string AccessToken => _secrets.Own[1];
 
     private async Task<Repl> CreateReplAsync(ResponsesHandler handler, string input, StringWriter? stdout = null, StringWriter? stderr = null,
-        Settings? settings = null, IJevClient? jev = null, IHookProcessExecutor? hooks = null)
+        Settings? settings = null, IDecisionEngine? jev = null, IHookProcessExecutor? hooks = null)
     {
         settings ??= CreateSettings();
         var signIn = SignIn();
@@ -78,7 +78,7 @@ public sealed class ReplResponsesTests : IDisposable
             new ConsoleTerminal(new StringReader(input), stdout ?? new StringWriter(), stderr ?? new StringWriter()),
             new ReplOptions { SessionFolder = Sessions, ProfileName = "sub", HookExecutor = hooks,
             SessionClientFactory = (p, ids) => Repl.CreateDefaultClient(p, ids, handler, signIn),
-            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, JevClient = jev,
+            UserHomeOverride = Home, XdgConfigHomeOverride = Xdg, DecisionEngine = jev,
             // The same sign-in for the REPL's own checks (resume, /profile, children, route candidates), so they read
             // this test's folders and never the developer's.
             ChatGptSignIn = signIn });
@@ -326,12 +326,13 @@ public sealed class ReplResponsesTests : IDisposable
         _secrets.WriteCodex(CodexHome, FakeClock.Start.AddHours(1));
 
         // Every Read is asked about, so the ask brake sends Jev the call and its input.
-        var jev = new RecordingJevClient((_, questions, _) =>
+        var jev = new RecordingDecisionEngine((_, questions, _) =>
         {
-            var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
-            if (questions.Any(q => q.Id == "risky")) answers["risky"] = new JevAnswer("noul", Noul: 0.05);
+            var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal);
+            foreach (var hazard in AskBrakePoint.Hazards.Where(h => questions.Any(q => q.Id == h.Id)))
+                answers[hazard.Id] = new DecisionAnswer("noul", Noul: 0.05);
             using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
-            return Task.FromResult(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+            return Task.FromResult(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
         });
         var settings = CreateSettings(
             jev: new JevSettings(ApiKey: "", Enabled: true),
@@ -352,7 +353,7 @@ public sealed class ReplResponsesTests : IDisposable
         string sessionId = SessionFiles.IdOf(SessionFiles.Single(Sessions));
         Assert.Equal(4, handler.Requests.Count);
         Assert.All(handler.Requests, r => Assert.Equal("Bearer " + AccessToken, r.Headers["Authorization"]));
-        Assert.Contains(jev.Requests, r => r.Questions.Any(q => q.Id == "risky"));
+        Assert.Contains(jev.Requests, r => r.Questions.Any(q => q.Id == "dataLoss"));
         Assert.Contains("HTTP 401", stderr.ToString());
         var files = Directory.GetFiles(Sessions, "*", SearchOption.AllDirectories);
         Assert.Contains(files, f => Path.GetFileName(f) == sessionId + ".jsonl");

@@ -4,8 +4,8 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using CodeNinja.Agents;
 using CodeNinja.Cli;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Providers;
 using CodeNinja.Skills;
 using CodeNinja.Tools;
@@ -32,7 +32,7 @@ public sealed class LoggerInjectionTests
     /// <summary>The classes a registered factory builds with its injected logger.</summary>
     private static readonly Type[] FactoryProducts =
     [
-        typeof(Repl), typeof(HookRunner), typeof(ToolInvoker), typeof(JevDecisions), typeof(ProviderDiagnosticsChatClient),
+        typeof(Repl), typeof(HookRunner), typeof(ToolInvoker), typeof(DecisionRunner), typeof(ProviderDiagnosticsChatClient),
         typeof(RepairChatClient), typeof(SkillActivation)
     ];
 

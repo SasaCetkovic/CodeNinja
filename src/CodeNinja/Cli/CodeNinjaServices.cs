@@ -1,4 +1,5 @@
 using CodeNinja.Agents;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Mcp;
@@ -61,9 +62,10 @@ public static class CodeNinjaServices
         services.AddTransient<SkillActivationFactory>();
         services.AddTransient<SkillDiscovery>();
         services.AddTransient<AgentTypeDiscovery>();
-        services.AddTransient(provider => new JevDecisionsFactory(
-            provider.GetRequiredService<ILogger<JevDecisions>>(),
-            provider.GetRequiredKeyedService<HttpClient>(JevHttpClient)));
+        // Jev is the one decision engine today; the points and their services see only Decisions.
+        services.AddTransient<IDecisionEngineFactory>(provider =>
+            new JevEngineFactory(provider.GetRequiredKeyedService<HttpClient>(JevHttpClient), provider.GetRequiredService<TimeProvider>()));
+        services.AddTransient<DecisionRunnerFactory>();
         services.AddTransient<IChatClientFactory, ProtocolChatClientFactory>();
         services.AddTransient<ChatGptSignInFactory>();
         services.AddTransient<IRepoMapSource, RepositoryRepoMapSource>();

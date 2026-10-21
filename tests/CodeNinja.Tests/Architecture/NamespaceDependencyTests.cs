@@ -17,8 +17,8 @@ public class NamespaceDependencyTests
     // Every component of the spine. Per the spine, Root (Program) and Cli form the composition root and may reference all of them.
     private static readonly string[] AllComponents =
     [
-        Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Jev", "Mcp", "Lsp", "Config",
-        "Prompts", "Enums", "Exceptions", "Utilities"
+        Root, "Cli", "Agents", "Session", "Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Search", "Decisions", "Jev", "Mcp", "Lsp",
+        "Config", "Prompts", "Enums", "Exceptions", "Utilities"
     ];
 
     // The shared leaves of the spine: every component may reference them, Config and Prompts included.
@@ -35,14 +35,15 @@ public class NamespaceDependencyTests
     {
         [Root] = AllComponents,
         ["Cli"] = AllComponents,
-        ["Agents"] = ["Session", "Jev", "Config", .. SharedLeaves],
+        ["Agents"] = ["Session", "Decisions", "Config", .. SharedLeaves],
         ["Session"] = ["Providers", "Tools", "Hooks", "Skills", "CodeIntel", "Prompts", "Config", .. SharedLeaves],
         ["Tools"] = ["CodeIntel", "Search", "Hooks", "Mcp", "Lsp", "Config", .. SharedLeaves],
-        ["Search"] = ["Jev", "CodeIntel", "Config", .. SharedLeaves],
-        ["Hooks"] = ["Jev", "Config", .. SharedLeaves],
-        ["Skills"] = ["Jev", "Config", .. SharedLeaves],
+        ["Search"] = ["Decisions", "CodeIntel", "Config", .. SharedLeaves],
+        ["Hooks"] = ["Decisions", "Config", .. SharedLeaves],
+        ["Skills"] = ["Decisions", "Config", .. SharedLeaves],
         ["Providers"] = ["Config", .. SharedLeaves],
-        ["Jev"] = ["Config", .. SharedLeaves],
+        ["Decisions"] = ["Config", .. SharedLeaves],
+        ["Jev"] = ["Decisions", "Config", .. SharedLeaves],
         ["CodeIntel"] = ["Config", .. SharedLeaves],
         ["Mcp"] = ["Config", .. SharedLeaves],
         ["Lsp"] = ["Search", "Config", .. SharedLeaves],
@@ -99,6 +100,28 @@ public class NamespaceDependencyTests
         Assert.Contains(violations, v => v.StartsWith("Search -> Tools (", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("Hooks -> Tools (", StringComparison.Ordinal));
         Assert.Contains(violations, v => v.StartsWith("Providers -> Tools (", StringComparison.Ordinal));
+    }
+
+    // The decision seam (AD-10): the four decision points and their services reference Decisions and never an engine, and
+    // Jev, today's only engine, implements Decisions' interfaces. Synthetic edges, so a widened Allowed entry fails even
+    // while the product has no such edge.
+    [Fact]
+    public void Violations_FlagsTheDecisionPointsToJev_AndAllowsThemAndJevToReferenceDecisions()
+    {
+        var jev = typeof(global::CodeNinja.Jev.JevClient);
+        var decisions = typeof(global::CodeNinja.Decisions.IDecisionRunner);
+        Type[] points =
+        [
+            typeof(SearchRerankPoint), typeof(global::CodeNinja.Agents.SubagentRoutePoint),
+            typeof(global::CodeNinja.Hooks.AskBrakePoint), typeof(global::CodeNinja.Skills.SkillHintPoint)
+        ];
+
+        var toJev = Violations(points.Select(p => new TypeReference(p, jev, "body")));
+
+        Assert.Equal(["Agents -> Jev", "Hooks -> Jev", "Search -> Jev", "Skills -> Jev"], toJev.Select(v => v[..v.IndexOf(" (", StringComparison.Ordinal)]));
+        Assert.Empty(Violations(points.Select(p => new TypeReference(p, decisions, "signature"))
+            .Append(new TypeReference(jev, typeof(global::CodeNinja.Decisions.IDecisionEngine), "interface"))));
+        Assert.Contains(Violations([new TypeReference(decisions, jev, "body")]), v => v.StartsWith("Decisions -> Jev (", StringComparison.Ordinal));
     }
 
     // DW-54: the Prompts rules of the spine (Prompts references no component but the shared leaves, not even Config;

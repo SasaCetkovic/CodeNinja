@@ -4,8 +4,8 @@ using System.Text;
 using System.Text.Json.Nodes;
 using CodeNinja.Agents;
 using CodeNinja.CodeIntel;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Lsp;
 using CodeNinja.Mcp;
 using CodeNinja.Prompts;
@@ -44,7 +44,7 @@ public partial class Repl : IAsyncDisposable
     private const string _PlanOffer = "Implement in edit mode? [Y/n or type instructions]";
     private const string _DefaultPlanPrompt = "Implement the plan.";
     private readonly AgentTypeDiscovery _agentDiscovery;
-    private readonly JevAskBrake _askBrake;
+    private readonly IAskBrake _askBrake;
     private readonly Lazy<ChatGptSignIn> _chatGptSignIn;
     private readonly IChildRouter _childRouter;
 
@@ -60,7 +60,7 @@ public partial class Repl : IAsyncDisposable
 
     private readonly HookRunnerFactory _hookRunners;
     private readonly AITool _invalidToolCall;
-    private readonly JevDecisions _jevDecisions;
+    private readonly IDecisionRunner _decisions;
 
     // The session lifetime: linked to CreateAsync's token and canceled when disposal begins (BeginDispose). The background
     // load and the line editor's file listing run under it.
@@ -107,7 +107,7 @@ public partial class Repl : IAsyncDisposable
 
     private readonly SkillActivationFactory _skillActivations;
     private readonly SkillDiscovery _skillDiscovery;
-    private readonly JevSkillHinter _skillHinter;
+    private readonly ISkillHinter _skillHinter;
 
     // Shared by the session's Search and Symbols tools and by each child's Search tool (one definition cache).
     private readonly SymbolIndex _symbolIndex = new();
@@ -192,15 +192,15 @@ public partial class Repl : IAsyncDisposable
 
         // One runner for the session and its children: each decision (search.rerank, subagent.route, skill.hint,
         // hook.askBrake) is logged in the scope of the session or child that asks.
-        _jevDecisions = options.JevClient is { } jevClient
-            ? services.JevDecisions.Create(jevClient, _settings.Jev)
-            : services.JevDecisions.Create(_settings);
+        _decisions = options.DecisionEngine is { } engine
+            ? services.Decisions.Create(engine, _settings.Jev)
+            : services.Decisions.Create(_settings);
 
         // A profile that needs a ChatGPT sign-in nobody made is no route candidate, like one whose ${VAR} is unset.
-        _childRouter = options.ChildRouter ?? new JevChildRouter(_jevDecisions, _settings, p => SignInProblem(p) is null);
-        _skillHinter = new JevSkillHinter(_jevDecisions);
+        _childRouter = options.ChildRouter ?? new DecisionChildRouter(_decisions, _settings, p => SignInProblem(p) is null);
+        _skillHinter = new SkillHinter(_decisions);
         _sensitiveFiles = SensitiveFiles.FromSettings(_projectRoot, _settings);
-        _askBrake = new JevAskBrake(_jevDecisions, _sensitiveFiles);
+        _askBrake = new AskBrake(_decisions, _sensitiveFiles);
         _userHomeOverride = options.UserHomeOverride;
         _xdgConfigHomeOverride = options.XdgConfigHomeOverride;
         _prompts = options.Prompts ?? PromptLibrary.BuiltIn;
@@ -530,7 +530,7 @@ public partial class Repl : IAsyncDisposable
             SkillToolFactory.Description(_shellTool));
 
         _agentCatalog = placeholders ? AgentTypeCatalog.Default : _agentDiscovery.Discover(_projectRoot, _settings, _userHomeOverride, _resolveExecutable);
-        var searchRanker = new JevSearchRanker(_jevDecisions, _projectRoot);
+        var searchRanker = new DecisionSearchRanker(_decisions, _projectRoot);
         var builtInTools = BuiltInTools.Create(_projectRoot, _settings, CurrentProfile.EditFormat, searchRanker, _symbolIndex, _lspManager);
 
         return PromptAssembler.BuildToolsParameter(builtInTools.Append(skillTool).Append(CreateAgentTool(_agentCatalog)).Concat(RootChatTools())

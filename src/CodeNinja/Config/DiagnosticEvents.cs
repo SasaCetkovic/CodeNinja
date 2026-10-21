@@ -28,7 +28,7 @@ public static partial class DiagnosticEvents
         "loop", "serialization-fallback", "tmux", "chat"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    /// <summary><c>jev</c>: one decision of a Jev decision point (<c>JevDecisionLogEntry</c>).</summary>
+    /// <summary><c>jev</c>: one decision of a Jev decision point (<c>DecisionLogEntry</c>).</summary>
     [LoggerMessage(EventId = 1, EventName = "jev", Level = LogLevel.Information, Message = "jev decision")]
     public static partial void JevDecision(this ILogger logger, IDiagnosticFields record);
 

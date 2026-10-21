@@ -1,12 +1,17 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using CodeNinja.Agents;
 using CodeNinja.Cli;
 using CodeNinja.Config;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
 using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Providers;
 using CodeNinja.Session;
 using CodeNinja.Skills;
+using CodeNinja.Tests.Jev;
+using CodeNinja.Tests.Search;
 using CodeNinja.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -44,7 +49,8 @@ public sealed class CodeNinjaServicesTests
         { typeof(McpConnector), null, ServiceLifetime.Transient },
         { typeof(HookRunnerFactory), null, ServiceLifetime.Transient },
         { typeof(ToolInvokerFactory), null, ServiceLifetime.Transient },
-        { typeof(JevDecisionsFactory), null, ServiceLifetime.Transient },
+        { typeof(IDecisionEngineFactory), null, ServiceLifetime.Transient },
+        { typeof(DecisionRunnerFactory), null, ServiceLifetime.Transient },
         { typeof(ProviderPipelineFactory), null, ServiceLifetime.Transient },
         { typeof(SkillActivationFactory), null, ServiceLifetime.Transient },
         { typeof(SkillDiscovery), null, ServiceLifetime.Transient },
@@ -188,6 +194,103 @@ public sealed class CodeNinjaServicesTests
 
         Assert.NotSame(signIns[0], signIns[1]);
         Assert.True(probe!.Disposed);
+    }
+
+    [Fact]
+    public void TheDecisionEngineFactory_IsJev()
+    {
+        using var provider = new ServiceCollection().AddCodeNinja().BuildServiceProvider(Validated);
+
+        Assert.IsType<JevEngineFactory>(provider.GetRequiredService<IDecisionEngineFactory>());
+    }
+
+    /// <summary>A throwaway choice point for the runner the container's factory makes.</summary>
+    private sealed class PickPoint() : DecisionPoint<string, string>(DecisionPointId.SkillHint)
+    {
+        public override JsonTypeInfo<string>? ChosenTypeInfo => null;
+
+        public override DecisionRequest BuildRequest(string input) =>
+            new("Task: " + input, [new ChoiceQuestion("pick", "Which action fits the task?", new Dictionary<string, string?> { ["edit"] = null, ["read"] = null })]);
+
+        public override string Fallback(string input) => "fallback";
+
+        public override DecisionInterpretation<string>? Interpret(string input, DecisionResult result, double threshold) =>
+            new(result.Answers["pick"].Choice!, result.Answers["pick"].Confidence ?? 0);
+    }
+
+    /// <summary>
+    /// The runner factory resolved from the container asks Jev, through the keyed <c>jev</c> client, once the settings opt in
+    /// with a key; without the opt-in its decisions log <c>disabled</c> and send nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheRunnerFactory_SendsDecisionsThroughJev_OnlyWhenJevIsOn(bool enabled)
+    {
+        var handler = FakeJevHandler.Json("""
+            { "model": "jev-1.13.0", "answers": { "pick": { "type": "choice", "choice": "read", "confidence": 0.9 } } }
+            """);
+        var sink = new SinkLoggers.RecordingSink();
+        var services = new ServiceCollection().AddCodeNinja();
+        services.AddKeyedSingleton(CodeNinjaServices.JevHttpClient, (_, _) => new HttpClient(handler));
+        services.AddSingleton(sink.LoggerFor<DecisionRunner>());
+        await using var provider = services.BuildServiceProvider(Validated);
+        var settings = new Settings(Jev: new JevSettings(ApiKey: "literal-test-key", Enabled: enabled));
+
+        var runner = provider.GetRequiredService<DecisionRunnerFactory>().Create(settings);
+        var decision = await runner.RunAsync(new PickPoint(), "x", CancellationToken.None);
+
+        var log = Assert.IsType<DecisionLogEntry>(Assert.Single(sink.Events).Fields);
+        if (enabled)
+        {
+            Assert.Equal("read", decision.Value);
+            var request = Assert.Single(handler.Requests);
+            Assert.Equal(JevClient.DefaultEndpoint, request.RequestUri);
+            Assert.Equal("literal-test-key", request.Headers.Authorization?.Parameter);
+            Assert.Null(log.FallbackReason);
+        }
+        else
+        {
+            Assert.Equal("fallback", decision.Value);
+            Assert.Equal(0, handler.RequestCount);
+            Assert.Equal(DecisionFallbackReasons.Disabled, log.FallbackReason);
+        }
+    }
+
+    /// <summary>An engine factory other than Jev's, recording the settings it is asked with.</summary>
+    private sealed class FakeEngineFactory(IDecisionEngine engine) : IDecisionEngineFactory
+    {
+        public List<Settings> Created { get; } = [];
+
+        public IDecisionEngine? Create(Settings settings)
+        {
+            Created.Add(settings);
+            return engine;
+        }
+    }
+
+    /// <summary>The runner factory asks whichever engine factory the container holds: a later registration replaces Jev.</summary>
+    [Fact]
+    public async Task TheRunnerFactory_UsesTheRegisteredEngineFactory_NotJev()
+    {
+        var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal) { ["pick"] = new("choice", Choice: "edit", Confidence: 0.9) };
+        using var raw = JsonDocument.Parse("""{"pick":{"type":"choice","choice":"edit","confidence":0.9}}""");
+        var engine = RecordingDecisionEngine.Answering(new DecisionResult("other-engine-1", answers, raw.RootElement.Clone()));
+        var engines = new FakeEngineFactory(engine);
+        var jev = FakeJevHandler.Json("{}");
+        var services = new ServiceCollection().AddCodeNinja();
+        services.AddKeyedSingleton(CodeNinjaServices.JevHttpClient, (_, _) => new HttpClient(jev));
+        services.AddSingleton<IDecisionEngineFactory>(engines);
+        await using var provider = services.BuildServiceProvider(Validated);
+        var settings = new Settings(Jev: new JevSettings(ApiKey: "literal-test-key", Enabled: true));
+
+        var decision = await provider.GetRequiredService<DecisionRunnerFactory>().Create(settings)
+            .RunAsync(new PickPoint(), "x", CancellationToken.None);
+
+        Assert.Equal(("edit", false, "other-engine-1"), (decision.Value, decision.FallbackUsed, decision.Model));
+        Assert.Same(settings, Assert.Single(engines.Created));
+        Assert.Single(engine.Requests);
+        Assert.Equal(0, jev.RequestCount);
     }
 
     [Fact]

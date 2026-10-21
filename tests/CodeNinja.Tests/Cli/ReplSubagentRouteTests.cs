@@ -4,7 +4,7 @@ using System.Text.Json;
 using CodeNinja.Agents;
 using CodeNinja.Cli;
 using CodeNinja.Config;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Search;
 
@@ -56,7 +56,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
         },
         Jev: jev);
 
-    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IJevClient jevClient, IChildRouter? router = null)
+    private async Task<Repl> CreateAsync(Settings settings, Handler parent, Handler child, IDecisionEngine jevClient, IChildRouter? router = null)
     {
         Directory.CreateDirectory(Project);
         var handlers = new Queue<Handler>([parent, child]);
@@ -66,7 +66,7 @@ public sealed class ReplSubagentRouteTests : IDisposable
                 lock (handlers)
                     return new ChatCompletionsClient(new HttpClient(handlers.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, JevClient = jevClient, ChildRouter = router });
+            SessionFolder = Sessions, ProfileName = "parent", UserHomeOverride = Home, DecisionEngine = jevClient, ChildRouter = router });
     }
 
     /// <summary>The <paramref name="kind"/> events of a session's diagnostics log; <paramref name="child"/> 1 is its first child's.</summary>
@@ -80,15 +80,15 @@ public sealed class ReplSubagentRouteTests : IDisposable
     }
 
     /// <summary>A Jev client answering the route questions confidently: the <c>cheap</c> profile at a low effort.</summary>
-    private static RecordingJevClient CheapRoute()
+    private static RecordingDecisionEngine CheapRoute()
     {
-        var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal)
+        var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal)
         {
             ["profile"] = new("choice", Choice: "cheap", Confidence: 0.9),
             ["effort"] = new("score", Score: 0.14, Confidence: 0.8)
         };
         using var raw = JsonDocument.Parse(JsonSerializer.Serialize(answers, TestJson.Options));
-        return RecordingJevClient.Answering(new JevResult("jev-1.13.0", answers, raw.RootElement.Clone()));
+        return RecordingDecisionEngine.Answering(new DecisionResult("jev-1.13.0", answers, raw.RootElement.Clone()));
     }
 
     [Fact]
@@ -147,7 +147,8 @@ public sealed class ReplSubagentRouteTests : IDisposable
         var jev = Assert.Single(Events("jev"));
         Assert.Equal("subagent.route", jev.GetProperty("point").GetString());
         Assert.False(jev.GetProperty("fallbackUsed").GetBoolean());
-        Assert.Equal(0.8, jev.GetProperty("confidence").GetDouble());
+        // The decision's confidence is the profile pick's; the effort came along because its own score was confident.
+        Assert.Equal(0.9, jev.GetProperty("confidence").GetDouble());
         Assert.Equal("cheap", jev.GetProperty("chosen").GetProperty("model").GetString());
         Assert.Equal("low", jev.GetProperty("chosen").GetProperty("effort").GetString());
     }

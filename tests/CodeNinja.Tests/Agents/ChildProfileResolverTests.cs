@@ -6,9 +6,10 @@ namespace CodeNinja.Tests.Agents;
 /// <summary>Sub-agent profile and effort precedence: call, then agent type, then route, then the parent.</summary>
 public sealed class ChildProfileResolverTests
 {
-    // Source indexes: 0 call, 1 type, 2 route, 3 parent. The last row is a route effort for a profile that does not run.
+    // Source indexes: 0 call, 1 type, 2 route, 3 parent. [1, 2] is a route effort for a profile that does not run; [2, 3] is
+    // a routed profile without a routed effort (an unsure effort score), which gets the profile's own reasoningEffort.
     public static IEnumerable<object[]> PrecedenceCases() =>
-        [[0, 0], [1, 1], [2, 2], [3, 3], [1, 2]];
+        [[0, 0], [1, 1], [2, 2], [3, 3], [1, 2], [2, 3]];
 
     [Theory]
     [MemberData(nameof(PrecedenceCases))]

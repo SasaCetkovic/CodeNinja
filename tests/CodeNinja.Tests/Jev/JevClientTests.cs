@@ -1,8 +1,11 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Decisions;
 using CodeNinja.Exceptions;
 using CodeNinja.Jev;
+using CodeNinja.Tests.Providers.ChatGpt;
 
 namespace CodeNinja.Tests.Jev;
 
@@ -50,15 +53,18 @@ internal sealed class FakeJevHandler : HttpMessageHandler
     }
 }
 
-/// <summary>The Jev wire client over a fake transport: the batched request, its answers and its failures.</summary>
+/// <summary>
+/// The Jev engine over a fake transport: the batched request (with an object state when the state is one), its answers
+/// (a structured legend value kept as raw JSON) and its failures (with the status and any <c>Retry-After</c>).
+/// </summary>
 public class JevClientTests
 {
     private const string Key = "test-jev-key-123";
 
-    private static readonly JevQuestion[] ThreeQuestions =
+    private static readonly DecisionQuestion[] ThreeQuestions =
     [
         new NoulQuestion("relevant", "Does any hit answer the query?", "a hit answers it", "no hit answers it"),
-        new ChoiceQuestion("pick", "Which tool fits the task?", new Dictionary<string, string>
+        new ChoiceQuestion("pick", "Which tool fits the task?", new Dictionary<string, string?>
         {
             ["edit"] = "change a file",
             ["read"] = "inspect a file"
@@ -150,75 +156,115 @@ public class JevClientTests
     {
         var handler = FakeJevHandler.Json(json, (HttpStatusCode)(status ?? 200));
 
-        var ex = await Assert.ThrowsAsync<JevException>(() =>
+        var ex = await Assert.ThrowsAsync<DecisionEngineException>(() =>
             Client(handler).AskAsync("s", ThreeQuestions, CancellationToken.None));
 
         Assert.Equal(status, ex.StatusCode);
+        Assert.Null(ex.RetryAfter);
         Assert.Equal(1, handler.RequestCount);
         Assert.DoesNotContain(Key, ex.Message);
     }
-}
 
-/// <summary><see cref="JevLimits.Enforce"/>: request shapes Jev rejects, and the last-resort cut of an oversized state.</summary>
-public class JevLimitsTests
-{
-    private const string TruncationMarker = "…[truncated]";
-
-    private static ChoiceQuestion Choice(int options) =>
-        new("c", "Pick the best option.", Enumerable.Range(0, options).ToDictionary(i => $"o{i}", i => $"option {i}"));
-
-    private static ScoreQuestion Score(int levels) =>
-        new("s", "Rate it.", Enumerable.Range(0, levels).Select(i => $"l{i}").ToList());
-
+    /// <summary>
+    /// A state that is one JSON object (at most 32 deep) goes as that object, so Jev reads its fields; anything else, a cut
+    /// state included, goes as the string it is.
+    /// </summary>
     [Theory]
-    [InlineData("valid", true)]
-    [InlineData("Does this account for the change?", true)]
-    [InlineData("Is this a summary of the file?", true)]
-    [InlineData("no-options", false)]
-    [InlineData("256-options", false)]
-    [InlineData("1-level", false)]
-    [InlineData("11-levels", false)]
-    [InlineData("duplicate-ids", false)]
-    [InlineData("empty-id", false)]
-    [InlineData("no-questions", false)]
-    [InlineData("How many files match?", false)]
-    [InlineData("CALCULATE the cost.", false)]
-    [InlineData("how\tmany are there", false)]
-    public void Enforce_PassesAValidRequestUnchanged_AndRejectsShapesJevRefuses(string shape, bool valid)
+    [InlineData("""{"query":"Alpha","hits":[{"id":"h1","at":"a.cs:1"}]}""", true)]
+    [InlineData("""  {"a":{"b":null}}  """, true)]
+    [InlineData("the state", false)]
+    [InlineData("""["h1","h2"]""", false)]
+    [InlineData("42", false)]
+    [InlineData("""{"a":1} trailing""", false)]
+    [InlineData("""{"task":"fix it…[truncated]""", false)]
+    [InlineData("""{"a":1,"a":2}""", false)]
+    [InlineData("depth-32", true)]
+    [InlineData("depth-33", false)]
+    public async Task AskAsync_SendsAnObjectState_AsAnObject_AndAnyOtherState_AsAString(string state, bool asObject)
     {
-        JevQuestion[] questions = shape switch
+        state = state switch
         {
-            "valid" => [Choice(255), Score(2)],
-            "no-options" => [Choice(0)],
-            "256-options" => [Choice(256)],
-            "1-level" => [Score(1)],
-            "11-levels" => [Score(11)],
-            "duplicate-ids" => [new NoulQuestion("a", "Is it risky?"), new NoulQuestion("a", "Is it safe?")],
-            "empty-id" => [new NoulQuestion("", "Is it risky?")],
-            "no-questions" => [],
-            _ => [new NoulQuestion("q", shape)]
+            "depth-32" => string.Concat(Enumerable.Repeat("{\"a\":", 31)) + "{}" + new string('}', 31),
+            "depth-33" => string.Concat(Enumerable.Repeat("{\"a\":", 32)) + "{}" + new string('}', 32),
+            _ => state
         };
-        var request = new JevRequest("s", questions);
+        var handler = FakeJevHandler.Json(ThreeAnswers);
 
-        if (valid) Assert.Same(request, JevLimits.Enforce(request));
-        else Assert.Throws<JevInvalidRequestException>(() => JevLimits.Enforce(request));
+        await Client(handler).AskAsync(state, ThreeQuestions, CancellationToken.None);
+
+        using var body = JsonDocument.Parse(handler.Bodies[0], new JsonDocumentOptions { MaxDepth = 64 });
+        var wire = body.RootElement.GetProperty("state");
+        if (asObject)
+        {
+            Assert.Equal(JsonValueKind.Object, wire.ValueKind);
+            using var expected = JsonDocument.Parse(state, new JsonDocumentOptions { MaxDepth = 64 });
+            Assert.Equal(expected.RootElement.GetRawText().Replace(" ", ""), wire.GetRawText());
+        }
+        else
+        {
+            Assert.Equal(state, wire.GetString());
+        }
     }
 
     [Fact]
-    public void Enforce_OversizedState_TruncatesWithinBudgetAtCharBoundary()
+    public async Task AskAsync_AChoiceWithoutDescriptions_SendsNullCriteria()
     {
-        // Multi-byte characters make sure truncation never splits a UTF-8 sequence or a surrogate pair.
-        string state = string.Concat(Enumerable.Repeat("ab€😀", 20_000));
-        var question = Choice(10);
+        var handler = FakeJevHandler.Json("""{ "model": "jev-1", "answers": { "pick": { "type": "choice", "choice": "b", "confidence": 1 } } }""");
 
-        var enforced = JevLimits.Enforce(new JevRequest(state, [question]));
+        var result = await Client(handler).AskAsync("{}",
+            [new ChoiceQuestion("pick", "Pick one.", new Dictionary<string, string?> { ["a"] = null, ["b"] = "the second" })],
+            CancellationToken.None);
 
-        Assert.EndsWith(TruncationMarker, enforced.State);
-        int total = Encoding.UTF8.GetByteCount(enforced.State) + JevLimits.QuestionBytes(question);
-        Assert.InRange(total, JevLimits.MaxStateAndQuestionBytes - 8, JevLimits.MaxStateAndQuestionBytes);
-        string prefix = enforced.State[..^TruncationMarker.Length];
-        Assert.StartsWith(prefix, state, StringComparison.Ordinal);
-        Assert.False(char.IsHighSurrogate(prefix[^1]));
-        Assert.Equal(enforced.State, JevLimits.Enforce(new JevRequest(state, [question])).State);
+        Assert.Equal("b", result.Answers["pick"].Choice);
+        Assert.Contains("\"criteria\":{\"a\":null,\"b\":\"the second\"}", handler.Bodies[0]);
+    }
+
+    /// <summary>A legend value that is not a string (criteria may be objects or arrays) is kept as its raw JSON text.</summary>
+    [Fact]
+    public async Task AskAsync_AStructuredLegendValue_IsKeptAsRawJson()
+    {
+        var handler = FakeJevHandler.Json("""
+            { "model": "jev-1", "answers": { "effort": { "type": "score", "score": 1, "confidence": 0.9,
+              "legend": { "0": "low", "1": { "description": "mid", "examples": ["a"] }, "2": ["high", "higher"], "3": 3 } } } }
+            """);
+
+        var result = await Client(handler).AskAsync("s", [new ScoreQuestion("effort", "How hard is it?", ["low", "mid", "high", "top"])],
+            CancellationToken.None);
+
+        var legend = result.Answers["effort"].Legend!;
+        Assert.Equal("low", legend["0"]);
+        Assert.Equal("""{ "description": "mid", "examples": ["a"] }""", legend["1"]);
+        Assert.Equal("""["high", "higher"]""", legend["2"]);
+        Assert.Equal("3", legend["3"]);
+    }
+
+    /// <summary>A failed status carries its <c>Retry-After</c>: the delay, or the date minus now (never negative).</summary>
+    [Theory]
+    [InlineData(429, "delta", 120.0)]
+    [InlineData(529, "date", 90.0)]
+    [InlineData(429, "past-date", 0.0)]
+    [InlineData(503, "delta", 5.0)]
+    [InlineData(429, null, null)]
+    public async Task AskAsync_FailedStatus_CarriesItsRetryAfter(int status, string? header, double? seconds)
+    {
+        var clock = new FakeClock();
+        var handler = new FakeJevHandler((_, _, _) =>
+        {
+            var response = FakeJevHandler.Response("""{ "error": "slow down" }""", (HttpStatusCode)status);
+            response.Headers.RetryAfter = header switch
+            {
+                "delta" => new RetryConditionHeaderValue(TimeSpan.FromSeconds(status == 503 ? 5 : 120)),
+                "date" => new RetryConditionHeaderValue(clock.GetUtcNow().AddSeconds(90)),
+                "past-date" => new RetryConditionHeaderValue(clock.GetUtcNow().AddSeconds(-90)),
+                _ => null
+            };
+            return Task.FromResult(response);
+        });
+        var client = new JevClient(new HttpClient(handler), Key, "jev-latest", time: clock);
+
+        var ex = await Assert.ThrowsAsync<DecisionEngineException>(() => client.AskAsync("s", ThreeQuestions, CancellationToken.None));
+
+        Assert.Equal(status, ex.StatusCode);
+        Assert.Equal(seconds is { } s ? TimeSpan.FromSeconds(s) : null, ex.RetryAfter);
     }
 }

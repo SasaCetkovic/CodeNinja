@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 
 namespace CodeNinja.Search;
 
@@ -20,32 +20,33 @@ public sealed record SearchRerankChoice(IReadOnlyList<string> Order, bool NoRele
 
 /// <summary>
 ///     The <c>search.rerank</c> decision point: one request holding a <c>rank</c> choice over the shortlist and a
-///     <c>relevant</c> noul ("does at least one hit answer the query?"). The hits are listed in the state, because a noul
-///     sees only the state.
+///     <c>relevant</c> noul ("is at least one hit what the developer is looking for?"). The hits are listed in the state,
+///     because a noul sees only the state, so the choice's options carry no descriptions.
 /// </summary>
-public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, SearchRerankChoice>
+public sealed class SearchRerankPoint : DecisionPoint<SearchRerankInput, SearchRerankChoice>
 {
     private const string _RankQuestionId = "rank";
     private const string _RelevantQuestionId = "relevant";
     private const int _MaxSnippetChars = 200;
     public const string Ellipsis = "…";
 
+    private const string _Preamble =
+        "The state is a code search. `query` is the regular expression the developer searched for, so every hit matches " +
+        "it; `hits` lists the matching lines, each with an `id`, its location `at` (file:line) and its line `text`.";
+
     private const string _RankInstructions =
-        "The state is a code search: \"query\" is what the developer searched for, and \"hits\" lists the matching " +
-        "lines, each with an \"id\", its location \"at\" (file:line) and its line \"text\". " +
-        "Pick the hit that best answers the query.";
+        _Preamble + " Pick the hit that best matches what the developer is most likely looking for with this query (for a " +
+        "name, usually its definition or main use rather than an incidental mention).";
 
     private const string _RelevantInstructions =
-        "The state is a code search: \"query\" is what the developer searched for, and \"hits\" lists the matching " +
-        "lines, each with an \"id\", its location \"at\" (file:line) and its line \"text\". " +
-        "Does at least one hit answer the query?";
+        _Preamble + " Is at least one hit what the developer is looking for, rather than only an incidental match?";
 
     private const string _RelevantTrue = "At least one listed hit is what the query is looking for.";
     private const string _RelevantFalse = "None of the listed hits is what the query is looking for.";
 
     private readonly string _projectRoot;
 
-    public SearchRerankPoint(string projectRoot) : base(JevPoint.SearchRerank)
+    public SearchRerankPoint(string projectRoot) : base(DecisionPointId.SearchRerank)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectRoot);
         _projectRoot = Path.GetFullPath(projectRoot);
@@ -59,34 +60,34 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         return "h" + (index + 1).ToString(CultureInfo.InvariantCulture);
     }
 
-    public override JevRequest BuildRequest(SearchRerankInput input)
+    public override DecisionRequest BuildRequest(SearchRerankInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        // The state lists each hit under its id, so the options need no description of their own.
+        var options = new Dictionary<string, string?>(StringComparer.Ordinal);
         for (var i = 0; i < input.Hits.Count; i++)
         {
-            var id = HitId(i);
-            options[id] = "search hit " + id;
+            options[HitId(i)] = null;
         }
 
-        JevQuestion[] questions =
+        DecisionQuestion[] questions =
         [
             new ChoiceQuestion(_RankQuestionId, _RankInstructions, options),
             new NoulQuestion(_RelevantQuestionId, _RelevantInstructions, _RelevantTrue, _RelevantFalse)
         ];
 
-        var questionBytes = questions.Max(JevLimits.QuestionBytes);
+        var questionBytes = questions.Max(DecisionLimits.QuestionBytes);
 
-        // Halve the snippet cap until state plus the longest question fits; JevLimits.Enforce truncates as a last resort.
+        // Halve the snippet cap until state plus the longest question fits; DecisionLimits.Enforce truncates as a last resort.
         var state = BuildState(input, _MaxSnippetChars);
         for (var cap = _MaxSnippetChars / 2;
-             cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > JevLimits.MaxStateAndQuestionBytes;
+             cap >= 0 && Encoding.UTF8.GetByteCount(state) + questionBytes > DecisionLimits.MaxStateAndQuestionBytes;
              cap = cap == 0 ? -1 : cap / 2)
         {
             state = BuildState(input, cap);
         }
 
-        return new JevRequest(state, questions);
+        return new DecisionRequest(state, questions);
     }
 
     public override SearchRerankChoice Fallback(SearchRerankInput input)
@@ -94,7 +95,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         return new SearchRerankChoice(Enumerable.Range(0, input.Hits.Count).Select(HitId).ToList(), NoRelevantHits: false);
     }
 
-    public override JevInterpretation<SearchRerankChoice>? Interpret(SearchRerankInput input, JevResult result)
+    public override DecisionInterpretation<SearchRerankChoice>? Interpret(SearchRerankInput input, DecisionResult result, double threshold)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(result);
@@ -102,9 +103,8 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
         if (result.Answers == null
             || !result.Answers.TryGetValue(_RankQuestionId, out var rank) || rank == null
             || !result.Answers.TryGetValue(_RelevantQuestionId, out var relevant) || relevant == null
-            || rank.Confidence is not { } choiceConfidence || rank.Probabilities == null
-            || relevant.Noul is not { } p
-            || double.IsNaN(choiceConfidence) || double.IsNaN(p))
+            || rank.Probabilities == null
+            || relevant.Noul is not { } p || double.IsNaN(p))
         {
             return null;
         }
@@ -120,11 +120,9 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 
         var order = (first == null ? rest : rest.Prepend(first)).ToList();
 
-        // A noul probability and a choice confidence are combined on one comparable scale: below 0.5 the "no relevant
-        // hits" reading wins with confidence 1 - p; otherwise the order stands with the weaker of the two confidences.
-        return p < 0.5
-            ? new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: true), 1 - p)
-            : new JevInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: false), Math.Min(choiceConfidence, p));
+        // The gate is the relevant noul's top probability, max(p, 1 - p): the order is a ranking, not a claim, so an unsure
+        // pick over many hits still orders them by their probabilities. Only the flag depends on the noul's reading.
+        return new DecisionInterpretation<SearchRerankChoice>(new SearchRerankChoice(order, NoRelevantHits: p < 0.5), Math.Max(p, 1 - p));
     }
 
     private string BuildState(SearchRerankInput input, int snippetCap)
@@ -150,7 +148,7 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
     /// <summary>Collapses whitespace runs, trims, and caps at <paramref name="cap" /> chars with an ellipsis, never splitting a surrogate pair.</summary>
     private static string Snippet(string? text, int cap)
     {
-        var collapsed = JevText.Collapse(text);
+        var collapsed = DecisionText.Collapse(text);
 
         if (collapsed.Length <= cap)
         {
@@ -172,16 +170,16 @@ public sealed class SearchRerankPoint : JevDecisionPoint<SearchRerankInput, Sear
 }
 
 /// <summary>
-///     <see cref="ISearchRanker" /> backed by the <c>search.rerank</c> Jev decision. A confident answer reorders the
+///     <see cref="ISearchRanker" /> backed by the <c>search.rerank</c> decision. A confident answer reorders the
 ///     shortlist into Jev's order and may set <see cref="SearchRankingResult.NoRelevantHits" />; every other outcome keeps
 ///     Grep order with no flag. The result is always a permutation of the candidates.
 /// </summary>
-public sealed class JevSearchRanker : ISearchRanker
+public sealed class DecisionSearchRanker : ISearchRanker
 {
-    private readonly JevDecisions _decisions;
+    private readonly IDecisionRunner _decisions;
     private readonly SearchRerankPoint _point;
 
-    public JevSearchRanker(JevDecisions decisions, string projectRoot)
+    public DecisionSearchRanker(IDecisionRunner decisions, string projectRoot)
     {
         _decisions = decisions ?? throw new ArgumentNullException(nameof(decisions));
         _point = new SearchRerankPoint(projectRoot);

@@ -1,51 +1,25 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using CodeNinja.Decisions;
 
 namespace CodeNinja.Jev;
 
 /// <summary>
-///     The single Jev client: one batched <c>POST /v1/systemone</c> per call, no retries.
+///     The Jev engine: one batched <c>POST /v1/systemone</c> per call, no retries, over <see cref="HttpClient" /> and
+///     System.Text.Json. The key goes only on each request's Authorization header, never on the shared client.
 /// </summary>
-public interface IJevClient
-{
-    /// <summary>
-    ///     Sends all <paramref name="questions" /> in one request. Throws <see cref="JevException" /> on a non-2xx status,
-    ///     an unparseable body or a missing/mistyped answer; cancellation surfaces as <see cref="OperationCanceledException" />.
-    /// </summary>
-    Task<JevResult> AskAsync(string state, IReadOnlyList<JevQuestion> questions, CancellationToken cancellationToken);
-}
-
-/// <summary>
-///     One parsed answer. Which value fields are set depends on <see cref="Type" />; a <c>noul</c> has no confidence.
-/// </summary>
-public sealed record JevAnswer(
-    string Type,
-    double? Noul = null,
-    string? Choice = null,
-    double? Score = null,
-    double? Confidence = null,
-    IReadOnlyDictionary<string, double>? Probabilities = null,
-    IReadOnlyDictionary<string, string>? Legend = null);
-
-/// <summary>
-///     The responding model id, the parsed answers by question id, and the raw <c>answers</c> object for logging.
-/// </summary>
-public sealed record JevResult(string Model, IReadOnlyDictionary<string, JevAnswer> Answers, JsonElement RawAnswers);
-
-/// <summary>
-///     <see cref="HttpClient" /> + System.Text.Json implementation of <see cref="IJevClient" />.
-///     The key goes only on each request's Authorization header, never on the shared client.
-/// </summary>
-public sealed class JevClient : IJevClient
+public sealed class JevClient : IDecisionEngine
 {
     public static readonly Uri DefaultEndpoint = new("https://api.typesafe.ai/v1/systemone");
     private readonly string _apiKey;
     private readonly Uri _endpoint;
 
     private readonly HttpClient _http;
+    private readonly TimeProvider _time;
 
-    public JevClient(HttpClient http, string apiKey, string model, Uri? endpoint = null)
+    /// <param name="time">The clock a <c>Retry-After</c> date is measured on; <see cref="TimeProvider.System" /> by default.</param>
+    public JevClient(HttpClient http, string apiKey, string model, Uri? endpoint = null, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
@@ -54,12 +28,13 @@ public sealed class JevClient : IJevClient
         _apiKey = apiKey;
         Model = model;
         _endpoint = endpoint ?? DefaultEndpoint;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>The requested model id (e.g. <c>jev-latest</c>); the response names the model that answered.</summary>
     public string Model { get; }
 
-    public async Task<JevResult> AskAsync(string state, IReadOnlyList<JevQuestion> questions, CancellationToken cancellationToken)
+    public async Task<DecisionResult> AskAsync(string state, IReadOnlyList<DecisionQuestion> questions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(questions);
@@ -79,7 +54,7 @@ public sealed class JevClient : IJevClient
         {
             var status = (int)response.StatusCode;
 
-            throw new JevException($"Jev request failed with HTTP {status}.", status);
+            throw new DecisionEngineException($"Jev request failed with HTTP {status}.", status, retryAfter: RetryAfter(response));
         }
 
         var text = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -87,7 +62,27 @@ public sealed class JevClient : IJevClient
         return Parse(text, questions);
     }
 
-    internal static JevResult Parse(string text, IReadOnlyList<JevQuestion> questions)
+    /// <summary>The response's <c>Retry-After</c>: its delay, or its date minus now (never negative); null without one.</summary>
+    private TimeSpan? RetryAfter(HttpResponseMessage response)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+
+        if (retryAfter?.Delta is { } delta)
+        {
+            return delta;
+        }
+
+        if (retryAfter?.Date is { } date)
+        {
+            var delay = date - _time.GetUtcNow();
+
+            return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+        }
+
+        return null;
+    }
+
+    internal static DecisionResult Parse(string text, IReadOnlyList<DecisionQuestion> questions)
     {
         JsonDocument doc;
         try
@@ -96,7 +91,7 @@ public sealed class JevClient : IJevClient
         }
         catch (JsonException ex)
         {
-            throw new JevException("Jev response is not valid JSON.", inner: ex);
+            throw new DecisionEngineException("Jev response is not valid JSON.", inner: ex);
         }
 
         using (doc)
@@ -105,38 +100,38 @@ public sealed class JevClient : IJevClient
 
             if (root.ValueKind != JsonValueKind.Object)
             {
-                throw new JevException("Jev response is not a JSON object.");
+                throw new DecisionEngineException("Jev response is not a JSON object.");
             }
 
             if (!root.TryGetProperty("model", out var modelElement) ||
                 modelElement.ValueKind != JsonValueKind.String ||
                 string.IsNullOrWhiteSpace(modelElement.GetString()))
             {
-                throw new JevException("Jev response has no model id.");
+                throw new DecisionEngineException("Jev response has no model id.");
             }
 
             if (!root.TryGetProperty("answers", out var answersElement) || answersElement.ValueKind != JsonValueKind.Object)
             {
-                throw new JevException("Jev response has no answers object.");
+                throw new DecisionEngineException("Jev response has no answers object.");
             }
 
-            var answers = new Dictionary<string, JevAnswer>(StringComparer.Ordinal);
+            var answers = new Dictionary<string, DecisionAnswer>(StringComparer.Ordinal);
             foreach (var question in questions)
             {
                 if (!answersElement.TryGetProperty(question.Id, out var answerElement) ||
                     answerElement.ValueKind != JsonValueKind.Object)
                 {
-                    throw new JevException($"Jev response has no answer for question '{question.Id}'.");
+                    throw new DecisionEngineException($"Jev response has no answer for question '{question.Id}'.");
                 }
 
                 answers[question.Id] = ParseAnswer(question, answerElement);
             }
 
-            return new JevResult(modelElement.GetString()!, answers, answersElement.Clone());
+            return new DecisionResult(modelElement.GetString()!, answers, answersElement.Clone());
         }
     }
 
-    private static JevAnswer ParseAnswer(JevQuestion question, JsonElement element)
+    private static DecisionAnswer ParseAnswer(DecisionQuestion question, JsonElement element)
     {
         var type = element.TryGetProperty("type", out var typeElement) && typeElement.ValueKind == JsonValueKind.String
             ? typeElement.GetString()
@@ -144,7 +139,7 @@ public sealed class JevClient : IJevClient
 
         if (!string.Equals(type, question.Type, StringComparison.Ordinal))
         {
-            throw new JevException($"Jev answer '{question.Id}' has type '{type}', expected '{question.Type}'.");
+            throw new DecisionEngineException($"Jev answer '{question.Id}' has type '{type}', expected '{question.Type}'.");
         }
 
         var confidence = OptionalNumber(element, "confidence", question.Id);
@@ -153,7 +148,7 @@ public sealed class JevClient : IJevClient
         switch (question)
         {
             case NoulQuestion:
-                return new JevAnswer(
+                return new DecisionAnswer(
                     type!,
                     RequiredNumber(element, "noul", question.Id),
                     Confidence: confidence,
@@ -164,17 +159,17 @@ public sealed class JevClient : IJevClient
                     choiceElement.ValueKind != JsonValueKind.String ||
                     !choiceQuestion.Options.ContainsKey(choiceElement.GetString()!))
                 {
-                    throw new JevException($"Jev answer '{question.Id}' has no valid choice.");
+                    throw new DecisionEngineException($"Jev answer '{question.Id}' has no valid choice.");
                 }
 
-                return new JevAnswer(
+                return new DecisionAnswer(
                     type!,
                     Choice: choiceElement.GetString(),
                     Confidence: confidence,
                     Probabilities: probabilities);
 
             case ScoreQuestion:
-                return new JevAnswer(
+                return new DecisionAnswer(
                     type!,
                     Score: RequiredNumber(element, "score", question.Id),
                     Confidence: confidence,
@@ -182,13 +177,13 @@ public sealed class JevClient : IJevClient
                     Legend: OptionalStringMap(element, "legend", question.Id));
 
             default:
-                throw new JevException($"Unsupported Jev question type '{question.Type}'.");
+                throw new DecisionEngineException($"Unsupported Jev question type '{question.Type}'.");
         }
     }
 
     private static double RequiredNumber(JsonElement element, string name, string id)
     {
-        return OptionalNumber(element, name, id) ?? throw new JevException($"Jev answer '{id}' has no '{name}'.");
+        return OptionalNumber(element, name, id) ?? throw new DecisionEngineException($"Jev answer '{id}' has no '{name}'.");
     }
 
     private static double? OptionalNumber(JsonElement element, string name, string id)
@@ -200,7 +195,7 @@ public sealed class JevClient : IJevClient
 
         if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number))
         {
-            throw new JevException($"Jev answer '{id}' has a non-numeric '{name}'.");
+            throw new DecisionEngineException($"Jev answer '{id}' has a non-numeric '{name}'.");
         }
 
         return number;
@@ -215,7 +210,7 @@ public sealed class JevClient : IJevClient
 
         if (value.ValueKind != JsonValueKind.Object)
         {
-            throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            throw new DecisionEngineException($"Jev answer '{id}' has a malformed '{name}'.");
         }
 
         var map = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -223,7 +218,7 @@ public sealed class JevClient : IJevClient
         {
             if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetDouble(out var number))
             {
-                throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+                throw new DecisionEngineException($"Jev answer '{id}' has a malformed '{name}'.");
             }
 
             map[property.Name] = number;
@@ -232,6 +227,10 @@ public sealed class JevClient : IJevClient
         return map;
     }
 
+    /// <summary>
+    ///     A map of strings, such as a score's <c>legend</c>; a value that is not a string (an object, an array, a number) is
+    ///     kept as its raw JSON text.
+    /// </summary>
     private static IReadOnlyDictionary<string, string>? OptionalStringMap(JsonElement element, string name, string id)
     {
         if (!element.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null)
@@ -241,18 +240,15 @@ public sealed class JevClient : IJevClient
 
         if (value.ValueKind != JsonValueKind.Object)
         {
-            throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
+            throw new DecisionEngineException($"Jev answer '{id}' has a malformed '{name}'.");
         }
 
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var property in value.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.String)
-            {
-                throw new JevException($"Jev answer '{id}' has a malformed '{name}'.");
-            }
-
-            map[property.Name] = property.Value.GetString()!;
+            map[property.Name] = property.Value.ValueKind == JsonValueKind.String
+                ? property.Value.GetString()!
+                : property.Value.GetRawText();
         }
 
         return map;

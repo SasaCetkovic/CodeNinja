@@ -1,12 +1,12 @@
 using System.Text.Json.Nodes;
 
-namespace CodeNinja.Jev;
+namespace CodeNinja.Decisions;
 
 /// <summary>
 ///     An ordered-scale question over 2–10 levels, lowest first.
 /// </summary>
 public sealed record ScoreQuestion(string Id, string Instructions, IReadOnlyList<string> Levels)
-    : JevQuestion(Id, Instructions)
+    : DecisionQuestion(Id, Instructions)
 {
     public override string Type => "score";
 

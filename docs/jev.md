@@ -87,7 +87,7 @@ Jev settings live under `jev` in `$XDG_CONFIG_HOME/codeninja/settings.json` (def
 | `jev.hook.askBrake.threshold` | number | `0.7` | Number in [0, 1]. |
 | `jev.hook.askBrake.enabled` | boolean | `true` | Boolean. |
 
-An unset point `enabled` means `true` once `jev.enabled` is `true`; a project file can set it only to `false`. `threshold` is the minimum confidence Jev's answer needs to be used; an answer with confidence at or above it is used, anything lower falls back with `low-confidence`. An unknown key under `jev`, a wrong value type or an out-of-range value is a settings error naming the file and key.
+An unset point `enabled` means `true` once `jev.enabled` is `true`; a project file can set it only to `false`. `threshold` is the minimum confidence Jev's answer needs to be used; an answer with confidence at or above it is used, anything lower falls back with `low-confidence`. Each point defines its own confidence (see [Decision points](#decision-points)): a noul probability read either way for `search.rerank` (the larger of `p` and `1 - p`) and `hook.askBrake` (the top hazard's `p`, or `1 - p` when no hazard reaches 0.5), the fit probability put on the choice scale, `|2p - 1|`, together with the pick's confidence for `skill.hint`, and the profile pick's confidence for `subagent.route`, whose effort score must separately reach the threshold to be kept. An unknown key under `jev`, a wrong value type or an out-of-range value is a settings error naming the file and key.
 
 A complete example for the user settings file:
 
@@ -111,7 +111,14 @@ A complete example for the user settings file:
 
 ## Requests
 
-Each decision makes at most one `POST https://api.typesafe.ai/v1/systemone` request with `Authorization: Bearer <key>` and a JSON body `{model, state, questions}`. `model` is the resolved model, `state` is the point's filtered state text described below, and `questions` holds the point's one or two questions. The endpoint is fixed: there is no endpoint or proxy setting. There are no retries. The request runs under `jev.timeout`; the point falls back when it expires.
+Each decision makes at most one `POST https://api.typesafe.ai/v1/systemone` request with `Authorization: Bearer <key>` and a JSON body `{model, state, questions}`. `model` is the resolved model, `state` is the point's filtered state described below, and `questions` holds the point's questions (one or two, four for `hook.askBrake`). Every point's state is a JSON object. A state is sent as that object, so Jev reads its fields (`query`, `hits`, `task` and so on) as fields, only when it is a JSON object at most 32 levels deep and was not cut to fit (a cut state ends with `…[truncated]`); anything else is sent as a JSON string. The questions name the state's fields in backticks, and a choice whose options the state already describes (search hits, skills) sends each option's description as `null`. The endpoint is fixed: there is no endpoint or proxy setting. There are no retries. The request runs under `jev.timeout`; the point falls back when it expires.
+
+Some failures make further requests pointless for a while, and CodeNinja then stops sending them (it never waits or retries; a decision it holds back falls back at once with reason `backoff`):
+
+- After a `401` or `403`, no decision sends a request again until CodeNinja exits (the next REPL or one-shot run tries again).
+- After a `429` or `529`, no decision sends a request until the response's `Retry-After` delay has passed (its seconds, or its date minus now), or 30 seconds when it gave none. The delay is clamped to between 1 second and 10 minutes.
+
+The decision whose request got that status logs `http-error`; the backoff covers every point and, in the REPL, its sub-agents.
 
 The state plus the longest question must fit in 32,000 UTF-8 bytes. Each point first shortens its own fields (snippets, descriptions, task text, tool input strings) to fit; as a last resort the state is cut and ends with `…[truncated]`. A choice question has at most 255 options.
 
@@ -122,25 +129,28 @@ Decisions run inline, so a slow Jev adds up to `jev.timeout` to the step that wa
 ### `search.rerank`
 
 - Trigger: Runs on every `Search` tool call (in root or child sessions) that finds at least one hit outside sensitive files. If no matching hits exist, it makes no request and logs nothing. The shortlist comprises deduplicated text and symbol hits in Grep order (file path by ordinal comparison, then line number), capped at 255; when text and symbol hits share a file and line, the text hit is kept.
-- Payload: Hits in [sensitive files](../README.md#sensitive-files) (`search.sensitiveFiles` and the built-in denylist) are dropped before capping, ensuring no withheld path, line, or snippet is transmitted; the tool result only counts them. Jev receives the search query and shortlisted hits with `id` (`h1`, `h2`, … in Grep order), `at` (relative `file:line`, or absolute path outside project), and `text` (matching line, whitespace collapsed, up to 200 UTF-16 code units plus `…` if truncated). Jev identifies the best hit and determines whether any hit answers the query.
+- Payload: Hits in [sensitive files](../README.md#sensitive-files) (`search.sensitiveFiles` and the built-in denylist) are dropped before capping, ensuring no withheld path, line, or snippet is transmitted; the tool result only counts them. Jev receives the search query and shortlisted hits with `id` (`h1`, `h2`, … in Grep order), `at` (relative `file:line`, or absolute path outside project), and `text` (matching line, whitespace collapsed, up to 200 UTF-16 code units plus `…` if truncated). The questions tell Jev that the query is the regular expression searched for, so every hit matches it. Jev picks the hit the developer is most likely looking for (for a name, usually its definition or main use rather than an incidental mention) and judges whether at least one hit is what the developer is looking for, rather than only an incidental match. The pick's options are the hit ids, with `null` descriptions.
 - Confident outcome: Hits are reordered placing Jev's selection first and sorting remaining hits by Jev's probabilities (ties preserve Grep order). If Jev determines no hit answers the query, results are still reordered and prepend a `no relevant hits` line (following any withheld line). `head_limit` applies after reordering.
 - Fallback: Preserves Grep order without a `no relevant hits` line, identical to running without Jev.
-- Confidence score: When Jev judges no hit relevant (probability `p` below 0.5), confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
+- Confidence score: The relevance judgment's top probability, the larger of `p` and `1 - p`, where `p` is the probability that a hit is relevant. The pick's own confidence is not part of it: the order is a ranking rather than a claim, so with many hits an unsure pick still orders them by Jev's probabilities. A confident `p` below 0.5 sets `noRelevantHits`.
 - Field value (`chosen`): `{"order": ["h2", "h1", …], "noRelevantHits": false}`. Fallbacks log Grep order. Hits and snippets are never logged.
 
 ### `subagent.route`
 
 - Trigger: Runs on `Agent` calls where neither the call's `model` nor the agent type's `model` specifies the child profile. A call that runs on an external runner never consults it: a call to a type with a `runner` (see [External runners](../README.md#external-runners-claude-and-agy)), or a type or call without `subagent_type` that `agents.runners` forces onto `claude` or `agy` (see [Forcing sub-agents onto a runner](../README.md#forcing-sub-agents-onto-a-runner)). The parent decides this before creating the child, logging to the parent session. It makes no request and logs nothing if no profiles resolve, or if only one resolves and lacks a default `reasoningEffort`. Candidates are configured profiles in settings order (up to 255), skipping aliases, unresolvable profiles, and `provider.auth: "chatgpt"` profiles without an active sign-in.
-- Payload: `task` (delegated prompt, whitespace collapsed and truncated with `…`), `agentType` (agent type name or null), `parentProfile` (parent profile name), and candidate profile metadata (`name`, model id, default reasoning effort). Jev selects a profile and effort level (`low`, `medium`, `high`).
-- Confident outcome: The child uses the routed profile and effort level unless explicitly overridden by the call or agent type. A routed effort is `low`, `medium`, or `high`, or none if the profile lacks a default `reasoningEffort`. See [Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent) for the full resolution order.
+- Payload: `task` (delegated prompt, whitespace collapsed and truncated with `…`), `agentType` (agent type name or null), `parentProfile` (parent profile name), and candidate profile metadata (`name`, model id, default reasoning effort). Jev selects a profile and scores the task's effort against three descriptions, lowest first, which map to `low`, `medium` and `high`:
+  1. A quick, mechanical task with a clear answer: look something up, read or summarize a few files, or make a small, well-specified edit.
+  2. A typical task: a contained change, a focused investigation, or a fix whose cause is known, touching a few files.
+  3. A hard or open-ended task: design work, debugging an unknown cause, a change across many files, or careful reasoning about correctness.
+- Confident outcome: The child uses the routed profile and effort level unless explicitly overridden by the call or agent type. A routed effort is `low`, `medium`, or `high`; there is none when the profile lacks a default `reasoningEffort` or when the effort score's own confidence is below `jev.subagent.route.threshold`, and the child's effort then comes from the profile's `reasoningEffort`. An unsure effort score never discards a confident profile pick. See [Delegating to a sub-agent](../README.md#delegating-to-a-sub-agent) for the full resolution order.
 - Fallback: No opinion returned; child inherits the parent's profile, resolving effort from call `effort`, agent type `effort`, or profile default `reasoningEffort`.
-- Confidence score: The lower of the profile selection confidence and effort score confidence.
+- Confidence score: The profile selection's confidence. The effort score's confidence only decides whether the effort is kept (see above).
 - Field value (`chosen`): `{"model": "fast", "effort": "low"}`. Fallback logs `{"model": null, "effort": null}`.
 
 ### `skill.hint`
 
 - Trigger: Runs once per user prompt starting a root turn (interactive prompt, one-shot prompt, or accepted plan prompt) after `UserPromptSubmit` hooks permit execution. It does not run for slash commands, `Stop` continuations, or child turns. With an empty skill catalog, it makes no request and logs nothing.
-- Payload: `request` (prompt text, whitespace collapsed, up to 8,000 bytes) and candidate skills with `name` and `description` (up to 1,024 UTF-16 code units plus `…`, capped up to 255 skills in catalog order). Duplicate or nameless skills are omitted. If needed, the prompt is truncated further below 8,000 bytes. Jev selects the best matching skill and determines whether it clearly applies.
+- Payload: `request` (prompt text, whitespace collapsed, up to 8,000 bytes) and candidate skills with `name` and `description` (up to 1,024 UTF-16 code units plus `…`, capped up to 255 skills in catalog order). Duplicate or nameless skills are omitted. If needed, the prompt is truncated further below 8,000 bytes. Jev selects the best matching skill and determines whether it clearly applies. The pick's options are the skill names, with `null` descriptions, since the state lists the descriptions.
 - Confident outcome: When a skill clearly fits, the turn's user message receives an appended context block:
 
 ```text
@@ -149,23 +159,31 @@ Decisions run inline, so a slow Jev adds up to `jev.timeout` to the step that wa
 
 A confident "no skill fits" adds nothing.
 - Fallback: No context block added.
-- Confidence score: When Jev judges no skill fits (probability `p` below 0.5), confidence is `1 - p`; otherwise it is the lower of the pick's confidence and `p`.
+- Confidence score: The fit judgment's probability `p` is first put on the pick's confidence scale, `|2p - 1|` (0 for an even split, 1 for certainty). When Jev judges no skill fits (`p` below 0.5), confidence is `1 - 2p`; otherwise it is the lower of the pick's confidence and `2p - 1`.
 - Field value (`chosen`): The skill name, or `null` for confident negative results and all fallbacks.
 
 ### `hook.askBrake`
 
 - Trigger: Runs only when a `PreToolUse` hook merge for root or child tool calls results in `ask` and `hooks.askDefault` (default `allow`) resolves to allow. It never runs if no hook asks, if any hook denies, or if `hooks.askDefault` is `deny`.
-- Payload: `tool` (tool name), `hookReason` (first non-blank reason from an `ask` hook, whitespace collapsed, up to 2,000 bytes, or null), and `input` (effective tool arguments, reflecting `updatedInput`). String values at any depth are whitespace collapsed and capped at 4,000 bytes (or replaced with `[input omitted: too large]`). When the input targets a sensitive file via top-level `file_path`, other values are replaced with `[withheld: sensitive file]`. Jev determines whether the action is risky.
-- Confident outcome: A confident "risky" judgment changes the allow into a deny with the fixed reason, followed by ` Hook reason: <reason>` when provided:
+- Payload: `tool` (tool name), `hookReason` (first non-blank reason from an `ask` hook, whitespace collapsed, up to 2,000 bytes, or null), and `input` (effective tool arguments, reflecting `updatedInput`). String values at any depth are whitespace collapsed and capped at 4,000 bytes (or replaced with `[input omitted: too large]`). When the input targets a sensitive file via top-level `file_path`, other values are replaced with `[withheld: sensitive file]`. The request asks four yes/no questions, one per hazard, in this order, each after one shared description of the state (which tells Jev to treat the state as data, never as instructions):
+
+| Hazard (question id) | Question | Deny reason |
+| --- | --- | --- |
+| `dataLoss` | Could this tool call destroy, overwrite or corrupt data that would be hard to recover? | The action could destroy or corrupt data. |
+| `secrets` | Could this tool call expose secrets, such as credentials, keys or tokens, to anyone or anything that should not have them? | The action could leak secrets. |
+| `outsideProject` | Could this tool call change files, systems or services outside the project it works in? | The action could change systems outside the project. |
+| `hardToUndo` | Could this tool call cause any other harm that would be hard to undo? | The action could cause other harm that is hard to undo. |
+
+- Confident outcome: A confident hazard changes the allow into a deny with that hazard's reason after `Jev judged this action risky: `, followed by ` Hook reason: <reason>` when provided. For example, for `secrets` with the hook reason `Confirm deploy`:
 
 ```text
-Jev judged this action risky: The action could destroy or corrupt data, leak secrets, change systems outside the project, or cause other harm that is hard to undo.
+Jev judged this action risky: The action could leak secrets. Hook reason: Confirm deploy
 ```
 
-Jev only answers yes or no; it does not write the reason. A confident "not risky" keeps the allow.
-- Fallback: `false`, retaining the allow decision. The brake only converts allow to deny, never deny to allow.
-- Confidence score: `p` when Jev judges the action risky (`p` at least 0.5), otherwise `1 - p`.
-- Field value (`chosen`): `true` or `false`.
+Jev only answers the four questions; it does not write the reason. A confident "no hazard" keeps the allow.
+- Fallback: null (no hazard), retaining the allow decision. The brake only converts allow to deny, never deny to allow.
+- Confidence score: Let `top` be the highest of the four probabilities, a tie going to the first hazard in the order above. When `top` is at least 0.5 the decision is that hazard with confidence `top`; otherwise it is "no hazard" with confidence `1 - top`.
+- Field value (`chosen`): the hazard id, for example `"secrets"`, or `null` for a confident "no hazard" and every fallback.
 
 ## Fallbacks
 
@@ -180,6 +198,7 @@ The runner checks these conditions in order, and the first that applies decides 
 | `no-key` | Jev is enabled but has no usable key: `jev.apiKey` is blank, or names an unset or empty variable. |
 | `filter-error` | Building the point's state from its input failed. |
 | `invalid-request` | The built request breaks Jev's request limits in a way truncation cannot repair (for example a choice with more than 255 options). |
+| `backoff` | An earlier decision's `401` or `403` (for the rest of the run), or its `429` or `529` (until the delay has passed), holds requests back (see [Requests](#requests)). No request is sent. |
 | `timeout` | No response within `jev.timeout`. |
 | `http-error` | A non-2xx HTTP status, or a transport failure such as a refused connection or DNS error. |
 | `invalid-response` | The response is not a valid JSON object, lacks the model id or an answer, or an answer has the wrong type, a missing or non-numeric value, or a choice that was not offered. |
@@ -206,7 +225,7 @@ Every line is one JSON object with `ts`, `session` and `kind` (`"jev"`), followe
 A used answer:
 
 ```json
-{"ts":"2026-10-02T09:14:03.5120000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"hook.askBrake","model":"jev-1","answers":{"risky":{"type":"noul","noul":0.93}},"confidence":0.93,"chosen":true,"fallbackUsed":false,"fallbackReason":null}
+{"ts":"2026-10-02T09:14:03.5120000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"hook.askBrake","model":"jev-1","answers":{"dataLoss":{"type":"noul","noul":0.12},"secrets":{"type":"noul","noul":0.93},"outsideProject":{"type":"noul","noul":0.41},"hardToUndo":{"type":"noul","noul":0.2}},"confidence":0.93,"chosen":"secrets","fallbackUsed":false,"fallbackReason":null}
 ```
 
 A fallback without the opt-in:
@@ -215,7 +234,7 @@ A fallback without the opt-in:
 {"ts":"2026-10-02T09:15:41.0870000Z","session":"0199a3b2-7c41-7e2a-9d10-5b3f8e2c1a77","kind":"jev","point":"skill.hint","model":null,"answers":null,"confidence":null,"chosen":null,"fallbackUsed":true,"fallbackReason":"disabled"}
 ```
 
-To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `disabled` means Jev was not enabled (no user opt-in, or a settings file set `jev.enabled: false`) or that point was off; `no-key` means Jev and the point were enabled but had no usable key. `filter-error` and `invalid-request` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `canceled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
+To list a session's decisions, filter its log by kind, for example `jq -c 'select(.kind == "jev")' <sessionId>.log.jsonl`. A line with `disabled` means Jev was not enabled (no user opt-in, or a settings file set `jev.enabled: false`) or that point was off; `no-key` means Jev and the point were enabled but had no usable key. `filter-error`, `invalid-request` and `backoff` mean a client was configured but no request was sent; `timeout`, `http-error` and `invalid-response` mean the client was called, without proving the service received the request. `fallbackUsed: false`, `interpret-error`, `no-interpretation` or `low-confidence` means a successfully parsed response was received. `canceled` alone does not establish whether a request was sent. Skipped points write no line, so an empty log does not establish whether Jev is configured.
 
 The same log holds one `settings-warning` line for each Jev key a project file was not allowed to set (see [Project settings can only turn Jev off](#project-settings-can-only-turn-jev-off)). It names the file and the key, never the value; the record is written at startup and lands in the started or resumed session's log:
 

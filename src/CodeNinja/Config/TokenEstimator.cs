@@ -8,7 +8,7 @@ namespace CodeNinja.Config;
 ///     Counting UTF-8 bytes rather than chars keeps multibyte text (CJK is three bytes a char) from being under-counted, and
 ///     rounding up keeps short non-empty text above zero. It is the shared token estimate: the repository map budget
 ///     (<c>codeIntel.repoMapTokens</c>) and <c>/context</c> use it. Jev's hard request limit
-///     (<c>JevLimits.MaxStateAndQuestionBytes</c>) counts bytes instead, as a deliberately stricter bound.
+///     (<c>DecisionLimits.MaxStateAndQuestionBytes</c>) counts bytes instead, as a deliberately stricter bound.
 /// </summary>
 public static class TokenEstimator
 {

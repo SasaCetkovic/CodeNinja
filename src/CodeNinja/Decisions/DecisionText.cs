@@ -1,10 +1,10 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace CodeNinja.Jev;
+namespace CodeNinja.Decisions;
 
-/// <summary>The text shaping every Jev state filter shares.</summary>
-public static partial class JevText
+/// <summary>The text shaping every decision point's state filter shares.</summary>
+public static partial class DecisionText
 {
     /// <summary>The text with every whitespace run collapsed to one space, trimmed; empty for null.</summary>
     public static string Collapse(string? text)

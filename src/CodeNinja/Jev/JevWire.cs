@@ -1,31 +1,20 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization.Metadata;
+using CodeNinja.Decisions;
 
 namespace CodeNinja.Jev;
 
 /// <summary>
-///     The single wire serialization shared by the client (request body) and <see cref="JevLimits" /> (byte budget).
-///     Questions are measured as their serialized wire member; the state is measured as its raw UTF-8 text, because Jev's
-///     token limit applies to the decoded text, not its JSON escapes. Relaxed escaping keeps non-ASCII text at its UTF-8 size.
+///     The Jev request body, in the one JSON form <see cref="DecisionLimits" /> measures (<see cref="DecisionJson" />).
+///     Questions are measured as their serialized member; the state is measured as its raw UTF-8 text, because Jev's token
+///     limit applies to the decoded text, not its JSON escapes.
 /// </summary>
 internal static class JevWire
 {
-    internal static readonly JsonSerializerOptions Options = JsonText.Relaxed;
+    /// <summary>Deepest state object sent as an object; a deeper one goes as its text.</summary>
+    private const int _MaxStateDepth = 32;
 
-    /// <summary>The wire options with <paramref name="resolver" />'s metadata, for a decision point's own state records.</summary>
-    internal static JsonSerializerOptions OptionsWith(IJsonTypeInfoResolver resolver)
-    {
-        return JsonText.RelaxedWith(resolver);
-    }
-
-    /// <summary>The serialized <c>"id":{...}</c> member of one question.</summary>
-    internal static string QuestionMember(JevQuestion question)
-    {
-        return JsonText.Quote(question.Id) + ":" + question.ToWire().ToJsonString(Options);
-    }
-
-    internal static string Body(string model, string state, IReadOnlyList<JevQuestion> questions)
+    internal static string Body(string model, string state, IReadOnlyList<DecisionQuestion> questions)
     {
         var questionsNode = new JsonObject();
         foreach (var question in questions)
@@ -35,16 +24,43 @@ internal static class JevWire
                 throw new ArgumentException($"Duplicate Jev question id '{question.Id}'.", nameof(questions));
             }
 
-            questionsNode[question.Id] = question.ToWire();
+            questionsNode[question.Id] = question.ToJson();
         }
 
         var body = new JsonObject
         {
             ["model"] = model,
-            ["state"] = state,
+            ["state"] = StateNode(state),
             ["questions"] = questionsNode
         };
 
-        return body.ToJsonString(Options);
+        return body.ToJsonString(DecisionJson.Options);
+    }
+
+    /// <summary>
+    ///     The wire <c>state</c>: the state's JSON object when it is one (at most <see cref="_MaxStateDepth" /> deep), so Jev
+    ///     reads its fields as fields; otherwise, or when it was cut to the byte budget, its text as a string.
+    /// </summary>
+    private static JsonNode? StateNode(string state)
+    {
+        if (!state.EndsWith(DecisionLimits.TruncationMarker, StringComparison.Ordinal))
+        {
+            try
+            {
+                if (JsonNode.Parse(state, documentOptions: new JsonDocumentOptions { MaxDepth = _MaxStateDepth }) is JsonObject obj)
+                {
+                    // A repeated property name surfaces only once the object is read.
+                    _ = obj.Count;
+
+                    return obj;
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+            {
+                // Not one JSON object: sent as text.
+            }
+        }
+
+        return state;
     }
 }

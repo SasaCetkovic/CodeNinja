@@ -1,12 +1,12 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace CodeNinja.Jev;
+namespace CodeNinja.Decisions;
 
 /// <summary>
 ///     Deterministic request limits, enforced before anything is sent.
 /// </summary>
-public static partial class JevLimits
+public static partial class DecisionLimits
 {
     public const int MaxChoiceOptions = 255;
     private const int _MinScoreLevels = 2;
@@ -19,7 +19,8 @@ public static partial class JevLimits
     /// </summary>
     public const int MaxStateAndQuestionBytes = 32_000;
 
-    private const string _TruncationMarker = "…[truncated]";
+    /// <summary>The end of a state cut to the byte budget.</summary>
+    public const string TruncationMarker = "…[truncated]";
 
     [GeneratedRegex(@"\b(how\s+many|count|calculate|compute|sum|total|average)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -27,15 +28,15 @@ public static partial class JevLimits
 
     /// <summary>
     ///     Validates <paramref name="request" /> and returns it with its state truncated to the byte budget.
-    ///     Throws <see cref="JevInvalidRequestException" /> when a limit is broken.
+    ///     Throws <see cref="DecisionRequestException" /> when a limit is broken.
     /// </summary>
-    public static JevRequest Enforce(JevRequest request)
+    public static DecisionRequest Enforce(DecisionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         if (request.Questions == null || request.Questions.Count == 0)
         {
-            throw new JevInvalidRequestException("A Jev request needs at least one question.");
+            throw new DecisionRequestException("A decision request needs at least one question.");
         }
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -47,11 +48,11 @@ public static partial class JevLimits
         }
 
         var stateBudget = MaxStateAndQuestionBytes - longestQuestionBytes;
-        var markerBytes = Encoding.UTF8.GetByteCount(_TruncationMarker);
+        var markerBytes = Encoding.UTF8.GetByteCount(TruncationMarker);
 
         if (stateBudget < markerBytes)
         {
-            throw new JevInvalidRequestException("A Jev question alone exceeds the request byte budget.");
+            throw new DecisionRequestException("A decision question alone exceeds the request byte budget.");
         }
 
         var state = request.State ?? string.Empty;
@@ -62,34 +63,34 @@ public static partial class JevLimits
 
     /// <summary>
     ///     Checks one question: present, with a non-empty id not in <paramref name="ids" /> (which it is added to),
-    ///     instructions that do not ask Jev to count or compute, and a valid option or level count.
+    ///     instructions that do not ask the engine to count or compute, and a valid option or level count.
     /// </summary>
-    private static void Validate(JevQuestion question, HashSet<string> ids)
+    private static void Validate(DecisionQuestion question, HashSet<string> ids)
     {
         if (question == null)
         {
-            throw new JevInvalidRequestException("A Jev question is null.");
+            throw new DecisionRequestException("A decision question is null.");
         }
 
         if (string.IsNullOrEmpty(question.Id))
         {
-            throw new JevInvalidRequestException("A Jev question id is empty.");
+            throw new DecisionRequestException("A decision question id is empty.");
         }
 
         if (!ids.Add(question.Id))
         {
-            throw new JevInvalidRequestException($"Duplicate Jev question id '{question.Id}'.");
+            throw new DecisionRequestException($"Duplicate decision question id '{question.Id}'.");
         }
 
         if (question.Instructions == null)
         {
-            throw new JevInvalidRequestException($"Jev question '{question.Id}' has no instructions.");
+            throw new DecisionRequestException($"Decision question '{question.Id}' has no instructions.");
         }
 
         if (CountOrComputeGuard().IsMatch(question.Instructions))
         {
-            throw new JevInvalidRequestException(
-                $"Jev question '{question.Id}' asks Jev to count or compute, which it does unreliably.");
+            throw new DecisionRequestException(
+                $"Decision question '{question.Id}' asks the engine to count or compute, which it does unreliably.");
         }
 
         ValidateAnswerRange(question);
@@ -99,7 +100,7 @@ public static partial class JevLimits
     ///     A choice needs 1 to <see cref="MaxChoiceOptions" /> options, and a score <see cref="_MinScoreLevels" /> to
     ///     <see cref="_MaxScoreLevels" /> levels.
     /// </summary>
-    private static void ValidateAnswerRange(JevQuestion question)
+    private static void ValidateAnswerRange(DecisionQuestion question)
     {
         switch (question)
         {
@@ -108,8 +109,8 @@ public static partial class JevLimits
 
                 if (options < 1 || options > MaxChoiceOptions)
                 {
-                    throw new JevInvalidRequestException(
-                        $"Jev choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
+                    throw new DecisionRequestException(
+                        $"Decision choice '{question.Id}' has {options} options; expected 1–{MaxChoiceOptions}.");
                 }
 
                 break;
@@ -118,8 +119,8 @@ public static partial class JevLimits
 
                 if (levels < _MinScoreLevels || levels > _MaxScoreLevels)
                 {
-                    throw new JevInvalidRequestException(
-                        $"Jev score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
+                    throw new DecisionRequestException(
+                        $"Decision score '{question.Id}' has {levels} levels; expected {_MinScoreLevels}–{_MaxScoreLevels}.");
                 }
 
                 break;
@@ -127,9 +128,9 @@ public static partial class JevLimits
     }
 
     /// <summary>UTF-8 size of the question's serialized <c>"id":{...}</c> member as sent on the wire.</summary>
-    public static int QuestionBytes(JevQuestion question)
+    public static int QuestionBytes(DecisionQuestion question)
     {
-        return Encoding.UTF8.GetByteCount(JevWire.QuestionMember(question));
+        return Encoding.UTF8.GetByteCount(DecisionJson.QuestionMember(question));
     }
 
     private static string Truncate(string state, int budget, int markerBytes)
@@ -139,6 +140,6 @@ public static partial class JevLimits
             return state;
         }
 
-        return string.Concat(JevText.CutUtf8(state, budget - markerBytes), _TruncationMarker);
+        return string.Concat(DecisionText.CutUtf8(state, budget - markerBytes), TruncationMarker);
     }
 }

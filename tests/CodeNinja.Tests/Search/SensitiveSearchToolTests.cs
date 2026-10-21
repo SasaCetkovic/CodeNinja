@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using CodeNinja.Config;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 using CodeNinja.Search;
 using CodeNinja.Tests.Cli;
 using CodeNinja.Tools;
@@ -151,9 +151,9 @@ public sealed class SensitiveSearchToolTests : IDisposable
     public async Task Search_JevRerank_NeverSeesWithheldHits()
     {
         Write("a.txt", "DATABASE_URL here\n");
-        var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
+        var client = RecordingDecisionEngine.Answering(RecordingDecisionEngine.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.8, ["h3"] = 0.1 }));
-        var ranker = new JevSearchRanker(new JevDecisions(client, new JevSettings(Enabled: true), NullLogger<JevDecisions>.Instance), _root);
+        var ranker = new DecisionSearchRanker(new DecisionRunner(client, new JevSettings(Enabled: true), NullLogger<DecisionRunner>.Instance, TimeProvider.System), _root);
         var tool = new SearchTool(_root, ranker: ranker).Create();
 
         string result = (string)(await tool.InvokeAsync(Args(("query", "DATABASE_URL"))))!;

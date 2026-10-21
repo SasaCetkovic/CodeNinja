@@ -1,9 +1,9 @@
-namespace CodeNinja.Jev;
+namespace CodeNinja.Decisions;
 
 /// <summary>
 ///     The <c>fallbackReason</c> values a decision can log.
 /// </summary>
-public static class JevFallbackReasons
+public static class DecisionFallbackReasons
 {
     public const string NoKey = "no-key";
 
@@ -17,6 +17,13 @@ public static class JevFallbackReasons
     public const string HttpError = "http-error";
     public const string InvalidResponse = "invalid-response";
     public const string InvalidRequest = "invalid-request";
+
+    /// <summary>
+    ///     Logged while an earlier request's 401 or 403 (for the rest of the run) or 429 or 529 (until its delay has passed)
+    ///     holds requests back; nothing is sent.
+    /// </summary>
+    public const string Backoff = "backoff";
+
     public const string LowConfidence = "low-confidence";
     public const string FilterError = "filter-error";
     public const string InterpretError = "interpret-error";

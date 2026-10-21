@@ -19,7 +19,7 @@ public class HookRunner
     /// <summary>Each configured matcher compiled once; null when the pattern is not a valid regex.</summary>
     private static readonly ConditionalWeakTable<HookMatcherEntry, CompiledMatcher> _matchers = new();
 
-    private readonly JevAskBrake? _askBrake;
+    private readonly IAskBrake? _askBrake;
     private readonly IHookProcessExecutor _executor;
     private readonly ILogger<HookRunner> _logger;
     private readonly HookSettings _settings;
@@ -29,7 +29,7 @@ public class HookRunner
     ///     resolved it to allow; it can only turn that allow into a deny.
     /// </param>
     /// <param name="logger">Where each hook run's <c>hook</c> event goes.</param>
-    public HookRunner(HookSettings? settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, JevAskBrake? askBrake = null)
+    public HookRunner(HookSettings? settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, IAskBrake? askBrake = null)
     {
         _settings = settings ?? new HookSettings();
         _executor = executor ?? throw new ArgumentNullException(nameof(executor));
@@ -37,7 +37,7 @@ public class HookRunner
         _askBrake = askBrake;
     }
 
-    public HookRunner(Settings settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, JevAskBrake? askBrake = null)
+    public HookRunner(Settings settings, IHookProcessExecutor executor, ILogger<HookRunner> logger, IAskBrake? askBrake = null)
         : this(settings?.Hooks, executor, logger, askBrake)
     {
     }
@@ -273,8 +273,8 @@ public class HookRunner
 
     /// <summary>
     ///     The one-way ask brake: for a PreToolUse merge whose raw decision is <c>ask</c> and whose effective decision
-    ///     resolved to allow, a confident "risky" from Jev turns the result into a deny. Every other outcome, and every other
-    ///     merge, is returned unchanged; nothing here can turn a deny into an allow.
+    ///     resolved to allow, a confident hazard from <c>hook.askBrake</c> turns the result into a deny. Every other outcome,
+    ///     and every other merge, is returned unchanged; nothing here can turn a deny into an allow.
     /// </summary>
     private async Task<MergedHookResult> ApplyAskBrakeAsync(
         string eventName,

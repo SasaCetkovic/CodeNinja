@@ -122,7 +122,7 @@ failed at run time. Before this branch, `prompt list` threw `Reflection-based se
   Session files keep using Microsoft.Extensions.AI's own source-generated metadata for `ChatMessage`
   (`AIJsonUtilities.DefaultOptions`); a message holding a value that metadata does not cover falls back (see
   [Free-form values](#free-form-values-of-an-unknown-type)). Options still decide naming and escaping. For example,
-  `JsonText.Relaxed` now carries the BCL metadata, and `JsonText.RelaxedWith` and `JevWire.OptionsWith` add a
+  `JsonText.Relaxed` now carries the BCL metadata, and `JsonText.RelaxedWith` and `DecisionJson.OptionsWith` add a
   component's own.
 - **Free-form values.** Tool arguments and results, hook payload members, profile `extras` and diagnostics values are
   converted by `Utilities/JsonFreeForm`, which handles exactly these shapes as the serializer's default converters

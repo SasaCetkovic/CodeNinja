@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using CodeNinja.Cli;
 using CodeNinja.Config;
-using CodeNinja.Jev;
+using CodeNinja.Decisions;
 using CodeNinja.Providers;
 using CodeNinja.Tests.Search;
 
@@ -61,7 +61,7 @@ public sealed class ReplSearchRerankTests : IDisposable
     /// <summary>
     /// A Repl whose clients answer from <paramref name="handlers"/> in order: the root session first, then each child.
     /// </summary>
-    private async Task<Repl> CreateAsync(Settings settings, IJevClient? jev, params Handler[] handlers)
+    private async Task<Repl> CreateAsync(Settings settings, IDecisionEngine? jev, params Handler[] handlers)
     {
         var queue = new Queue<Handler>(handlers);
         return await TestRepl.CreateAsync(Project, settings, settings.Profiles!["p"], new OneShotTerminal(new StringWriter(), new StringWriter()),
@@ -70,7 +70,7 @@ public sealed class ReplSearchRerankTests : IDisposable
                 lock (queue)
                     return new ChatCompletionsClient(new HttpClient(queue.Dequeue()), profile, sessionCallIds: ids, disposeHttpClient: true);
             },
-            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, JevClient = jev });
+            SessionFolder = Sessions, ProfileName = "p", UserHomeOverride = Home, DecisionEngine = jev });
     }
 
     /// <summary>The content of the tool message answering <paramref name="callId"/> in the handler's last request.</summary>
@@ -94,7 +94,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
         File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
         // A working client stands in for an exported key; without the user's jev.enabled opt-in nothing is sent.
-        var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
+        var client = RecordingDecisionEngine.Answering(RecordingDecisionEngine.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
         var handler = new Handler(Call("Search", new { query = "rerankTarget" }), Text("found it"));
         await using var repl = await CreateAsync(CreateSettings(new JevSettings()), client, handler);
@@ -130,7 +130,7 @@ public sealed class ReplSearchRerankTests : IDisposable
         File.WriteAllText(Path.Combine(Project, "b.txt"), "rerankTarget b\n");
         File.WriteAllText(Path.Combine(Project, "a.txt"), "rerankTarget a\n");
         // A confident rerank answer over two hits; the other points get it too and fall back.
-        var client = RecordingJevClient.Answering(RecordingJevClient.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
+        var client = RecordingDecisionEngine.Answering(RecordingDecisionEngine.Result(relevant: 0.9, choice: "h2", confidence: 0.9,
             new Dictionary<string, double> { ["h1"] = 0.1, ["h2"] = 0.9 }));
         var settings = CreateSettings(new JevSettings(ApiKey: "", Enabled: true), new SearchSettings(SensitiveFiles: ["*.secret"]));
         var search = new Handler(Call("Search", new { query = "rerankTarget" }, "search"), Text("found it"));

@@ -1,7 +1,7 @@
 using CodeNinja.Agents;
 using CodeNinja.CodeIntel;
+using CodeNinja.Decisions;
 using CodeNinja.Hooks;
-using CodeNinja.Jev;
 using CodeNinja.Mcp;
 using CodeNinja.Prompts;
 using CodeNinja.Providers.ChatGpt;
@@ -88,11 +88,11 @@ public sealed record ReplOptions
     public McpConnections? McpConnections { get; init; }
 
     /// <summary>
-    ///     Optional Jev client (test seam): when set, every Jev decision point uses it instead of the client built from
-    ///     <c>jev.apiKey</c>. <c>jev.enabled</c> still gates it: decisions fall back with <c>disabled</c> unless
-    ///     <c>jev.enabled</c> is <c>true</c>.
+    ///     Optional decision engine (test seam): when set, every decision point uses it instead of the engine the settings
+    ///     make (<see cref="IDecisionEngineFactory" />). <c>jev.enabled</c> still gates it: decisions fall back with
+    ///     <c>disabled</c> unless <c>jev.enabled</c> is <c>true</c>.
     /// </summary>
-    public IJevClient? JevClient { get; init; }
+    public IDecisionEngine? DecisionEngine { get; init; }
 
     /// <summary>
     ///     The prompt library every prefix build resolves the variant through, read fresh each time. Null means
@@ -118,8 +118,8 @@ public sealed record ReplOptions
     public Func<string, string?>? ResolveExecutable { get; init; }
 
     /// <summary>
-    ///     The router open-ended children are routed with (test seam); the <c>subagent.route</c> Jev decision
-    ///     (<see cref="JevChildRouter" />) when null.
+    ///     The router open-ended children are routed with (test seam); the <c>subagent.route</c> decision
+    ///     (<see cref="DecisionChildRouter" />) when null.
     /// </summary>
     public IChildRouter? ChildRouter { get; init; }
 
